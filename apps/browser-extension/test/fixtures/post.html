@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Local fixture: a post page with comments</title>
+<style>
+  shreddit-post, shreddit-comment-tree, shreddit-comment { display: block; }
+  shreddit-comment { margin-left: 12px; }
+  [hidden] { display: none; }
+</style>
+<shreddit-post id="t3_thread1" permalink="/r/FixtureGarden/comments/thread1/an_invented_thread/"
+  post-title="An invented thread" subreddit-prefixed-name="r/FixtureGarden" author="fixture-author-op"
+  created-timestamp="2026-12-10T07:00:00.000000+0000" score="15" comment-count="9" post-type="text">
+  <div slot="text-body"><p>The thread's invented body.</p></div>
+</shreddit-post>
+<shreddit-comment-tree>
+  <shreddit-comment thingid="t1_mod1" author="AutoModerator" score="1" stickied depth="0">
+    <div slot="comment"><p>Invented bot sticky.</p></div>
+    <shreddit-comment thingid="t1_modreply" parentid="t1_mod1" author="fixture-author-c0" score="1" depth="1">
+      <div slot="comment"><p>Reply to the bot sticky.</p></div>
+    </shreddit-comment>
+  </shreddit-comment>
+  <shreddit-comment thingid="t1_top1" author="fixture-author-c1" score="10" depth="0">
+    <div slot="comment"><p>An invented top-level comment.</p></div>
+    <shreddit-comment thingid="t1_reply1" parentid="t1_top1" author="fixture-author-c2" score="4" depth="1">
+      <div slot="comment"><p>An invented nested reply.</p></div>
+      <shreddit-comment thingid="t1_deep1" parentid="t1_reply1" author="fixture-author-c3" score="-1" depth="2">
+        <div slot="comment"><p>An invented deeper reply.</p></div>
+      </shreddit-comment>
+    </shreddit-comment>
+  </shreddit-comment>
+  <shreddit-comment thingid="t1_deleted1" author="[deleted]" score="1" depth="0">
+    <div slot="comment"><p>[deleted]</p></div>
+  </shreddit-comment>
+  <shreddit-comment thingid="t1_removed1" author="fixture-author-c4" score="1" depth="0">
+    <div slot="comment"><p>[removed]</p></div>
+  </shreddit-comment>
+  <shreddit-comment thingid="t1_collapsed1" author="fixture-author-c5" score="2" collapsed depth="0">
+    <div slot="comment"><p>An invented collapsed comment.</p></div>
+    <shreddit-comment thingid="t1_undercollapsed" parentid="t1_collapsed1" author="fixture-author-c6" score="1" depth="1">
+      <div slot="comment"><p>Under a collapsed comment.</p></div>
+    </shreddit-comment>
+  </shreddit-comment>
+  <div style="height: 3000px"></div>
+  <shreddit-comment thingid="t1_below1" author="fixture-author-c7" score="0" depth="0">
+    <div slot="comment"><p>An invented comment below the fold.</p></div>
+  </shreddit-comment>
+</shreddit-comment-tree>

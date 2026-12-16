@@ -1,0 +1,182 @@
+import type { Hono } from 'hono';
+import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
+import { html, join, page, notices, invalid, fieldError, type Html } from './html.ts';
+import { localTime } from './time.ts';
+import { envNames, ModelSettingsError, PRESETS, type Endpoint, type FieldView, type ValueSource } from '../../models/settings.ts';
+import { REEMBED_DAYS } from '../../models/reembed.ts';
+import { labels } from './settings.ts';
+
+/**
+ * Settings → Models (instance-wide, admin only): the chat and embedding endpoints, where each value comes
+ * from, encrypted keys that are never shown again, "Test" buttons, the embedding query template, and
+ * "Re-embed recent items".
+ */
+const ENDPOINT_LABEL: Record<Endpoint, string> = { chat: 'Language model', embedding: 'Embedding model' };
+
+function sourceText(source: ValueSource, envName: string): Html {
+  return source === 'saved' ? html`Saved here.` : source === 'environment' ? html`From the environment (<code>${envName}</code>).` : html`Not set.`;
+}
+
+function presetFor(value: string): string {
+  return PRESETS.find((p) => p.baseUrl && p.baseUrl === value)?.id ?? '';
+}
+
+export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
+  app.get('/settings/models', async (c) => {
+    const session = c.get('session');
+    const flash = await ctx.auth.takeFlash(session);
+    const view = await ctx.actions.modelsView(session);
+    const errors = flash.errors ?? {};
+    const values = flash.values ?? {};
+    const tz = 'UTC';
+
+    const endpointForm = (endpoint: Endpoint): Html => {
+      const v = endpoint === 'chat' ? view.chat : view.embedding;
+      const names = envNames(endpoint);
+      const id = (name: string) => `${endpoint}-${name}`;
+      const formValue = (name: string, field: FieldView) => values[id(name)] ?? field.value;
+      const key = v.apiKey;
+      const keyStatus = key.set
+        ? html`Set (${key.source === 'saved' ? html`saved here` : html`from <code>${names.apiKey}</code>`}).`
+        : html`Not set. Local servers usually need none.`;
+      const template = endpoint === 'embedding' ? view.embedding : null;
+      const templateValue = template ? values['embedding-query_template'] ?? template.queryTemplate.value : '';
+      const templateMode = values['embedding-template_mode'] ?? (templateValue ? 'template' : 'none');
+      return html`<form method="post" action="/settings/models" id="${endpoint}">${hiddenCsrf(session)}
+        <input type="hidden" name="endpoint" value="${endpoint}">
+        <fieldset><legend>${ENDPOINT_LABEL[endpoint]}</legend>
+        <p>${endpoint === 'chat'
+          ? 'Writes the summaries and answers yes/no questions. Any server with an OpenAI-compatible chat completions API.'
+          : 'Turns text into vectors for preferences, grouping and social signals. Any server with an OpenAI-compatible embeddings API.'}</p>
+        <label for="${id('preset')}">Preset</label>
+        <select id="${id('preset')}" name="preset" data-preset-for="${id('base_url')}">
+          <option value="">Choose a preset…</option>
+          ${join(PRESETS.map((p) => html`<option value="${p.id}" ${p.baseUrl ? html`data-url="${p.baseUrl}"` : html``} ${presetFor(formValue('base_url', v.baseUrl)) === p.id ? html`selected` : html``}>${p.label}</option>`))}
+        </select>
+        <small>A preset fills in the base URL only. Choosing one replaces the base URL when you save or test.</small>
+        <label for="${id('base_url')}">Base URL</label>
+        <input id="${id('base_url')}" name="base_url" type="url" inputmode="url" autocomplete="off" spellcheck="false" maxlength="500"
+          value="${formValue('base_url', v.baseUrl)}" placeholder="https://…/v1" ${invalid(id('base_url'), errors)}>
+        ${fieldError(id('base_url'), errors)}<small>${sourceText(v.baseUrl.source, names.baseUrl)} It usually ends in <code>/v1</code>. From inside Docker, a server on the host is at <code>host.docker.internal</code>.</small>
+        <label for="${id('model')}">Model</label>
+        <input id="${id('model')}" name="model" autocomplete="off" spellcheck="false" maxlength="200"
+          value="${formValue('model', v.model)}" ${invalid(id('model'), errors)}>
+        ${fieldError(id('model'), errors)}<small>${sourceText(v.model.source, names.model)}</small>
+        <p id="${id('key-status')}">API key: ${keyStatus}${key.unreadable ? html` <strong>The saved key can't be unlocked: LF_SECRETS_KEY changed. Replace it.</strong>` : html``}</p>
+        <label for="${id('api_key')}">${key.set ? 'Replace the key' : 'API key'}</label>
+        <input id="${id('api_key')}" name="api_key" type="password" autocomplete="off" spellcheck="false" maxlength="1000"
+          aria-describedby="${id('key-status')} ${id('key-help')}" ${invalid(id('api_key'), errors)}>
+        ${fieldError(id('api_key'), errors)}<small id="${id('key-help')}">${view.secrets
+          ? 'Leave blank to keep the current key. A saved key is stored encrypted and never shown again.'
+          : html`Saving a key here needs <code>LF_SECRETS_KEY</code>. You can set <code>${names.apiKey}</code> in the environment instead.`}</small>
+        ${key.source === 'saved' ? html`<label><input type="checkbox" name="clear_key" value="1"> Forget the saved key</label>` : html``}
+        ${template ? html`<fieldset><legend>Query prefix</legend>
+          <p>Your likes, interests and mutes are compared with stories as queries. Some embedding models expect an instruction before
+            each query; most need none. Changing this re-embeds those texts as they are next used.</p>
+          <div><input type="radio" id="embedding-template-none" name="template_mode" value="none" ${templateMode === 'none' ? html`checked` : html``}>
+            <label for="embedding-template-none">No prefix (the default)</label></div>
+          <div><input type="radio" id="embedding-template-on" name="template_mode" value="template" ${templateMode === 'template' ? html`checked` : html``}>
+            <label for="embedding-template-on">An instruction template</label></div>
+          <label for="embedding-query_template">Template</label>
+          <textarea id="embedding-query_template" name="query_template" rows="3" maxlength="1000" spellcheck="false" ${invalid('embedding-query_template', errors)}>${templateValue}</textarea>
+          ${fieldError('embedding-query_template', errors)}<small>${sourceText(template.queryTemplate.source, 'LF_EMBEDDING_QUERY_TEMPLATE')} Put <code>{text}</code> where the text goes.</small>
+          ${template.suggestedTemplate && templateValue !== template.suggestedTemplate ? html`<div class="notice" role="note">
+            <p>${v.model.value} looks like a Qwen3-Embedding model. These models expect an instruction on the query side. Suggested template:</p>
+            <pre><code>${template.suggestedTemplate}</code></pre>
+            <button name="action" value="use-suggested">Use the suggested template</button></div>` : html``}
+          </fieldset>` : html``}
+        <div class="actions"><button name="action" value="save">Save</button>
+          <button name="action" value="test" formnovalidate>Test</button>
+          ${v.baseUrl.source === 'saved' || v.model.source === 'saved' || key.source === 'saved' || template?.queryTemplate.source === 'saved'
+            ? html`<button name="action" value="reset" formnovalidate>Use the environment's values</button>` : html``}</div>
+        </fieldset></form>`;
+    };
+
+    const job = view.job;
+    const active = job && (job.status === 'queued' || job.status === 'running');
+    const counts = job?.counts ?? {};
+    return c.html(page('Models', html`${notices(flash)}
+      <p>These settings apply to the whole server, for every workspace. Environment variables are the defaults; values saved here
+        override them. <code>docs/models.md</code> in the repository covers hosted and local set-ups.</p>
+      ${view.notice ? html`<section class="notice" aria-labelledby="model-notice"><h2 id="model-notice">The embedding model changed</h2>
+        <p>On ${localTime(new Date(view.notice.at), tz)} (UTC), from <code>${view.notice.from}</code> to <code>${view.notice.to}</code>.
+          ${view.notice.reset.length ? html`Similarity thresholds that had been changed went back to their defaults in ${view.notice.reset.length} workspace${view.notice.reset.length === 1 ? '' : 's'}: ${join([...new Set(view.notice.reset.flatMap((r) => r.keys))].map((k, i) => html`${i ? ', ' : ''}${labels[k] ?? k}`))}.` : html`No threshold had been changed, so none was reset.`}</p>
+        <form method="post" action="/settings/models/dismiss">${hiddenCsrf(session)}<button>Dismiss</button></form></section>` : html``}
+      ${endpointForm('chat')}
+      ${endpointForm('embedding')}
+      <section aria-labelledby="reembed" id="reembed-section" tabindex="-1" ${active ? html`data-poll="/settings/models"` : html``}>
+        <h2 id="reembed">Re-embed recent items</h2>
+        <p>Vectors from different embedding models are never compared. After a model change, stories and posts embedded with the old
+          model lack the meaning signals (preferences, grouping, social matching) until they are re-embedded. This job re-embeds the last
+          ${REEMBED_DAYS} days, plus your likes, interests and mutes, with the current model. It runs only when you start it.</p>
+        <p>${view.stale ? `${view.stale} stories and posts from the last ${REEMBED_DAYS} days have vectors from another model.` : `Every story and post from the last ${REEMBED_DAYS} days has a vector from the current model, or none yet.`}</p>
+        ${job ? html`<p data-result><strong>${job.status === 'done' ? 'Done' : job.status === 'failed' ? 'Stopped' : job.status === 'running' ? 'Running' : 'Waiting to start'}.</strong>
+          ${job.message} ${counts.items ? html`(${(counts.done ?? 0) + (counts.failed ?? 0)} of ${counts.items})` : html``}</p>` : html``}
+        <form method="post" action="/settings/models/reembed">${hiddenCsrf(session)}<button ${active ? html`disabled` : html``}>Re-embed recent items</button></form>
+      </section>`, session, !!active));
+  });
+
+  app.post('/settings/models', async (c) => {
+    const session = c.get('session');
+    const form = c.get('form');
+    const endpoint = formText(form, 'endpoint') === 'embedding' ? 'embedding' : 'chat';
+    const action = formText(form, 'action') || 'save';
+    const preset = PRESETS.find((p) => p.id === formText(form, 'preset') && p.baseUrl);
+    const baseUrl = preset ? preset.baseUrl : formText(form, 'base_url');
+    const model = formText(form, 'model');
+    const apiKey = formText(form, 'api_key');
+    const values: Record<string, string> = { [`${endpoint}-base_url`]: baseUrl, [`${endpoint}-model`]: model };
+    let template: string | undefined;
+    if (endpoint === 'embedding') {
+      template = action === 'use-suggested'
+        ? (await ctx.actions.modelsView(session)).embedding.suggestedTemplate ?? ''
+        : formText(form, 'template_mode') === 'template' ? formText(form, 'query_template') : '';
+      values['embedding-query_template'] = formText(form, 'query_template');
+      values['embedding-template_mode'] = formText(form, 'template_mode') || 'none';
+    }
+    const back = c.redirect(`/settings/models#${endpoint}`, 303);
+    if (action === 'test') {
+      const result = await ctx.actions.checkModel(session, endpoint, { baseUrl, model, apiKey });
+      await ctx.auth.flash(session, result.ok ? { message: `${ENDPOINT_LABEL[endpoint]}: ${result.message}`, values }
+        : { message: `${ENDPOINT_LABEL[endpoint]}: ${result.message}`, errors: { [`${endpoint}-${result.kind === 'model' ? 'model' : result.kind === 'unauthorized' ? 'api_key' : 'base_url'}`]: result.message }, values });
+      return back;
+    }
+    if (action === 'reset') {
+      const result = await ctx.actions.resetModels(session, endpoint);
+      await ctx.auth.flash(session, { message: `${ENDPOINT_LABEL[endpoint]}: the environment's values apply again.${changedText(result.embeddingModelChanged)}` });
+      return back;
+    }
+    try {
+      const result = await ctx.actions.saveModels(session, endpoint, { baseUrl, model, apiKey, clearKey: formText(form, 'clear_key') === '1', queryTemplate: template });
+      await ctx.auth.flash(session, { message: `${ENDPOINT_LABEL[endpoint]} saved.${changedText(result.embeddingModelChanged)}` });
+    } catch (error) {
+      if (!(error instanceof ModelSettingsError)) throw error;
+      const field = error.field === 'baseUrl' ? 'base_url' : error.field === 'apiKey' ? 'api_key' : error.field === 'queryTemplate' ? 'query_template' : 'model';
+      await ctx.auth.flash(session, { errors: { [`${endpoint}-${field}`]: error.message }, values });
+    }
+    return back;
+  });
+
+  app.post('/settings/models/reembed', async (c) => {
+    const session = c.get('session');
+    try {
+      await ctx.actions.reembed(session);
+      await ctx.auth.flash(session, { message: 'Re-embedding started. This page shows its progress.' });
+    } catch (error) {
+      if (error instanceof Error && error.message === 'No embedding model') await ctx.auth.flash(session, { message: 'Set an embedding model first.' });
+      else if (error instanceof Error && error.message === 'Jobs unavailable') await ctx.auth.flash(session, { message: 'Jobs are off on this server, so nothing can run. See Today.' });
+      else throw error;
+    }
+    return c.redirect('/settings/models#reembed', 303);
+  });
+
+  app.post('/settings/models/dismiss', async (c) => {
+    await ctx.actions.dismissModelNotice(c.get('session'));
+    return c.redirect('/settings/models', 303);
+  });
+}
+
+function changedText(change: { from: string; to: string; reset: number } | undefined): string {
+  if (!change) return '';
+  return ` The embedding model changed from ${change.from} to ${change.to}: ${change.reset ? `${change.reset} changed similarity threshold${change.reset === 1 ? ' went' : 's went'} back to the default` : 'no threshold needed resetting'}. Re-embed recent items below so recent stories get the meaning signals again.`;
+}

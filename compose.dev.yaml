@@ -1,0 +1,29 @@
+# Development Postgres for Lightcone Forest.
+#
+#   docker compose -f compose.dev.yaml up -d
+#   docker compose -f compose.dev.yaml stop
+#
+# Binds 127.0.0.1:55432 (host) -> 5432 (container). The named volume keeps data
+# across restarts. The bootstrap SQL creates the lf_owner / lf_app / lf_system
+# roles and the lf + graphile_worker schemas (in the database named gf below;
+# set LF_DB_NAME=gf when using this file) on first volume initialization.
+services:
+  postgres:
+    image: postgres:17
+    ports:
+      - "127.0.0.1:55432:5432"
+    environment:
+      POSTGRES_DB: gf
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - gf_pgdata:/var/lib/postgresql/data
+      - ./apps/core/src/db/bootstrap.sql:/docker-entrypoint-initdb.d/00-bootstrap.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d gf"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  gf_pgdata:

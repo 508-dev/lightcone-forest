@@ -1,0 +1,83 @@
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { Context } from 'hono';
+import { getCookie, setCookie } from 'hono/cookie';
+import { getConnInfo } from '@hono/node-server/conninfo';
+import type { Config } from '../../config.ts';
+import type { Session } from '../../login-auth.ts';
+
+export const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+export function assertUiOrigin(config: Config): void {
+  const url = new URL(config.publicBaseUrl);
+  if (url.username || url.password || (url.protocol !== 'https:' &&
+      !(url.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname)))) {
+    throw new Error('LF_PUBLIC_BASE_URL must use HTTPS or HTTP on loopback.');
+  }
+}
+export function equal(a: string, b: string): boolean {
+  const x = Buffer.from(a); const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+// The 'gf-' MAC labels below predate the rename and stay, like other
+// stored or signed formats; they are never shown.
+const mac = (key: string, value: string) => createHmac('sha256', key).update(value).digest('base64url');
+export function csrfToken(session: Session): string { return mac(session.csrfSecret, 'gf-ui-post'); }
+export function cookieName(config: Config): string {
+  return config.publicBaseUrl.startsWith('https://') ? '__Host-lf_session' : 'lf_session';
+}
+export function sessionCookie(c: Context, config: Config, token: string): void {
+  setCookie(c, cookieName(config), token, { httpOnly: true, secure: config.publicBaseUrl.startsWith('https://'),
+    sameSite: 'Lax', path: '/', maxAge: token ? 30 * 86400 : 0 });
+}
+export function sameOrigin(c: Context, config: Config): boolean {
+  const origin = c.req.header('origin'); const referer = c.req.header('referer');
+  try { return new URL(origin ?? referer ?? '').origin === new URL(config.publicBaseUrl).origin; }
+  catch { return false; }
+}
+export function safeNext(value: string | undefined): string {
+  if (!value || !value.startsWith('/') || value.startsWith('//') || /[\\\x00-\x20]/.test(value)) return '/today';
+  try { return new URL(value, 'http://localhost').origin === 'http://localhost' ? value : '/today'; }
+  catch { return '/today'; }
+}
+
+/** A key for UI form MACs only, derived from LF_LINK_SECRET so one secret
+ * still configures the server, while feedback links (links.ts) keep signing
+ * with LF_LINK_SECRET itself and published links keep working.
+ */
+export function uiCsrfKey(config: Config): string { return mac(config.linkSecret, 'gf-ui-csrf-v1'); }
+
+/** Before login there is no user session. A signed, short-lived HttpOnly nonce
+ * binds login/setup CSRF tokens to the browser without creating an account.
+ */
+export function anonymousCsrf(c: Context, config: Config, create: boolean): string {
+  const secure = config.publicBaseUrl.startsWith('https://');
+  const name = secure ? '__Host-lf_form' : 'lf_form';
+  const key = uiCsrfKey(config);
+  const cookie = getCookie(c, name) ?? '';
+  const [nonce, expires, signature] = cookie.split('.');
+  if (nonce && expires && signature && Number(expires) > Date.now() &&
+      equal(signature, mac(key, `${nonce}.${expires}`))) return mac(key, cookie);
+  if (!create) return '';
+  const value = `${randomBytes(32).toString('base64url')}.${Date.now() + 1800_000}`;
+  const signed = `${value}.${mac(key, value)}`;
+  setCookie(c, name, signed, { httpOnly: true, secure, sameSite: 'Lax', path: '/', maxAge: 1800 });
+  return mac(key, signed);
+}
+
+/** The socket's address. Forwarded headers are untrusted and ignored. */
+export function clientAddress(c: Context): string {
+  try { return getConnInfo(c).remote.address ?? 'unknown'; } catch { return 'unknown'; }
+}
+
+/** Socket addresses only: forwarded headers are untrusted. Bounded, no timer. */
+export class AddressLimiter {
+  private entries = new Map<string, { count: number; until: number }>();
+  allow(address: string, now = Date.now()): boolean {
+    for (const [key, value] of this.entries) if (value.until <= now) this.entries.delete(key);
+    let row = this.entries.get(address);
+    if (!row) {
+      if (this.entries.size >= 10_000) return false;
+      row = { count: 0, until: now + 60_000 }; this.entries.set(address, row);
+    }
+    return ++row.count <= 10;
+  }
+}

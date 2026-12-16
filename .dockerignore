@@ -1,0 +1,19 @@
+# Only what the image needs goes into the build context. Never: git history, local state, research,
+# secrets, dependencies built on the host.
+.git
+.github
+**/node_modules
+var
+research
+docs
+apps/browser-extension
+apps/core/test
+apps/core/scripts
+bridges/*/test
+**/*.test.ts
+.env
+.env.*
+*.log
+*.pem
+*.key
+compose*.yaml

@@ -1,0 +1,298 @@
+import { sql, type Kysely } from 'kysely';
+import {
+  ingestItemSchema,
+  type IngestItem,
+  type Listing,
+} from '@lightcone-forest/schema';
+import type { Database } from './db/types.ts';
+import { withSystem, withUserScope } from './db/scope.ts';
+import { getOrCreateCaptureSource } from './admin.ts';
+import { formatZodError } from './zod.ts';
+import { splitDigest, digestChildren } from './newsletters/digest.ts';
+
+export interface IngestError {
+  /** Item index in the batch, or -1 for listing-level errors. */
+  index: number;
+  error: string;
+}
+
+export interface IngestOutcome {
+  accepted: number;
+  updated: number;
+  rejected: number;
+  errors: IngestError[];
+  /** Newsletter digest entries stored as their own items (not counted in accepted or updated). */
+  digestEntries?: number;
+}
+
+interface ResolvedItem {
+  index: number;
+  sourceId: string;
+  item: IngestItem;
+  raw: unknown;
+}
+
+/**
+ * Insert or refresh one item. Returns true when a new row was inserted, false
+ * when an existing row (same source + source_item_id) was updated. On update
+ * Reddit text and sanitized raw snapshots are refreshed; otherwise only engagement is refreshed (coalesced so a missing engagement never
+ * wipes a previous one); provenance and fetched_at keep their first-seen values.
+ */
+export async function upsertItem(
+  db: Kysely<Database>,
+  sourceId: string,
+  ownerWorkspaceId: string | null,
+  item: IngestItem,
+  raw: unknown,
+  sourceTag?: string,
+  deviceName?: string,
+): Promise<boolean> {
+  const actor = item.actor == null ? null : JSON.stringify(item.actor);
+  const engagement = item.engagement == null ? null : JSON.stringify(item.engagement);
+  let provenance = item.provenance;
+  if (sourceTag != null && provenance?.fetchedVia == null) {
+    provenance = { ...(provenance ?? {}), fetchedVia: sourceTag };
+  }
+  if (item.sourcePlatform === 'reddit' && deviceName) provenance = {...provenance,device:deviceName};
+  const provenanceJson = provenance == null ? null : JSON.stringify(provenance);
+  // If the caller supplied a `raw` payload, store it verbatim; otherwise store
+  // the whole normalized item.
+  const reddit = item.sourcePlatform === 'reddit';
+  const social = item.sourcePlatform === 'bluesky' || item.sourcePlatform === 'mastodon';
+  const email = item.sourcePlatform === 'email';
+  const rawJson = JSON.stringify(reddit ? item : item.raw ?? raw);
+  const fetchedAt = item.fetchedAt ?? new Date().toISOString();
+
+  const result = await sql<{ inserted: boolean }>`
+    insert into item (
+      source_id, source_platform, source_item_id, type, url, title,
+      content_text, content_html, actor, published_at, fetched_at,
+      thread_root, thread_parent, engagement, provenance, raw, owner_workspace_id
+    ) values (
+      ${sourceId}, ${item.sourcePlatform}, ${item.sourceId}, ${item.type},
+      ${item.url ?? null}, ${item.title ?? null},
+      ${item.content ?? null}, ${item.contentHtml ?? null},
+      ${actor}, ${item.published ?? null}, ${fetchedAt},
+      ${item.thread?.root ?? null}, ${item.thread?.parent ?? null},
+      ${engagement}, ${provenanceJson}, ${rawJson}, ${ownerWorkspaceId}
+    )
+    on conflict (source_id, source_item_id) do update set
+      engagement = coalesce(excluded.engagement, item.engagement),
+      ${reddit ? sql`title = excluded.title, content_text = excluded.content_text,
+        raw = excluded.raw, actor = null, provenance = excluded.provenance,` : sql``}
+      ${social ? sql`title=excluded.title,content_text=excluded.content_text,raw=excluded.raw,
+        actor=excluded.actor,thread_root=excluded.thread_root,thread_parent=excluded.thread_parent,` : sql``}
+      ${email ? sql`raw = excluded.raw, title = excluded.title, content_text = excluded.content_text,` : sql``}
+      updated_at = now()
+    returning (xmax = 0) as inserted
+  `.execute(db);
+  return result.rows[0]!.inserted;
+}
+
+async function upsertListing(
+  db: Kysely<Database>,
+  sourceId: string,
+  listing: Listing,
+  outcome: IngestOutcome,
+): Promise<void> {
+  const listingRow = await sql<{ id: string }>`
+    insert into listing (source_id, key) values (${sourceId}, ${listing.key})
+    on conflict (source_id, key) do update set updated_at = now()
+    returning id
+  `.execute(db);
+  const listingId = listingRow.rows[0]!.id;
+
+  for (const entry of listing.entries) {
+    const itemRow = await sql<{ id: string }>`
+      select id from item where source_id = ${sourceId} and source_item_id = ${entry.sourceId}
+    `.execute(db);
+    const itemId = itemRow.rows[0]?.id;
+    if (!itemId) {
+      outcome.rejected++;
+      outcome.errors.push({
+        index: -1,
+        error: `listing "${listing.key}": no item for sourceId "${entry.sourceId}"`,
+      });
+      continue;
+    }
+    await sql`
+      insert into listing_entry (listing_id, item_id, rank)
+      values (${listingId}, ${itemId}, ${entry.rank})
+      on conflict (listing_id, item_id) do update set rank = excluded.rank, updated_at = now()
+    `.execute(db);
+  }
+}
+
+export interface PersonalIngestArgs {
+  appDb: Kysely<Database>;
+  sourceId?: string;
+  deviceName?: string;
+  userId: string;
+  workspaceId: string;
+  items: unknown[];
+  source?: string;
+}
+
+/**
+ * Personal ingest: writes to `capture:<platform>` sources owned by the user's
+ * workspace, created on first use. Runs under the user scope (lf_app), so RLS
+ * enforces that items land only in the caller's own sources.
+ */
+export async function ingestPersonal(args: PersonalIngestArgs): Promise<IngestOutcome> {
+  return withUserScope(args.appDb, args.userId, args.workspaceId, async (db) => {
+    const outcome: IngestOutcome = { accepted: 0, updated: 0, rejected: 0, errors: [] };
+
+    const bound = args.sourceId ? (await sql<{id:string;platform:string}>`
+      select id,platform from source where id=${args.sourceId} and scope='personal' and owner_workspace_id=${args.workspaceId}
+    `.execute(db)).rows[0] : undefined;
+    if (args.sourceId && !bound) throw new Error('personal source not owned by workspace');
+    const valid: ResolvedItem[] = [];
+    for (let i = 0; i < args.items.length; i++) {
+      const raw = args.items[i];
+      const parsed = ingestItemSchema.safeParse(raw);
+      if (!parsed.success) {
+        outcome.rejected++;
+        outcome.errors.push({ index: i, error: formatZodError(parsed.error) });
+        continue;
+      }
+      if (bound && parsed.data.sourcePlatform !== bound.platform) {
+        outcome.rejected++; outcome.errors.push({index:i,error:'source platform mismatch'}); continue;
+      }
+      valid.push({ index: i, sourceId: '', item: parsed.data, raw });
+    }
+
+    const sourceIdByPlatform = new Map<string, string>();
+    for (const v of valid) {
+      let sourceId = bound?.id ?? sourceIdByPlatform.get(v.item.sourcePlatform);
+      if (sourceId == null) {
+        sourceId = await getOrCreateCaptureSource(db, args.workspaceId, v.item.sourcePlatform);
+        sourceIdByPlatform.set(v.item.sourcePlatform, sourceId);
+      }
+      v.sourceId = sourceId;
+    }
+
+    // Serialize each source's batches: concurrent devices cannot exceed the
+    // per-thread cap. Existing ids may still receive their latest snapshot.
+    for (const id of [...new Set(valid.filter(v=>v.item.sourcePlatform==='reddit').map(v=>v.sourceId))].sort()) {
+      await sql`select pg_advisory_xact_lock(hashtextextended(${id},0))`.execute(db);
+    }
+    for (const v of valid) {
+      if (v.item.sourcePlatform === 'reddit') {
+        const previous = (await sql<{url:string|null;thread_root:string|null;thread_parent:string|null}>`
+          select url,thread_root,thread_parent from item where source_id=${v.sourceId} and source_item_id=${v.item.sourceId}`.execute(db)).rows[0];
+        if (previous && (previous.url !== (v.item.url ?? null) || previous.thread_root !== (v.item.thread?.root ?? null) || previous.thread_parent !== (v.item.thread?.parent ?? null))) {
+          outcome.rejected++; outcome.errors.push({index:v.index,error:'Reddit snapshot identity changed'}); continue;
+        }
+      }
+      const parent = v.item.sourcePlatform === 'reddit' ? v.item.thread?.parent : undefined;
+      if (parent?.startsWith('t1_')) {
+        // A known parent comment must belong to the same post; an unknown one is accepted.
+        const stored = (await sql<{thread_root:string|null}>`select thread_root from item
+          where source_id=${v.sourceId} and source_item_id=${parent}`.execute(db)).rows[0];
+        if (stored && stored.thread_root !== v.item.thread?.root) {
+          outcome.rejected++; outcome.errors.push({index:v.index,error:'Reddit parent comment belongs to another post'}); continue;
+        }
+      }
+      if (v.item.sourcePlatform === 'reddit' && v.item.thread?.root) {
+        const count = (await sql<{n:number;exists:boolean}>`select count(*)::int as n,
+          coalesce(bool_or(source_item_id=${v.item.sourceId}),false) as exists from item
+          where source_id=${v.sourceId} and thread_root=${v.item.thread.root}`.execute(db)).rows[0]!;
+        if (count.n >= 200 && !count.exists) {
+          outcome.rejected++; outcome.errors.push({index:v.index,error:'Reddit thread already has 200 captured comments'}); continue;
+        }
+      }
+      if (v.item.sourcePlatform === 'email') {
+        // M7: a link digest becomes one item per entry. The HTML is only read here; it is never stored.
+        const entries = v.item.contentHtml ? splitDigest(v.item.contentHtml) : null;
+        const { contentHtml: _html, ...issue } = v.item;
+        const { contentHtml: _rawHtml, ...raw } = (v.raw ?? {}) as Record<string, unknown>;
+        const inserted = await upsertItem(db, v.sourceId, args.workspaceId, issue as IngestItem,
+          entries ? { ...raw, digest: { split: true, entries: entries.length } } : raw, args.source, args.deviceName);
+        if (inserted) outcome.accepted++;
+        else outcome.updated++;
+        // Entries are counted apart: a bridge expects one accepted or updated item per message.
+        for (const child of entries ? digestChildren(issue as IngestItem, entries) : []) {
+          await upsertItem(db, v.sourceId, args.workspaceId, child, child.raw, args.source, args.deviceName);
+          outcome.digestEntries = (outcome.digestEntries ?? 0) + 1;
+        }
+        continue;
+      }
+      const inserted = await upsertItem(db, v.sourceId, args.workspaceId, v.item, v.raw, args.source, args.deviceName);
+      if (inserted) outcome.accepted++;
+      else outcome.updated++;
+    }
+    return outcome;
+  });
+}
+
+export interface SharedIngestArgs {
+  systemDb: Kysely<Database>;
+  sourceId: string;
+  sourcePlatform: string;
+  items: unknown[];
+  listings?: Listing[];
+  source?: string;
+}
+
+/**
+ * Shared ingest: writes to the service token's bound shared source as lf_system
+ * (BYPASSRLS). Every item's sourcePlatform must match the source's platform.
+ */
+export async function ingestShared(args: SharedIngestArgs): Promise<IngestOutcome> {
+  return withSystem(args.systemDb, async (db) => {
+    const outcome: IngestOutcome = { accepted: 0, updated: 0, rejected: 0, errors: [] };
+
+    for (let i = 0; i < args.items.length; i++) {
+      const raw = args.items[i];
+      const parsed = ingestItemSchema.safeParse(raw);
+      if (!parsed.success) {
+        outcome.rejected++;
+        outcome.errors.push({ index: i, error: formatZodError(parsed.error) });
+        continue;
+      }
+      const item = parsed.data;
+      if (item.sourcePlatform === 'reddit') {
+        outcome.rejected++; outcome.errors.push({index:i,error:'Reddit captures require a personal source'}); continue;
+      }
+      if (item.sourcePlatform !== args.sourcePlatform) {
+        outcome.rejected++;
+        outcome.errors.push({
+          index: i,
+          error: `sourcePlatform "${item.sourcePlatform}" does not match source platform "${args.sourcePlatform}"`,
+        });
+        continue;
+      }
+      const inserted = await upsertItem(db, args.sourceId, null, item, raw, args.source);
+      if (inserted) outcome.accepted++;
+      else outcome.updated++;
+    }
+
+    for (const listing of args.listings ?? []) {
+      await upsertListing(db, args.sourceId, listing, outcome);
+    }
+
+    return outcome;
+  });
+}
+
+/** Trusted core pull path: resolve ownership from the source, validate the same
+ * wire schema and reuse the API upsert. Never accept ownership from feed data. */
+export async function ingestSource(db: Kysely<Database>, sourceId: string, items: unknown[]): Promise<IngestOutcome> {
+  const result = await sql<{ platform: string; owner_workspace_id: string | null }>`
+    select platform, owner_workspace_id from source where id = ${sourceId}
+  `.execute(db);
+  const source = result.rows[0];
+  if (!source) throw new Error('source not found');
+  const outcome: IngestOutcome = { accepted: 0, updated: 0, rejected: 0, errors: [] };
+  for (const [index, raw] of items.entries()) {
+    const parsed = ingestItemSchema.safeParse(raw);
+    if (!parsed.success || parsed.data.sourcePlatform !== source.platform) {
+      outcome.rejected++;
+      outcome.errors.push({ index, error: 'invalid feed item or platform mismatch' });
+      continue;
+    }
+    if (await upsertItem(db, sourceId, source.owner_workspace_id, parsed.data, raw)) outcome.accepted++;
+    else outcome.updated++;
+  }
+  return outcome;
+}

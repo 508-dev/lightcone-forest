@@ -1,0 +1,522 @@
+import { sql, type Kysely } from 'kysely';
+import type { Database } from '../db/types.ts';
+import type { EmbeddingConfig, EnrichConfig, LlmFeatureConfig } from './config.ts';
+import { ModelHttpError, ModelNotSetError } from './llm.ts';
+import { inputHash } from './hash.ts';
+import {
+  getDoneEnrichment,
+  getEnrichment,
+  insertEnrichment,
+  insertLlmUsage,
+  loadItem,
+} from './db.ts';
+
+export const EMBEDDING_KIND = 'embedding';
+const EMBEDDING_VERSION = 'v1';
+const TIMEOUT_MS = 180_000;
+
+/** The `embedding_query` enrichment stores the query-side embedding of a story (worded with the
+ * embedding query template, if any), used when the story is a *preference* (liked/less) and compared
+ * against candidate stories' document embeddings. */
+export const EMBEDDING_QUERY_KIND = 'embedding_query';
+const EMBEDDING_QUERY_VERSION = 'v1';
+
+/**
+ * The query-side template suggested for Qwen3-Embedding models, which expect an instruction on the query
+ * (preference) side only; candidates stay plain documents. It is never applied unless chosen under
+ * Settings → Models. Until M10 it was always applied.
+ */
+export const QWEN3_QUERY_TEMPLATE =
+  'Instruct: Given a news story or discussion theme, retrieve the most similar stories and themes\nQuery: {text}';
+
+/** Word a preference text for the query side: as it is, or inside the configured template. */
+export function queryEmbeddingInput(text: string, template = ''): string {
+  return template.includes('{text}') ? template.replaceAll('{text}', text) : text;
+}
+
+export type EnrichStatus = 'done' | 'skipped' | 'unsupported' | 'failed';
+
+/** Cosine similarity between two vectors. Vectors of unequal length compare on
+ * their shared prefix (defensive; all real vectors here share one dimension). */
+export function cosineSimilarity(a: number[], b: number[]): number {
+  const n = Math.min(a.length, b.length);
+  if (n === 0) return 0;
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < n; i++) {
+    dot += a[i]! * b[i]!;
+    normA += a[i]! * a[i]!;
+    normB += b[i]! * b[i]!;
+  }
+  if (normA === 0 || normB === 0) return 0;
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+}
+
+/** Normalize a theme string for caching: same casing and whitespace collapse
+ * so "Post-quantum  crypto" and "post-quantum crypto" share one embedding. */
+export function normalizeTheme(text: string): string {
+  return text.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/** The story embedding input: title, the article's one-line gist and summary. */
+export function storyEmbeddingInput(title: string, oneLine: string, summary: string): string {
+  return [title, oneLine, summary].filter((s) => s.trim().length > 0).join('\n');
+}
+
+interface EmbeddingResponse {
+  data?: Array<{ embedding?: unknown; index?: unknown }>;
+  usage?: { prompt_tokens?: number; total_tokens?: number };
+}
+
+/** The response's vectors were not one per input. */
+class BatchMismatch extends Error {}
+
+/**
+ * Ask an OpenAI-compatible `/embeddings` endpoint for vectors. Entries are put back in input order by
+ * their `index` when the server gives one. A single input is sent as a plain string, which servers that
+ * reject arrays accept.
+ */
+export async function embedOnce(cfg: LlmFeatureConfig, inputs: string[], opts: { timeoutMs?: number } = {}): Promise<number[][]> {
+  if (!cfg.baseUrl || !cfg.model) throw new ModelNotSetError('embedding');
+  const res = await fetch(`${cfg.baseUrl}/embeddings`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      ...(cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey}` } : {}),
+    },
+    body: JSON.stringify({ model: cfg.model, input: inputs.length === 1 ? inputs[0] : inputs }),
+    signal: AbortSignal.timeout(opts.timeoutMs ?? TIMEOUT_MS),
+  });
+  if (!res.ok) throw new ModelHttpError('embedding', res.status, await res.text());
+  const data = (await res.json()) as EmbeddingResponse;
+  const entries = Array.isArray(data.data) ? data.data : [];
+  const indexed = entries.every((e, i) => Number.isInteger(e?.index)) && new Set(entries.map((e) => e.index)).size === entries.length;
+  const ordered = indexed ? [...entries].sort((a, b) => (a.index as number) - (b.index as number)) : entries;
+  const vectors = ordered.map((entry) => (Array.isArray(entry?.embedding) ? entry.embedding.map(Number) : []));
+  if (vectors.length !== inputs.length) throw new BatchMismatch(`${vectors.length} vectors for ${inputs.length} inputs`);
+  return vectors;
+}
+
+/** Endpoints and models that answer only one input at a time, learnt and remembered for the process. */
+const oneAtATime = new Set<string>();
+export function forgetEmbeddingQuirks(): void { oneAtATime.clear(); }
+export function embedsOneAtATime(cfg: LlmFeatureConfig): boolean { return oneAtATime.has(JSON.stringify([cfg.baseUrl, cfg.model])); }
+
+async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+      const permanent = error instanceof ModelNotSetError || error instanceof BatchMismatch ||
+        (error instanceof ModelHttpError && error.status < 500 && error.status !== 429 && error.status !== 408);
+      if (permanent) break;
+      if (attempt < attempts - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+      }
+    }
+  }
+  throw lastError;
+}
+
+/**
+ * Embed a list of inputs in batches. Writes one `llm_usage` row per batch. When a batch fails with a
+ * client error, or comes back with the wrong number of vectors, the endpoint is asked one input at a time
+ * from then on.
+ */
+export async function embedMany(
+  db: Kysely<Database>,
+  cfg: LlmFeatureConfig,
+  inputs: string[],
+  batchSize: number,
+  workspaceId?: string | null,
+): Promise<number[][]> {
+  const vectors: number[][] = [];
+  const key = JSON.stringify([cfg.baseUrl, cfg.model]);
+  for (let i = 0; i < inputs.length;) {
+    const size = oneAtATime.has(key) ? 1 : Math.max(1, batchSize);
+    const chunk = inputs.slice(i, i + size);
+    let result: number[][];
+    try {
+      result = await withRetry(() => embedOnce(cfg, chunk));
+    } catch (error) {
+      const batchProblem = error instanceof BatchMismatch || (error instanceof ModelHttpError && error.status >= 400 && error.status < 500
+        && ![401, 403, 404, 408, 429].includes(error.status));
+      if (chunk.length > 1 && batchProblem) { oneAtATime.add(key); continue; }
+      throw error;
+    }
+    i += chunk.length;
+    vectors.push(...result);
+    await insertLlmUsage(db, {
+      feature: EMBEDDING_KIND,
+      workspaceId,
+      model: cfg.model,
+      inputTokens: chunk.length,
+      outputTokens: 0,
+    });
+  }
+  return vectors;
+}
+
+/**
+ * The `embedding` enrichment: compute a vector for a story item from its title,
+ * `one_line` and summary. Output is `{ embedding: number[] }`, stored in the
+ * enrichment output (JSON) like every other enrichment; the vector is read back
+ * as a number array and cosine similarity is computed in TypeScript.
+ */
+export async function runStoryEmbedding(
+  db: Kysely<Database>,
+  itemId: string,
+  config: EnrichConfig,
+): Promise<EnrichStatus> {
+  const model = config.embedding.model;
+
+  const item = await loadItem(db, itemId);
+  const articleSummary = await getDoneEnrichment(db, itemId, 'article_summary');
+  const output = articleSummary?.output as { summary?: string; one_line?: string } | null | undefined;
+  const summary = typeof output?.summary === 'string' ? output.summary : '';
+  const oneLine = typeof output?.one_line === 'string' ? output.one_line : '';
+  const social = item && ['bluesky','mastodon'].includes(item.source_platform);
+  const socialData = item?.raw?.social as {external?:{title?:string};quote?:{text?:string}} | undefined;
+  // Post text, link-card title and the quoted post's text (calibrated on real data, Dec 2026). Posts
+  // stored without a quoted text keep their earlier input, so they aren't re-embedded.
+  const input = social ? [item.content_text??'',socialData?.external?.title??'',socialData?.quote?.text??''].filter(Boolean).join('\n') :
+    storyEmbeddingInput(item?.title ?? '', oneLine, summary);
+
+  if (!input) {
+    await insertEnrichment(db, {
+      itemId,
+      kind: EMBEDDING_KIND,
+      inputHash: inputHash(EMBEDDING_VERSION, ''),
+      promptVersion: EMBEDDING_VERSION,
+      model,
+      status: 'unsupported',
+      output: null,
+      error: 'no article summary available',
+    });
+    return 'unsupported';
+  }
+
+  const hash = inputHash(EMBEDDING_VERSION, input);
+  const existing = await getEnrichment(db, itemId, EMBEDDING_KIND, hash, EMBEDDING_VERSION);
+  // A vector from another embedding model is stale: embed again (the row is replaced).
+  if (existing && existing.status === 'done' && existing.model === model) return 'skipped';
+
+  try {
+    const vectors = await embedMany(db, config.embedding, [input], config.embeddingBatchSize, item?.owner_workspace_id);
+    const embedding = vectors[0];
+    if (!embedding || embedding.length === 0) {
+      throw new Error('embedding service returned no vector');
+    }
+    await insertEnrichment(db, {
+      itemId,
+      kind: EMBEDDING_KIND,
+      inputHash: hash,
+      promptVersion: EMBEDDING_VERSION,
+      model,
+      status: 'done',
+      output: { embedding },
+      error: null,
+    });
+    return 'done';
+  } catch (error) {
+    await insertEnrichment(db, {
+      itemId,
+      kind: EMBEDDING_KIND,
+      inputHash: hash,
+      promptVersion: EMBEDDING_VERSION,
+      model,
+      status: 'failed',
+      output: null,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return 'failed';
+  }
+}
+
+interface ThemeEmbeddingRow {
+  id: string;
+  theme_text: string;
+  theme_norm: string;
+  model: string;
+  input_hash: string;
+  embedding: number[];
+  query_embedding: number[] | null;
+  query_template: string | null;
+}
+
+/** The global cache may only contain themes actually produced by shared items.
+ * Check provenance here, at both write entry points, even for system callers.
+ * Returns the themes a shared source's discussion summary has; any other theme text may be private. */
+export async function sharedThemeTexts(db: Kysely<Database>, themes: string[]): Promise<string[]> {
+  if (!themes.length) return [];
+  const rows = await sql<{ theme: string }>`
+    select distinct t.theme from enrichment e
+    join item i on i.id = e.item_id join source s on s.id = i.source_id
+    cross join lateral jsonb_array_elements_text(
+      case when jsonb_typeof(e.output->'themes') = 'array' then e.output->'themes' else '[]'::jsonb end
+    ) t(theme)
+    where s.scope = 'shared' and e.kind = 'discussion_summary' and e.status = 'done'
+  `.execute(db);
+  const allowed = new Set(rows.rows.map((r) => normalizeTheme(r.theme)));
+  return themes.filter((theme) => allowed.has(normalizeTheme(theme)));
+}
+
+function toRealArrayLiteral(values: number[]): string {
+  return `{${values.map((v) => (Number.isFinite(v) ? String(v) : '0')).join(',')}}`;
+}
+
+async function loadThemeEmbeddings(
+  db: Kysely<Database>,
+  norms: string[],
+): Promise<ThemeEmbeddingRow[]> {
+  const result = await sql<ThemeEmbeddingRow>`
+    select id, theme_text, theme_norm, model, input_hash, embedding, query_embedding, query_template
+    from theme_embedding
+    where theme_norm = any(${norms}::text[])
+  `.execute(db);
+  return result.rows;
+}
+
+async function insertThemeEmbedding(
+  db: Kysely<Database>,
+  e: { themeText: string; themeNorm: string; model: string; inputHash: string; embedding: number[] },
+): Promise<void> {
+  await sql`
+    insert into theme_embedding (theme_text, theme_norm, model, input_hash, embedding)
+    values (${e.themeText}, ${e.themeNorm}, ${e.model}, ${e.inputHash}, ${toRealArrayLiteral(e.embedding)}::real[])
+    on conflict (theme_norm) do update set
+      model = excluded.model, input_hash = excluded.input_hash,
+      embedding = excluded.embedding, updated_at = now(),
+      -- a query vector from another model is stale with the document vector it replaces
+      query_embedding = case when theme_embedding.model = excluded.model then theme_embedding.query_embedding end,
+      query_template = case when theme_embedding.model = excluded.model then theme_embedding.query_template end
+  `.execute(db);
+}
+
+/**
+ * Ensure an embedding exists for each theme string, cached by normalized theme
+ * text. Returns a map from normalized theme text to its vector. Missing themes
+ * are embedded in batches and cached for every later workspace/story.
+ *
+ * Theme embeddings use a dedicated `theme_embedding` table (rather than the
+ * `enrichment` table) because themes are free-form strings, not items: the
+ * enrichment table's uniqueness is `(item_id, kind, input_hash, prompt_version)`
+ * and cannot cache a theme by text. A `real[]` column keeps the vector a
+ * first-class, queryable value while cosine similarity stays in TypeScript.
+ */
+export async function ensureThemeEmbeddings(
+  db: Kysely<Database>,
+  themes: string[],
+  config: EnrichConfig,
+  cacheOnly = false,
+): Promise<Map<string, number[]>> {
+  themes = await sharedThemeTexts(db, themes);
+  const normToText = new Map<string, string>();
+  for (const theme of themes) {
+    const norm = normalizeTheme(theme);
+    if (norm && !normToText.has(norm)) normToText.set(norm, theme);
+  }
+  const result = new Map<string, number[]>();
+  const norms = [...normToText.keys()];
+  if (norms.length === 0) return result;
+
+  // Only vectors from the current embedding model count; others are re-embedded (or, cache-only, missing).
+  for (const row of await loadThemeEmbeddings(db, norms)) {
+    if (row.model === config.embedding.model) result.set(row.theme_norm, row.embedding);
+  }
+
+  const missing = norms.filter((norm) => !result.has(norm));
+  if (cacheOnly || missing.length === 0) return result;
+
+  const vectors = await embedMany(
+    db,
+    config.embedding,
+    missing.map((norm) => normToText.get(norm)!),
+    config.embeddingBatchSize,
+  );
+  for (let i = 0; i < missing.length; i++) {
+    const norm = missing[i]!;
+    const embedding = vectors[i];
+    if (!embedding || embedding.length === 0) continue;
+    await insertThemeEmbedding(db, {
+      themeText: normToText.get(norm)!,
+      themeNorm: norm,
+      model: config.embedding.model,
+      inputHash: inputHash(EMBEDDING_VERSION, norm),
+      embedding,
+    });
+    result.set(norm, embedding);
+  }
+  return result;
+}
+
+async function updateThemeQueryEmbedding(
+  db: Kysely<Database>,
+  norm: string,
+  config: EmbeddingConfig,
+  queryEmbedding: number[],
+): Promise<void> {
+  await sql`
+    update theme_embedding
+    set query_embedding = ${toRealArrayLiteral(queryEmbedding)}::real[],
+        query_template = ${config.queryTemplate ?? ''}, updated_at = now()
+    where theme_norm = ${norm} and model = ${config.model}
+  `.execute(db);
+}
+
+/**
+ * Ensure a *query* embedding (worded with the query template, if any) exists
+ * for each theme, cached in `theme_embedding.query_embedding` for the current
+ * model and template. Returns a map keyed by the original theme text. The
+ * preference side (liked/less themes) is compared to candidate themes as
+ * query-vs-document. The document rows are ensured first (themes come from
+ * discussions so they normally already exist), then any missing query
+ * embeddings are computed in one batch.
+ */
+export async function ensureThemeQueryEmbeddings(
+  db: Kysely<Database>,
+  themes: string[],
+  config: EnrichConfig,
+  cacheOnly = false,
+  workspaceId?: string,
+): Promise<Map<string, number[]>> {
+  if (workspaceId) return ensureWorkspaceThemeQueries(db, workspaceId, themes, config, cacheOnly);
+  themes = await sharedThemeTexts(db, themes);
+  const normToText = new Map<string, string>();
+  for (const theme of themes) {
+    const norm = normalizeTheme(theme);
+    if (norm && !normToText.has(norm)) normToText.set(norm, theme);
+  }
+  const result = new Map<string, number[]>();
+  const norms = [...normToText.keys()];
+  if (norms.length === 0) return result;
+
+  // Ensure a row exists for every theme (computes document embeddings only if
+  // the theme is genuinely new).
+  if (!cacheOnly) await ensureThemeEmbeddings(db, [...normToText.values()], config);
+
+  const missing: Array<{ norm: string; text: string }> = [];
+  const haveQuery = new Set<string>();
+  for (const row of await loadThemeEmbeddings(db, norms)) {
+    const current = row.model === config.embedding.model && (row.query_template ?? '') === (config.embedding.queryTemplate ?? '');
+    if (current && row.query_embedding && row.query_embedding.length > 0) {
+      result.set(normToText.get(row.theme_norm) ?? row.theme_text, row.query_embedding);
+      haveQuery.add(row.theme_norm);
+    }
+  }
+  for (const norm of norms) {
+    if (!haveQuery.has(norm)) missing.push({ norm, text: normToText.get(norm)! });
+  }
+
+  if (cacheOnly || missing.length === 0) return result;
+
+  const vectors = await embedMany(
+    db,
+    config.embedding,
+    missing.map((m) => queryEmbeddingInput(m.text, config.embedding.queryTemplate)),
+    config.embeddingBatchSize,
+  );
+  for (let i = 0; i < missing.length; i++) {
+    const { norm, text } = missing[i]!;
+    const embedding = vectors[i];
+    if (!embedding || embedding.length === 0) continue;
+    await updateThemeQueryEmbedding(db, norm, config.embedding, embedding);
+    result.set(text, embedding);
+  }
+  return result;
+}
+
+/**
+ * Ensure an instruction-prefixed *query* embedding exists for each story item,
+ * stored as an `embedding_query` enrichment. Returns a map keyed by item id.
+ * Stories with no article summary have no query embedding and are skipped.
+ */
+export async function ensureStoryQueryEmbeddings(
+  db: Kysely<Database>,
+  itemIds: string[],
+  config: EnrichConfig,
+  cacheOnly = false,
+): Promise<Map<string, number[]>> {
+  const result = new Map<string, number[]>();
+  const unique = [...new Set(itemIds)];
+  if (unique.length === 0) return result;
+
+  const inputs: Array<{ itemId: string; text: string }> = [];
+  for (const itemId of unique) {
+    const item = await loadItem(db, itemId);
+    const articleSummary = await getDoneEnrichment(db, itemId, 'article_summary');
+    const output = articleSummary?.output as { summary?: string; one_line?: string } | null | undefined;
+    const summary = typeof output?.summary === 'string' ? output.summary : '';
+    const oneLine = typeof output?.one_line === 'string' ? output.one_line : '';
+    const docText = storyEmbeddingInput(item?.title ?? '', oneLine, summary);
+    if (!docText) continue;
+    inputs.push({ itemId, text: queryEmbeddingInput(docText, config.embedding.queryTemplate) });
+  }
+
+  const missing: Array<{ itemId: string; text: string }> = [];
+  for (const input of inputs) {
+    const hash = inputHash(EMBEDDING_QUERY_VERSION, input.text);
+    const existing = await getEnrichment(db, input.itemId, EMBEDDING_QUERY_KIND, hash, EMBEDDING_QUERY_VERSION);
+    // The hash covers the template; the model must match too.
+    const vec = existing?.status === 'done' && existing.model === config.embedding.model
+      ? (existing.output as { embedding?: number[] } | undefined)?.embedding
+      : undefined;
+    if (vec && vec.length > 0) {
+      result.set(input.itemId, vec);
+    } else {
+      missing.push(input);
+    }
+  }
+
+  if (cacheOnly || missing.length === 0) return result;
+
+  const vectors = await embedMany(
+    db,
+    config.embedding,
+    missing.map((m) => m.text),
+    config.embeddingBatchSize,
+  );
+  for (let i = 0; i < missing.length; i++) {
+    const { itemId, text } = missing[i]!;
+    const embedding = vectors[i];
+    if (!embedding || embedding.length === 0) continue;
+    await insertEnrichment(db, {
+      itemId,
+      kind: EMBEDDING_QUERY_KIND,
+      inputHash: inputHash(EMBEDDING_QUERY_VERSION, text),
+      promptVersion: EMBEDDING_QUERY_VERSION,
+      model: config.embedding.model,
+      status: 'done',
+      output: { embedding },
+      error: null,
+    });
+    result.set(itemId, embedding);
+  }
+  return result;
+}
+
+/** Same query path as themes, but private text is cached only in its owning workspace and model. */
+async function ensureWorkspaceThemeQueries(db: Kysely<Database>, workspace: string, texts: string[], config: EnrichConfig, cacheOnly: boolean) {
+  const result=new Map<string,number[]>();
+  if(!texts.length)return result;
+  const unique=new Map(texts.map(t=>[normalizeTheme(t),t]));
+  const model=JSON.stringify([config.embedding.baseUrl,config.embedding.model,EMBEDDING_QUERY_VERSION,config.embedding.queryTemplate??'']);
+  const rows=(await sql<{theme_norm:string;query_embedding:number[]}>`select theme_norm,query_embedding from workspace_theme_embedding
+    where workspace_id=${workspace} and model=${model} and theme_norm=any(${[...unique.keys()]}::text[])`.execute(db)).rows;
+  const vectors=new Map(rows.map(r=>[r.theme_norm,r.query_embedding]));
+  const missing=[...unique.keys()].filter(n=>!vectors.has(n));
+  if(!cacheOnly && missing.length) {
+    const embedded=await embedMany(db,config.embedding,missing.map(n=>queryEmbeddingInput(unique.get(n)!,config.embedding.queryTemplate)),config.embeddingBatchSize,workspace);
+    for(let i=0;i<missing.length;i++) {
+      const vec=embedded[i];if(!vec?.length||!vec.every(Number.isFinite)||!vec.some(v=>v!==0))continue;
+      await sql`insert into workspace_theme_embedding(workspace_id,theme_norm,model,query_embedding)
+        values(${workspace},${missing[i]!},${model},${toRealArrayLiteral(vec)}::real[]) on conflict do nothing`.execute(db);
+      vectors.set(missing[i]!,vec);
+    }
+  }
+  for(const text of texts) {const vec=vectors.get(normalizeTheme(text));if(vec)result.set(text,vec);}
+  return result;
+}

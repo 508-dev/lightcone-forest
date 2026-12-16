@@ -1,0 +1,396 @@
+import { test, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { sql } from 'kysely';
+import { setupTestDb, teardownTestDb, createWorkspaceUser, type TestDb } from './helpers.ts';
+import { readEnrichConfig, type EnrichConfig } from '../src/enrich/config.ts';
+import { chatLlm, forgetQuirks, knownChatQuirks } from '../src/enrich/llm.ts';
+import { completeJson, parseJsonContent } from '../src/enrich/complete.ts';
+import { embedMany, embedsOneAtATime, ensureStoryQueryEmbeddings, ensureThemeQueryEmbeddings, forgetEmbeddingQuirks,
+  queryEmbeddingInput, QWEN3_QUERY_TEMPLATE, runStoryEmbedding } from '../src/enrich/embedding.ts';
+import { describeModels, noteEmbeddingModel, resetEndpoint, resolveEnrichConfig, saveEndpoint, suggestsQueryTemplate,
+  ABSOLUTE_THRESHOLDS, ModelSettingsError } from '../src/models/settings.ts';
+import { checkChat, checkEmbedding } from '../src/models/check.ts';
+import { latestEmbeddingJob, requestReembed, runReembedJob } from '../src/models/reembed.ts';
+import { loadEnrichments, embeddingOf } from '../src/edition/build.ts';
+import { getSetting, setSetting, settingDefault, SETTING_KEYS } from '../src/edition/settings.ts';
+import { generateSecretsKey } from '../src/social/crypto.ts';
+import { ingestSource } from '../src/ingest.ts';
+import { addFeed } from '../src/feeds/admin.ts';
+import { signedIn, deadUrl } from './run-fixtures.ts';
+import { formData } from './ui-helpers.ts';
+import { z } from 'zod';
+
+let t: TestDb;
+const savedKey = process.env.LF_SECRETS_KEY;
+before(async () => { t = await setupTestDb(); process.env.LF_SECRETS_KEY = generateSecretsKey(); });
+after(async () => {
+  if (savedKey === undefined) delete process.env.LF_SECRETS_KEY; else process.env.LF_SECRETS_KEY = savedKey;
+  if (t) await teardownTestDb(t);
+});
+beforeEach(async () => {
+  forgetQuirks(); forgetEmbeddingQuirks();
+  await sql`delete from instance_setting`.execute(t.systemDb);
+});
+
+/** The first account signed in on this fresh database is the instance admin. */
+let adminSession: Awaited<ReturnType<typeof signedIn>> | undefined;
+const asAdmin = async () => adminSession ??= await signedIn(t, 'Models admin');
+
+interface Seen { path: string; body: Record<string, unknown>; auth: string | undefined }
+type Reply = { status?: number; json?: unknown; text?: string };
+
+/** A loopback OpenAI-compatible fake whose answers a test scripts per request. */
+async function fakeServer(answer: (path: string, body: Record<string, unknown>, req: IncomingMessage) => Reply) {
+  const seen: Seen[] = [];
+  const server: Server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = raw ? JSON.parse(raw) as Record<string, unknown> : {};
+    const path = (req.url ?? '').replace(/^\/v1/, '');
+    seen.push({ path, body, auth: req.headers.authorization });
+    const reply = answer(path, body, req);
+    res.statusCode = reply.status ?? 200;
+    res.setHeader('content-type', reply.text !== undefined ? 'text/plain' : 'application/json');
+    res.end(reply.text ?? JSON.stringify(reply.json ?? {}));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
+  return { url, seen, close: () => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }) };
+}
+const chatReply = (content: unknown, extra: Record<string, unknown> = {}): Reply =>
+  ({ json: { choices: [{ message: { content, ...extra } }], usage: { prompt_tokens: 3, completion_tokens: 2 } } });
+/** A deterministic vector for a text, so tests can tell inputs apart. */
+// Eighths and quarters: exact in the float4 the database stores.
+const vectorFor = (text: string) => { let h = 7; for (const ch of text) h = (h * 31 + ch.charCodeAt(0)) % 1000; return [1, (h % 8) / 8, (h % 5) / 4, 0.5]; };
+const embeddingReply = (body: Record<string, unknown>): Reply => {
+  const inputs = Array.isArray(body.input) ? body.input as string[] : [body.input as string];
+  return { json: { data: inputs.map((text, index) => ({ index, embedding: vectorFor(text) })) } };
+};
+function config(url: string, overrides: Partial<{ chatModel: string; embeddingModel: string; template: string }> = {}): EnrichConfig {
+  const c = readEnrichConfig({ LF_LLM_BASE_URL: url, LF_LLM_MODEL: overrides.chatModel ?? 'chat-a', LF_EMBEDDING_BASE_URL: url,
+    LF_EMBEDDING_MODEL: overrides.embeddingModel ?? 'embed-a', LF_WAYBACK_FALLBACK: 'false' });
+  c.embedding.queryTemplate = overrides.template ?? '';
+  return c;
+}
+
+test('saved values override the environment, the page names each source, and reset brings the environment back', async () => {
+  const env = readEnrichConfig({ LF_LLM_BASE_URL: 'http://env.example.test/v1', LF_LLM_MODEL: 'env-chat',
+    LF_EMBEDDING_BASE_URL: 'http://env.example.test/v1', LF_EMBEDDING_MODEL: 'env-embed', LF_LLM_API_KEY: 'env-secret-key' });
+  let view = await describeModels(t.systemDb, env);
+  assert.deepEqual(view.chat.model, { value: 'env-chat', source: 'environment' });
+  assert.deepEqual(view.chat.apiKey, { set: true, source: 'environment', unreadable: false });
+  assert.deepEqual(view.embedding.apiKey, { set: false, source: 'unset', unreadable: false });
+  assert.deepEqual(view.embedding.queryTemplate, { value: '', source: 'unset' });
+
+  await saveEndpoint(t.systemDb, 'chat', { baseUrl: 'http://saved.example.test/v1/', model: 'saved-chat' }, null, env);
+  view = await describeModels(t.systemDb, env);
+  assert.deepEqual(view.chat.baseUrl, { value: 'http://saved.example.test/v1', source: 'saved' });
+  assert.deepEqual(view.chat.model, { value: 'saved-chat', source: 'saved' });
+  let resolved = await resolveEnrichConfig(t.systemDb, env);
+  assert.equal(resolved.articleSummary.model, 'saved-chat');
+  assert.equal(resolved.discussionSummary.model, 'saved-chat');
+  assert.equal(resolved.articleSummary.apiKey, 'env-secret-key', 'an unsaved key still comes from the environment');
+  assert.equal(resolved.embedding.model, 'env-embed');
+
+  // A value equal to the environment's isn't stored: the page keeps saying where it comes from.
+  await saveEndpoint(t.systemDb, 'chat', { baseUrl: 'http://env.example.test/v1', model: 'saved-chat' }, null, env);
+  view = await describeModels(t.systemDb, env);
+  assert.equal(view.chat.baseUrl.source, 'environment');
+  assert.equal(view.chat.model.source, 'saved');
+
+  await resetEndpoint(t.systemDb, 'chat', null, env);
+  resolved = await resolveEnrichConfig(t.systemDb, env);
+  assert.equal(resolved.articleSummary.model, 'env-chat');
+  assert.equal((await describeModels(t.systemDb, env)).chat.model.source, 'environment');
+
+  // Nothing is assumed: no environment and nothing saved means unset.
+  const bare = await describeModels(t.systemDb, readEnrichConfig({}));
+  assert.deepEqual(bare.chat.model, { value: '', source: 'unset' });
+  assert.equal(readEnrichConfig({}).embedding.model, '');
+
+  await assert.rejects(saveEndpoint(t.systemDb, 'chat', { baseUrl: 'ftp://x.example.test', model: 'm' }, null, env), ModelSettingsError);
+  await assert.rejects(saveEndpoint(t.systemDb, 'chat', { baseUrl: 'https://user:pw@x.example.test/v1', model: 'm' }, null, env), /not in the URL/);
+  await assert.rejects(saveEndpoint(t.systemDb, 'embedding', { baseUrl: 'https://x.example.test/v1', model: 'm', queryTemplate: 'no slot' }, null, env), /\{text\}/);
+});
+
+test('API keys are stored encrypted, never shown again, and refused without a secrets key', async () => {
+  const a = await asAdmin();
+  const plain = 'sk-synthetic-model-key-1234567890';
+  let page = await a.browser.get('/settings/models');
+  assert.match(page, /Language model/);
+  const values = formData(page, 'form#chat');
+  const response = await a.browser.post('/settings/models', { ...values, base_url: 'https://api.example.test/v1', model: 'chat-x', api_key: plain, action: 'save' }, values.csrf!);
+  assert.equal(response.status, 303);
+  page = await a.browser.get('/settings/models');
+  assert.match(page, /Language model saved/);
+  assert.match(page, /API key: Set \(saved here\)/);
+  assert.doesNotMatch(page, new RegExp(plain));
+  assert.doesNotMatch(page, /sk-synthetic/);
+  const stored = JSON.stringify((await sql`select value from instance_setting`.execute(t.systemDb)).rows);
+  assert.doesNotMatch(stored, new RegExp(plain));
+  assert.match(stored, /"apiKey":"v1:/);
+  assert.equal((await resolveEnrichConfig(t.systemDb, readEnrichConfig({}))).articleSummary.apiKey, plain);
+  // The app role can't read instance settings at all.
+  await assert.rejects(sql`select * from instance_setting`.execute(t.appDb), /permission denied/);
+
+  const key = process.env.LF_SECRETS_KEY;
+  delete process.env.LF_SECRETS_KEY;
+  try {
+    await assert.rejects(saveEndpoint(t.systemDb, 'chat', { baseUrl: 'https://api.example.test/v1', model: 'chat-x', apiKey: 'another' }, null),
+      /Set LF_SECRETS_KEY/);
+    page = await a.browser.get('/settings/models');
+    assert.match(page, /The saved key can't be unlocked/);
+  } finally { process.env.LF_SECRETS_KEY = key; }
+});
+
+test('the Test buttons report works, cannot connect, unauthorized, model not found and the vector size', async () => {
+  const server = await fakeServer((path, body, req) => {
+    if (req.headers.authorization === 'Bearer wrong') return { status: 401, json: { error: { message: 'Incorrect API key provided: wrong' } } };
+    if (body.model === 'missing') return { status: 404, json: { error: { message: 'The model `missing` does not exist' } } };
+    if (path === '/embeddings') return embeddingReply(body);
+    return chatReply('OK');
+  });
+  try {
+    assert.deepEqual(await checkChat({ baseUrl: server.url, model: 'chat-a' }), { ok: true, kind: 'works', message: 'Works: chat-a answered.' });
+    const embedding = await checkEmbedding({ baseUrl: server.url, model: 'embed-a' });
+    assert.equal(embedding.ok, true);
+    assert.equal(embedding.dimensions, 4);
+    assert.match(embedding.message, /vectors of size 4/);
+    const unauthorized = await checkChat({ baseUrl: server.url, model: 'chat-a', apiKey: 'wrong' });
+    assert.equal(unauthorized.kind, 'unauthorized');
+    assert.doesNotMatch(unauthorized.message, /Incorrect API key/, 'nothing the server says is echoed');
+    assert.equal((await checkChat({ baseUrl: server.url, model: 'missing' })).kind, 'model');
+    assert.equal((await checkEmbedding({ baseUrl: server.url, model: 'missing' })).kind, 'model');
+    const dead = await checkChat({ baseUrl: await deadUrl(), model: 'chat-a' });
+    assert.equal(dead.kind, 'connect');
+    assert.match(dead.message, /Can't connect/);
+    assert.equal((await checkChat({ baseUrl: '', model: '' })).kind, 'unset');
+    assert.equal(server.seen.find((s) => s.path === '/chat/completions')!.body.max_tokens, 5, 'one tiny request');
+
+    // Through the page, with unsaved form values, for the admin only.
+    const a = await asAdmin();
+    const values = formData(await a.browser.get('/settings/models'), 'form#embedding');
+    await a.browser.post('/settings/models', { ...values, base_url: server.url, model: 'embed-a', action: 'test' }, values.csrf!);
+    const page = await a.browser.get('/settings/models');
+    assert.match(page, /Embedding model: Works: embed-a returns vectors of size 4\./);
+    assert.match(page, new RegExp(`value="${server.url}"`), 'the tested values stay in the form');
+    assert.equal((await describeModels(t.systemDb, readEnrichConfig({}))).embedding.model.source, 'unset', 'testing saves nothing');
+
+    // The Test button checks the URL as saving does, and sends nothing for a bad one.
+    const seen = server.seen.length;
+    const withKey = server.url.replace('http://', 'http://user:key@');
+    await a.browser.post('/settings/models', { ...values, base_url: withKey, model: 'embed-a', action: 'test' }, values.csrf!);
+    assert.match(await a.browser.get('/settings/models'), /Embedding model: Put the API key in the key field, not in the URL\./);
+    await a.browser.post('/settings/models', { ...values, base_url: 'file:///etc/passwd', model: 'embed-a', action: 'test' }, values.csrf!);
+    assert.match(await a.browser.get('/settings/models'), /Embedding model: Enter a URL starting with http:\/\/ or https:\/\/\./);
+    assert.equal(server.seen.length, seen, 'no request for a refused URL');
+  } finally { await server.close(); }
+});
+
+test('only the instance admin opens Settings → Models, and its forms are CSRF-protected', async () => {
+  const adminReader = await asAdmin();
+  const other = await signedIn(t, 'Models not admin');
+  const admins = (await sql<{ id: string }>`select id from app_user where is_admin`.execute(t.systemDb)).rows.map((r) => r.id);
+  assert.deepEqual(admins, [adminReader.session.userId], 'one admin per instance: the first account');
+  const denied = await other.browser.request('/settings/models');
+  assert.equal((await adminReader.browser.request('/settings/models')).status, 200);
+  assert.match(await adminReader.browser.get('/today'), /href="\/settings\/models"/);
+  assert.equal(denied.status, 403);
+  assert.match(await denied.text(), /Only the instance admin/);
+  assert.doesNotMatch(await other.browser.get('/today'), /href="\/settings\/models"/);
+  const posted = await other.browser.post('/settings/models', { endpoint: 'chat', base_url: 'http://x.example.test/v1', model: 'x', action: 'save' }, other.csrf);
+  assert.equal(posted.status, 403);
+  assert.equal((await other.browser.post('/settings/models/reembed', {}, other.csrf)).status, 403);
+  const { assertCsrf } = await import('./run-fixtures.ts');
+  await assertCsrf(adminReader.browser, adminReader.csrf, ['/settings/models', '/settings/models/reembed', '/settings/models/dismiss'], { endpoint: 'chat' });
+
+  // Re-embedding shows its progress and polls while it runs.
+  await sql`insert into embedding_job (status, model, message, requested_by, counts) values ('running', 'embed-a',
+    'Re-embedding 3 recent stories and posts.', ${adminReader.session.userId}, '{"items":3,"done":1,"failed":0}')`.execute(t.systemDb);
+  const progress = await adminReader.browser.get('/settings/models');
+  assert.match(progress, /id="reembed-section"[^>]*data-poll="\/settings\/models"/);
+  assert.match(progress, /Running\.<\/strong>\s*Re-embedding 3 recent stories and posts\. \(1 of 3\)/);
+  await sql`update embedding_job set status = 'done', finished_at = now(), message = 'Done.'`.execute(t.systemDb);
+  assert.doesNotMatch(await adminReader.browser.get('/settings/models'), /data-poll=/);
+});
+
+test('provider quirks: temperature, max_completion_tokens, code fences and reasoning_content', async () => {
+  const server = await fakeServer((_path, body) => {
+    if (body.model === 'no-temperature' && 'temperature' in body) {
+      return { status: 400, json: { error: { message: "Unsupported value: 'temperature' does not support 0 with this model." } } };
+    }
+    if (body.model === 'new-tokens' && 'max_tokens' in body) {
+      return { status: 400, json: { error: { message: "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead." } } };
+    }
+    if (body.model === 'fenced') return chatReply('Here you go:\n```json\n{"answer":"yes"}\n```\nAnything else?');
+    if (body.model === 'reasoner') return chatReply('{"answer":"no"}', { reasoning_content: 'Let me think {"answer":"yes"}' });
+    if (body.model === 'thinker') return chatReply('<think>{"answer":"yes"}</think>\n{"answer":"no"}');
+    return chatReply('{"answer":"yes"}');
+  });
+  try {
+    const cfg = (model: string) => ({ baseUrl: server.url, model });
+    assert.equal((await chatLlm(cfg('no-temperature'), [{ role: 'user', content: 'q' }])).content, '{"answer":"yes"}');
+    assert.deepEqual(knownChatQuirks(cfg('no-temperature')), { noTemperature: true });
+    const before = server.seen.length;
+    await chatLlm(cfg('no-temperature'), [{ role: 'user', content: 'q' }]);
+    assert.equal(server.seen.length, before + 1, 'remembered: no second rejected call');
+    assert.equal('temperature' in server.seen.at(-1)!.body, false);
+
+    await chatLlm(cfg('new-tokens'), [{ role: 'user', content: 'q' }], { maxTokens: 33 });
+    assert.deepEqual(knownChatQuirks(cfg('new-tokens')), { maxCompletionTokens: true });
+    assert.equal(server.seen.at(-1)!.body.max_completion_tokens, 33);
+    assert.equal('max_tokens' in server.seen.at(-1)!.body, false);
+    assert.equal(server.seen.at(-1)!.body.temperature, 0, 'only the rejected parameter is left out');
+    assert.deepEqual(knownChatQuirks(cfg('other')), {}, 'remembered per endpoint and model');
+
+    const schema = z.object({ answer: z.enum(['yes', 'no']) });
+    const ask = (model: string) => completeJson(t.systemDb, 'quirk_test', cfg(model), [{ role: 'user', content: 'q' }], schema, { record: false });
+    assert.deepEqual(await ask('fenced'), { answer: 'yes' });
+    assert.deepEqual(await ask('reasoner'), { answer: 'no' }, 'reasoning_content is never the answer');
+    assert.deepEqual(await ask('thinker'), { answer: 'no' }, 'inline thinking is dropped');
+    assert.deepEqual(parseJsonContent('```\n{"a":1}\n```'), { a: 1 });
+    assert.deepEqual(parseJsonContent('Sure! {"a":[1,2]} Hope that helps.'), { a: [1, 2] });
+    assert.equal(parseJsonContent('no json here'), null);
+  } finally { await server.close(); }
+});
+
+test('provider quirks: embeddings out of order, and endpoints that take one input at a time', async () => {
+  const server = await fakeServer((_path, body) => {
+    const inputs = Array.isArray(body.input) ? body.input as string[] : [body.input as string];
+    if (body.model === 'single' && Array.isArray(body.input)) return { status: 400, json: { error: { message: 'input must be a string' } } };
+    if (body.model === 'first-only') return { json: { data: [{ index: 0, embedding: vectorFor(inputs[0]!) }] } };
+    // Out of order, with indexes.
+    return { json: { data: inputs.map((text, index) => ({ index, embedding: vectorFor(text) })).reverse() } };
+  });
+  try {
+    const texts = ['alpha', 'beta', 'gamma'];
+    const ordered = await embedMany(t.systemDb, { baseUrl: server.url, model: 'shuffled' }, texts, 8);
+    assert.deepEqual(ordered, texts.map(vectorFor), 'vectors come back in input order');
+    for (const model of ['single', 'first-only']) {
+      const cfg = { baseUrl: server.url, model };
+      assert.deepEqual(await embedMany(t.systemDb, cfg, texts, 8), texts.map(vectorFor), model);
+      assert.equal(embedsOneAtATime(cfg), true, `${model} is remembered as one at a time`);
+      const before = server.seen.length;
+      await embedMany(t.systemDb, cfg, ['delta', 'epsilon'], 8);
+      assert.equal(server.seen.length, before + 2);
+      assert.ok(server.seen.slice(before).every((s) => typeof s.body.input === 'string'), 'one input is sent as a string');
+    }
+  } finally { await server.close(); }
+});
+
+test('the query prefix is a setting: none by default, suggested for Qwen3, and a change invalidates the query caches', async () => {
+  assert.equal(queryEmbeddingInput('cats'), 'cats');
+  assert.equal(queryEmbeddingInput('cats', 'Query: {text}'), 'Query: cats');
+  assert.equal(suggestsQueryTemplate('Qwen/Qwen3-Embedding-0.6B'), QWEN3_QUERY_TEMPLATE);
+  assert.equal(suggestsQueryTemplate('qwen3-embedding:4b'), QWEN3_QUERY_TEMPLATE);
+  assert.equal(suggestsQueryTemplate('text-embedding-3-small'), null);
+
+  const server = await fakeServer((_path, body) => embeddingReply(body));
+  try {
+    const ws = await createWorkspaceUser(t.systemDb, 'Prefix cache', 'reader');
+    const inputs = () => server.seen.flatMap((s) => (Array.isArray(s.body.input) ? s.body.input : [s.body.input]) as string[]);
+    const plain = config(server.url);
+    const prefixed = config(server.url, { template: 'Represent this for retrieval: {text}' });
+    const first = await ensureThemeQueryEmbeddings(t.systemDb, ['quiet gardening'], plain, false, ws.workspaceId);
+    assert.deepEqual(inputs(), ['quiet gardening'], 'no prefix by default');
+    await ensureThemeQueryEmbeddings(t.systemDb, ['quiet gardening'], plain, false, ws.workspaceId);
+    assert.equal(server.seen.length, 1, 'cached');
+    const second = await ensureThemeQueryEmbeddings(t.systemDb, ['quiet gardening'], prefixed, false, ws.workspaceId);
+    assert.deepEqual(inputs().at(-1), 'Represent this for retrieval: quiet gardening', 'a new template is a cache miss');
+    assert.notDeepEqual(first.get('quiet gardening'), second.get('quiet gardening'));
+    const cached = await ensureThemeQueryEmbeddings(t.systemDb, ['quiet gardening'], prefixed, true, ws.workspaceId);
+    assert.deepEqual(cached.get('quiet gardening'), second.get('quiet gardening'));
+    const otherModel = await ensureThemeQueryEmbeddings(t.systemDb, ['quiet gardening'], config(server.url, { embeddingModel: 'embed-b' }), true, ws.workspaceId);
+    assert.equal(otherModel.size, 0, 'another model never reads this cache');
+
+    // Story query embeddings: the template is part of the cache key too.
+    const item = await sharedStory('Prefix story', 'https://news.example.test/prefix');
+    await sql`insert into enrichment(item_id,kind,input_hash,prompt_version,model,status,output)
+      values (${item},'article_summary','h','v1','chat-a','done',${JSON.stringify({ summary: 'A garden summary.', one_line: 'Gardens.' })}::jsonb)`.execute(t.systemDb);
+    const a1 = (await ensureStoryQueryEmbeddings(t.systemDb, [item], plain)).get(item);
+    const count = server.seen.length;
+    assert.deepEqual((await ensureStoryQueryEmbeddings(t.systemDb, [item], plain)).get(item), a1);
+    assert.equal(server.seen.length, count);
+    const b1 = (await ensureStoryQueryEmbeddings(t.systemDb, [item], prefixed)).get(item);
+    assert.equal(server.seen.length, count + 1);
+    assert.notDeepEqual(a1, b1);
+    assert.equal((await ensureStoryQueryEmbeddings(t.systemDb, [item], config(server.url, { embeddingModel: 'embed-b' }), true)).size, 0);
+  } finally { await server.close(); }
+});
+
+let storyCount = 0;
+async function sharedStory(title: string, url: string): Promise<string> {
+  const ws = await createWorkspaceUser(t.systemDb, `Story owner ${++storyCount}`, 'reader');
+  const feed = await addFeed(t.systemDb, ws.workspaceId, `https://feeds.example.test/models-${storyCount}`);
+  const id = `models-${storyCount}`;
+  await ingestSource(t.systemDb, feed, [{ sourcePlatform: 'rss', sourceId: id, type: 'article', title, url, published: new Date().toISOString() }]);
+  return (await sql<{ id: string }>`select id from item where source_item_id=${id}`.execute(t.systemDb)).rows[0]!.id;
+}
+
+test('changing the embedding model: vectors stay per model, absolute thresholds reset with a notice, re-embedding is on demand', async () => {
+  const server = await fakeServer((_path, body) => {
+    const inputs = Array.isArray(body.input) ? body.input as string[] : [body.input as string];
+    // Model B answers in another space: a different vector for the same text.
+    return { json: { data: inputs.map((text, index) => ({ index, embedding: body.model === 'embed-b' ? vectorFor(text).reverse() : vectorFor(text) })) } };
+  });
+  try {
+    const ws = await createWorkspaceUser(t.systemDb, 'Model change', 'reader');
+    const quiet = await createWorkspaceUser(t.systemDb, 'Model change quiet', 'reader');
+    const a = config(server.url, { embeddingModel: 'embed-a' });
+    const b = config(server.url, { embeddingModel: 'embed-b' });
+    const item = await sharedStory('A story about tides', 'https://news.example.test/tides');
+    await sql`insert into enrichment(item_id,kind,input_hash,prompt_version,model,status,output)
+      values (${item},'article_summary','h','v1','chat-a','done',${JSON.stringify({ summary: 'Tides and moons.', one_line: 'Tides.' })}::jsonb)`.execute(t.systemDb);
+    assert.equal(await runStoryEmbedding(t.systemDb, item, a), 'done');
+    assert.equal(await runStoryEmbedding(t.systemDb, item, a), 'skipped');
+    const vecA = embeddingOf((await loadEnrichments(t.systemDb, [item], 'embed-a')).get(item)?.get('embedding'));
+    assert.ok(vecA);
+    // Under model B the story is still ready, but has no vector: nothing mixes.
+    const underB = (await loadEnrichments(t.systemDb, [item], 'embed-b')).get(item)?.get('embedding');
+    assert.equal(underB?.status, 'done');
+    assert.equal(embeddingOf(underB), null);
+
+    // Thresholds: the first model recorded resets nothing; a change resets the absolute ones that were changed.
+    await setSetting(t.systemDb, ws.workspaceId, 'scoring.min_similarity', 0.5);
+    await setSetting(t.systemDb, ws.workspaceId, 'social.mute_threshold', 0.8);
+    await setSetting(t.systemDb, ws.workspaceId, 'grouping.meaning_threshold', 0.7);
+    assert.equal(await noteEmbeddingModel(t.systemDb, 'embed-a', null), null);
+    assert.equal(await noteEmbeddingModel(t.systemDb, 'embed-a', null), null);
+    assert.equal(await noteEmbeddingModel(t.systemDb, '', null), null, 'unsetting the model changes nothing');
+    const change = await noteEmbeddingModel(t.systemDb, 'embed-b', null);
+    assert.deepEqual(change, { from: 'embed-a', to: 'embed-b', reset: 2 });
+    assert.equal(await getSetting(t.systemDb, ws.workspaceId, 'scoring.min_similarity'), settingDefault('scoring.min_similarity'));
+    assert.equal(await getSetting(t.systemDb, ws.workspaceId, 'social.mute_threshold'), settingDefault('social.mute_threshold'));
+    assert.equal(await getSetting(t.systemDb, ws.workspaceId, 'grouping.meaning_threshold'), 0.7, 'day-centred thresholds stay');
+    const history = (await sql<{ key: string; user_id: string | null; reason: string }>`select key,user_id,reason from setting_change
+      where workspace_id=${ws.workspaceId} order by key`.execute(t.systemDb)).rows;
+    assert.deepEqual(history.map((h) => h.key), ['scoring.min_similarity', 'social.mute_threshold']);
+    assert.ok(history.every((h) => h.user_id === null && /embed-a to embed-b/.test(h.reason)));
+    const notice = (await describeModels(t.systemDb, b)).notice!;
+    assert.deepEqual(notice.reset, [{ workspace: ws.workspaceId, keys: ['scoring.min_similarity', 'social.mute_threshold'] }]);
+    const { modelNotice } = await import('../src/models/settings.ts');
+    assert.deepEqual((await modelNotice(t.systemDb, quiet.workspaceId))!.keys, []);
+
+    // Re-embedding: on demand, per model, with progress.
+    const reader = (await sql<{ id: string }>`select id from app_user where workspace_id=${ws.workspaceId}`.execute(t.systemDb)).rows[0]!.id;
+    const job = await requestReembed(t.systemDb, reader, 'embed-b');
+    assert.equal((await requestReembed(t.systemDb, reader, 'embed-b')).id, job.id, 'one job at a time');
+    await runReembedJob(t.systemDb, b, { id: job.id });
+    const done = (await latestEmbeddingJob(t.systemDb))!;
+    assert.equal(done.status, 'done');
+    assert.ok(done.counts.items >= 1 && done.counts.done >= 1, JSON.stringify(done.counts));
+    const vecB = embeddingOf((await loadEnrichments(t.systemDb, [item], 'embed-b')).get(item)?.get('embedding'));
+    assert.deepEqual(vecB, vectorFor('A story about tides\nTides.\nTides and moons.').reverse());
+    assert.notDeepEqual(vecB, vecA);
+    assert.equal(embeddingOf((await loadEnrichments(t.systemDb, [item], 'embed-a')).get(item)?.get('embedding')), null,
+      'the old vector is replaced, never read as the new model');
+  } finally { await server.close(); }
+});
+
+test('every similarity setting is classified for the threshold audit', () => {
+  const similarity = SETTING_KEYS.filter((k) => /threshold|floor|band|similarity/.test(k));
+  const relative = ['social.cluster_threshold', 'grouping.meaning_threshold', 'grouping.meaning_band', 'interests.cluster_threshold'];
+  for (const key of similarity) assert.ok((ABSOLUTE_THRESHOLDS as readonly string[]).includes(key) || relative.includes(key), key);
+  for (const key of ABSOLUTE_THRESHOLDS) assert.ok(SETTING_KEYS.includes(key), key);
+});

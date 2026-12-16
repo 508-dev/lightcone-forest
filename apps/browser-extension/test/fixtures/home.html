@@ -1,0 +1,51 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Local fixture: Reddit home feed</title>
+<!-- Invented content in the shape of Reddit's shreddit markup. Authors exist only to prove they are dropped. -->
+<style>
+  shreddit-app, shreddit-feed, article, shreddit-post { display: block; }
+  shreddit-post { min-height: 30px; margin: 4px 0; }
+  [hidden] { display: none; }
+</style>
+<shreddit-app>
+<shreddit-feed>
+  <article><shreddit-post id="t3_home1" permalink="/r/FixtureGarden/comments/home1/an_invented_self_post/?utm=x"
+    post-title="An invented self post" subreddit-prefixed-name="r/FixtureGarden" author="fixture-author-one"
+    created-timestamp="2026-12-10T08:00:00.123000+0000" score="42" comment-count="7" post-type="text"
+    content-href="https://www.reddit.com/r/FixtureGarden/comments/home1/an_invented_self_post/">
+    <div slot="text-body"><p>Invented body text ☕</p><span hidden>Hidden text</span></div>
+  </shreddit-post></article>
+  <article><shreddit-post id="t3_home2" permalink="/r/FixtureMakers/comments/home2/an_invented_link/"
+    post-title="An invented link post" subreddit-prefixed-name="r/FixtureMakers" author="fixture-author-two"
+    created-timestamp="2026-12-10T09:30:00.000000+0000" score="-3" comment-count="0" post-type="link"
+    content-href="https://example.test/invented-article"></shreddit-post></article>
+  <article><shreddit-post id="t3_home3" permalink="/r/FixtureMakers/comments/home3/an_invented_image/"
+    post-title="An invented image post" subreddit-prefixed-name="r/FixtureMakers" author="fixture-author-three"
+    score="5" comment-count="1" post-type="image" content-href="https://i.redd.it/invented.png"></shreddit-post></article>
+  <article><shreddit-post id="t3_nsfw1" permalink="/r/FixtureGarden/comments/nsfw1/x/" post-title="NSFW fixture"
+    subreddit-prefixed-name="r/FixtureGarden" score="1" comment-count="0" nsfw></shreddit-post></article>
+  <article><shreddit-post id="t3_blur1" permalink="/r/FixtureGarden/comments/blur1/x/" post-title="Blurred fixture"
+    subreddit-prefixed-name="r/FixtureGarden" score="1" comment-count="0"><shreddit-blurred-container reason="nsfw"></shreddit-blurred-container></shreddit-post></article>
+  <shreddit-ad-post id="t3_ad1" permalink="/r/FixtureGarden/comments/ad1/x/" post-title="Ad fixture" score="1" comment-count="0"></shreddit-ad-post>
+  <article><shreddit-post id="t3_promo1" permalink="/r/FixtureGarden/comments/promo1/x/" post-title="Promoted fixture"
+    subreddit-prefixed-name="r/FixtureGarden" score="1" comment-count="0" promoted></shreddit-post></article>
+  <article><shreddit-post id="t3_spoil1" permalink="/r/FixtureGarden/comments/spoil1/x/" post-title="Spoiler fixture"
+    subreddit-prefixed-name="r/FixtureGarden" score="1" comment-count="0" spoiler></shreddit-post></article>
+  <article><shreddit-post id="t3_cross1" permalink="/r/FixtureGarden/comments/cross1/x/" post-title="Crosspost fixture"
+    subreddit-prefixed-name="r/FixtureGarden" score="1" comment-count="0" post-type="crosspost"></shreddit-post></article>
+  <article><shreddit-post id="t3_quar1" permalink="/r/FixtureGarden/comments/quar1/x/" post-title="Quarantined fixture"
+    subreddit-prefixed-name="r/FixtureGarden" score="1" comment-count="0" quarantined></shreddit-post></article>
+  <article><shreddit-post id="t3_block1" permalink="/r/BlockedFixture/comments/block1/x/" post-title="Blocked subreddit fixture"
+    subreddit-prefixed-name="r/BlockedFixture" score="1" comment-count="0"></shreddit-post></article>
+  <article><shreddit-post id="t3_hidden1" permalink="/r/FixtureGarden/comments/hidden1/x/" post-title="Hidden fixture"
+    subreddit-prefixed-name="r/FixtureGarden" score="1" comment-count="0" hidden></shreddit-post></article>
+  <article><shreddit-post id="t3_wrongid" permalink="/r/FixtureGarden/comments/someoneelse/x/" post-title="Mismatched id fixture"
+    subreddit-prefixed-name="r/FixtureGarden" score="1" comment-count="0"></shreddit-post></article>
+  <div style="height: 3000px"></div>
+  <article><shreddit-post id="t3_below1" permalink="/r/FixtureGarden/comments/below1/below_the_fold/"
+    post-title="Below the fold" subreddit-prefixed-name="r/FixtureGarden" author="fixture-author-four"
+    score="8" comment-count="2" post-type="text"></shreddit-post></article>
+</shreddit-feed>
+<shreddit-post id="t3_outside" permalink="/r/FixtureGarden/comments/outside/x/" post-title="Outside the feed"
+  subreddit-prefixed-name="r/FixtureGarden" score="1" comment-count="0"></shreddit-post>
+</shreddit-app>

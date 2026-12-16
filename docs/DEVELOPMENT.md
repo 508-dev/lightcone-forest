@@ -1,0 +1,946 @@
+# Development
+
+Lightcone Forest is a pnpm workspace: a TypeScript core (`apps/core`), shared zod
+schemas (`packages/schema`), and (later) bridges (`bridges/*`). TypeScript runs
+directly via Node's built-in type stripping (`erasableSyntaxOnly`), so there is
+no build step; type-checking is `tsc --noEmit`.
+
+## Quick start
+
+With Node 22, pnpm, Docker and Python 3 installed, and Postgres started (see
+[Start Postgres](#start-postgres)):
+
+```sh
+pnpm install
+export LF_DB_NAME=gf   # the database compose.dev.yaml creates
+pnpm lf migrate
+pnpm lf admin create-workspace --name "My Workspace"   # fresh database only; prints the slug
+pnpm lf users invite --workspace my-workspace --email you@example.com
+```
+
+`invite` prints a one-time setup link. (On a database with no accounts you can
+skip both commands: `pnpm core` prints a one-time `/setup?token=…` link that
+creates the workspace and the first account in the browser.) Optionally set
+`LF_SECRETS_KEY` (from `pnpm lf secrets generate-key`) so newsletters, Bluesky
+and Mastodon can be connected. There are no built-in models: set
+`LF_LLM_BASE_URL`, `LF_LLM_MODEL`, `LF_EMBEDDING_BASE_URL` and
+`LF_EMBEDDING_MODEL`, or set them later under Settings → Models. Then:
+
+```sh
+pnpm core            # http://127.0.0.1:47801
+```
+
+Open the setup link, choose a password, and you land on **Today**. Everything
+else is on the Today page: its Getting started checklist links to each source,
+says whether the models answer, and the "Make yesterday's edition" button
+fetches every source, enriches the day and builds the edition. Nothing runs on
+its own unless the instance admin turns on a workspace's schedule (Settings →
+Schedule). `LF_JOBS=off` starts the core read-only, with no schedule.
+
+The sections below are the CLI for reference: everything Today does can still
+be done step by step from the terminal.
+
+## Prerequisites
+
+- Node 22 (type stripping is used to run `.ts` directly).
+- pnpm.
+- Docker with the local `postgres:17` image (no other images are pulled).
+
+## Start Postgres
+
+```sh
+docker compose -f compose.dev.yaml up -d
+```
+
+Postgres listens on `127.0.0.1:55432`. On first start the bootstrap SQL creates
+the `lf_owner` / `lf_app` / `lf_system` roles and the `lf` and `graphile_worker`
+schemas, in a database named `gf` (the file predates the rename and keeps its
+names, so existing volumes keep working). Set `LF_DB_NAME=gf` when you use it.
+The data lives in the named volume `gf_pgdata`.
+
+Stop it with `docker compose -f compose.dev.yaml stop` (never `down`, `rm`,
+`prune`, or `rmi` — those delete data and images).
+
+## Migrate
+
+```sh
+pnpm lf migrate
+```
+
+Runs the application migrations (as `lf_owner`) and graphile-worker's own
+migrations (as `lf_system`). `pnpm lf bootstrap` re-runs the idempotent
+role/schema bootstrap as the postgres superuser, in case the volume was
+initialised before the bootstrap file existed.
+
+**Data migrations must lift forced row-level security.** `lf_owner` has no
+`BYPASSRLS`, and almost every table has `FORCE ROW LEVEL SECURITY`, so a
+migration's `select`, `update` or `insert` on such a table silently sees and
+changes nothing. A migration that touches existing rows runs
+`alter table … no force row level security` first and `… force row level
+security` again before it ends (both inside the migration's transaction), as
+`0020` and `0029` do. Test it as the owner against rows that already exist
+(`test/backfill-repair.test.ts`); tests that migrate an empty database never
+see the problem.
+
+## Roles
+
+| Role        | Purpose                                             |
+|-------------|-----------------------------------------------------|
+| `lf_owner`  | Runs migrations, owns the `lf` schema               |
+| `lf_app`    | HTTP request handlers; `NOSUPERUSER`, `NOBYPASSRLS` |
+| `lf_system` | Background workers and shared-source writes; `BYPASSRLS` |
+
+All passwords are development-only placeholders, overridable via
+`LF_OWNER_PASSWORD`, `LF_APP_PASSWORD`, `LF_SYSTEM_PASSWORD`, `LF_ADMIN_PASSWORD`.
+
+## Create a workspace, user, source, subscription, and tokens
+
+```sh
+pnpm lf admin create-workspace --name "My Workspace"      # prints {id, slug}
+pnpm lf admin create-user --workspace my-workspace --handle alice
+pnpm lf admin create-shared-source --kind hn --platform hacker-news --key hn:front
+pnpm lf admin subscribe --workspace my-workspace --source hn:front
+
+# Personal ingest token (writes to capture:<platform> sources).
+pnpm lf admin create-token --workspace my-workspace --user alice --name personal --scope ingest
+
+# Service token bound to the shared HN source (for the HN bridge).
+pnpm lf admin create-token --workspace my-workspace --user alice --name hn-service --scope ingest --source hn:front
+
+pnpm lf admin revoke-token --name personal
+```
+
+`create-token` prints the token once; only its SHA-256 is stored.
+
+## Run the core
+
+```sh
+pnpm core     # HTTP API and admin UI on 127.0.0.1:47801  (GET /healthz, POST /api/v1/ingest)
+```
+
+The core runs the job runner (graphile-worker, as `lf_system`) and the daily
+schedule in the same process. There is no separate worker any more.
+
+### Listening beyond loopback
+
+`pnpm core` refuses to start unless `LF_HOST` is a loopback address
+(`127.0.0.1`, `::1` or `localhost`). To reach it from another machine, for
+example over a private tailnet:
+
+1. put a TLS reverse proxy in front of it;
+2. set `LF_PUBLIC_BASE_URL` to the proxy's `https://` URL (the admin UI refuses
+   any other plain-HTTP base URL, and switches to `Secure` `__Host-` cookies);
+3. set non-default role passwords and `LF_LINK_SECRET` (enforced already);
+4. set `LF_HOST` to the bind address and `LF_ALLOW_NON_LOOPBACK=1`.
+
+With the opt-out the server logs a warning at start-up, and a louder one if
+`LF_PUBLIC_BASE_URL` is still plain HTTP.
+
+## Admin UI
+
+The core serves a small server-rendered admin UI next to the API: **Sources &
+feeds** (`/sources`), **Edition settings** (`/settings/edition`),
+**Connected devices** (`/devices`) and **Account** (`/account`, change password). There is no JavaScript, no build
+step and nothing loaded from other sites. Signup is closed: the first account
+comes from the one-time `/setup?token=…` link the core prints while there are no
+accounts, and later ones from the CLI, which prints a one-time link, so a
+password never passes through the shell. The first account is the instance
+admin and alone sees **Models** (`/settings/models`) and **Schedule**
+(`/settings/schedule`).
+
+### Sign in for the first time
+
+```sh
+pnpm lf migrate                                    # adds the login, session and settings-history tables
+pnpm lf users invite --workspace <workspace> --email <you@example.com>
+pnpm core                                          # http://127.0.0.1:47801
+```
+
+`invite` prints `{"link": "http://127.0.0.1:47801/setup/…", "expiresIn": "24 hours"}`.
+Open the link, choose a password (12–256 characters, anything except your
+email address) and you are signed in. Opening the link does not use it up;
+setting the password does. Later visits sign in at `/login`.
+
+If the workspace has exactly one user without a login, the invite attaches to
+that user (so existing feeds, settings and feedback stay theirs); otherwise it
+creates a new user with an owner membership. Links point at
+`LF_PUBLIC_BASE_URL`.
+
+### Account commands
+
+```sh
+pnpm lf users invite     --workspace W --email E   # one-time setup link (24 hours)
+pnpm lf users reset-link --email E                 # one-time reset link for a forgotten password
+pnpm lf users list       --workspace W             # handle, email, password changed at, disabled at
+pnpm lf users disable    --email E                 # blocks sign-in and revokes every session
+```
+
+A new link replaces any earlier unused one. Setting a password from a link, or
+changing it under Account, signs out every other session.
+
+### Sessions and limits
+
+- Sessions last 14 days idle and 30 days at most; signing out revokes the
+  session. Each sign-in creates a new session.
+- Wrong passwords back off per account (1 s, doubling to 15 minutes, reset on
+  success), and sign-in, setup and password-change attempts are limited to
+  about 10 a minute per client address. The message is always "Email or
+  password is incorrect."; there is no permanent lockout.
+- Feed discovery, adding a feed and "Fetch now" make the server fetch a URL:
+  about 10 a minute per user and per address, one request at a time per host,
+  through the same SSRF guard as the poller. "Fetch now" runs at most once
+  every 5 minutes per feed and respects the feed's error backoff.
+- Over plain-HTTP loopback the cookie is `lf_session`; with an `https://`
+  `LF_PUBLIC_BASE_URL` it is `__Host-lf_session` with `Secure`.
+
+### Using the pages
+
+- **Sources & feeds:** paste a feed or website URL and choose among the feeds
+  the site advertises; pick or type a folder; personal is forced on when the
+  address looks like it carries a secret. The feed is fetched once on add.
+  Import an OPML file (up to 1 MB). Move feeds between folders, rename and
+  reorder folders, fetch now, unsubscribe (with a confirmation) and resubscribe
+  from the "Unsubscribed" list. Personal feed URLs are shown with query values
+  masked. **Export OPML** downloads the subscribed feeds with their folders and
+  titles. It leaves out newsletters, Reddit, Bluesky, Mastodon, Hacker News,
+  feeds marked personal (unless "Include my personal feeds" is ticked) and
+  any feed whose URL carries a credential, and it re-imports to the same feeds
+  and folders.
+- **Edition settings:** every `edition.*` and `scoring.*` setting in one form,
+  with per-field "Reset to default", per-section weights and order, a time
+  zone list, the ranking weights under "Ranking (advanced)", and a "Recent
+  changes" list. "Build preview" builds the edition for a date in dry-run
+  mode: existing enrichments only, no fetches or model calls, nothing saved,
+  and links shown as plain text.
+
+- **Connected devices:** lists your API tokens (name, scopes, created, last
+  used, revoked). "Add a device" creates an ingest-only token for the browser
+  extension and shows it once; only its hash is stored. "Revoke" asks for
+  confirmation, then the token stops working (nothing is deleted).
+
+### Scripts and other non-browser clients
+
+Every UI `POST` (including `/login` and `/setup/<token>`) must carry an
+`Origin` header equal to the origin of `LF_PUBLIC_BASE_URL` (a `Referer` on that
+origin is accepted when `Origin` is absent). A `POST` with neither is refused
+with 403, deliberately: browsers always send one, so its absence is treated as
+a forged request. A script or HTTP client, the demo included, must therefore
+send e.g. `Origin: http://127.0.0.1:47801`, keep the cookies the server sets,
+and echo the hidden `csrf` field from the form it is submitting.
+
+## The HN bridge
+
+```sh
+# Dry run (no network writes; prints the stories).
+pnpm hn-bridge run --dry-run --day 2026-12-09
+
+# Real run: pushes items + the hn:front:<day> listing via a service token.
+HN_SERVICE_TOKEN=lf_... pnpm hn-bridge run
+
+# Once a day at 00:30 server-local time.
+HN_SERVICE_TOKEN=lf_... pnpm hn-bridge daemon --at 00:30
+```
+
+`--day` defaults to yesterday and is interpreted as a **UTC** date: HN's
+`/front?day=` uses the UTC calendar day (a post at 23:30 UTC on day D appears on
+D's page). The bridge fetches the front page once per run (30 s crawl delay
+before an optional `--page2`), then each story from the Firebase and Algolia
+APIs at a concurrency of ≤ 4 with retries and backoff. `HN_CORE_URL` defaults to
+`http://127.0.0.1:47801`.
+
+## Enrich and build editions
+
+```sh
+pnpm lf enrich --workspace W --day 2026-12-09  # enrich that day: feeds, newsletters, the HN listing
+pnpm lf edition build --day 2026-12-09         # build editions for subscribed workspaces
+```
+
+Both run right away in the CLI process. (Before M10, `lf enrich --listing`
+queued per-item jobs for a separate worker; that worker is gone.)
+
+When `article_text` fails with 401/403/429 or Readability finds nothing, the
+enricher asks the Internet Archive's availability API for the closest snapshot
+and fetches it through the same SSRF guard (never for personal sources). The
+lead's meta line says "archived copy" when a story was recovered this way. Set
+`LF_WAYBACK_FALLBACK=false` to disable it.
+
+## Settings
+
+Per-workspace edition settings are stored in `workspace_setting` and read by the
+edition builder (defaults apply when unset):
+
+```sh
+pnpm lf settings get --workspace my-workspace edition.word_budget
+pnpm lf settings set --workspace my-workspace edition.word_budget 1500
+pnpm lf settings set --workspace my-workspace edition.style bullets
+```
+
+Keys: `edition.word_budget` (3000), `edition.min_leads` (3),
+`edition.max_leads` (6), `edition.style` (`editorial`|`bullets`),
+`edition.show_theme_links` (true), and the lead-scoring weights
+`edition.weight.engagement` / `edition.weight.story` / `edition.weight.theme`.
+The social-signals keys are listed under [Social signals (v6)](#social-signals-v6).
+
+## Feedback links
+
+Every edition's stories and themes carry signed feedback links
+(`GET /f/<token>` shows a confirmation page; `POST /f/<token>` records the
+event — GET never writes). Tokens are HMAC-SHA256 under `LF_LINK_SECRET`, expire
+after 60 days, and link to `LF_PUBLIC_BASE_URL`.
+
+The optional long-running worker also runs a cron (`enrich_pending` every minute; `edition_build_daily`
+at 07:00 UTC). Do not start it for a one-shot run; the v2 commands below run
+without a worker or schedule. Editions are served as Atom / JSON Feed at
+`/feeds/<feed token>/editions.{atom,json}` (create a token with `--scope feed`).
+
+## Lead scoring
+
+The features, weights and scoring live in `apps/core/src/edition/score.ts`;
+defaults come from `edition.weight.*` settings. v1.1 fixed "a like barely moves
+a story against engagement" with two changes, chosen after measuring the real
+2026-12-09 and 2026-12-10 data (run `node apps/core/src/measure.ts <slug>` and
+`node apps/core/src/measure-fixes.ts <slug>` to reproduce).
+
+### Measurements (document embeddings, before the fix)
+
+Story-to-liked-story cosines:
+
+- 2026-12-09: mean 0.247, σ 0.180, p90 0.344, max 1.000 (the liked story itself).
+- 2026-12-10: mean 0.176, σ 0.058, p90 0.260, max 0.315.
+
+Theme-to-liked-theme cosines:
+
+- 2026-12-09: mean 0.528, σ 0.094, p90 0.673, max 0.751 ("Post-quantum cryptography").
+- 2026-12-10: mean 0.478, σ 0.053, p90 0.550, max 0.645.
+
+The theme cosines cluster tightly: the "less" theme cosines sit at mean
+0.44–0.45, so `themeLike − themeLess` is near zero for most stories and a single
+like barely moves the ranking.
+
+### The two fixes
+
+1. **Instruction prefix (Qwen3-Embedding query side).** The preference side
+   (liked/less stories and themes) is embedded as a query with
+   `Instruct: <task>\nQuery: <text>`; candidates stay plain documents. Query
+   embeddings are cached — stories in an `embedding_query` enrichment, themes in
+   `theme_embedding.query_embedding`. This lowers the background mean (theme
+   cosines drop to mean 0.28–0.32) and lifts story matches (2026-12-10 story max
+   0.32 → 0.43).
+2. **Within-day standardization with a real-match gate.** Each similarity side
+   (story-like, story-less, theme-like, theme-less) is z-scored across the day's
+   candidates and clipped to [-3, 3]. A side contributes only when its raw
+   cosine exceeds `scoring.min_similarity` (default **0.45**), then contributes
+   `max(0, z - 1)`. Like minus less is scaled by the engagement gap between the
+   first and tenth candidates. This retains the one-gap boost for a genuine
+   +2σ match without promoting the largest value in an unrelated noise cloud.
+
+### Query-side calibration and defaults
+
+Re-running `measure-fixes.ts` on the two existing daily samples gave these
+query-to-document distributions (mean / p50 / p90 / max):
+
+| Sample | Story similarity | Liked-theme similarity | Less-theme similarity |
+|---|---|---|---|
+| First day | .301 / .257 / .397 / .913 | .322 / .319 / .458 / .582 | .206 / .194 / .278 / .358 |
+| Second day | .230 / .214 / .304 / .434 | .276 / .273 / .356 / .437 | .219 / .216 / .310 / .384 |
+
+The 0.45 floor is conservative: it excludes all second-day pairs and the
+less-theme pairs in both samples, while retaining the two strongest related
+first-day theme matches (.582 and .495). The next theme is .449. A relative
+z-score alone had treated the second day's .437 maximum as a strong match
+(+2.87σ), despite its weak absolute similarity. The new one-sigma margin also
+suppresses ordinary fluctuations above the floor. This small calibration set
+is not a labeled estimate of a false-positive rate; validate additional days
+before lowering the floor, especially after changing embedding models.
+
+Weights remain 1:1:1. The floor is independently configurable through
+`lf settings set --workspace W scoring.min_similarity 0.45`. Regression tests
+cover an entirely unrelated day on all four sides and a genuine match moving
+a mid-pack story into the leads.
+
+## RSS, newsletters and daily editions (v2)
+
+These commands run once and exit; they do not start a worker or schedule:
+
+```sh
+pnpm lf migrate
+pnpm lf feeds import-opml --workspace W /path/to/feeds.opml
+pnpm lf feeds export-opml --workspace W [--include-personal] [--out feeds.opml]
+pnpm lf feeds add --workspace W https://example.org/feed --folder Science
+pnpm lf feeds list --workspace W
+pnpm lf feeds poll --workspace W
+pnpm lf enrich --workspace W --day 2026-12-10
+pnpm lf edition build --workspace W --day 2026-12-10
+pnpm lf feeds unsubscribe --workspace W SOURCE_ID
+```
+
+Secret-looking feed URLs are personal automatically; append `--personal` to
+force personal storage. Unsubscribe preserves the subscription and its history.
+Set `edition.timezone` before enrichment; the default is UTC. HN keeps its UTC
+listing convention. See `bridges/imap/README.md` for the TLS-only newsletter
+bridge, bound personal token setup, and `pnpm bridge:imap --once` configuration.
+
+The `daily` edition combines active subscriptions and owned newsletters. Old
+`hn` editions remain intact. Its default word budget is 3000, including headings,
+metadata and feedback links. Each section ranks its own stories: HN by engagement,
+other sections by distinct-source coverage then publication time. The base score
+is the within-section percentile times `edition.section_weights[section]`
+(default 1). Feedback uses the calibrated floor and margin described above.
+Coverage adds `scoring.coverage * (sources - 1) / sources` (default weight 0.15).
+Canonical duplicates appear once, in their highest-scoring section, with an
+“also in” source list.
+
+`edition.section_order` is an optional JSON array; otherwise sections follow HN,
+OPML folder order, then Newsletters. `edition.max_leads` limits summary-bearing
+leads across sections. Leads reserve room for a brief in each remaining section;
+briefs fill the rest round-robin. A tight budget can produce fewer leads than the
+legacy `edition.min_leads` setting. Omitted stories receive section counts.
+Both editorial and bullet styles produce escaped, CSS-free HTML with HTTP(S)
+links. The edition trace records scores, section percentiles, coverage, decisions,
+word count, reading time, and enrichment provenance.
+
+### Validation and local run artifacts
+
+The v2 suite covers all feed formats, conditional requests, failures, guarded
+redirects, size/deadline limits, four-request and per-host concurrency (including
+redirect destinations), OPML folders, workspace isolation, theme cache privacy,
+canonical grouping, section allocation and both rendering styles. It also
+validates actual Python email payloads against the core wire schema and posts
+the generated feedback links for HN, feeds and newsletters. Atom is parsed as
+XML and JSON Feed content round-trips exactly.
+
+GreenMail integration is opt-in through `LF_TEST_GREENMAIL=1`,
+`IMAP_ALLOW_PRIVATE_HOSTS=1` and `IMAP_CA_FILE`; see the bridge README. Stop the
+existing test container after a run. The real-run HTML outputs and detailed
+per-source counts, failures, timings and decision traces belong only in ignored
+`var/`: `edition-2026-12-10.v2.html`, `edition-newsletters-demo.html`,
+`b9-report.json` and `b9-newsletter-report.json`. Never commit their contents.
+
+The only new direct runtime package is `fast-xml-parser` 5.12.1 (MIT). Its new
+transitive packages are also MIT: `fast-xml-builder` 1.3.2, `@nodable/entities`
+3.1.0, `anynum` 1.0.1, `is-unsafe` 2.0.3, `path-expression-matcher` 1.6.2,
+`strnum` 2.5.1 and `xml-naming` 0.3.1. The IMAP bridge uses Python's standard
+library, with no pip packages. GreenMail is a test-only Apache-2.0 dependency.
+
+Link-digest newsletters (M7) become one story per entry. The bridge also sends
+an HTML issue's markup (up to 2 MB); the core reads it once at ingest, never
+stores it, and detects digests deterministically: at least three repeated blocks
+of a linked heading, bold title or list-item lead link plus a short paragraph,
+making up a good part of the issue. Each entry is stored as its own item with the
+issue as its thread root, its own title, its blurb (used as the summary, with no
+model call) and its link. Tracking redirects are decoded from the URL itself
+(query parameters, encoded path segments, base64), never requested; an entry
+whose destination can't be decoded is kept without a link. Decoded links go
+through the usual canonicalization, so an entry and the same story from HN or a
+feed merge. A split issue no longer appears as a story; other issues are
+unchanged. Sponsored entries are skipped.
+
+Known limits: feed snapshots
+cannot backfill older entries a publisher no longer exposes; feeds that time
+out or fail XML validation retain their source and backoff state. The similarity
+floor needs more labeled calibration data before relaxing it. Default source
+classification is heuristic; use `--personal` for private URLs without obvious
+secrets. Long-running polling and scheduling require a separate operational
+setup and are not enabled by these commands.
+
+## Reddit capture extension
+
+`apps/browser-extension/` is a Firefox add-on that sends the Reddit posts and
+comments you see to your own server, where they become the edition's "Reddit"
+section. It is plain JavaScript with no build step and is loaded as a
+temporary add-on, so nothing is uploaded to Mozilla.
+
+### Install and pair
+
+1. Start the core (`pnpm lf migrate` first if the database is behind, then
+   `pnpm core`), sign in, open **Connected devices** and add a device, for
+   example "Firefox on desktop". Copy the token now; it is shown only once.
+2. In Firefox 127 or newer, open `about:debugging#/runtime/this-firefox`,
+   choose **Load Temporary Add-on** and pick `apps/browser-extension/manifest.json`.
+   Firefox removes temporary add-ons when it restarts; load it again after a
+   restart, and pair again if the options page says "Not paired".
+3. The options page opens on first install (or use the toolbar button, then
+   **Options**). Enter the server address, `http://127.0.0.1:47801` by
+   default, paste the token and choose **Save and allow this server**. Firefox
+   asks to allow access to that host; the add-on has no other network access.
+   **Test connection** checks the token without sending anything.
+4. Browse Reddit. The toolbar badge shows `on`, `off` (paused) or an amber `!`.
+   The popup shows today's post and comment counts, the queue, drops, server
+   rejections and the last sync. Captures appear on **Sources & feeds** under
+   Reddit and in the settings page's preview.
+
+If Firefox does not run the add-on on Reddit, check that **Access your data
+for www.reddit.com** is allowed under the add-on's Permissions in `about:addons`.
+
+### What is and isn't captured
+
+- **Pages:** only `https://www.reddit.com`: the home feed (`/`, `/best/`,
+  `/hot/`, `/new/`, `/top/`, `/rising/`), subreddit listings (`/r/<name>/` with
+  those sorts) and post pages. Nothing is read anywhere else: not profiles,
+  messages, chat, notifications, settings, submit, search, wikis, mod tools,
+  `/r/all` or `/r/popular`, or `old.` and `sh.reddit.com`.
+- **Only what is on screen** in a visible tab. The add-on never scrolls,
+  clicks, expands threads or fetches anything from Reddit.
+- **Posts:** title, visible text (up to 8,000 characters), subreddit,
+  permalink, external link, time, score and comment count.
+- **Comments,** on post pages: visible text (up to 2,000 characters), parent,
+  score; at most 200 per post.
+- **Never:** usernames, for posts or comments. Skipped: NSFW, promoted,
+  spoiler, crossposted and quarantined posts, subreddits on the blocklist, and
+  deleted, removed, collapsed and bot or moderator sticky comments.
+- When Reddit's markup isn't recognized on a supported page, nothing is sent
+  and the badge turns amber. The selectors live in `rules.js`.
+
+Captures queue in the add-on's storage and sync in batches of up to 100 about
+every 10 seconds (sooner with 50 waiting), retrying with backoff while the
+server is unreachable. The queue holds 5,000 items; beyond that the oldest
+are dropped and counted. The server validates every item again and stores no
+author data.
+
+### Pause and unpair
+
+- **Pause** (options page or popup) stops capturing and syncing; queued
+  items wait. **Clear queue** discards items not yet sent.
+- **Unpair** removes the token and the queue from the browser. Also revoke
+  the device on **Connected devices**, which stops the token at the server.
+  Unpair before removing the add-on in `about:debugging` so the token is
+  certainly gone from the browser.
+
+Capturing pages from a logged-in Reddit account is the user's own choice and
+responsibility under Reddit's terms. The add-on sends captures only to the
+server you pair it with.
+
+### Extension tests
+
+```sh
+node --test 'apps/browser-extension/test/*.test.mjs'   # unit tests, also run by pnpm test
+pnpm test:browser                                    # headless Firefox smoke test (~2 minutes)
+```
+
+The smoke test needs Firefox (`FIREFOX_BIN` overrides the binary). It runs
+with a throwaway profile, answers every request from the capture tab with the
+fixture pages in `apps/browser-extension/test/fixtures/`, and points Firefox at
+a dead proxy so nothing else leaves the machine. A local fake core receives
+the batches and validates them with the core's own schema.
+
+## Tests
+
+Tests run against a real Postgres. Start Postgres first, then:
+
+```sh
+pnpm test
+```
+
+Each integration test file creates its own throwaway database (`lf_test_*`),
+bootstraps roles/schemas, runs migrations, and drops the database afterwards, so
+tests do not touch your own database's data.
+
+**The tests share the cluster's roles.** Postgres roles belong to the whole
+server, not to one database, so the test databases are owned by and granted to
+the same `lf_owner`, `lf_app` and `lf_system` roles as any Lightcone Forest
+database on that server, created with the development passwords if they don't
+exist yet. A test run that is interrupted can leave `lf_test_*` databases
+behind, and those keep the roles in use. If the server also holds an instance
+you care about, run the tests against a separate Postgres (for example
+`compose.dev.yaml` on another port, with `LF_DB_PORT`).
+
+On a server where the tests created the `lf_*` roles before an old `gf` database
+was upgraded, `lf upgrade-names` refuses because the new names are taken. Run it
+with `--rename-existing-roles <suffix>`: the existing `lf_*` roles become
+`lf_*_<suffix>` (keeping the leftover test databases), and the `gf_*` roles take
+their names. Nothing is dropped. Afterwards the leftover `lf_test_*` databases
+can be dropped by hand.
+
+The test suite needs the postgres superuser credentials (`LF_ADMIN_PASSWORD`,
+default `postgres`) to create and drop the test databases.
+
+## Bluesky and Mastodon (v5)
+
+Social posts are stored as signals for v6 (story clustering and reaction
+summaries). In v5 they appear on **Sources & feeds** with counts, but never as
+edition stories.
+
+### The secrets key
+
+Credentials are encrypted with a key that lives in the environment, never in
+the database or the repository. Generate one:
+
+```sh
+pnpm lf secrets generate-key        # prints a fresh 32-byte base64 key; saves nothing
+```
+
+Then set it wherever the core runs, for example in your shell profile or a
+service unit, as `LF_SECRETS_KEY=<base64 key>`. `pnpm lf social fetch` decrypts
+credentials too, so it needs the same key in its environment. Without a valid
+key, the connect forms say "Set LF_SECRETS_KEY to connect accounts" and
+nothing is stored.
+
+Keep a secure backup of the key: losing it means reconnecting every account.
+Credentials use AES-256-GCM with a fresh nonce per encryption, and the
+workspace, network and credential id are authenticated, so a ciphertext can't
+be moved to another row. Key rotation and a re-encryption command are a later
+task; don't replace the key while connected accounts depend on it.
+
+### Create the credentials
+
+- **Bluesky app password.** In Bluesky, open **Settings → Privacy and security
+  → App passwords** and add one with a name you'll recognise. Leave **Allow
+  access to your direct messages** unticked; Lightcone Forest never calls
+  direct-message endpoints, and the password shouldn't be able to. Use an app
+  password, not your account password.
+- **Mastodon access token.** On your server, open **Preferences → Development
+  → New application**. Name it, keep the default redirect URI, clear every
+  scope that is ticked by default, and tick only `read:statuses`,
+  `read:lists` and `read:accounts`. Submit, open the application, and copy
+  **Your access token**.
+
+### Connect and add feeds
+
+1. Run `pnpm lf migrate`, set `LF_SECRETS_KEY` as above, then start `pnpm core`
+   and sign in to **Sources & feeds**.
+2. Under **Social accounts → Connect Bluesky**, enter your handle (for example
+   `alice.example.test`) and the app password. The handle is resolved to its DID
+   and PDS, so accounts on self-hosted PDSes work too, as long as the PDS is a
+   public HTTPS server.
+3. Under **Connect Mastodon**, enter your server's HTTPS origin (for example
+   `https://social.example.test`) and the access token. It is checked with
+   `verify_credentials` before anything is stored.
+4. Bluesky's **Following** timeline and Mastodon's **Home** timeline are added
+   and enabled automatically. To add more:
+   - a Bluesky custom feed: paste its `https://bsky.app/profile/<handle>/feed/<rkey>`
+     link or its `at://…/app.bsky.feed.generator/…` URI into **Add feed**. Its
+     name and creator are shown once it validates;
+   - a Bluesky list: **Choose a list** shows your own lists; for a list you
+     follow, paste its `https://bsky.app/profile/<handle>/lists/<rkey>` link
+     with kind **List link or AT-URI**;
+   - a Mastodon list: **Choose a list**;
+   - a Mastodon hashtag: type it, with or without `#`.
+5. Press **Fetch now** on an account. Toggle feeds individually; **Disconnect**
+   asks for confirmation, clears the stored secret and session tokens, and
+   keeps the posts already fetched.
+
+Fetching happens only on demand, from **Fetch now** or the CLI; no scheduler
+runs it. The CLI can list and fetch, but can't accept credentials, so a secret
+never lands in shell history:
+
+```sh
+pnpm lf social list --workspace W
+pnpm lf social fetch --workspace W
+pnpm lf social fetch --workspace W --feed ID
+```
+
+### What's fetched and what's skipped
+
+- **Fetched:** each enabled feed. An account or feed can be fetched at most
+  every five minutes, and server rate-limit headers and 429 backoff are
+  respected.
+  - **Chronological feeds** (Bluesky Following and lists; Mastodon home, lists
+    and hashtags) are read back to where the last fetch stopped, at most 1,000
+    posts per feed per fetch; a saved continuation picks up a larger backlog
+    next time. The **first** fetch of a feed goes back about 48 hours, not
+    through all history. If the server later rejects a saved continuation,
+    it is dropped and the next fetch starts from the top.
+  - **Bluesky custom feeds** are often algorithmic and endless, so each fetch
+    reads a fresh snapshot from the top, up to 300 posts, and never resumes
+    from a saved position. Posts already stored are recognised, so re-reading
+    the top is harmless.
+  - Bluesky feeds are read through your own PDS with your session, so a
+    personalized custom feed sees you as the viewer.
+  - One malformed post in a feed is skipped; it doesn't fail the fetch.
+- **Stored per post:** text (Mastodon HTML converted to plain text), author,
+  links (facet links, embedded link cards; Mastodon mention and hashtag pages
+  are not counted as links), quote and reply references, image and media
+  descriptions (never the media), language, labels, an engagement snapshot that
+  each re-fetch replaces, and every appearance: which feed, when, and who
+  reposted or boosted it.
+- **Skipped:** Bluesky posts with adult-content labels (`porn`, `sexual`,
+  `nudity`, `graphic-media`), and posts your own Bluesky moderation hides
+  (muted or blocked accounts, labels you set to hide); Mastodon `direct`
+  posts entirely. Direct-message endpoints (`chat.bsky.*`, Mastodon
+  conversations) are never called.
+- **Kept but flagged:** Mastodon followers-only posts are marked private (v6
+  must never quote them); sensitive posts and content warnings are marked.
+- **Never fetched:** images, and the pages posts link to. v6 doesn't fetch
+  them either: it matches posts by their links, link-card titles and text.
+
+### Demo
+
+`pnpm demo:social` runs the whole flow against fake Bluesky and Mastodon
+servers on loopback, with invented accounts, a scratch `lf_test_*` database
+and a throwaway key. It saves the Sources page, the `loadSocialWindow` output
+and a log under `var/social-demo/`, then stops everything and drops the
+scratch database. It contacts no real service.
+
+## Run everything from the admin UI (v5.1)
+
+`pnpm core` starts graphile-worker in the same process with the pipeline tasks
+only: no crontab, no cron items, concurrency 1. Each UI action enqueues one
+job. `LF_JOBS=off` (or pending migrations at startup) leaves the runner off,
+and Today says why and disables its buttons. Since M10 the daily schedule
+(below) also runs here; `worker.ts` and the crontab were removed.
+
+A run (`pipeline_run`, `pipeline_step`) fetches Hacker News, polls feeds,
+fetches Bluesky and Mastodon, fetches newsletters, enriches the day, computes
+social signals (v6, below) and builds the edition. A failed fetch is reported and the run carries on; a failed enrich
+or build ends it. Enrich first checks both model endpoints and points to
+Settings → Models if one isn't set or doesn't answer.
+One run is active per workspace; a second press shows it. Stop ends the
+current step between items and terminates a running IMAP bridge. Runs left
+running when the core stopped are marked failed on the next start.
+
+The edition for day D reads HN's UTC front page for D (`hn:front:D`). Its fetch
+is claimed globally, so two workspaces don't fetch the same page twice. A day
+is marked complete only when its fetch started at least two hours after UTC
+day D ended; earlier fetches are stored and refetched by a later run.
+
+`pnpm demo:ui-run` (with GreenMail running, `LF_TEST_GREENMAIL=1` and
+`IMAP_CA_FILE`) goes from sign-in to a first edition through the UI against
+loopback fakes and a scratch database, saving every page and a log under
+`var/ui-run-demo/`.
+
+## Social signals (v6)
+
+The `signals` step runs after enrich and before build. It reads the day's
+Bluesky and Mastodon posts (first seen that day, in the edition's time zone)
+and the stories the edition would consider, and stores one `social_digest` row
+per workspace and day. The build reads only a digest whose status is `done`.
+Social signals are additive: if the step fails or is skipped, the edition is
+built exactly as before, without them.
+
+What the step does, in order:
+
+1. **Match posts to stories.** Code decides; the model only answers yes or no.
+   - A post's own link, then a link in the post it quotes, matches the story
+     with that link. Hacker News and Reddit discussion URLs count, in any host
+     form.
+   - Replies and quotes inherit their parent's match when the parent is in the
+     day's posts.
+   - Otherwise the post's embedding is compared with each story's. At or above
+     `social.match_threshold` it matches. Within `social.match_band` below the
+     threshold, the model is asked "is this post about this story?". Below the
+     band it doesn't match.
+   - Posts under five words (text, link-card title and quoted text together)
+     are never matched or grouped by meaning; they still match by link or
+     through their parent.
+2. **Group the rest into topics.**
+   - Average-link clustering at `social.cluster_threshold` on the day's
+     embeddings, with the day's mean vector subtracted first so that "posts in
+     general" don't form a cluster.
+   - Groups with fewer than `social.min_cluster_authors` distinct people are
+     dropped, and close groups are merged.
+   - A group whose centre is close to a story gets one model check, and joins
+     that story if the model agrees; it's never joined automatically.
+3. **Rank.** Each story gets a social feature: distinct people weighted by feed
+   weight, log-scaled and multiplied by `scoring.social`. The trace shows it as
+   `social: N people you follow (weighted x, +y)`.
+   Topics rank by weighted people, plus engagement (log), plus a nudge towards
+   topics close to ones you liked and away from ones you marked "less".
+4. **Write.**
+   - Each lead with posts from at least two people gets one model call: per
+     network, a one-sentence gist, a stance from a fixed set, and up to two
+     quotes.
+   - The top topics get a title and summary; counts and links are added by
+     code.
+   - Then the summary paragraph, written only from the digest.
+5. **Check.** Code verifies everything the model wrote:
+   - quotes must be verbatim from a public post;
+   - gists and summary sentences may only state numbers, networks and quoted
+     titles that are in the digest, and must be about one of its stories or
+     topics;
+   - "Bluesky users"-style wording is rewritten to "people you follow on…";
+   - Hacker News and Reddit may be named only as where a story came from, in a
+     sentence that attributes no reaction or stance; Bluesky and Mastodon only
+     when the digest has reactions or topics from them;
+   - failing sentences are dropped, and if more than half fail, a plain
+     template summary is used instead.
+
+   Followers-only, sensitive and content-warned posts count but are never
+   quoted or linked, and their text never enters a trace. Bluesky labels fall
+   into three classes:
+   - content warnings (`porn`, `sexual`, `nudity`, `graphic-media`, `gore`,
+     `nsfl`, or any label your Bluesky content-label preferences set to warn)
+     make a post sensitive: summarized only in neutral terms;
+   - the author's `!no-unauthenticated` self-label (don't show me to logged-out
+     viewers) makes a post count but never be quoted or linked, like a
+     followers-only post;
+   - any other label is ignored.
+
+   Traces keep only what passed these checks, plus how many things were
+   rejected, by reason code. Rejected model text is never stored, because a
+   post could steer the model into repeating a non-public post. Model errors
+   are stored as codes too.
+6. **Check again at build time.** The summary was written before the build,
+   about provisional leads. The build checks each sentence again against the
+   edition it actually renders: its leads, the topics shown, and the networks
+   still switched on. Sentences that no longer hold are dropped, and if more
+   than half fail, the template is rebuilt from the rendered edition. The
+   edition's trace records this as `summaryCheck`.
+
+The edition then opens with the summary paragraph, gives each lead a
+"Reactions" line, and ends the leads with "Among people you follow": each topic
+with its summary, counts, 1–3 linked public posts, and Like / Less like this
+links. Topic feedback stores the topic's title and centre, which later topic
+ranking reads. "Why is this here?" on an edition lists each story's matched
+posts with method and score, and a "Social signals" section at the bottom shows
+every group, the topics with their model input and output, and the summary's
+per-sentence check.
+
+Model use is bounded per run: at most 60 post checks, 12 group checks,
+8 reactions, `edition.social_topics_max` + 2 topic attempts and one summary,
+sequential through the same LLM endpoint as enrich, recorded in `llm_usage`
+with `social_*` feature names. A rebuild of the same day reuses earlier yes/no
+answers. The settings preview builds from the stored digest and makes no model
+calls.
+
+### Settings
+
+All are on Edition settings under **Social signals** (with reset and history),
+or via `pnpm lf settings set`:
+
+| Key | Default | What it does |
+|-----|---------|--------------|
+| `social.bluesky`, `social.mastodon` | `true` | Use this network's posts. Off keeps fetching but leaves them out; applies to an existing digest at build time. |
+| `social.feed_weights` | `{}` | Per-feed weight, 0–10, by feed id. Unset feeds use their kind's default: Following, home and lists 1, custom feeds 0.6, hashtags 0.5. 0 leaves a feed out. |
+| `social.match_threshold` | `0.6` | Cosine at or above which a post matches a story by meaning. |
+| `social.match_band` | `0.1` | Width of the band below the threshold where the model decides. |
+| `social.cluster_threshold` | `0.35` | Average similarity (on day-centred vectors) at which posts group into a topic. |
+| `social.min_cluster_authors` | `3` | Distinct people a topic needs. |
+| `edition.social_topics_max` | `3` | Topics shown in "Among people you follow" (0 hides the block). |
+| `edition.summary` | `true` | Write the summary paragraph. |
+| `edition.summary_words` | `120` | The summary's length cap (20–400), cut on a sentence boundary. |
+| `scoring.social` | `0.1` | Weight of the social feature in story ranking (0 turns it off). |
+
+### Tuning
+
+Change one setting at a time, then rebuild the day (Today → the **Social
+signals** step, then **Build the edition**) and read the edition's "Social
+signals" section and "Why is this here?" traces:
+
+- **Unrelated posts attached to stories:** raise `social.match_threshold`, or
+  narrow `social.match_band`. The trace's `judged` list shows every model
+  check with its score and answer.
+- **Obvious discussion missing from a story:** lower the threshold a little, or
+  widen the band (more model checks, up to the per-run cap).
+- **Topics that mix unrelated chatter:** raise `social.cluster_threshold`.
+  **One trend split into several topics:** lower it. **Topics from one or two
+  loud accounts:** raise `social.min_cluster_authors`.
+- **A feed that dominates:** lower its weight; a hashtag or custom feed you
+  care about can go above 1.
+- **Social reordering the leads too much, or too little:** adjust
+  `scoring.social`.
+
+`apps/core/scripts/social-calibrate.ts` (the tool the defaults came from) and
+`apps/core/scripts/social-dry-run.ts` both run against a **read-only**
+connection (they check, and refuse otherwise) and write only under
+`var/v6-calibration/`:
+
+```sh
+node apps/core/scripts/social-calibrate.ts --workspace <uuid> --days 2026-12-13 --stages links,meaning,cluster --center
+node apps/core/scripts/social-dry-run.ts --workspace <uuid> --day 2026-12-13 --max-llm 120
+```
+
+The calibration script reports match-score distributions and samples, and
+cluster listings at several cuts. The dry run computes the whole digest in
+memory with a metered model client: sequential calls, a 60-second abort, every
+call counted in `var/v6-calibration/model-calls.json`. It renders that day's
+edition with its trace to `var/v6-calibration/edition-<day>.html`.
+
+`pnpm demo:signals` goes from sign-in to an edition with social signals
+through the UI, against loopback fakes for a feed, Bluesky, Mastodon and the
+models, on a scratch database. It needs no GreenMail. It saves every page and
+a log under `var/v6-demo/`, then stops everything and drops the scratch
+database.
+
+## Interests and the filter file (M9)
+
+**Edition settings → Interests** holds the reader's taste as plain-language
+lines ("more: orchard irrigation sensors"), each with a weight. Accepted
+interests act as weighted theme preferences; a click an interest absorbed stops
+counting on its own. **Make proposals** (or `lf interests propose --workspace W`)
+groups unreviewed clicks into proposals for review. Nothing changes until the
+reader accepts.
+
+**The filter file** is pretty-printed JSON
+(`"format": "lightcone-forest-filter", "version": 1`):
+
+- **Exported:** accepted interests, muted topics as their titles, and the
+  edition and social settings that mean the same on any install. Example titles
+  from private sources (newsletters, Reddit captures, social posts, and themes
+  no shared source discussed) are left out unless the reader ticks the box.
+- **Never exported:** similarity thresholds, ids, per-feed weights, sources
+  (use OPML) and unreviewed clicks.
+- **Import** validates strictly (at most 256 KB, known format and version,
+  bounded counts and lengths). Unknown fields are listed and ignored. The
+  reader sees every change first, then chooses merge or replace.
+  - Replace retires the current interests, which can be restored, and ends
+    mutes the file does not list.
+  - Imported examples count as private, because a file cannot prove a title
+    was public.
+- **Embedding:** imported interests and mutes are embedded with this install's
+  model after the import commits. If the model is down, the next build embeds
+  them.
+- **Imported mutes** are text mutes: their title's query embedding is compared
+  with topic centroids at `social.text_mute_threshold` (default 0.62, see
+  `scripts/text-mute-calibrate.ts`), not the centroid-to-centroid
+  `social.mute_threshold`.
+
+```sh
+lf filter export --workspace W [--private-examples] [--out filter.json]
+lf filter import --workspace W filter.json [--mode merge|replace]   # shows the changes
+lf filter import --workspace W filter.json --mode replace --apply   # makes them
+```
+
+## Release work (M10)
+
+- **Models** (`apps/core/src/models/`): Settings → Models resolves each request's
+  config as saved values over the environment (`resolveEnrichConfig`). Every
+  vector cache is keyed by the embedding model, and query caches by the query
+  template too. Provider quirks are remembered per endpoint and model in process
+  memory. `apps/core/test/models.test.ts` drives fake servers for each quirk and
+  each Test-button answer.
+- **First run** (`apps/core/src/first-run.ts`): `/setup?token=…` while no
+  `login_identity` exists. `apps/core/test/first-run.test.ts`.
+- **Schedule** (`apps/core/src/schedule.ts`): `tick(db, now)` takes the time as an
+  argument; `apps/core/test/schedule.test.ts` drives it with a fake clock,
+  including the DST edges. `pnpm lf schedule status` prints every workspace's
+  schedule. Never turn a schedule on against a database you care about from a
+  test.
+- **Names** (`apps/core/src/db/upgrade-names.ts`): `pnpm lf upgrade-names` renames
+  a pre-0.1.0 database in place; see [upgrading.md](upgrading.md). Its tests build
+  old-named databases with per-run role names (including the
+  `--rename-existing-roles` case with a leftover database), so they never touch
+  the cluster's real `gf_*` or `lf_*` roles. The rename leaves a comment on the
+  `lf` schema; the core reads it to warn when such a database runs without
+  `LF_LINK_SECRET` (its old default was `gf_link_secret_dev`).
+- **Docker:** `Dockerfile`, `compose.yaml` and `docker/entrypoint.sh`;
+  `apps/core/test/container.test.ts` checks their promises statically. To try
+  the image, use your own project name and spare ports, for example
+  `docker build --pull=false -t lightcone-forest:local .` then
+  `docker compose -p lf-try --env-file <your env> up -d --no-build`, and
+  `docker compose -p lf-try stop` afterwards.
+- **Screenshots:** `node apps/core/scripts/ui-smoke.ts` (scratch database, fake
+  models, headless Firefox and Chromium) writes them under `var/`; the README's
+  come from there.
+
+## Environment
+
+| Variable               | Default       |
+|------------------------|---------------|
+| `LF_HOST` / `LF_PORT`  | `127.0.0.1` / `47801` |
+| `LF_ALLOW_NON_LOOPBACK` | unset (`1` allows a non-loopback `LF_HOST`) |
+| `LF_DB_HOST` / `LF_DB_PORT` | `127.0.0.1` / `55432` |
+| `LF_DB_NAME`           | `lightcone` (`gf` with `compose.dev.yaml`) |
+| `LF_OWNER_PASSWORD`    | `lf_owner_dev` |
+| `LF_APP_PASSWORD`      | `lf_app_dev`   |
+| `LF_SYSTEM_PASSWORD`   | `lf_system_dev` |
+| `LF_ADMIN_PASSWORD`    | `postgres`    |
+| `LF_LINK_SECRET`       | `lf_link_secret_dev` |
+| `LF_SECRETS_KEY`       | unset (required to connect newsletters and social accounts) |
+| `LF_JOBS`              | unset (`off` starts the core without its job runner) |
+| `LF_PUBLIC_BASE_URL`   | `http://127.0.0.1:47801` |
+| `LF_LLM_BASE_URL` / `LF_LLM_MODEL` / `LF_LLM_API_KEY` | unset (Settings → Models overrides) |
+| `LF_EMBEDDING_BASE_URL` / `LF_EMBEDDING_MODEL` / `LF_EMBEDDING_API_KEY` | unset (Settings → Models overrides) |
+| `LF_EMBEDDING_QUERY_TEMPLATE` | unset: no query prefix |
+| `LF_CONTAINER`         | unset (`1`, set by the image, changes the start-up note on the listening address) |
+| `LF_EMBEDDING_BATCH_SIZE` | `32`       |
+| `LF_WAYBACK_FALLBACK`   | `true`        |

@@ -1,0 +1,76 @@
+import { pathToFileURL } from 'node:url';
+import { serve } from '@hono/node-server';
+import { assertSafeConfig, checkBindAddress, readConfig } from './config.ts';
+import { applyLegacyEnv } from './env.ts';
+import { noteEmbeddingModel, resolveEnrichConfig } from './models/settings.ts';
+import { createKysely, createPool } from './db/pool.ts';
+import { firstRunMessage, issueFirstRunToken } from './first-run.ts';
+import { linkSecretWarning } from './db/upgrade-names.ts';
+import { migrationsPending } from './db/migrate.ts';
+import { pipelineHandlers } from './pipeline/steps.ts';
+import { startJobs } from './pipeline/runner.ts';
+import { startScheduler } from './schedule.ts';
+import { createApp } from './server/app.ts';
+import type { JobsOff } from './server/ui/system-actions.ts';
+
+export async function main(): Promise<void> {
+  applyLegacyEnv();
+  const config = readConfig();
+  assertSafeConfig(config, { superuser: false });
+  const warning = checkBindAddress(config);
+  if (warning) console.warn(warning);
+  const appPool = createPool(config.db, config.db.app);
+  const systemPool = createPool(config.db, config.db.system);
+
+  const systemDb = createKysely(systemPool);
+  const linkWarning = await linkSecretWarning(systemPool, process.env);
+  if (linkWarning) console.warn(linkWarning);
+  const jobsOff: JobsOff | undefined = process.env.LF_JOBS === 'off' ? 'LF_JOBS' : await migrationsPending(systemDb) ? 'migrations' : undefined;
+  // The environment may name another embedding model than last time: if so, reset the absolute thresholds.
+  if (jobsOff !== 'migrations') {
+    const change = await noteEmbeddingModel(systemDb, (await resolveEnrichConfig(systemDb)).embedding.model, null);
+    if (change) console.warn(`The embedding model changed from ${change.from} to ${change.to}; ${change.reset} similarity thresholds went back to their defaults. Re-embed recent items under Settings → Models.`);
+  }
+  // No account yet: a one-time link for the first run in the browser, new at each start until it is used.
+  const setupToken = jobsOff === 'migrations' ? null : await issueFirstRunToken(systemDb);
+  const jobs = await startJobs(systemPool, systemDb, pipelineHandlers(systemDb, config), !jobsOff);
+  // The daily schedule runs beside the job runner, never without it (LF_JOBS=off or pending migrations).
+  const scheduler = startScheduler(systemDb, { active: jobs.active });
+  // The UI offers runs only when this process's runner really started.
+  const app = createApp({
+    config,
+    appDb: createKysely(appPool),
+    systemDb,
+  }, {}, { jobsEnabled: jobs.active, jobsOff });
+
+  const server = serve(
+    { fetch: app.fetch, hostname: config.host, port: config.port },
+    (info) => {
+      console.log(`Lightcone Forest core listening on http://${info.address}:${info.port}`);
+      if (setupToken) console.log(firstRunMessage(config.publicBaseUrl, setupToken));
+    },
+  );
+  let stopping = false;
+  const stop = async () => {
+    if (stopping) return;
+    stopping = true;
+    await scheduler.stop();
+    await jobs.stop();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    await Promise.all([appPool.end(), systemPool.end()]);
+  };
+  process.once('SIGINT', () => { void stop(); });
+  process.once('SIGTERM', () => { void stop(); });
+}
+
+const invokedPath = process.argv[1];
+const isMain =
+  typeof invokedPath === 'string' && import.meta.url === pathToFileURL(invokedPath).href;
+if (isMain) {
+  main().catch((error: unknown) => {
+    // Our own refusals are written for the operator and carry no secrets; anything else stays generic.
+    const own = error instanceof Error && /^(Refusing to start|A core job runner is already active)/.test(error.message);
+    console.error(own ? (error as Error).message : 'Core could not start. Check database migrations and job runner status.');
+    process.exitCode = 1;
+  });
+}

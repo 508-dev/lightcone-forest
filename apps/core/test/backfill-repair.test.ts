@@ -1,0 +1,69 @@
+// Migration 0029: 0027's backfills ran as the owner, which FORCE row-level security hides every row from, so
+// on an existing install they changed nothing. This rebuilds that state and runs the repair as the owner.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { sql } from 'kysely';
+import { setupTestDb, teardownTestDb, createWorkspaceUser, type TestDb } from './helpers.ts';
+import { createKysely, createPool } from '../src/db/pool.ts';
+import { addFeed } from '../src/feeds/admin.ts';
+import { ingestSource } from '../src/ingest.ts';
+import { insertEnrichment } from '../src/enrich/db.ts';
+import { up as repair } from '../src/db/migrations/0029_backfill_under_force_rls.ts';
+
+let t: TestDb;
+before(async () => { t = await setupTestDb(); });
+after(async () => { if (t) await teardownTestDb(t); });
+
+const LEGACY_TEMPLATE = 'Instruct: Given a news story or discussion theme, retrieve the most similar stories and themes\nQuery: {text}';
+
+test('0029 repeats the model and admin backfills under forced row-level security, and a second run changes nothing', async () => {
+  const ws = await createWorkspaceUser(t.systemDb, 'Backfill repair', 'reader');
+  const db = t.systemDb;
+  // An install from before M10: one account that can sign in, no admin, and vectors that name no model.
+  await sql`insert into login_identity(user_id,email,normalized_email) values (${ws.userId},'reader@example.test','reader@example.test')`.execute(db);
+  await sql`update app_user set is_admin=false`.execute(db);
+  const feed = await addFeed(db, ws.workspaceId, 'https://repair.example.test/rss', { title: 'Invented Feed' });
+  await ingestSource(db, feed, [{ sourcePlatform: 'rss', sourceId: 'repair-0', type: 'article', title: 'A story',
+    url: 'https://repair.example.test/a', published: '2026-12-10T05:00:00.000Z', content: 'Text.' }]);
+  const item = (await sql<{ id: string }>`select id from item where source_id=${feed}`.execute(db)).rows[0]!.id;
+  await insertEnrichment(db, { itemId: item, kind: 'embedding', inputHash: 'h', promptVersion: 'v1', model: 'legacy-embed', status: 'done',
+    output: { embedding: [1, 0] }, error: null });
+  await sql`insert into preference_event(workspace_id,user_id,kind,theme_text,topic_embedding)
+    values (${ws.workspaceId},${ws.userId},'mute_topic','Harbour news','{1,0}'::real[])`.execute(db);
+  await sql`insert into edition_topic(id,workspace_id,day,title,centroid)
+    values (gen_random_uuid(),${ws.workspaceId},'2026-12-10','Harbour news','{1,0}'::real[])`.execute(db);
+  await sql`insert into social_digest(workspace_id,day,status,digest) values (${ws.workspaceId},'2026-12-10','done','{"topics":[]}'::jsonb)`.execute(db);
+  await sql`insert into theme_embedding(theme_text,theme_norm,model,input_hash,embedding,query_embedding)
+    values ('Rust','rust','legacy-embed','h','{1,0}'::real[],'{0,1}'::real[])`.execute(db);
+  await sql`insert into workspace_theme_embedding(workspace_id,theme_norm,model,query_embedding)
+    values (${ws.workspaceId},'harbour news',${JSON.stringify(['http://models.example.test/v1', 'legacy-embed', 'v1'])},'{0,1}'::real[])`.execute(db);
+
+  const state = async () => ({
+    admins: (await sql<{ id: string }>`select id from app_user where is_admin`.execute(db)).rows.map(r => r.id),
+    vote: (await sql<{ m: string | null }>`select embedding_model as m from preference_event where kind='mute_topic'`.execute(db)).rows[0]!.m,
+    topic: (await sql<{ m: string | null }>`select embedding_model as m from edition_topic`.execute(db)).rows[0]!.m,
+    digest: (await sql<{ m: string | null }>`select digest->>'embeddingModel' as m from social_digest`.execute(db)).rows[0]!.m,
+    template: (await sql<{ q: string | null }>`select query_template as q from theme_embedding where theme_norm='rust'`.execute(db)).rows[0]!.q,
+    keys: (await sql<{ model: string }>`select model from workspace_theme_embedding`.execute(db)).rows.map(r => JSON.parse(r.model) as string[]),
+    forced: (await sql<{ n: number }>`select count(*)::int as n from pg_class where relname = any(${['app_user', 'login_identity', 'enrichment',
+      'preference_event', 'edition_topic', 'social_digest', 'theme_embedding', 'workspace_theme_embedding']}::text[])
+      and relnamespace = 'lf'::regnamespace and relforcerowsecurity`.execute(db)).rows[0]!.n,
+  });
+  const before = await state();
+  assert.deepEqual([before.admins, before.vote, before.topic, before.digest, before.template], [[], null, null, null, null]);
+
+  const ownerPool = createPool(t.config, t.config.owner);
+  try {
+    // The owner is not BYPASSRLS: without lifting the force, these updates would match nothing.
+    await repair(createKysely(ownerPool));
+    const after = await state();
+    assert.deepEqual(after.admins, [ws.userId], 'the account that can sign in becomes the instance admin');
+    assert.deepEqual([after.vote, after.topic, after.digest], ['legacy-embed', 'legacy-embed', 'legacy-embed']);
+    assert.equal(after.template, LEGACY_TEMPLATE);
+    assert.deepEqual(after.keys, [['http://models.example.test/v1', 'legacy-embed', 'v1', LEGACY_TEMPLATE]]);
+    assert.equal(after.forced, 8, 'every table forces row-level security again');
+
+    await repair(createKysely(ownerPool));
+    assert.deepEqual(await state(), after, 'a second run changes nothing');
+  } finally { await ownerPool.end(); }
+});

@@ -1,0 +1,125 @@
+import { todayRoutes } from './today.ts';
+import { editionsRoutes } from './editions.ts';
+import { newsletterRoutes } from './newsletters.ts';
+import { Hono } from 'hono';
+import { readFileSync } from 'node:fs';
+import { getCookie } from 'hono/cookie';
+import { bodyLimit } from 'hono/body-limit';
+import { LOGIN_ERROR } from '../../login-auth.ts';
+import { type UiEnv, type UiContext, formText, hiddenCsrf } from './context.ts';
+import { sourcesRoutes } from './sources.ts';
+import { interestsRoutes } from './interests.ts';
+import { settingsRoutes } from './settings.ts';
+import { devicesRoutes } from './devices.ts';
+import { socialRoutes } from './social.ts';
+import { UiForbidden, UiNotFound } from './system-actions.ts';
+import { modelsRoutes } from './models.ts';
+import { scheduleRoutes } from './schedule.ts';
+import { html, page, notices, invalid, fieldError } from './html.ts';
+import { setupPages } from './setup.ts';
+import { AddressLimiter, anonymousCsrf, assertUiOrigin, clientAddress as address, cookieName, csrfToken, CSP, equal, safeNext, sameOrigin, sessionCookie } from './protection.ts';
+
+export function createUi(ctx: UiContext): Hono<UiEnv> {
+  const { auth, config } = ctx;
+  assertUiOrigin(config);
+  const app = new Hono<UiEnv>();
+  const limiter = new AddressLimiter();
+  const errors = new Map<string, number>();
+  const script = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('./app.css', import.meta.url), 'utf8');
+  app.use('*', async (c, next) => {
+    c.header('Content-Security-Policy', CSP); c.header('X-Content-Type-Options', 'nosniff');
+    c.header('Referrer-Policy', 'same-origin'); c.header('Cache-Control', 'no-store');
+    await next();
+  });
+  // Login, setup and password change share one per-address budget: each
+  // attempt runs a 128 MB scrypt derivation.
+  app.route('/', setupPages(auth, config, limiter, ctx.actions));
+  app.get('/static/app.js', c => { c.header('Content-Type', 'text/javascript; charset=utf-8'); c.header('X-Content-Type-Options', 'nosniff'); return c.body(script); });
+  app.get('/static/app.css', c => { c.header('Content-Type', 'text/css; charset=utf-8'); return c.body(css); });
+  app.use('*', bodyLimit({ maxSize: 1024 * 1024 + 16 * 1024,
+    onError: c => c.html(page('Request too large', html`<p>OPML uploads must be no larger than 1 MB.</p>`), 413) }));
+  app.get('/login', async c => {
+    const csrf = anonymousCsrf(c, config, true);
+    const failed = (errors.get(csrf) ?? 0) > Date.now(); errors.delete(csrf);
+    const fresh = !await ctx.actions.firstRun.hasAccounts();
+    return c.html(page('Sign in', html`
+      ${fresh ? html`<p class="notice" role="status">No account exists yet. Open the one-time setup link printed in the core's log (it starts with <code>/setup?token=</code>).</p>` : html``}
+      ${notices(failed ? {errors: {email: LOGIN_ERROR, password: LOGIN_ERROR}} : {})}
+      <form method="post" action="/login"><input type="hidden" name="csrf" value="${csrf}">
+      <input type="hidden" name="next" value="${safeNext(c.req.query('next'))}">
+      <label for="email">Email</label><input type="email" id="email" name="email" autocomplete="username" required maxlength="320" ${invalid('email', failed ? {email: LOGIN_ERROR} : {})}>${fieldError('email', failed ? {email: LOGIN_ERROR} : {})}
+      <label for="password">Password</label><input type="password" id="password" name="password" autocomplete="current-password" required maxlength="256" ${invalid('password', failed ? {password: LOGIN_ERROR} : {})}>${fieldError('password', failed ? {password: LOGIN_ERROR} : {})}
+      <button>Sign in</button></form><p>Need a setup or reset link? Ask your administrator.</p>`));
+  });
+  app.post('/login', async c => {
+    const form = await c.req.parseBody(); const csrf = anonymousCsrf(c, config, false);
+    if (!sameOrigin(c, config) || !csrf || !equal(formText(form, 'csrf'), csrf)) return c.html(page('Request refused', html`<p>Reload the form and try again.</p>`), 403);
+    const session = limiter.allow(address(c)) ? await auth.login(formText(form, 'email'), formText(form, 'password')) : null;
+    if (!session) {
+      for (const [key, expires] of errors) if (expires <= Date.now()) errors.delete(key);
+      if (errors.size < 10_000) errors.set(csrf, Date.now() + 1800_000);
+      return c.redirect('/login', 303);
+    }
+    sessionCookie(c, config, session.token);
+    return c.redirect(safeNext(formText(form, 'next')), 303);
+  });
+  app.use('*', async (c, next) => {
+    if (c.req.path.startsWith('/static/')) return next();
+    const session = await auth.resolve(getCookie(c, cookieName(config)));
+    if (!session) {
+      if (c.req.method === 'POST') return c.html(page('Request refused', html`<p>Your session has expired. Sign in and try again.</p>`), 403);
+      return c.redirect(`/login?next=${encodeURIComponent(safeNext(c.req.path))}`, 303);
+    }
+    c.set('session', session);
+    if (c.req.method === 'POST') {
+      if (!sameOrigin(c, config)) return c.html(page('Request refused', html`<p>Reload the form and try again.</p>`), 403);
+      const form = await c.req.parseBody();
+      if (!equal(formText(form, 'csrf'), csrfToken(session))) return c.html(page('Request refused', html`<p>Reload the form and try again.</p>`), 403);
+      c.set('form', form);
+    }
+    await next();
+  });
+  app.use('*',async(c,next)=> {
+    if(c.req.path!=='/today' && c.req.path!=='/logout' && await ctx.actions.migrationsPending(c.get('session')))
+      return c.html(page('Database update needed',html`<p>Run <code>pnpm lf migrate</code>.</p><a href="/today">Today</a>`,c.get('session')),503);
+    await next();
+  });
+  app.get('/', c => c.redirect('/today', 303));
+  app.post('/logout', async c => {
+    await auth.revoke(c.get('session')); sessionCookie(c, config, ''); return c.redirect('/login', 303);
+  });
+  app.get('/account', async c => {
+    const session = c.get('session'); const flash = await auth.takeFlash(session);
+    return c.html(page('Account', html`
+      ${notices(flash)}
+      <form method="post">${hiddenCsrf(session)}<fieldset><legend>Change password</legend>
+      <label for="current">Current password</label><input id="current" name="current" type="password" autocomplete="current-password" required maxlength="256">
+      <label for="password">New password (12–256 characters)</label><input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256" ${invalid('password',flash.errors)}>${fieldError('password',flash.errors)}</fieldset>
+      <button>Change password</button></form>`, session));
+  });
+  app.post('/account', async c => {
+    const session = c.get('session'); const form = c.get('form');
+    const result = limiter.allow(address(c)) ? await auth.changePassword(session, formText(form, 'current'), formText(form, 'password')) : LOGIN_ERROR;
+    if (typeof result === 'string') await auth.flash(session, { errors: { password: result } });
+    else {
+      sessionCookie(c, config, result.token);
+      await auth.flash(result.session, {message: 'Password changed. Other sessions have been signed out.'});
+    }
+    return c.redirect('/account', 303);
+  });
+  sourcesRoutes(app,ctx);
+  settingsRoutes(app,ctx);
+  modelsRoutes(app,ctx);
+  scheduleRoutes(app,ctx);
+  interestsRoutes(app,ctx);
+  devicesRoutes(app,ctx);
+  socialRoutes(app,ctx);
+  newsletterRoutes(app,ctx);
+  editionsRoutes(app,ctx);
+  todayRoutes(app,ctx);
+  app.onError((error, c) => error instanceof UiForbidden ? c.html(page('Not allowed',html`<p>Only the instance admin can open this page.</p><p><a href="/today">Today</a></p>`,c.get('session')),403) :
+    error instanceof UiNotFound ? c.html(page('Not found',html`<p>This source is not available.</p>`),404) : c.html(page('Unable to complete request', html`<p>Please try again. No private details are included in this error.</p>`), 500));
+  app.notFound(c => c.html(page('Not found', html`<p>This page is not available.</p>`), 404));
+  return app;
+}

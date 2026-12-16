@@ -1,0 +1,162 @@
+# Self-hosting
+
+Lightcone Forest is one core process and one Postgres database. `compose.yaml` runs both. This page
+covers what you need, the first start, exposing it safely, backups, upgrades, the daily schedule
+and logs.
+
+## Requirements
+
+- Docker with Compose v2 (`docker compose`), on Linux, macOS or Windows (WSL 2).
+- About 1 GB of memory for the core and Postgres together, and a few GB of disk. The database
+  grows with your sources: every story, its summary and its vector are kept.
+- A language model and an embedding model behind an OpenAI-compatible API: a hosted service
+  (OpenAI, OpenRouter) or one you run (Ollama, llama.cpp, vLLM, LM Studio). See
+  [models.md](models.md). You can start without them: fetching works, enriching and building wait
+  until both are set.
+
+Without Docker: Node.js 22, pnpm, Postgres 17 and Python 3.11+ (for newsletters). See
+[DEVELOPMENT.md](DEVELOPMENT.md).
+
+## First start
+
+```sh
+git clone https://github.com/<owner>/lightcone-forest.git
+cd lightcone-forest
+cp .env.example .env
+```
+
+Edit `.env` and replace every value marked as required: the superuser password, the three role
+passwords and the link secret. `openssl rand -base64 32` makes a good value. Also set
+`LF_SECRETS_KEY` (same command) if you want newsletters, Bluesky, Mastodon or saved model API keys.
+Keep a copy of `.env` somewhere safe: the secrets key can't be recovered.
+
+```sh
+docker compose up -d --build
+docker compose logs core
+```
+
+The log ends with a one-time setup link:
+
+```
+No account exists yet. To set up this instance, open this one-time link within 24 hours:
+
+  http://127.0.0.1:47801/setup?token=…
+```
+
+Open it, name your workspace, choose an email and password, check the time zone, and you land on
+Today. That account is the **instance admin**: it alone sets the models (Settings → Models) and
+the schedule (Settings → Schedule). The link works once, and for 24 hours. If it expires, restart
+the core (`docker compose restart core`) for a new one. After the first account exists, `/setup`
+is gone.
+
+Then follow Today's **Getting started** list: connect a model, add sources (see
+[sources.md](sources.md)), and make yesterday's edition.
+
+More accounts are made from the command line:
+
+```sh
+docker compose exec core lf-entrypoint lf admin create-workspace --name "Second reader"
+docker compose exec core lf-entrypoint lf users invite --workspace second-reader --email reader@example.org
+```
+
+The second command prints a one-time link to send to that reader.
+
+## What each container does
+
+| Container | What it does |
+|---|---|
+| `db` (`postgres:17`) | The database. Not published on any port; only the core reaches it. Data in the `pgdata` volume. |
+| `core` (built from `Dockerfile`) | On each start: creates the database roles and schemas if needed (as the Postgres superuser), runs the migrations, then starts the web UI, the API, the job runner and the daily schedule, without the superuser password. Runs the newsletter bridge (Python) as a child process. Its state (newsletter cursors) is in the `state` volume. |
+
+The core runs as an unprivileged user. Its health check calls `/healthz`.
+
+## Exposing it safely
+
+By default the core is published on `127.0.0.1:47801` only: just this machine can reach it. To
+read your editions on other devices, choose one of these.
+
+- **A private network** such as Tailscale or WireGuard. Use Tailscale Serve (or similar) to give
+  the core an `https://` name on your tailnet, set `LF_PUBLIC_BASE_URL` to that address, and keep
+  the bind address on loopback.
+- **A reverse proxy with TLS** (Caddy, nginx, Traefik) in front of `127.0.0.1:47801`. Set
+  `LF_PUBLIC_BASE_URL=https://your.domain` and restart the core. Sign-in cookies are then marked
+  `Secure`, and links in editions use that address.
+
+Don't publish the core on a public address over plain HTTP: passwords and session cookies would
+cross the network unencrypted. `LF_PUBLIC_BASE_URL` must be the exact origin readers use, because
+forms from any other origin are refused.
+
+Feed readers fetch editions from `/feeds/<token>/editions.atom`, and the Reddit extension posts to
+`/api/v1/ingest`. Both must be able to reach the address you chose.
+
+## Backups
+
+Back up the database; everything is in it except `.env` and the newsletter cursors.
+
+```sh
+docker compose exec -T db pg_dump -U postgres -Fc lightcone > lightcone-$(date +%F).dump
+```
+
+Keep `.env` with your backups, or at least `LF_SECRETS_KEY` and `LF_LINK_SECRET`: without the
+secrets key, saved passwords and API keys can't be read, and without the link secret, feedback
+links in old editions stop working.
+
+To restore, with the same `.env` as the backup:
+
+```sh
+docker compose up -d            # a fresh install creates the database roles on its first start
+docker compose stop core
+docker compose exec -T db dropdb -U postgres lightcone
+docker compose exec -T db createdb -U postgres lightcone
+docker compose exec -T db pg_restore -U postgres -d lightcone < lightcone-2026-12-01.dump
+docker compose start core
+```
+
+The core bootstraps and migrates on start, so a backup from an older version is upgraded as it
+starts.
+
+## Upgrading
+
+```sh
+docker compose exec -T db pg_dump -U postgres -Fc lightcone > before-upgrade.dump
+git pull
+docker compose up -d --build
+docker compose logs core
+```
+
+Migrations run automatically on start. Read `CHANGELOG.md` first: some releases ask for a step of
+their own. Upgrading from a release before 0.1.0 (when the project was called great-filter) needs
+the steps in [upgrading.md](upgrading.md).
+
+## The daily schedule
+
+Nothing runs on its own until you turn it on. Under **Settings → Schedule** the instance admin
+turns on each workspace's daily edition and picks a time (06:00 by default) in that workspace's
+time zone. At that time the core makes yesterday's edition, exactly as Today's button would.
+Today shows the next edition's time, or "Schedule off".
+
+- If the machine was asleep or the core was stopped at that time, the edition is still made when
+  the core comes back within the catch-up window (12 hours by default, on the same page). Older
+  misses are skipped and noted.
+- A workspace with a run already in progress waits for it.
+- Clock changes are handled: one edition per local day.
+- `LF_JOBS=off` turns off the job runner and the schedule.
+- `docker compose exec core lf-entrypoint lf schedule status` lists every workspace's schedule
+  and next run.
+
+## Logs
+
+```sh
+docker compose logs -f core
+docker compose logs db
+```
+
+The core logs start-up (bootstrap, migrations, the setup link while there is no account),
+scheduled runs and missed ones, and job runner activity. It never logs passwords, tokens other
+than the one-time setup link, or the text of your sources. A run's progress and errors are on
+Today, in plain words.
+
+## Stopping and removing
+
+`docker compose stop` stops both containers and keeps everything. `docker compose down` removes
+the containers but keeps the volumes. Only `docker compose down --volumes` deletes your data.

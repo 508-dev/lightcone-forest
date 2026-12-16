@@ -1,0 +1,94 @@
+# Sources
+
+Everything starts on **Sources & feeds**. You don't need every source: an edition can be made
+from feeds alone. Each source has its own section in the edition, and Today's Getting started
+list shows which ones are connected.
+
+Some sources keep a secret (a mailbox password, a Bluesky app password, a Mastodon token). Those
+need `LF_SECRETS_KEY` set (see [self-hosting.md](self-hosting.md)); the secret is stored encrypted
+and never shown again.
+
+## Feeds and OPML
+
+- **Add a feed:** paste a site or feed address. When a page lists several feeds you choose one.
+  RSS, Atom and JSON Feed work.
+- **Import OPML:** upload your feed reader's export (up to 1 MB). Folders become edition
+  sections, in the file's order. **Export OPML** gives the list back.
+- A feed is fetched at most every five minutes. Failing feeds back off, and Sources & feeds shows
+  their health with a **Try again** button.
+- Addresses that look secret (with a token or key in them) are kept personal to your workspace;
+  other feeds are shared between workspaces on the same instance, so each is fetched once.
+- Feeds on private or local network addresses are refused. The core only fetches public sites.
+
+From the command line: `lf feeds add`, `lf feeds import-opml`, `lf feeds export-opml` and
+`lf feeds list`.
+
+## Hacker News
+
+**Subscribe** under Hacker News. Each edition then includes that day's front page (a UTC day),
+with each story's discussion summarized: what commenters agree on, disagree about, and quotes
+that are checked against the thread. A day that is already complete isn't fetched again.
+
+## Newsletters (email)
+
+Newsletters are read from a mailbox folder over IMAP with TLS.
+
+1. Create a folder (or a label) for newsletters in your mail account, and a filter that moves
+   them there. Many providers need an app password for IMAP.
+2. On Sources & feeds → **Email newsletters**, enter the server, user, app password and folder,
+   and press **Test connection**.
+3. Each run reads new mail from that folder only. Mail is marked as read unless you turn that off.
+
+The core runs a small Python bridge for this (Python 3.11+ standard library; included in the
+image). Only the folder you chose is read, only over TLS, and links in the mail aren't followed
+when it is read. A newsletter becomes a story in the Newsletters section, summarized from its own
+text; its links aren't fetched.
+
+## Bluesky
+
+1. In Bluesky, open **Settings → Privacy and security → App passwords** and add one. Leave
+   **Allow access to your direct messages** unticked. Use an app password, never your account
+   password.
+2. On Sources & feeds → **Social accounts → Connect Bluesky**, enter your handle and the app
+   password.
+3. Your **Following** timeline is added automatically. Add custom feeds and lists by pasting their
+   links, or choose one of your lists.
+
+## Mastodon
+
+1. On your server, open **Preferences → Development → New application**. Clear every scope that
+   is ticked by default, tick only `read:statuses`, `read:lists` and `read:accounts`, and copy
+   **Your access token**.
+2. On Sources & feeds → **Connect Mastodon**, enter your server's `https://` address and the
+   token.
+3. Your **Home** timeline is added automatically. Add lists and hashtags there too.
+
+Posts from Bluesky and Mastodon are never listed in the edition on their own. They become
+signals: how many people you follow shared or discussed a story, what they said about it, and the
+topics they discussed that matched none of your stories ("Among people you follow"). You can mute
+a topic from the edition.
+
+## Reddit (Firefox extension)
+
+The Firefox add-on in `apps/browser-extension/` sends the Reddit posts and comments you see to
+your server, where they become the edition's Reddit section. It reads only what is on screen on
+`www.reddit.com` (the home feed, subreddit listings and post pages), never scrolls or fetches
+anything itself, and never sends usernames.
+
+1. On **Connected devices**, add a device and copy its token (shown once).
+2. In Firefox 127 or newer, open `about:debugging#/runtime/this-firefox`, choose **Load Temporary
+   Add-on** and pick `apps/browser-extension/manifest.json`. (A temporary add-on is removed when
+   Firefox restarts; load it again then.)
+3. In the add-on's options, enter your server's address (the `LF_PUBLIC_BASE_URL`), paste the
+   token and choose **Save and allow this server**.
+4. Browse Reddit. The toolbar badge shows whether it's capturing; the popup shows the counts.
+
+**Pause** stops capturing. **Unpair** removes the token from the browser; also revoke the device
+on Connected devices. More detail, including exactly what is and isn't captured, is in
+[DEVELOPMENT.md](DEVELOPMENT.md#reddit-capture-extension).
+
+## Your own scripts
+
+Any program can send items with a device token that has the `ingest` scope:
+`POST /api/v1/ingest` with `Authorization: Bearer <token>` and a JSON body
+`{"items": [...]}`. The item format is in `packages/schema/src/ingest.ts`.

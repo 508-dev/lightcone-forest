@@ -1,0 +1,54 @@
+# Lightcone Forest for self-hosting: Postgres 17 and the core.
+#
+#   cp .env.example .env     # then fill in every value marked "required"
+#   docker compose up -d --build
+#   docker compose logs core # the one-time setup link is printed here on first start
+#
+# The core listens on 127.0.0.1:47801 on this machine only. To reach it from elsewhere, put a TLS
+# reverse proxy in front and set LF_PUBLIC_BASE_URL to its https:// address (see docs/self-hosting.md).
+# The database has no published port. Data lives in two named volumes: `pgdata` (the database) and
+# `state` (the newsletter bridge's cursors). Back up the database with `pg_dump` (docs/upgrading.md).
+name: lightcone-forest
+
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${LF_DB_NAME:-lightcone}
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${LF_ADMIN_PASSWORD:?Set LF_ADMIN_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ${LF_DB_NAME:-lightcone}"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  core:
+    image: ${LF_IMAGE:-lightcone-forest:local}
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: true
+    environment:
+      # Fixed inside the container; everything else comes from .env.
+      LF_DB_HOST: db
+      LF_DB_PORT: "5432"
+      LF_HOST: 0.0.0.0
+      LF_PORT: "47801"
+      LF_ALLOW_NON_LOOPBACK: "1"
+      LF_PUBLIC_BASE_URL: ${LF_PUBLIC_BASE_URL:-http://127.0.0.1:47801}
+    ports:
+      - "${LF_BIND_ADDRESS:-127.0.0.1}:${LF_BIND_PORT:-47801}:47801"
+    volumes:
+      - state:/app/var
+
+volumes:
+  pgdata:
+  state:
