@@ -1,0 +1,279 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer, type Server } from 'node:http';
+import { sql } from 'kysely';
+import { itemIdBySourceItemId, setupTestDb, teardownTestDb, type TestDb } from './helpers.ts';
+import { withSystem } from '../src/db/scope.ts';
+import * as admin from '../src/admin.ts';
+import { ingestShared } from '../src/ingest.ts';
+import { extractArticle, runArticleText } from '../src/enrich/article-text.ts';
+import { runArticleSummary } from '../src/enrich/article-summary.ts';
+import { runDiscussionSummary } from '../src/enrich/discussion-summary.ts';
+import { insertEnrichment } from '../src/enrich/db.ts';
+import type { EnrichConfig } from '../src/enrich/config.ts';
+
+const AS_OF = '2026-12-10T00:00:00.000Z';
+
+let t: TestDb;
+let sourceId: string;
+
+before(async () => {
+  t = await setupTestDb();
+  const source = await withSystem(t.systemDb, (db) =>
+    admin.createSharedSource(db, { kind: 'hn', platform: 'hacker-news', key: 'hn:enrich' }),
+  );
+  sourceId = source.id;
+});
+after(async () => {
+  await teardownTestDb(t);
+});
+
+function makeConfig(port: number): EnrichConfig {
+  return {
+    articleSummary: { baseUrl: `http://127.0.0.1:${port}`, model: 'test-model' },
+    discussionSummary: { baseUrl: `http://127.0.0.1:${port}`, model: 'test-model' },
+    embedding: { baseUrl: `http://127.0.0.1:${port}`, model: 'test-embedding-model' },
+    discussionMaxChars: 40000,
+    discussionMaxReplies: 2,
+    discussionCommentTruncate: 600,
+    articleSummaryMaxInput: 30000,
+    embeddingBatchSize: 32,
+    waybackFallback: false,
+  };
+}
+
+async function startMockLlm(content: string): Promise<{ server: Server; port: number }> {
+  return startMockLlmSequence([content]);
+}
+
+async function startMockLlmSequence(contents: string[]): Promise<{ server: Server; port: number }> {
+  let call = 0;
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      const content = contents[Math.min(call, contents.length - 1)] ?? '';
+      call += 1;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { content } }],
+          usage: { prompt_tokens: 10, completion_tokens: 5 },
+        }),
+      );
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  return { server, port: addr.port };
+}
+
+async function close(server: Server): Promise<void> {
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+}
+
+test('extractArticle pulls text out of HTML via Readability', () => {
+  const html =
+    '<html><head><title>My Article</title></head><body><article><h1>My Article</h1><p>Hello readable world.</p></article></body></html>';
+  const article = extractArticle(html);
+  assert.match(article.text, /Hello readable world/);
+  assert.ok(article.title);
+});
+
+test('article_text marks an item with no URL as unsupported', async () => {
+  await ingestShared({
+    systemDb: t.systemDb,
+    sourceId,
+    sourcePlatform: 'hacker-news',
+    items: [
+      {
+        sourcePlatform: 'hacker-news',
+        sourceId: 'no-url',
+        type: 'note',
+        title: 'no url',
+        engagement: { points: 1, comments: 0, asOf: AS_OF },
+      },
+    ],
+  });
+  const itemId = await itemIdBySourceItemId(t.systemDb, 'no-url');
+  assert.equal(await runArticleText(t.systemDb, itemId), 'unsupported');
+});
+
+test('article_summary summarizes article text and records llm_usage', async () => {
+  await ingestShared({
+    systemDb: t.systemDb,
+    sourceId,
+    sourcePlatform: 'hacker-news',
+    items: [
+      {
+        sourcePlatform: 'hacker-news',
+        sourceId: 'sum-story',
+        type: 'article',
+        title: 'T',
+        url: 'https://example.com/t',
+        engagement: { points: 1, comments: 0, asOf: AS_OF },
+      },
+    ],
+  });
+  const storyId = await itemIdBySourceItemId(t.systemDb, 'sum-story');
+  await withSystem(t.systemDb, (db) =>
+    insertEnrichment(db, {
+      itemId: storyId,
+      kind: 'article_text',
+      inputHash: 'x',
+      promptVersion: 'v1',
+      model: 'readability',
+      status: 'done',
+      output: { text: 'The article body.' },
+      error: null,
+    }),
+  );
+
+  const { server, port } = await startMockLlm(JSON.stringify({ summary: 'A summary', key_points: ['p1', 'p2'] }));
+  try {
+    assert.equal(await runArticleSummary(t.systemDb, storyId, makeConfig(port)), 'done');
+
+    const row = await withSystem(t.systemDb, async (db) => {
+      const r = await sql<{ output: Record<string, unknown> | null; model: string }>`
+        select output, model from enrichment
+        where item_id = ${storyId} and kind = 'article_summary' and status = 'done'
+      `.execute(db);
+      return r.rows[0];
+    });
+    assert.ok(row);
+    assert.equal(row!.model, 'test-model');
+    assert.equal((row!.output as Record<string, unknown>).summary, 'A summary');
+
+    const usage = await withSystem(t.systemDb, async (db) => {
+      const r = await sql<{ n: string }>`
+        select count(*)::text as n from llm_usage where feature = 'article_summary'
+      `.execute(db);
+      return Number(r.rows[0]!.n);
+    });
+    assert.ok(usage >= 1);
+  } finally {
+    await close(server);
+  }
+});
+
+test('discussion_summary verifies quotes and drops invalid ones', async () => {
+  await ingestShared({
+    systemDb: t.systemDb,
+    sourceId,
+    sourcePlatform: 'hacker-news',
+    items: [
+      {
+        sourcePlatform: 'hacker-news',
+        sourceId: 'disc-story',
+        type: 'article',
+        title: 'D',
+        url: 'https://example.com/d',
+        engagement: { points: 5, comments: 2, asOf: AS_OF },
+      },
+      {
+        sourcePlatform: 'hacker-news',
+        sourceId: 'dc1',
+        type: 'note',
+        content: 'The first comment says nothing in particular about this specific topic.',
+        url: 'https://news.ycombinator.com/item?id=1',
+        thread: { root: 'disc-story', parent: 'disc-story' },
+        engagement: { siblingRank: 1, asOf: AS_OF },
+        actor: { name: 'bob' },
+      },
+      {
+        sourcePlatform: 'hacker-news',
+        sourceId: 'dc2',
+        type: 'note',
+        content: 'The second comment disagrees.',
+        url: 'https://news.ycombinator.com/item?id=2',
+        thread: { root: 'disc-story', parent: 'disc-story' },
+        engagement: { siblingRank: 2, asOf: AS_OF },
+        actor: { name: 'carol' },
+      },
+    ],
+  });
+  const storyId = await itemIdBySourceItemId(t.systemDb, 'disc-story');
+
+  const llmOutput = JSON.stringify({
+    themes: ['theme1'],
+    pushback: 'some pushback',
+    corrections: 'a correction',
+    quotes: [
+      { author: 'bob', text: 'says nothing in particular about this specific topic', commentId: 'dc1' },
+      { author: 'carol', text: 'NOT A REAL SUBSTRING', commentId: 'dc2' },
+    ],
+  });
+  const { server, port } = await startMockLlm(llmOutput);
+  try {
+    assert.equal(await runDiscussionSummary(t.systemDb, storyId, makeConfig(port)), 'done');
+
+    const row = await withSystem(t.systemDb, async (db) => {
+      const r = await sql<{ output: Record<string, unknown> | null }>`
+        select output from enrichment
+        where item_id = ${storyId} and kind = 'discussion_summary' and status = 'done'
+      `.execute(db);
+      return r.rows[0];
+    });
+    assert.ok(row);
+    const output = row!.output as {
+      themes: string[];
+      quotes: Array<{ author: string; text: string; commentId: string }>;
+    };
+    assert.deepEqual(output.themes, ['theme1']);
+    assert.equal(output.quotes.length, 1);
+    assert.equal(output.quotes[0]!.author, 'bob'); // corrected from the DB
+    assert.equal(output.quotes[0]!.text, 'says nothing in particular about this specific topic');
+  } finally {
+    await close(server);
+  }
+});
+
+test('discussion_summary retries an empty narrative for a thread with >=10 comments', async () => {
+  const comments = Array.from({ length: 10 }, (_, i) => ({
+    sourcePlatform: 'hacker-news',
+    sourceId: `nr-c${i}`,
+    type: 'note',
+    content: `Comment number ${i} with a substantive point about the article.`,
+    thread: { root: 'nr-story', parent: 'nr-story' },
+    engagement: { siblingRank: i + 1, asOf: AS_OF },
+    actor: { name: `user${i}` },
+  }));
+  await ingestShared({
+    systemDb: t.systemDb,
+    sourceId,
+    sourcePlatform: 'hacker-news',
+    items: [
+      {
+        sourcePlatform: 'hacker-news',
+        sourceId: 'nr-story',
+        type: 'article',
+        title: 'NR',
+        url: 'https://example.com/nr',
+        engagement: { points: 5, comments: 10, asOf: AS_OF },
+      },
+      ...comments,
+    ],
+  });
+  const storyId = await itemIdBySourceItemId(t.systemDb, 'nr-story');
+
+  // First call returns an empty narrative; the retry returns one.
+  const { server, port } = await startMockLlmSequence([
+    JSON.stringify({ narrative: '', themes: ['t'], pushback: '', corrections: '', quotes: [] }),
+    JSON.stringify({ narrative: 'A real narrative on the second attempt.', themes: ['t'], pushback: '', corrections: '', quotes: [] }),
+  ]);
+  try {
+    assert.equal(await runDiscussionSummary(t.systemDb, storyId, makeConfig(port)), 'done');
+    const row = await withSystem(t.systemDb, async (db) => {
+      const r = await sql<{ output: Record<string, unknown> | null }>`
+        select output from enrichment
+        where item_id = ${storyId} and kind = 'discussion_summary' and status = 'done'
+      `.execute(db);
+      return r.rows[0];
+    });
+    const output = row!.output as { narrative: string; attempts: number };
+    assert.equal(output.attempts, 2);
+    assert.match(output.narrative, /real narrative/);
+  } finally {
+    await close(server);
+  }
+});

@@ -1,0 +1,238 @@
+// Firefox headless smoke test: fixture pages → extension → a local fake core.
+// Nothing contacts Reddit or any other site: the capture tab is answered from
+// test/fixtures and every other non-loopback request hits a dead proxy.
+//
+//   node apps/browser-extension/test/browser-smoke.mjs     (FIREFOX_BIN overrides the binary)
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { ingestItemSchema } from '../../../packages/schema/src/index.ts';
+import { launchFirefox, until } from './firefox.mjs';
+
+const TOKEN = `gf_${'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v'}`;
+assert.equal(TOKEN.length, 46);
+
+// A fake core: validates every item with the core's own schema and records the batches.
+const batches = [];
+const requests = [];
+let offline = false;
+const core = createServer((req, res) => {
+  if (offline) { req.socket.destroy(); return; }
+  let body = '';
+  req.on('data', chunk => { body += chunk; });
+  req.on('end', () => {
+    requests.push({ method: req.method, url: req.url, headers: req.headers });
+    const reply = (status, value) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); };
+    if (req.method !== 'POST' || req.url !== '/api/v1/ingest') return reply(404, { error: 'not found' });
+    if (req.headers.authorization !== `Bearer ${TOKEN}`) return reply(401, { error: 'unauthorized' });
+    const envelope = JSON.parse(body);
+    if (!envelope.items?.length) return reply(400, { error: 'items: Too small: expected array to have >=1 items' });
+    const errors = [];
+    envelope.items.forEach((item, index) => {
+      const parsed = ingestItemSchema.safeParse(item);
+      if (!parsed.success) errors.push({ index, error: JSON.stringify(parsed.error.issues) });
+    });
+    batches.push({ at: Date.now(), source: envelope.source, items: envelope.items, errors });
+    reply(200, { accepted: envelope.items.length - errors.length, updated: 0, rejected: errors.length, errors });
+  });
+});
+core.listen(0, '127.0.0.1');
+await once(core, 'listening');
+const coreOrigin = `http://127.0.0.1:${core.address().port}`;
+
+const R = 'https://www.reddit.com';
+function route(href) {
+  const url = new URL(href);
+  if (url.hostname !== 'www.reddit.com') return 'excluded.html';
+  if (url.pathname === '/' || url.pathname === '/new/') return 'home.html';
+  if (/^\/r\/FixtureGarden\/(?:new\/|hot\/)?$/.test(url.pathname)) return 'listing.html';
+  if (url.pathname.startsWith('/r/FixtureGarden/comments/thread1/')) return 'post.html';
+  if (url.pathname === '/r/EmptyFixture/') return 'unrecognized.html';
+  return 'excluded.html';
+}
+
+const received = () => batches.flatMap(batch => batch.items);
+const receivedIds = () => new Set(received().map(item => item.sourceId));
+const ff = await launchFirefox({ route });
+const step = label => console.log(`· ${label}`);
+try {
+  const { tab, panel, extensionOrigin } = ff;
+  const options = `${extensionOrigin}/options.html`;
+  const status = () => ff.value(panel, "await browser.runtime.sendMessage({ kind: 'status' })");
+  const text = id => ff.value(panel, `document.getElementById(${JSON.stringify(id)}).textContent`);
+  const typeInto = (id, value) => ff.evaluate(panel, `document.getElementById(${JSON.stringify(id)}).value = ${JSON.stringify(value)}`);
+
+  step('pair from the options page; the host permission is requested at runtime');
+  await ff.navigate(panel, options);
+  assert.equal(await text('paired'), 'Not paired.');
+  assert.equal(await ff.value(panel, `browser.permissions.contains({ origins: ['http://127.0.0.1/*'] })`), false);
+  await typeInto('server', coreOrigin);
+  await typeInto('token', TOKEN);
+  await typeInto('blocklist', 'r/BlockedFixture\nbad/name!');
+  await ff.click(panel, 'button[type=submit]');
+  await until('paired', async () => (await text('result')) === 'Saved.');
+  assert.equal(await ff.value(panel, `browser.permissions.contains({ origins: ['http://127.0.0.1/*'] })`), true);
+  assert.equal(await ff.value(panel, "document.getElementById('token').value"), '', 'the token is never shown again');
+  assert.deepEqual((await status()).blocklist, ['blockedfixture']);
+  const stored = await ff.value(panel, "browser.storage.local.get('settings')");
+  assert.equal(stored.settings.token, TOKEN);
+  assert.equal(stored.settings.server, coreOrigin);
+
+  step('test connection sends an empty batch that writes nothing');
+  await ff.click(panel, '#test');
+  await until('connection tested', async () => /^Connected/.test(await text('result')));
+  assert.equal(batches.length, 0);
+
+  step('home feed: only visible, allowed posts are captured, without authors');
+  await ff.navigate(tab, `${R}/`);
+  await until('first batch', () => batches.length >= 1, { timeout: 20_000 });
+  assert.deepEqual([...receivedIds()].sort(), ['t3_home1', 't3_home2', 't3_home3']);
+  const home = Object.fromEntries(received().map(item => [item.sourceId, item]));
+  assert.equal(home.t3_home1.url, `${R}/r/FixtureGarden/comments/home1/`);
+  assert.equal(home.t3_home1.title, 'An invented self post');
+  assert.equal(home.t3_home1.content, 'Invented body text ☕');
+  assert.equal(home.t3_home1.published, '2026-12-10T08:00:00.123Z');
+  assert.deepEqual(home.t3_home1.engagement, { score: 42, comments: 7 });
+  assert.equal(home.t3_home1.capture.outboundUrl, undefined, 'a self post links to itself, not outbound');
+  assert.equal(home.t3_home2.capture.outboundUrl, 'https://example.test/invented-article');
+  assert.deepEqual(home.t3_home2.engagement, { score: -3, comments: 0 });
+  assert.equal(home.t3_home3.capture.outboundUrl, undefined, 'Reddit-hosted media is not an outbound link');
+
+  step('scrolling captures the post that comes into view');
+  await ff.evaluate(tab, 'window.scrollTo(0, document.body.scrollHeight)');
+  await until('scrolled post', () => receivedIds().has('t3_below1'), { timeout: 20_000 });
+
+  step('a post added later by the page is captured once it renders');
+  await ff.evaluate(tab, `(() => {
+    const post = document.createElement('shreddit-post');
+    for (const [name, value] of Object.entries({ id: 't3_late1', permalink: '/r/FixtureGarden/comments/late1/x/',
+      'subreddit-prefixed-name': 'r/FixtureGarden', score: '2', 'comment-count': '0' })) post.setAttribute(name, value);
+    document.querySelector('shreddit-feed').append(post);
+    setTimeout(() => post.setAttribute('post-title', 'A late fixture post'), 300);
+  })()`);
+  await until('late post', () => receivedIds().has('t3_late1'), { timeout: 20_000 });
+
+  step('subreddit listing: posts from other subreddits are refused');
+  await ff.navigate(tab, `${R}/r/FixtureGarden/new/`);
+  await until('listing post', () => receivedIds().has('t3_list1'), { timeout: 20_000 });
+  assert.ok(!receivedIds().has('t3_list2'));
+
+  step('post page: the post and visible comments, nested, without skipped ones');
+  await ff.navigate(tab, `${R}/r/FixtureGarden/comments/thread1/an_invented_thread/?sort=top`);
+  await until('comments queued', async () => (await status()).comments >= 3);
+  await ff.evaluate(tab, 'window.scrollTo(0, document.body.scrollHeight)');
+  await until('thread synced', () => ['t3_thread1', 't1_top1', 't1_reply1', 't1_deep1', 't1_below1'].every(id => receivedIds().has(id)),
+    { timeout: 25_000 });
+  const thread = Object.fromEntries(received().map(item => [item.sourceId, item]));
+  assert.deepEqual(thread.t1_top1.thread, { root: 't3_thread1', parent: 't3_thread1' });
+  assert.deepEqual(thread.t1_reply1.thread, { root: 't3_thread1', parent: 't1_top1' });
+  assert.deepEqual(thread.t1_deep1.thread, { root: 't3_thread1', parent: 't1_reply1' });
+  assert.equal(thread.t1_deep1.content, 'An invented deeper reply.');
+  assert.equal(thread.t1_deep1.url, `${R}/r/FixtureGarden/comments/thread1/_/deep1/`);
+  assert.deepEqual(thread.t1_deep1.engagement, { score: -1 });
+  for (const id of ['t1_mod1', 't1_modreply', 't1_deleted1', 't1_removed1', 't1_collapsed1', 't1_undercollapsed']) {
+    assert.ok(!receivedIds().has(id), `${id} is skipped`);
+  }
+
+  step('excluded routes and hosts are never read, including single-page navigation');
+  const before = await status();
+  for (const path of ['/user/fixture-user/', '/message/inbox/', '/chat', '/notifications', '/settings/', '/submit',
+    '/search/?q=fixture', '/r/FixtureGarden/about/', '/r/FixtureGarden/wiki/', '/r/popular/', '/mod/queue']) {
+    await ff.navigate(tab, R + path);
+    await delay(400);
+  }
+  for (const href of ['https://old.reddit.com/r/FixtureGarden/', 'https://sh.reddit.com/']) {
+    await ff.navigate(tab, href);
+    await delay(400);
+  }
+  await ff.navigate(tab, `${R}/`);
+  await delay(500);
+  await ff.evaluate(tab, `(() => {
+    history.pushState({}, '', '/user/fixture-user/');
+    const post = document.createElement('shreddit-post');
+    for (const [name, value] of Object.entries({ id: 't3_spa1', permalink: '/r/FixtureGarden/comments/spa1/x/', 'post-title': 'After pushState',
+      'subreddit-prefixed-name': 'r/FixtureGarden', score: '1', 'comment-count': '0' })) post.setAttribute(name, value);
+    document.querySelector('shreddit-feed').prepend(post);
+  })()`);
+  await delay(2500);
+  const after = await status();
+  assert.deepEqual([after.posts, after.comments], [before.posts, before.comments]);
+
+  step('unrecognized markup on a supported page turns the badge amber and sends nothing');
+  await ff.navigate(tab, `${R}/r/EmptyFixture/`);
+  await until('rules warning', async () => (await status()).rulesWarning, { timeout: 10_000 });
+  assert.equal(await ff.value(panel, 'browser.action.getBadgeText({})'), '!');
+  await ff.navigate(tab, `${R}/`);
+  await until('warning cleared', async () => !(await status()).rulesWarning);
+
+  step('offline: captures wait in the queue and sync once the server is back');
+  await until('queue drained', async () => (await status()).queued === 0, { timeout: 20_000 });
+  offline = true;
+  const offlineFrom = batches.length;
+  await ff.navigate(tab, `${R}/r/FixtureGarden/hot/`);
+  await until('sync failed', async () => /^Server unreachable/.test((await status()).lastResult), { timeout: 20_000 });
+  assert.ok((await status()).queued >= 1);
+  assert.equal(batches.length, offlineFrom);
+  offline = false;
+  await until('queue drained after reconnecting', async () => (await status()).queued === 0, { timeout: 30_000 });
+  assert.ok(batches.slice(offlineFrom).some(batch => batch.items.some(item => item.sourceId === 't3_list1')));
+
+  step('pause: nothing is captured or queued');
+  await ff.navigate(panel, options);
+  await ff.click(panel, '#paused');
+  await until('paused', async () => (await status()).paused);
+  const pausedFrom = batches.length;
+  await ff.navigate(tab, `${R}/r/FixtureGarden/comments/thread1/an_invented_thread/`);
+  await delay(2500);
+  assert.equal((await status()).queued, 0);
+  assert.equal(await ff.value(panel, 'browser.action.getBadgeText({})'), 'off');
+  await ff.click(panel, '#paused');
+  await until('resumed', async () => !(await status()).paused);
+  await until('resumed capture queued', async () => (await status()).queued > 0, { timeout: 10_000 });
+  await until('resumed capture synced', () => batches.length > pausedFrom, { timeout: 20_000 });
+
+  step('popup shows the counts and the last sync');
+  await ff.navigate(panel, `${extensionOrigin}/popup.html`);
+  await until('popup filled', async () => (await text('mode')) === 'On');
+  assert.equal(Number(await text('posts')), (await status()).posts);
+  assert.ok(Number(await text('comments')) >= 4);
+  assert.equal(await text('dropped'), '0');
+  assert.match(await text('result'), /^Synced/);
+
+  step('unpair removes the token and the queue');
+  await ff.navigate(panel, options);
+  offline = true;
+  await ff.navigate(tab, `${R}/r/FixtureGarden/new/`);
+  await until('queued while offline', async () => (await status()).queued > 0);
+  await ff.click(panel, '#unpair');
+  await until('unpaired', async () => !(await status()).paired);
+  assert.equal((await status()).queued, 0);
+  assert.equal((await ff.value(panel, "browser.storage.local.get('settings')")).settings.token, '');
+  assert.equal(await text('paired'), 'Not paired.');
+  offline = false;
+  const unpairedFrom = batches.length;
+  await ff.navigate(tab, `${R}/`);
+  await delay(3000);
+  assert.equal((await status()).queued, 0);
+  assert.equal(batches.length, unpairedFrom);
+
+  step('every request was well-formed and carried no cookies or authors');
+  assert.ok(batches.every(batch => batch.source === 'browser-capture' && batch.errors.length === 0 && batch.items.length <= 100),
+    JSON.stringify(batches.map(batch => batch.errors)));
+  assert.ok(requests.every(request => !request.headers.cookie && request.headers.authorization === `Bearer ${TOKEN}`));
+  assert.ok(!JSON.stringify(batches).includes('fixture-author'));
+  assert.ok(!receivedIds().has('t3_excl1') && !receivedIds().has('t1_excl1') && !receivedIds().has('t3_spa1'));
+  for (const id of ['t3_nsfw1', 't3_blur1', 't3_ad1', 't3_promo1', 't3_spoil1', 't3_cross1', 't3_quar1', 't3_block1', 't3_hidden1', 't3_wrongid', 't3_outside']) {
+    assert.ok(!receivedIds().has(id), `${id} is skipped`);
+  }
+  assert.ok(ff.served.every(url => /^https:\/\/(?:www|old|sh)\.reddit\.com\//.test(url)), 'only fixture URLs were requested by the tab');
+  console.log(`Firefox fixtures → extension → fake core passed: ${batches.length} batches, ${received().length} items.`);
+} catch (error) {
+  console.error(ff.stderr.filter(line => !/NS_ERROR_CONTENT_BLOCKED|Experiment|JSWindowActorChild/.test(line)).slice(-30).join('\n'));
+  throw error;
+} finally {
+  await ff.close();
+  core.close();
+  core.closeAllConnections();
+}

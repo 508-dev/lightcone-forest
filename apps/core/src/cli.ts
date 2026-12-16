@@ -1,0 +1,495 @@
+import { addDays, catchUpHours, listSchedules, nextSlot } from './schedule.ts';
+import { proposeInterests } from './interests/proposals.ts';
+import { applyFilter, exportFilter, importMode, previewFilterReadOnly } from './filter/file.ts';
+import { parseFilter } from './filter/schema.ts';
+import { inviteUser, resetLink, disableLogin, listLogins } from './login-auth.ts';
+import { generateSecretsKey } from './social/crypto.ts';
+import { listSocial } from './social/list.ts';
+import { fetchSocial } from './social/poll.ts';
+import { addFeed, listFeeds, unsubscribeFeed, workspaceId as resolveWorkspace } from './feeds/admin.ts';
+import { exportOpml, importOpml } from './feeds/opml.ts';
+import { enrichWindow } from './feeds/enrich.ts';
+import { pollFeeds } from './feeds/poll.ts';
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { Client, Pool } from 'pg';
+import type { Kysely } from 'kysely';
+import { sql } from 'kysely';
+import { assertSafeConfig, readConfig } from './config.ts';
+import { createKysely, createPool } from './db/pool.ts';
+import { withSystem } from './db/scope.ts';
+import { migrate } from './db/migrate.ts';
+import { upgradeNames } from './db/upgrade-names.ts';
+import { applyLegacyEnv } from './env.ts';
+import { migrateGraphileWorker } from './db/graphile.ts';
+import * as admin from './admin.ts';
+import { resolveEnrichConfig } from './models/settings.ts';
+import { buildEditionForWorkspace, buildEditionsForDay } from './edition/build.ts';
+import { getSetting, setSetting, settingDefault, SETTING_KEYS } from './edition/settings.ts';
+import { all, one, parseArgs } from './args.ts';
+import type { Database } from './db/types.ts';
+
+const USAGE = `Lightcone Forest CLI (lf)
+
+  lf interests propose               --workspace W
+  lf filter export                   --workspace W [--private-examples] [--out FILE]
+  lf filter import                   --workspace W <file> [--mode merge|replace] [--apply]
+                                    shows the changes; --apply makes them
+  lf secrets generate-key            print a new LF_SECRETS_KEY (does not store it)
+  lf social list                     --workspace W
+  lf social fetch                    --workspace W [--feed ID]
+
+  lf users invite                    --workspace W --email E
+  lf users reset-link                --email E
+  lf users list                      --workspace W
+  lf users disable                   --email E
+  lf schedule status                 each workspace's daily edition schedule and next run
+  lf feeds poll                      [--workspace W] [--source ID]
+  lf feeds import-opml               --workspace W <file> [--personal]
+  lf feeds export-opml               --workspace W [--include-personal] [--out FILE]
+  lf feeds add                       --workspace W <url> [--folder F] [--personal]
+  lf feeds list                      --workspace W
+  lf feeds unsubscribe               --workspace W <source ID>
+  lf bootstrap                       create roles/schemas (superuser; idempotent)
+  lf upgrade-names                   [--rename-existing-roles SUFFIX | --replace-unused-roles]
+                                    one-time rename of a database from before the rename:
+                                    schema gf -> lf, roles gf_* -> lf_* (superuser; idempotent).
+                                    Existing lf_* roles: SUFFIX renames them aside to lf_*_SUFFIX;
+                                    --replace-unused-roles drops them if they are unused
+  lf migrate                         run app + graphile-worker migrations
+  lf enrich --day YYYY-MM-DD --workspace W
+                                    enrich the feed/newsletter window once
+  lf edition build                   --day <YYYY-MM-DD> [--workspace <slug>] [--wait-ms <ms>]
+  lf settings get                    --workspace <slug> <key>
+  lf settings set                    --workspace <slug> <key> <value>
+  lf admin create-workspace          --name <name>
+  lf admin create-user               --workspace <slug> --handle <handle> [--name <display>]
+  lf admin create-personal-source    --workspace W --key newsletters
+  lf admin create-shared-source      --kind <kind> --platform <platform> --key <key>
+  lf admin subscribe                 --workspace <slug> --source <key>
+  lf admin create-token              --workspace <slug> --user <handle> --name <name> --scope <scope>... [--source <key>]
+  lf admin revoke-token              --name <name>
+
+Settings keys: ${SETTING_KEYS.join(', ')}
+`;
+
+function printJson(value: unknown): void {
+  console.log(JSON.stringify(value));
+}
+
+async function runAdmin(
+  db: Kysely<Database>,
+  sub: string,
+  flags: Map<string, string[]>,
+): Promise<void> {
+  switch (sub) {
+    case 'create-workspace': {
+      const name = one(flags, 'name');
+      if (!name) throw new Error('create-workspace requires --name');
+      printJson(await admin.createWorkspace(db, name));
+      return;
+    }
+    case 'create-user': {
+      const workspace = one(flags, 'workspace');
+      const handle = one(flags, 'handle');
+      if (!workspace || !handle) {
+        throw new Error('create-user requires --workspace and --handle');
+      }
+      printJson(await admin.createUser(db, workspace, handle, one(flags, 'name')));
+      return;
+    }
+    case 'create-personal-source': {
+      const workspace = one(flags,'workspace');
+      const key = one(flags,'key');
+      if (!workspace || !key) throw new Error('create-personal-source requires --workspace --key');
+      const id = await resolveWorkspace(db,workspace);
+      printJson((await sql`insert into source(kind,platform,key,scope,owner_workspace_id)
+        values ('imap','email',${key},'personal',${id}) returning id,key`.execute(db)).rows[0]);
+      return;
+    }
+    case 'create-shared-source': {
+      const kind = one(flags, 'kind');
+      const platform = one(flags, 'platform');
+      const key = one(flags, 'key');
+      if (!kind || !platform || !key) {
+        throw new Error('create-shared-source requires --kind --platform --key');
+      }
+      printJson(await admin.createSharedSource(db, { kind, platform, key }));
+      return;
+    }
+    case 'subscribe': {
+      const workspace = one(flags, 'workspace');
+      const source = one(flags, 'source');
+      if (!workspace || !source) {
+        throw new Error('subscribe requires --workspace and --source');
+      }
+      printJson(await admin.subscribe(db, workspace, source));
+      return;
+    }
+    case 'create-token': {
+      const workspace = one(flags, 'workspace');
+      const user = one(flags, 'user');
+      const name = one(flags, 'name');
+      if (!workspace || !user || !name) {
+        throw new Error('create-token requires --workspace --user --name');
+      }
+      const scopes = all(flags, 'scope');
+      if (scopes.length === 0) {
+        throw new Error('create-token requires at least one --scope');
+      }
+      printJson(
+        await admin.createToken(db, {
+          workspaceSlug: workspace,
+          userHandle: user,
+          name,
+          scopes,
+          sourceKey: one(flags, 'source'),
+        }),
+      );
+      return;
+    }
+    case 'revoke-token': {
+      const name = one(flags, 'name');
+      if (!name) throw new Error('revoke-token requires --name');
+      printJson({ revoked: await admin.revokeTokenByName(db, name) });
+      return;
+    }
+    default:
+      throw new Error(`unknown admin command: ${sub}\n${USAGE}`);
+  }
+}
+
+async function runSettings(
+  db: Kysely<Database>,
+  sub: string,
+  positional: string[],
+  flags: Map<string, string[]>,
+): Promise<void> {
+  const workspaceSlug = one(flags, 'workspace');
+  if (!workspaceSlug) throw new Error('settings requires --workspace <slug>');
+  const ws = await sql<{ id: string }>`
+    select id from workspace where slug = ${workspaceSlug}
+  `.execute(db);
+  const workspaceId = ws.rows[0]?.id;
+  if (!workspaceId) throw new Error(`workspace not found: ${workspaceSlug}`);
+
+  const key = positional[2];
+  if (!key) throw new Error('settings requires a <key>');
+
+  if (sub === 'get') {
+    printJson({ key, value: await getSetting(db, workspaceId, key) });
+    return;
+  }
+  if (sub === 'set') {
+    const raw = positional[3];
+    if (raw == null) throw new Error('settings set requires a <value>');
+    let value: unknown = raw;
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      // keep as a raw string
+    }
+    await setSetting(db, workspaceId, key, value);
+    printJson({ key, value: await getSetting(db, workspaceId, key) });
+    return;
+  }
+  if (sub === 'defaults') {
+    printJson(Object.fromEntries(SETTING_KEYS.map((k) => [k, settingDefault(k)])));
+    return;
+  }
+  throw new Error(`unknown settings command: ${sub}\n${USAGE}`);
+}
+
+export async function main(): Promise<void> {
+  applyLegacyEnv();
+  const argv = process.argv.slice(2);
+  const { positional, flags } = parseArgs(argv);
+  const command = positional[0];
+  if (command === 'secrets' && positional[1] === 'generate-key') {
+    console.log(generateSecretsKey());
+    return;
+  }
+  const config = readConfig();
+  assertSafeConfig(config);
+
+  if (command === 'social') {
+    const workspace=one(flags,'workspace');
+    if(!workspace || !['list','fetch'].includes(positional[1]??'')) throw new Error('Use social list or fetch --workspace W [--feed ID]');
+    const pool=createPool(config.db,config.db.system);
+    try {
+      const db=createKysely(pool),id=await resolveWorkspace(db,workspace);
+      printJson(positional[1]==='list'?await listSocial(db,id):await fetchSocial(db,id,{feedId:one(flags,'feed')}));
+    } finally { await pool.end(); }
+    return;
+  }
+
+  if (command === 'bootstrap') {
+    const adminPool = new Pool({
+      host: config.db.host,
+      port: config.db.port,
+      database: config.db.database,
+      user: config.db.admin.user,
+      password: config.db.admin.password,
+    });
+    try {
+      const sqlText = readFileSync(new URL('./db/bootstrap.sql', import.meta.url), 'utf8');
+      await adminPool.query(sqlText);
+      // The SQL creates the roles with development passwords; set the configured ones, so an install never
+      // keeps those. Idempotent, and never logged.
+      const client = await adminPool.connect();
+      try {
+        await client.query("set log_statement = 'none'");
+        for (const role of [config.db.owner, config.db.app, config.db.system]) {
+          const statement = (await client.query<{ q: string }>('select format($f$alter role %I password %L$f$, $1::text, $2::text) as q',
+            [role.user, role.password])).rows[0]!.q;
+          await client.query(statement);
+        }
+      } finally { client.release(); }
+      console.log('bootstrap complete');
+    } finally {
+      await adminPool.end();
+    }
+    return;
+  }
+
+  if (command === 'upgrade-names') {
+    const client = new Client({
+      host: config.db.host,
+      port: config.db.port,
+      database: config.db.database,
+      user: config.db.admin.user,
+      password: config.db.admin.password,
+    });
+    try {
+      await client.connect();
+    } catch (error) {
+      if ((error as { code?: string }).code === '3D000' && !process.env.LF_DB_NAME) {
+        throw new Error(`Database ${config.db.database} doesn't exist. Installs from before the rename use the database gf: ` +
+          'run LF_DB_NAME=gf pnpm lf upgrade-names, and keep LF_DB_NAME=gf for the core.');
+      }
+      throw error;
+    }
+    try {
+      const aside = flags.get('rename-existing-roles');
+      if (aside && (aside.length !== 1 || aside[0] === 'true')) {
+        throw new Error('--rename-existing-roles needs one suffix, for example --rename-existing-roles tests.');
+      }
+      printJson(await upgradeNames(client, {
+        passwords: { owner: config.db.owner.password, app: config.db.app.password, system: config.db.system.password },
+        replaceUnusedRoles: flags.has('replace-unused-roles'),
+        renameExistingRoles: aside?.[0],
+        // GF_LINK_SECRET was copied into LF_LINK_SECRET at start, when set.
+        linkSecretSet: process.env.LF_LINK_SECRET !== undefined,
+      }));
+    } finally {
+      await client.end();
+    }
+    return;
+  }
+
+  if (command === 'migrate') {
+    const ownerPool = createPool(config.db, config.db.owner);
+    const systemPool = createPool(config.db, config.db.system);
+    try {
+      await migrate(createKysely(ownerPool));
+      await migrateGraphileWorker(systemPool);
+      console.log('migrations complete');
+    } finally {
+      await ownerPool.end();
+      await systemPool.end();
+    }
+    return;
+  }
+
+  if (command === 'users') {
+    const pool = createPool(config.db, config.db.system);
+    try {
+      await withSystem(createKysely(pool), async db => {
+        const sub = positional[1]; const email = one(flags, 'email');
+        const workspace = one(flags, 'workspace');
+        if (sub === 'list' && workspace) printJson(await listLogins(db, workspace));
+        else if (sub === 'disable' && email) { await disableLogin(db, email); printJson({ disabled: true }); }
+        else if ((sub === 'invite' && email && workspace) || (sub === 'reset-link' && email)) {
+          const token = sub === 'invite' ? await inviteUser(db, workspace!, email!) : await resetLink(db, email!);
+          printJson({ link: new URL(`/setup/${token}`, config.publicBaseUrl).href, expiresIn: '24 hours' });
+        } else throw new Error('users requires invite --workspace W --email E, reset-link --email E, list --workspace W, or disable --email E');
+      });
+    } finally { await pool.end(); }
+    return;
+  }
+
+  if (command === 'schedule' && positional[1] === 'status') {
+    const pool = createPool(config.db, config.db.system);
+    try {
+      const db = createKysely(pool), now = new Date(), hours = await catchUpHours(db);
+      printJson({ catchUpHours: hours, workspaces: (await listSchedules(db)).map(s => {
+        const next = nextSlot(s, s.timezone, now, hours);
+        return { workspace: s.slug, enabled: s.enabled, time: s.local_time, timezone: s.timezone,
+          nextRun: next ? { edition: addDays(next.day, -1), at: next.at.toISOString(), local: `${next.day} ${s.local_time}`, due: next.due } : null,
+          last: s.last_day ? { day: s.last_day, outcome: s.last_outcome, message: s.last_message } : null };
+      }) });
+    } finally { await pool.end(); }
+    return;
+  }
+
+  if (command === 'admin') {
+    const sub = positional[1];
+    if (!sub) throw new Error(`admin requires a subcommand\n${USAGE}`);
+    const systemPool = createPool(config.db, config.db.system);
+    try {
+      await withSystem(createKysely(systemPool), (db) => runAdmin(db, sub, flags));
+    } finally {
+      await systemPool.end();
+    }
+    return;
+  }
+
+  if (command === 'interests' && positional[1] === 'propose') {
+    const workspace=one(flags,'workspace');if(!workspace)throw new Error('interests propose requires --workspace W');
+    const pool=createPool(config.db,config.db.system);
+    try {
+      const db=createKysely(pool),id=await resolveWorkspace(db,workspace);
+      const user=(await sql<{user_id:string}>`select user_id from membership where workspace_id=${id} order by user_id limit 1`.execute(db)).rows[0];
+      if(!user)throw new Error('Workspace has no reader.');
+      printJson({proposed:await proposeInterests(db,id,user.user_id,await resolveEnrichConfig(db))});
+    } finally {await pool.end();}
+    return;
+  }
+
+  if (command === 'filter' && (positional[1] === 'export' || positional[1] === 'import')) {
+    const workspace=one(flags,'workspace');if(!workspace)throw new Error(`filter ${positional[1]} requires --workspace W`);
+    const pool=createPool(config.db,config.db.system);
+    try {
+      const db=createKysely(pool),id=await resolveWorkspace(db,workspace);
+      if(positional[1]==='export') {
+        const {file,skippedMutes}=await exportFilter(db,id,flags.has('private-examples'));
+        const text=JSON.stringify(file,null,2)+'\n';const out=one(flags,'out');
+        if(out){writeFileSync(out,text,{mode:0o600});chmodSync(out,0o600);printJson({written:out,interests:file.interests.length,mutes:file.mutes.length,skippedMutes});}
+        else process.stdout.write(text);
+      } else {
+        // `--apply file.json` reads the file as the flag's value; accept it either way.
+        const path=positional[2]??flags.get('apply')?.find(v=>v!=='true');if(!path)throw new Error('filter import requires a <file>');
+        const {file,ignored}=parseFilter(readFileSync(path,'utf8'));const mode=importMode(one(flags,'mode')??'merge');
+        const preview=await previewFilterReadOnly(db,id,file,mode);
+        if(!flags.has('apply'))printJson({applied:false,ignored,...preview});
+        else {
+          const user=(await sql<{user_id:string}>`select user_id from membership where workspace_id=${id} order by user_id limit 1`.execute(db)).rows[0];
+          if(!user)throw new Error('Workspace has no reader.');
+          printJson({applied:true,ignored,...await applyFilter(db,id,user.user_id,file,mode,preview.token,await resolveEnrichConfig(db))});
+        }
+      }
+    } finally {await pool.end();}
+    return;
+  }
+
+  if (command === 'feeds' && positional[1] !== 'poll') {
+    const pool = createPool(config.db, config.db.system);
+    try {
+      await withSystem(createKysely(pool), async (db) => {
+        const workspace = one(flags, 'workspace');
+        if (!workspace) throw new Error('feeds requires --workspace');
+        const id = await resolveWorkspace(db, workspace);
+        const value = positional[2];
+        if (positional[1] === 'list') printJson(await listFeeds(db, id));
+        else if (positional[1] === 'add' && value) printJson({sourceId:await addFeed(db,id,value,{personal:flags.has('personal'),folder:one(flags,'folder')})});
+        else if (positional[1] === 'unsubscribe' && value) printJson({unsubscribed:await unsubscribeFeed(db,id,value)});
+        else if (positional[1] === 'import-opml' && value) printJson(await importOpml(db,id,readFileSync(value,'utf8'),flags.has('personal')));
+        else if (positional[1] === 'export-opml') {
+          const {xml,feeds,skipped}=await exportOpml(db,id,{includePersonal:flags.has('include-personal')});const out=one(flags,'out');
+          if (out) { writeFileSync(out,xml,{mode:0o600}); chmodSync(out,0o600); printJson({written:out,feeds,skipped}); } else process.stdout.write(xml);
+        }
+        else throw new Error('unknown feeds command or missing argument');
+      });
+    } finally { await pool.end(); }
+    return;
+  }
+
+  if (command === 'feeds' && positional[1] === 'poll') {
+    const pool = createPool(config.db, config.db.system);
+    try {
+      const db = createKysely(pool);
+      const slug = one(flags, 'workspace');
+      let workspaceId: string | undefined;
+      if (slug) {
+        workspaceId = (await sql<{ id: string }>`select id from workspace where slug = ${slug} or id::text = ${slug}`.execute(db)).rows[0]?.id;
+        if (!workspaceId) throw new Error('workspace not found');
+      }
+      printJson(await pollFeeds(db, { workspaceId, sourceId: one(flags, 'source') }));
+    } finally { await pool.end(); }
+    return;
+  }
+
+  if (command === 'enrich' && one(flags,'day')) {
+    const workspace = one(flags,'workspace');
+    if (!workspace) throw new Error('enrich --day requires --workspace');
+    const pool = createPool(config.db,config.db.system);
+    try {
+      const db = createKysely(pool);
+      printJson(await enrichWindow(db,await resolveWorkspace(db,workspace),one(flags,'day')!,await resolveEnrichConfig(db)));
+    } finally { await pool.end(); }
+    return;
+  }
+
+  if (command === 'enrich') {
+    // The per-item job queue belonged to the removed worker; the core no longer runs it.
+    throw new Error('lf enrich needs --workspace W --day YYYY-MM-DD: it enriches that day (feeds, newsletters and the HN listing) right away.');
+  }
+
+  if (command === 'edition' && positional[1] === 'build') {
+    const day = one(flags, 'day');
+    if (!day) throw new Error('edition build requires --day YYYY-MM-DD');
+    const workspaceSlug = one(flags, 'workspace');
+    const waitMs = Number(one(flags, 'wait-ms') ?? process.env.LF_EDITION_WAIT_MS ?? 0);
+
+    const systemPool = createPool(config.db, config.db.system);
+    try {
+      const systemDb = createKysely(systemPool);
+      const opts = {
+        waitMs,
+        linkSecret: config.linkSecret,
+        publicBaseUrl: config.publicBaseUrl,
+        enrichConfig: await resolveEnrichConfig(systemDb),
+      };
+      if (workspaceSlug != null) {
+        const workspaceId = await withSystem(systemDb, async (db) => {
+          const result = await sql<{ id: string }>`
+            select id from workspace where slug = ${workspaceSlug}
+          `.execute(db);
+          return result.rows[0]?.id;
+        });
+        if (!workspaceId) throw new Error(`workspace not found: ${workspaceSlug}`);
+        printJson((await buildEditionForWorkspace(systemDb, workspaceId, day, opts)) ?? { skipped: true });
+      } else {
+        printJson(await buildEditionsForDay(systemDb, day, opts));
+      }
+    } finally {
+      await systemPool.end();
+    }
+    return;
+  }
+
+  if (command === 'settings') {
+    const sub = positional[1];
+    if (!sub) throw new Error(`settings requires a subcommand\n${USAGE}`);
+    const systemPool = createPool(config.db, config.db.system);
+    try {
+      await withSystem(createKysely(systemPool), (db) => runSettings(db, sub, positional, flags));
+    } finally {
+      await systemPool.end();
+    }
+    return;
+  }
+
+  console.error(USAGE);
+  process.exitCode = 1;
+}
+
+const invokedPath = process.argv[1];
+const isMain =
+  typeof invokedPath === 'string' && import.meta.url === pathToFileURL(invokedPath).href;
+if (isMain) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
+}

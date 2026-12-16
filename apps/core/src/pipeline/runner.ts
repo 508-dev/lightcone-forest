@@ -1,0 +1,100 @@
+import { runProposalJob } from '../interests/jobs.ts';
+import type { EnrichConfig } from '../enrich/config.ts';
+import { resolveEnrichConfig } from '../models/settings.ts';
+import { runReembedJob } from '../models/reembed.ts';
+import { run, type TaskList } from 'graphile-worker';
+import type { Pool } from 'pg';
+import { sql, type Kysely } from 'kysely';
+import type { Database } from '../db/types.ts';
+import { STEPS, enqueueStep, recoverRuns, type Run, type StepName } from './runs.ts';
+export interface StepResult { status?: 'done'|'skipped'|'failed'; message: string; counts?: Record<string,number> }
+export interface StepContext {
+  run: Run; signal: AbortSignal; check: () => Promise<void>;
+  progress: (counts: Record<string,number>, message: string) => Promise<void>;
+}
+export type StepHandler = (ctx: StepContext) => Promise<StepResult>;
+export type Handlers = Partial<Record<StepName,StepHandler>>;
+export class StepFailure extends Error {}
+export function makePipelineTasks(db: Kysely<Database>, handlers: Handlers, shutdown: AbortSignal): TaskList {
+  return Object.fromEntries(STEPS.map(name=>[`pipeline_${name}`,async (payload: unknown) => {
+    const id = (payload as {runId?:unknown})?.runId;
+    if (typeof id !== 'string') return;
+    const row = (await sql<Run>`select * from pipeline_run where id::text=${id}
+      and status in ('queued','running','cancelling')`.execute(db)).rows[0];
+    if (!row) return;
+    const claimed = await db.transaction().execute(async trx=> {
+      await sql`select id from pipeline_run where id=${row.id} for update`.execute(trx);
+      const result = await sql`update pipeline_step set status='running',started_at=now(),message='Starting.'
+        where run_id=${row.id} and name=${name} and status='queued' returning name`.execute(trx);
+      if (!result.rows.length) return false;
+      await sql`update pipeline_run set status=case when status='cancelling' then status else 'running' end,
+        started_at=coalesce(started_at,now()) where id=${row.id}`.execute(trx);
+      return true;
+    });
+    if (!claimed) return;
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    shutdown.addEventListener('abort',abort,{once:true});
+    const check = async () => {
+      if (shutdown.aborted) abort();
+      const current = (await sql<{status:string}>`select status from pipeline_run where id=${row.id}`.execute(db)).rows[0];
+      if (current?.status !== 'running') abort();
+      controller.signal.throwIfAborted();
+    };
+    // Also interrupt a child process while it is waiting on I/O.
+    let checking = false;
+    const timer = setInterval(()=> {
+      if (!checking) { checking=true; void check().catch(abort).finally(()=>{checking=false;}); }
+    },250);
+    let result: StepResult;
+    try {
+      await check();
+      const handler = handlers[name];
+      if (!handler) throw new StepFailure('This step is not available.');
+      result = await handler({run:row,signal:controller.signal,check,
+        progress: async (counts,message)=> { await sql`update pipeline_step set counts=${JSON.stringify(counts)}::jsonb,
+          message=${message} where run_id=${row.id} and name=${name}`.execute(db); }});
+      await check();
+    } catch (error) {
+      result={status:'failed',message:shutdown.aborted?'Interrupted when the core stopped. Start a new run.':
+        controller.signal.aborted?'Stopped by the reader.':error instanceof StepFailure?error.message:'This step failed. Check its settings and try again.'};
+    } finally { clearInterval(timer); shutdown.removeEventListener('abort',abort); }
+    await db.transaction().execute(async trx=> {
+      const current=(await sql<Run>`select * from pipeline_run where id=${row.id} for update`.execute(trx)).rows[0]!;
+      const cancelled=current.status==='cancelling' && !shutdown.aborted;
+      const status=cancelled?'cancelled':result.status??'done';
+      await sql`update pipeline_step set status=${status},message=${result.message},
+        counts=coalesce(${result.counts?JSON.stringify(result.counts):null}::jsonb,counts),finished_at=now()
+        where run_id=${row.id} and name=${name}`.execute(trx);
+      const stop=cancelled||shutdown.aborted||(status==='failed'&&['enrich','build'].includes(name));
+      if (stop) await sql`update pipeline_step set status=${cancelled?'cancelled':'skipped'},
+        message=${cancelled?'Stopped by the reader.':'Skipped because the run could not continue.'},finished_at=now()
+        where run_id=${row.id} and status='queued'`.execute(trx);
+      const next=(await sql<{name:StepName}>`select name from pipeline_step where run_id=${row.id}
+        and status='queued' order by position limit 1`.execute(trx)).rows[0];
+      if (next) await enqueueStep(trx,row.id,next.name);
+      else await sql`update pipeline_run set status=${cancelled?'cancelled':stop?'failed':'done'},finished_at=now() where id=${row.id}`.execute(trx);
+    });
+  }]));
+}
+export async function startJobs(pool: Pool, db: Kysely<Database>, handlers: Handlers, enabled = process.env.LF_JOBS !== 'off', enrich?: EnrichConfig) {
+  if (!enabled) return {active:false,stop:async()=>{}};
+  // One core runner per database; prevents startup recovery racing another core.
+  const lease=await pool.connect();
+  if (!(await lease.query('select pg_try_advisory_lock(5151,1) as ok')).rows[0].ok) {
+    lease.release(); throw new Error('A core job runner is already active.');
+  }
+  const shutdown=new AbortController();
+  try {
+    await recoverRuns(db);
+    await sql`update interest_job set status='failed',message='Interrupted when the core stopped. Make proposals again.',finished_at=now() where status='running'`.execute(db);
+    await sql`update embedding_job set status='failed',message='Interrupted when the core stopped. Start it again.',finished_at=now() where status='running'`.execute(db);
+    const runner=await run({pgPool:pool,taskList:{...makePipelineTasks(db,handlers,shutdown.signal),
+      interest_proposals:async payload=>runProposalJob(db,await resolveEnrichConfig(db,enrich),payload,()=>shutdown.signal.throwIfAborted()),
+      reembed:async payload=>runReembedJob(db,await resolveEnrichConfig(db,enrich),payload,()=>shutdown.signal.throwIfAborted())},
+      concurrency:1,parsedCronItems:[],crontab:'',noHandleSignals:true});
+    return {active:true,stop:async()=> { shutdown.abort(); try { await runner.stop(); } finally {
+      await lease.query('select pg_advisory_unlock(5151,1)'); lease.release();
+    } }};
+  } catch (error) { await lease.query('select pg_advisory_unlock(5151,1)'); lease.release(); throw error; }
+}

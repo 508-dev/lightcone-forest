@@ -1,0 +1,23 @@
+{
+  "name": "lightcone-forest",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.20.0",
+  "scripts": {
+    "lf": "node apps/core/src/cli.ts",
+    "core": "node apps/core/src/index.ts",
+    "hn-bridge": "node bridges/hn/src/index.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test --test-concurrency=1 'apps/core/test/*.test.ts' 'packages/schema/src/*.test.ts' 'bridges/hn/test/*.test.ts' 'apps/browser-extension/test/*.test.mjs'",
+    "bridge:imap": "python3 bridges/imap/bridge.py",
+    "test:browser": "node apps/browser-extension/test/browser-smoke.mjs",
+    "demo:signals": "node apps/core/scripts/signals-demo.ts",
+    "demo:social": "node apps/core/scripts/social-demo.ts",
+    "demo:ui-run": "node apps/core/scripts/ui-run-demo.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^5.9.3"
+  }
+}

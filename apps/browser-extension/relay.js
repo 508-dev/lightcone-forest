@@ -1,0 +1,261 @@
+// Firefox MV3 event page: validates captures again, queues them in
+// storage.local and syncs them to the paired server. State changes run one at
+// a time; network I/O runs outside that lock so pause and unpair take effect
+// immediately and abort a request in flight.
+(() => {
+  const DEFAULTS = Object.freeze({ server: 'http://127.0.0.1:47801', token: '', paused: false, blocklist: [] });
+  const TOKEN = /^[gl]f_[A-Za-z0-9_-]{43}$/;
+  const REQUEST_TIMEOUT_MS = 15_000;
+  let state, settings;
+  let lock = Promise.resolve();
+  let syncing = false;
+  let controller = null;
+  let generation = 0;      // bumped by pause, clear, unpair and re-pairing; stale replies are ignored
+  let timer;
+  const warnings = new Map();      // tab id -> rules warning
+  const captureTabs = new Set();   // tabs whose content script asked for settings
+
+  const ready = browser.storage.local.get(['state', 'settings']).then(data => {
+    state = { ...GFqueue.initial(), ...data.state };
+    settings = { ...DEFAULTS, ...data.settings };
+  });
+
+  function serial(fn) {
+    const result = lock.then(() => ready).then(fn);
+    lock = result.catch(() => {});
+    return result;
+  }
+
+  async function save() {
+    await browser.storage.local.set({ state, settings });
+    await badge();
+  }
+
+  const today = () => new Date().toISOString().slice(0, 10);
+  const rulesWarning = () => [...warnings.values()].some(Boolean);
+  const active = () => !settings.paused && !!settings.token;
+
+  async function badge() {
+    const amber = rulesWarning();
+    await browser.action.setBadgeText({ text: amber ? '!' : !settings.token ? '' : settings.paused ? 'off' : 'on' });
+    await browser.action.setBadgeBackgroundColor({ color: amber ? '#b87900' : settings.paused ? '#6b6b6b' : '#276348' });
+  }
+
+  function view() {
+    const counted = state.day === today();
+    return {
+      server: settings.server, paired: !!settings.token, paused: settings.paused, blocklist: settings.blocklist,
+      posts: counted ? state.posts : 0, comments: counted ? state.comments : 0,
+      queued: state.queue.length, dropped: state.dropped, rejected: state.rejected,
+      lastSync: state.lastSync, lastAttempt: state.lastAttempt, lastResult: state.lastResult, rulesWarning: rulesWarning(),
+    };
+  }
+
+  function captureSettings() { return { paused: !active(), blocklist: settings.blocklist }; }
+
+  function broadcast() {
+    for (const tabId of captureTabs) {
+      browser.tabs.sendMessage(tabId, { kind: 'settings', settings: captureSettings() }).catch(() => captureTabs.delete(tabId));
+    }
+  }
+
+  function arm() {
+    clearTimeout(timer);
+    const wait = active() ? GFqueue.delay(state) : null;
+    if (wait !== null) timer = setTimeout(() => void sync(), wait);
+  }
+
+  function stopInFlight() {
+    generation++;
+    controller?.abort();
+  }
+
+  function post(server, token, items, signal) {
+    return fetch(`${server}/api/v1/ingest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ source: 'browser-capture', items }),
+      credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer', signal,
+    });
+  }
+
+  /** Send due batches until the queue is no longer due or a request fails. */
+  async function sync() {
+    if (syncing) return;
+    syncing = true;
+    try {
+      for (;;) {
+        const job = await serial(() => {
+          if (!active() || GFqueue.delay(state) !== 0) return null;
+          controller = new AbortController();
+          return { entries: GFqueue.batch(state), server: settings.server, token: settings.token, generation, controller };
+        });
+        if (!job) return;
+        const timeout = setTimeout(() => job.controller.abort(), REQUEST_TIMEOUT_MS);
+        let outcome;
+        try {
+          const response = await post(job.server, job.token, job.entries.map(entry => entry.item), job.controller.signal);
+          const reply = await response.json().catch(() => null);
+          const counts = [reply?.accepted, reply?.updated, reply?.rejected];
+          if (response.ok && counts.every(n => Number.isInteger(n) && n >= 0) &&
+              counts[0] + counts[1] + counts[2] === job.entries.length) outcome = { rejected: counts[2] };
+          // A malformed batch will never succeed; count it as rejected rather than block the queue.
+          else if (response.status === 400 || response.status === 413) outcome = { rejected: job.entries.length };
+          else if (response.status === 401 || response.status === 403) outcome = { error: 'The server refused the device token; pair again' };
+          else outcome = { error: `The server replied ${response.status}` };
+        } catch {
+          outcome = { error: 'Server unreachable' };
+        } finally {
+          clearTimeout(timeout);
+        }
+        const done = await serial(async () => {
+          if (controller === job.controller) controller = null;
+          if (generation !== job.generation) return true;
+          if (outcome.error) GFqueue.failure(state, outcome.error);
+          else GFqueue.success(state, job.entries, outcome.rejected);
+          await save();
+          return !!outcome.error;
+        });
+        if (done) return;
+      }
+    } finally {
+      syncing = false;
+      await serial(arm);
+    }
+  }
+
+  function normalizeBlocklist(value) {
+    const names = String(value ?? '').split(/[\s,]+/).map(blocklistName).filter(Boolean);
+    return [...new Set(names)].slice(0, 1000);
+  }
+  function blocklistName(name) {
+    const clean = name.replace(/^\/?r\//i, '').replace(/\/$/, '').toLowerCase();
+    return /^[a-z0-9_]{2,21}$/.test(clean) ? clean : null;
+  }
+
+  async function testConnection() {
+    if (!settings.token) return { ok: false, message: 'Not paired. Paste a device token first.' };
+    if (!await browser.permissions.contains({ origins: [GFscope.permissionPattern(settings.server)] })) {
+      return { ok: false, message: 'Permission for the server was not granted. Save again to grant it.' };
+    }
+    try {
+      // An empty batch is authenticated and then refused as invalid, so it writes nothing.
+      const response = await post(settings.server, settings.token, [], AbortSignal.timeout(5000));
+      const reply = await response.json().catch(() => null);
+      if (response.status === 400 && /items/.test(String(reply?.error))) return { ok: true, message: 'Connected. The server accepted the device token.' };
+      if (response.status === 401) return { ok: false, message: 'The server does not recognize this token. It may have been revoked.' };
+      if (response.status === 403) return { ok: false, message: 'This token cannot send captures. Create a device token on Connected devices.' };
+      return { ok: false, message: `Unexpected reply from the server (${response.status}).` };
+    } catch {
+      return { ok: false, message: 'Server unreachable. Check the address and that the server is running.' };
+    }
+  }
+
+  async function handleUi(message) {
+    switch (message?.kind) {
+      case 'status': return view();
+      case 'configure': {
+        const server = GFscope.serverOrigin(message.server);
+        if (!server || !await browser.permissions.contains({ origins: [GFscope.permissionPattern(server)] })) {
+          return { ok: false, message: 'Grant permission for this server first.' };
+        }
+        const token = typeof message.token === 'string' ? message.token.trim() : '';
+        if (token && !TOKEN.test(token)) return { ok: false, message: 'That is not a device token. Copy it from Connected devices.' };
+        if (server !== settings.server && settings.token && !token) return { ok: false, message: 'Paste a device token for the new server.' };
+        // A new server or token is a new owner: discard captures queued for the old one.
+        if (server !== settings.server || (token && token !== settings.token)) {
+          stopInFlight();
+          state = GFqueue.initial();
+        }
+        if (!!message.paused !== settings.paused) stopInFlight();
+        settings = { server, token: token || settings.token, paused: !!message.paused, blocklist: normalizeBlocklist(message.blocklist) };
+        await save();
+        broadcast();
+        arm();
+        return { ok: true, message: settings.token ? 'Saved.' : 'Saved. Paste a device token to start sending captures.' };
+      }
+      case 'pause':
+        settings.paused = !!message.paused;
+        stopInFlight();
+        await save();
+        broadcast();
+        arm();
+        return { ok: true, message: settings.paused ? 'Paused. Nothing is captured or sent.' : 'Capture is on.' };
+      case 'clear':
+        stopInFlight();
+        GFqueue.clear(state);
+        await save();
+        arm();
+        return { ok: true, message: 'Queue cleared.' };
+      case 'unpair':
+        stopInFlight();
+        settings.token = '';
+        state = GFqueue.initial();
+        warnings.clear();
+        await save();
+        broadcast();
+        arm();
+        return { ok: true, message: 'Unpaired. The token and queued captures were removed from this browser.' };
+      case 'test': return testConnection();
+      default: return { ok: false };
+    }
+  }
+
+  async function handleCapture(message, page) {
+    if (!active() || !Array.isArray(message.items) || message.items.length > 500) return { ok: false };
+    let queued = 0;
+    for (const raw of message.items) {
+      const item = GFscope.cleanItem(raw, page);
+      if (!item || settings.blocklist.includes(item.capture.subreddit.toLowerCase())) continue;
+      GFqueue.enqueue(state, item);
+      queued++;
+    }
+    if (queued) {
+      await save();
+      arm();
+      if (GFqueue.delay(state) === 0) void sync();
+    }
+    // Items that fail validation here are dropped for good; the page need not resend them.
+    return { ok: true, queued };
+  }
+
+  const uiPages = () => [browser.runtime.getURL('options.html'), browser.runtime.getURL('popup.html')];
+
+  browser.runtime.onMessage.addListener((message, sender) => {
+    if (sender.id !== browser.runtime.id) return undefined;
+    if (uiPages().includes(sender.url)) return serial(() => handleUi(message));
+    // Content scripts: top frame of a tab on an in-scope Reddit route only.
+    if (!sender.tab || sender.frameId !== 0) return undefined;
+    const page = GFscope.route(sender.url ?? '');
+    if (message?.kind === 'capture-settings') {
+      captureTabs.add(sender.tab.id);
+      return serial(captureSettings);
+    }
+    if (message?.kind === 'rules-warning') {
+      return serial(async () => {
+        warnings.set(sender.tab.id, !!page && !!message.warning);
+        await badge();
+        return { ok: true };
+      });
+    }
+    if (message?.kind === 'capture' && page) return serial(() => handleCapture(message, page));
+    return undefined;
+  });
+
+  // A new page load in a tab starts without a warning until its content script reports.
+  browser.tabs.onUpdated.addListener((tabId, change) => {
+    if (change.status === 'loading' && warnings.delete(tabId)) void serial(badge);
+  });
+  browser.tabs.onRemoved.addListener(tabId => {
+    captureTabs.delete(tabId);
+    if (warnings.delete(tabId)) void serial(badge);
+  });
+  // The alarm wakes a suspended event page; the timer gives the ~10 s cadence while awake.
+  browser.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'sync') void sync(); });
+  browser.alarms.create('sync', { periodInMinutes: 0.5 });
+  // A fresh install has no token yet: open the pairing page.
+  browser.runtime.onInstalled.addListener(({ reason }) => {
+    if (reason === 'install') void ready.then(() => { if (!settings.token) void browser.runtime.openOptionsPage(); });
+  });
+  void serial(async () => { await badge(); arm(); });
+})();

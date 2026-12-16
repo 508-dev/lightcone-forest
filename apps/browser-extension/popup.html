@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lightcone Forest</title>
+  <link rel="stylesheet" href="ui.css">
+</head>
+<body class="popup">
+<main>
+  <h1>Lightcone Forest</h1>
+  <p id="mode" role="status"></p>
+  <p id="warning" role="alert"></p>
+  <label class="switch"><input id="on" type="checkbox"> Capture on</label>
+  <dl>
+    <dt>Posts today (UTC)</dt><dd id="posts"></dd>
+    <dt>Comments today (UTC)</dt><dd id="comments"></dd>
+    <dt>Waiting to sync</dt><dd id="queued"></dd>
+    <dt>Dropped (queue full)</dt><dd id="dropped"></dd>
+    <dt>Rejected by the server</dt><dd id="rejected"></dd>
+    <dt>Last sync</dt><dd id="sync"></dd>
+    <dt>Last result</dt><dd id="result"></dd>
+  </dl>
+  <button id="options" type="button">Options</button>
+</main>
+<script src="popup.js"></script>
+</body>
+</html>

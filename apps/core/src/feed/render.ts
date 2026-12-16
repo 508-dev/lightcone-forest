@@ -1,0 +1,73 @@
+export interface EditionForFeed {
+  id: string;
+  workspace_id: string;
+  kind: string;
+  period: string;
+  title: string | null;
+  html: string | null;
+  created_at: Date;
+}
+
+// Feed and entry ids keep the `urn:great-filter:` namespace on purpose. An Atom id is
+// how a feed reader recognises an entry, so renaming it would show every past
+// edition again as a new, duplicate entry in every reader.
+export function editionUrn(workspaceId: string, kind: string, period: string): string {
+  return `urn:great-filter:edition:${workspaceId}:${kind}:${period}`;
+}
+
+export function xmlEscape(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+export function renderAtom(editions: EditionForFeed[], workspaceId: string): string {
+  // The old namespace on purpose, like editionUrn: a new feed id is a new feed to readers.
+  const feedId = `urn:great-filter:feed:${workspaceId}`;
+  const updated = editions[0]?.created_at.toISOString() ?? new Date(0).toISOString();
+  const entries = editions
+    .map((edition) => {
+      const id = editionUrn(edition.workspace_id, edition.kind, edition.period);
+      const title = edition.title ?? `${edition.kind} ${edition.period}`;
+      const content = edition.html ?? '';
+      return (
+        '  <entry>\n' +
+        `    <id>${xmlEscape(id)}</id>\n` +
+        `    <title>${xmlEscape(title)}</title>\n` +
+        `    <updated>${edition.created_at.toISOString()}</updated>\n` +
+        `    <content type="html">${xmlEscape(content)}</content>\n` +
+        '  </entry>'
+      );
+    })
+    .join('\n');
+
+  return (
+    '<?xml version="1.0" encoding="utf-8"?>\n' +
+    '<feed xmlns="http://www.w3.org/2005/Atom">\n' +
+    `  <id>${xmlEscape(feedId)}</id>\n` +
+    '  <title>Lightcone Forest editions</title>\n' +
+    '  <author><name>Lightcone Forest</name></author>\n' +
+    `  <updated>${updated}</updated>\n` +
+    `${entries}\n` +
+    '</feed>\n'
+  );
+}
+
+export function renderJsonFeed(
+  editions: EditionForFeed[],
+  workspaceId: string,
+): Record<string, unknown> {
+  return {
+    version: 'https://jsonfeed.org/version/1.1',
+    title: 'Lightcone Forest editions',
+    items: editions.map((edition) => ({
+      id: editionUrn(edition.workspace_id, edition.kind, edition.period),
+      title: edition.title ?? `${edition.kind} ${edition.period}`,
+      content_html: edition.html ?? '',
+      date_published: edition.created_at.toISOString(),
+    })),
+  };
+}

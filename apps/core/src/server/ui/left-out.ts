@@ -1,0 +1,120 @@
+import type { Hono } from 'hono';
+import { sql } from 'kysely';
+import { withUserScope } from '../../db/scope.ts';
+import { safeHref } from '../../edition/render.ts';
+import type { LeftOutReason } from '../../edition/build.ts';
+import { createLinkToken, LINK_TTL_SECONDS, type FeedbackAction } from '../../links.ts';
+import type { Session } from '../../login-auth.ts';
+import { type UiEnv, type UiContext, hiddenCsrf } from './context.ts';
+import { html, join, notices, page, type Html } from './html.ts';
+import { UiNotFound } from './system-actions.ts';
+
+/**
+ * M8: "What was left out". Renders only from what the build recorded in the edition's trace, never by
+ * re-scoring, so it shows exactly what that build decided. Editions built before M8 show what their trace has.
+ */
+
+/** Past this many per section the page lists the top ones and says how many more there were: thousands render slowly. */
+export const LEFT_OUT_PER_SECTION = 300;
+/** Sections this small start open. */
+const OPEN_UP_TO = 25;
+
+interface TracedStory {
+  itemId: string; title?: string; section?: string; sourceTitle?: string; source?: string; url?: string; gist?: string | null;
+  score?: number; decision?: string; sectionRank?: number | null; leftOut?: LeftOutReason | null;
+}
+interface TracedGrouped {
+  itemId: string; title?: string; url?: string; gist?: string | null; source?: string; section?: string; score?: number;
+  groupedInto: string; groupedIntoTitle?: string; groupedIntoShown?: boolean; tier?: string | null;
+}
+interface LeftOutTrace {
+  stories?: TracedStory[]; grouped?: TracedGrouped[]; leftOutCount?: number; sectionOrder?: string[];
+  social?: { muted?: Array<{ title: string; mute: string; similarity: number }> } | null;
+}
+interface Entry {
+  itemId: string; title: string; url: string; gist: string; source: string; section: string; score: number | null;
+  why: Html;
+}
+
+const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
+const num = (v: number | null | undefined) => v == null || !Number.isFinite(Number(v)) ? '' : Number(v).toFixed(2);
+const NOT_READY: Record<string, string> = { failed: 'failed', missing: 'was missing', pending: 'was still pending', skipped: 'was skipped' };
+
+/** The reason a story was left out, in plain words. */
+function reasonText(s: TracedStory): Html {
+  const r = s.leftOut;
+  const place = r ? `${ordinal(r.rank)} in ${s.section ?? 'its section'}, score ${num(r.score)}` : '';
+  // Briefs fill the budget in score order, skipping any too long for the room left, so a shorter one further down can fit.
+  const cut = r?.cut == null ? '' : r.score > r.cut ? `; its entry was longer than the room left, and a shorter one with a lower score fit`
+    : `; the last story shown there scored ${num(r.cut)}`;
+  if (!r) return html`<strong>Didn't fit.</strong> This edition was built before reasons were recorded${s.score != null ? html`; its score was ${num(s.score)}` : html``}.`;
+  switch (r.reason) {
+    case 'lowered':
+      return html`<strong>Lowered by your feedback:</strong> ${r.preferences.length ? r.preferences.join('; ') : 'a Less like this'}.
+        Without it, it would have scored ${num(r.without)}, at or above the last story shown in its section (${num(r.cut)}). ${place}.`;
+    case 'not_ready': {
+      const parts = [r.text !== 'done' && r.text !== 'missing' ? `the article text ${NOT_READY[r.text] ?? r.text}` : '',
+        `the summary ${NOT_READY[r.summary] ?? r.summary}`].filter(Boolean);
+      return html`<strong>Not ready:</strong> when the edition was built, ${parts.join(' and ')}. ${place}${cut}.`;
+    }
+    default:
+      return html`<strong>Didn't fit</strong> the word budget: ${place}${cut}.`;
+  }
+}
+
+const TIER_WORDS: Record<string, string> = { link: 'the same link', title: 'nearly the same title', meaning: 'the same story by meaning', judged: 'the same story, confirmed by the model' };
+
+function entriesOf(trace: LeftOutTrace, editionId: string): Entry[] {
+  const shown = new Set((trace.stories ?? []).filter(s => s.decision === 'lead' || s.decision === 'brief').map(s => s.itemId));
+  const omitted: Entry[] = (trace.stories ?? []).filter(s => s.decision === 'omitted').map(s => ({
+    itemId: s.itemId, title: s.title || '(untitled)', url: s.url ?? '', gist: s.gist ?? '', source: s.source ?? s.sourceTitle ?? '',
+    section: s.section || 'Stories', score: s.score ?? null, why: reasonText(s) }));
+  const grouped: Entry[] = (trace.grouped ?? []).map(g => {
+    // A shown story is linked in the edition; one that was itself left out is linked on this page.
+    const target = g.groupedIntoShown ?? shown.has(g.groupedInto) ? `/editions/${editionId}#story-${g.groupedInto}` : `#left-${g.groupedInto}`;
+    return { itemId: g.itemId, title: g.title || '(untitled)', url: g.url ?? '', gist: g.gist ?? '', source: g.source ?? '', section: g.section || 'Stories',
+      score: g.score ?? null, why: html`<strong>Grouped with</strong> <a href="${target}">${g.groupedIntoTitle || 'another story'}</a>${g.tier && TIER_WORDS[g.tier] ? ` (${TIER_WORDS[g.tier]})` : ''}, shown as one story.` };
+  });
+  return [...omitted, ...grouped];
+}
+
+export function leftOutRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
+  const scoped = <T>(s: Session, fn: Parameters<typeof withUserScope<T>>[3]) => withUserScope(ctx.appDb, s.userId, s.workspaceId, fn);
+  app.get('/editions/:id/left-out', async c => {
+    const session = c.get('session');
+    const id = c.req.param('id');
+    const flash = await ctx.auth.takeFlash(session);
+    const row = (await scoped(session, db => sql<{ id: string; period: string; title: string; trace: LeftOutTrace | null }>`select id, period, title, trace
+      from edition where id::text=${id} and workspace_id=${session.workspaceId}`.execute(db))).rows[0];
+    if (!row) throw new UiNotFound();
+    const trace = row.trace ?? {};
+    // Votes are minted now, for the signed-in reader, as relative links; their origin says they came from here.
+    const exp = Math.floor(Date.now() / 1000) + LINK_TTL_SECONDS;
+    const vote = (action: FeedbackAction, target: string) => `/f/${createLinkToken(ctx.config.linkSecret,
+      { workspace: session.workspaceId, user: session.userId, action, target, edition: row.period, exp, origin: 'left_out' })}`;
+    const entries = entriesOf(trace, row.id);
+    const sections = new Map<string, Entry[]>();
+    // Sections in the edition's own order; any it didn't name follow.
+    for (const name of trace.sectionOrder ?? []) if (entries.some(e => e.section === name)) sections.set(name, []);
+    for (const e of entries) sections.set(e.section, [...(sections.get(e.section) ?? []), e]);
+    for (const list of sections.values()) list.sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity) || (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
+    const muted = trace.social?.muted ?? [];
+    // Unmute names a mute event; mutes are listed by title, as in Edition settings.
+    const muteIds = muted.length ? new Map((await scoped(session, db => sql<{ id: string; title: string }>`select distinct on (theme_text) id::text as id, theme_text as title
+      from preference_event where workspace_id=${session.workspaceId} and kind='mute_topic' and undone_at is null
+      order by theme_text, created_at desc`.execute(db))).rows.map(r => [r.title, r.id])) : new Map<string, string>();
+    const item = (e: Entry) => html`<li id="left-${e.itemId}">${safeHref(e.url, '') ? html`<a href="${safeHref(e.url, '')}" rel="noopener noreferrer">${e.title}</a>` : e.title}${e.source ? html` · ${e.source}` : html``}${e.gist && e.gist !== e.title ? html` — ${e.gist}` : html``}
+      <br>${e.why}<span class="votes"><a class="vote" href="${vote('like_story', e.itemId)}">Like</a><span class="sep"> · </span><a class="vote" href="${vote('less_story', e.itemId)}">Less like this</a></span></li>`;
+    const body = html`${notices(flash)}<p>Everything <a href="/editions/${row.id}">this edition</a> considered and didn't show, by section, highest score first.
+      Like or Less like this teaches the filter what it missed; it counts the same as a vote in the edition.</p>
+      ${entries.length ? html`<div id="left-out" data-votes>${join([...sections].map(([name, list]) => html`<details ${list.length <= OPEN_UP_TO ? html`open` : html``}>
+        <summary>${name} (${list.length})</summary><ul>${join(list.slice(0, LEFT_OUT_PER_SECTION).map(item))}</ul>
+        ${list.length > LEFT_OUT_PER_SECTION ? html`<p>and ${list.length - LEFT_OUT_PER_SECTION} more with lower scores, not listed here.</p>` : html``}</details>`))}</div>`
+        : html`<p>${trace.stories ? 'Nothing was left out of this edition.' : 'This edition has no record of what it considered.'}</p>`}
+      ${muted.length ? html`<section id="muted-topics-left-out"><h2>Muted social topics (${muted.length})</h2><ul>${join(muted.map(m => html`<li>${m.title}: hidden by your mute “${m.mute}” (closeness ${num(m.similarity)})
+        ${muteIds.get(m.mute) ? html`<form data-swap="#main" method="post" action="/settings/edition/mutes/${muteIds.get(m.mute)!}/unmute">${hiddenCsrf(session)}
+          <input type="hidden" name="back" value="/editions/${row.id}/left-out"><button>Unmute ${m.mute}</button></form>` : html` · unmuted since`}</li>`))}</ul></section>` : html``}
+      <p><a href="/editions/${row.id}">Back to the edition</a></p>`;
+    return c.html(page(`What was left out · ${row.period}`, body, session));
+  });
+}

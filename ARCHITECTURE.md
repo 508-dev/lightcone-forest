@@ -1,0 +1,506 @@
+# Architecture
+
+This document explains how Lightcone Forest is put together and why. It is for contributors and
+for self-hosters who want to know what runs where. For setting it up, see
+[docs/self-hosting.md](docs/self-hosting.md); for the commands, settings and tests, see
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+## 1. What it is
+
+Lightcone Forest is a self-hostable information filter. It collects what a reader chooses to
+follow (feeds, newsletters, Hacker News, Bluesky and Mastodon, and the Reddit posts they scroll
+past), groups it into stories, ranks the stories by rules the reader can inspect, and makes one
+finite edition a day. Each edition also records what it left out, and why.
+
+### Principles
+
+- **Thin, Unix-style.** It gathers, filters and presents. What a reader does with the result is
+  up to them. Editions are read in its own web UI or in any feed reader.
+- **The model proposes, code disposes.** Language models write summaries and answer bounded
+  questions (yes/no, a choice from a fixed set). Code makes every decision: what groups, what
+  ranks, what is shown. Code checks every model answer against a schema and against the source
+  text, and drops what fails.
+- **Workspaces and row-level security from day one.** Every row has an owner. Access control
+  lives in one place, the database, not in each feature. A forgotten `WHERE` clause fails closed.
+- **The same code for every deployment.** A single reader on a laptop and a small group on a
+  server run the same code. They differ only in configuration: who has accounts, which model
+  endpoints, whether the schedule is on.
+- **Standard interfaces.** Models are reached through the OpenAI-compatible API. Sources arrive
+  as feeds or through one HTTP ingest API. Editions leave as Atom and JSON Feed.
+- **Nothing hidden.** Every story's score has a written reason, and the edition's trace keeps
+  every keep-or-drop decision.
+
+## 2. System overview
+
+```
+ SOURCES                              CORE (one Node.js process)                  READING
+ ───────                              ──────────────────────────                  ───────
+ pulled by the core, shared           ┌────────────────────────────────────┐
+   RSS / Atom / JSON Feed ──┐         │ ingest API ─► items (+ listings)   │      web UI: editions,
+   Hacker News front page ──┤         │                 │                  │ ──►    "Why is this here?",
+ pulled by the core, personal         │                 ▼                  │        "What was left out"
+   Bluesky, Mastodon ───────┤──────►  │ enrich: article text, summaries,   │      Atom / JSON Feed
+   IMAP newsletters ────────┤ push    │   discussion summaries, embeddings │        for any feed reader
+     (Python bridge)        │ or pull │                 │                  │
+ pushed by clients, personal│         │                 ▼                  │
+   Firefox extension ───────┤         │ signals: social posts → stories,   │
+   your own scripts ────────┘         │   reactions, topics                │
+                                      │                 │                  │
+                                      │                 ▼                  │
+                                      │ build: group, score, allocate,     │
+                                      │   render ─► edition + trace        │
+                                      └────────────────────────────────────┘
+                                   Postgres (row-level security) · job runner · model endpoints
+```
+
+The core is a single process. It serves the web UI and the API, runs the job queue, and runs the
+daily schedule. Postgres holds all state. Model endpoints are external: hosted services or local
+servers.
+
+## 3. Sources and connectors
+
+A **source** is anything items come from. Each has a kind, a platform, a key, a config, and a
+**scope**:
+
+- **Shared:** public material anyone could fetch, such as a public feed URL or the Hacker News
+  front page. It is fetched, stored and summarized once for every workspace that subscribes.
+- **Personal:** material that came from a reader's own account or device: newsletters, Reddit
+  captures, social timelines, feeds behind credentials. Only the owning workspace can see it.
+
+Items reach the core in two ways.
+
+- **Pull:** the core fetches a URL itself.
+  - **Feeds** (RSS, Atom, JSON Feed) use conditional GET, per-host concurrency limits, backoff for
+    failing feeds, and the SSRF guard (§4). A feed URL that looks secret (credentials, token-like
+    query parameters) becomes a personal source automatically; any other feed is shared. A
+    reader's folder belongs to the subscription, not the source.
+  - **Hacker News:** the shared `hn:front` source. Each run reads one UTC day's front page from
+    `news.ycombinator.com/front?day=…` (only the story ids and their order), then each story and
+    its comment tree from the Firebase and Algolia APIs. A day counts as complete only if it was
+    fetched at least two hours after it ended, so the discussions have settled. The fetch is
+    claimed globally, so two workspaces never fetch the same day twice.
+  - **Bluesky and Mastodon** use their official APIs with credentials the reader pastes into the
+    UI (a Bluesky app password, a read-only Mastodon token). Chronological feeds resume from a
+    saved cursor. Bluesky custom feeds are read from the top each time, because their cursors are
+    session-bound. Every post is stored with its provenance: network, feed or list or hashtag,
+    author, repost or boost, links, engagement.
+- **Push:** a separate program sends items to `POST /api/v1/ingest` with a token.
+  - **Newsletters:** the IMAP bridge (`bridges/imap`, Python standard library only) reads one
+    mailbox folder over TLS. The core runs it as a child process with a fixed argv, no shell, and
+    a per-run, ingest-only token that is revoked when the step ends. The mailbox password comes
+    from the encrypted store and is passed in a temporary 0600 file.
+  - **Reddit:** the Firefox extension (§10) sends the posts and comments the reader sees.
+  - **Your own scripts:** anything that can make an HTTP request.
+
+### The ingest contract
+
+- The payload is a batch of items validated by the zod schemas in `packages/schema`. An item has
+  a platform, a source id, a type, content, an optional actor, a publication time, an optional
+  thread (`root`, `parent`), engagement, provenance and a raw snapshot.
+- The dedupe key is `(source, source item id)`. Comments are items with a thread parent, so a
+  discussion is a tree of items.
+- **The server takes the owner from the token, never from the payload.**
+- A service token can be bound to one shared source, as the standalone HN bridge uses.
+
+### Why connectors are separate programs
+
+- They can be written in any language. The IMAP bridge is Python; the extension is browser
+  JavaScript.
+- A broken scraper fails alone.
+- Third-party code never runs inside the core, which holds other people's data.
+- Any program that already emits a feed is a connector with no extra work.
+- Connectors for platforms that forbid automated access stay out of this repository.
+
+### What is never fetched
+
+- **Newsletters:** no links (tracking, one-click unsubscribe) and no remote images. An issue is
+  summarized from its own text. Link-digest issues are split into entries deterministically, and
+  tracking redirects are decoded from the URL alone, never requested.
+- **Social posts:** no images, and not the pages they link to. Posts are matched to stories by
+  their links, link-card titles and text.
+- **Reddit:** the server never fetches reddit.com. A captured post's outbound article is fetched
+  like any feed article.
+
+## 4. The pipeline
+
+A **run** makes one workspace's edition for one day. It is a sequence of steps, each a job on the
+in-process queue (graphile-worker, concurrency 1):
+
+```
+hn → feeds → social → newsletters → enrich → signals → build
+```
+
+- Today's **Make yesterday's edition** button and the daily schedule both start a run. Each step
+  can also run on its own from Today or the `lf` CLI.
+- One run is active per workspace. **Stop** ends the current step between items.
+- **Fetch steps** report partial failure and the run carries on. A fetch step fails only when
+  every source in it failed.
+- **Enrich** fails the run only when the models are unreachable, every item failed, or more than
+  half failed on the model side. Paywalls and blocked sites don't stop the build.
+
+### Fetch
+
+The first four steps bring in the day's items (§3).
+
+### Enrich
+
+Enrichers add derived data to an item. They never edit the item itself.
+
+- **Article text:** the article is fetched through the SSRF guard and extracted with Mozilla
+  Readability. If the fetch is refused (401, 403, 429) or extraction finds nothing, the enricher
+  can fall back to the Internet Archive's closest snapshot (shared sources only).
+- **Article summary:** a one-paragraph summary, key points and a one-line gist, as structured
+  JSON.
+- **Discussion summary:** for Hacker News and Reddit threads: a short narrative, themes,
+  pushback, corrections and a few quotes. The comment tree is trimmed to top-level comments and
+  first replies. Quotes must appear verbatim in the thread.
+- **Embeddings:** one story vector per item (title, gist and summary). Preference texts (liked
+  stories and themes, interests, mutes) are embedded as queries, with an optional instruction
+  template.
+
+Each enrichment is stored in its own row with its kind, input hash, model and prompt version. It
+is recomputed when the input changes (a thread that grew from 20 comments to 300) and reused
+otherwise, so a rebuild costs almost nothing. Every model call is recorded in `llm_usage`.
+
+### The SSRF guard
+
+Every fetch the core makes on a reader's behalf (feeds, articles, archive snapshots, discovery)
+goes through one guard. It refuses private, loopback, link-local and reserved addresses,
+including after redirects and DNS changes, and caps response sizes and deadlines. Model endpoints
+are the exception by design: only the instance admin sets them, and local model servers live on
+private addresses.
+
+### Signals
+
+The signals step turns the day's Bluesky and Mastodon posts into signals about stories. Social
+posts are never listed as stories or sections of their own. The step stores one `social_digest`
+per workspace and day, and the build reads only a finished one. If the step fails, the edition
+is built without social signals.
+
+1. **Match posts to stories.** A post matches a story by its own link, then by a quoted link, then
+   through its thread (replies and quotes inherit their parent's match), then by meaning. A
+   meaning match at or above `social.match_threshold` counts. In a band just below it, the model
+   is asked one yes/no question. Posts under five words are never matched by meaning.
+2. **Group the rest into topics.** Average-link clustering on day-centred vectors. A topic needs
+   posts from at least three distinct people. A topic close to a story joins it only if the model
+   agrees.
+3. **Rank.** Each story gets a social feature: distinct people weighted by feed weight,
+   log-scaled.
+4. **Write.** Per lead, a one-sentence gist per network, a stance from a fixed set, and up to two
+   quotes. Titles and summaries for the top topics. An opening summary paragraph.
+5. **Check.** Quotes must be verbatim from a public, unwarned post. Sentences may state only
+   numbers, networks and titles that are in the digest. Reactions may be credited only to
+   networks that actually reacted. Failing sentences are dropped; if more than half fail, a plain
+   template replaces the summary. The build checks the summary again against the edition it
+   actually renders.
+
+Followers-only, sensitive and content-warned posts count but are never quoted or linked. Only
+validated model output is stored: rejected text and model error bodies become reason codes.
+
+### Build
+
+The build turns the day's candidates into an edition:
+
+1. **Window:** the day's items, in the workspace's time zone, from active subscriptions, the
+   workspace's own newsletters and Reddit captures, plus the chosen Hacker News day.
+2. **Group** the same story from several sources (§6).
+3. **Score** each story (§5).
+4. **Allocate** stories to a front page of leads and per-section "In brief" lines, within one word
+   budget.
+5. **Render** the edition HTML and store it with its **trace**.
+
+## 5. The edition, ranking, feedback and interests
+
+### The edition
+
+- **One edition, newspaper-shaped.** An optional summary paragraph opens it. A front page of
+  lead stories is chosen across all sections, then "In brief" lines are grouped by section:
+  Hacker News, one section per feed folder, Newsletters, Reddit.
+- **One word budget** for the whole edition (default 3,000 words), with per-section weights and
+  order as settings. Leads reserve room for a brief in each remaining section; briefs fill the
+  rest round-robin. A story with no summary can't lead.
+- **A lead** has a narrative summary, a discussion summary with a few verified quotes, a
+  "Reactions" line from people the reader follows, and its feedback links. Discussion themes
+  appear as "More like theme" / "Less like theme" links, the handles for theme feedback.
+- **Style is a setting:** editorial prose by default, or bullet points.
+- **"Among people you follow"** ends the leads: the day's top social topics that matched no story.
+- Editions are plain, escaped HTML with only HTTP(S) links. They are readable in the web UI and
+  published as Atom and JSON Feed at `/feeds/<token>/editions.{atom,json}`.
+
+### Ranking
+
+`apps/core/src/edition/score.ts` scores each story from features it can explain:
+
+- **Base:** the story's percentile within its section (Hacker News by engagement, other sections
+  by coverage then time), times the section's weight.
+- **Coverage:** a boost for each additional distinct source that carried the story.
+- **Preference:** similarity to stories and themes the reader liked, minus similarity to ones
+  they marked "less". Each side counts only when its raw cosine clears an absolute floor
+  (`scoring.min_similarity`) and stands out from the day's spread by a margin, so one like doesn't
+  promote the best match in a cloud of noise.
+- **Interests:** accepted interests act as weighted theme preferences, behind the same gate.
+- **Social:** the signals step's feature, weighted by `scoring.social`.
+
+Ties break by canonical URL, then title, then id, so two builds of the same data give the same
+edition. The trace records every feature and a sentence per reason, which "Why is this here?"
+shows.
+
+### "What was left out"
+
+`/editions/:id/left-out` renders from the trace. Every considered story that wasn't shown is
+listed with its reason: didn't fit, grouped with another story, not ready, or lowered by the
+reader's feedback. Votes there count like votes in the edition and are tagged with their origin.
+
+### Feedback
+
+- **Votes:** Like and Less like this, per story, per theme and per social topic, and **Mute this
+  topic** for social topics.
+- **Feedback links are signed** (HMAC-SHA256 under `LF_LINK_SECRET`) and expire after 60 days.
+- **GET never writes.** Opening a link only shows a confirmation button; the vote is a POST. Mail
+  and chat link scanners that prefetch links can't vote.
+- In the web UI, votes record in place with Undo. The same links opened from a feed reader, an
+  email or without JavaScript go through the confirmation page.
+- Topics have stable ids (`edition_topic`), so votes and mutes keep working after a rebuild.
+  Mutes hide topics; they never change ranking.
+
+### Interests
+
+Clicks are distilled into **interests**: plain-language lines with a direction (`more` or `less`)
+and a weight. Interests are owned by the workspace and reviewed by the reader.
+
+- Proposals are made only on request. Likes and lesses are clustered separately, with a minimum
+  support.
+- The model words each cluster from fenced, untrusted titles. Code accepts the wording only if its
+  embedding lands closest to its own cluster and above a floor. Otherwise the proposal uses the
+  cluster's most central title, flagged as unconfirmed.
+- Weights come from code: support plus a recency half-life.
+- Accepting is refused if the direction contradicts the clicks behind it. A rejection remembers
+  its clicks, so the same proposal doesn't return.
+- **Test before accepting** dry-runs a recent edition with and without the proposals, inside a
+  read-only transaction.
+- A click absorbed into an accepted interest stops counting on its own. Retiring the interest
+  releases its clicks. Nothing is deleted.
+
+## 6. Story grouping
+
+The same news event from several sources appears once. `apps/core/src/edition/group.ts` is shared
+by the signals step and the build. It tries tiers in order:
+
+1. **Link:** the same canonical URL. These always group.
+2. **Title:** distinctive-title overlap at or above `grouping.title_overlap`, with the same
+   numbers and negations.
+3. **Meaning:** day-centred embedding cosine at or above `grouping.meaning_threshold`.
+4. **Judged:** in a band just below the threshold, and only for mutual nearest neighbours, one
+   cached yes/no model question. At most `grouping.model_checks` per build. No answer, no match.
+
+Rules:
+
+- **Complete linkage:** two groups merge only when every pair across them matched, so A~B~C never
+  joins an unrelated A and C.
+- No joins between items published more than `grouping.max_hours` apart (72 by default), and
+  never between two items from the same source.
+- Deterministic: the same items, settings and cached answers give the same groups.
+- Model answers are cached per workspace (`story_pair_answer`), so a personal item never shares a
+  cache row with another workspace.
+- The defaults favour precision. A wrong merge hides a story; a missed merge only repeats one.
+
+In the edition, a group is one story led by its best-scoring member. "Also covered by" links each
+other source's own item, and "Widely covered · N sources" appears from three distinct sources.
+
+## 7. The filter file
+
+A reader's taste is portable. The filter file is JSON (`"format": "lightcone-forest-filter"`,
+version 1).
+
+- **Exported:** accepted interests, mutes as text, and the edition and social settings that mean
+  the same on any install.
+- **Never exported:** similarity thresholds (they depend on the embedding model), ids, per-feed
+  weights, sources, unreviewed clicks and secrets.
+- **Private examples** (titles from newsletters, captures, social posts) leave only if the reader
+  ticks a box.
+- **Import** is strictly validated and previewed. Applying it does exactly what the preview
+  showed. "Replace" retires the current interests instead of deleting them.
+- Imported mutes become **text mutes**, matched against topic centroids with their own threshold.
+- **Sources travel as OPML**, separately. OPML export writes subscribed shared feeds with their
+  folders, leaves out personal feeds unless asked, and always leaves out URLs that carry
+  credentials.
+
+## 8. Tenancy and privacy
+
+### Workspaces and roles
+
+- Readers belong to a **workspace**. A self-hosted instance may have one workspace or several.
+- The first account is the **instance admin**. Only the admin sets the model endpoints and the
+  schedule. More accounts are invited from the CLI, which prints a one-time link, so a password
+  never passes through the shell. Signup is closed.
+- The core connects to Postgres as three roles:
+
+| Role | Used by | Row-level security |
+|---|---|---|
+| `lf_owner` | migrations; owns the `lf` schema | forced on its tables, so data migrations lift it explicitly |
+| `lf_app` | web and API request handlers | applies; no `BYPASSRLS` |
+| `lf_system` | background jobs, shared-source writes, sign-in | `BYPASSRLS` |
+
+### Row-level security
+
+Request handlers get only one database handle: `withUserScope`, a transaction on `lf_app` with
+the user and workspace set as transaction-local settings. The policies read those settings.
+
+The visibility rule, in one place:
+
+> A workspace can read an item if it owns the item, or the item's source is shared and the
+> workspace subscribes to it.
+
+- Almost every table has `FORCE ROW LEVEL SECURITY`.
+- Code that must write shared rows from a UI action (adding a feed, OPML import, fetch-now,
+  device tokens) first authorizes under `withUserScope`, then uses only ids from the authorized
+  rows. It lives behind one boundary, `apps/core/src/server/ui/system-actions.ts`.
+- **Models receive pre-scoped data, never ids to look up.** A model can't name an item and get it
+  back.
+- Caches built from text are scoped by visibility. Only shared-source items write the shared
+  theme-embedding cache. Interest text uses a per-workspace cache.
+
+### Shared versus personal sources
+
+- A shared source is fetched, stored and enriched once for every subscriber.
+- A personal source is stored with its owning workspace and visible only there.
+- The core decides the scope when a source is added. A reader can force a feed to be personal.
+
+### Secrets
+
+- **Stored encrypted:** the mailbox password, the Bluesky app password, the Mastodon token and
+  model API keys. AES-256-GCM with a random nonce; the additional authenticated data binds each
+  secret to its workspace, purpose and row. The key is `LF_SECRETS_KEY`, which lives only in the
+  environment. Only `lf_system` can read the table. A saved secret is never shown again.
+- **Stored hashed:** passwords (scrypt, in a self-describing format so the parameters can rise),
+  and sessions, device tokens, feed tokens and setup links (SHA-256 of a random token, shown
+  once).
+- **Only in the environment:** the database role passwords, the link secret and the secrets key.
+- Errors are stored as codes or plain words, never as exception text or response bodies.
+
+### The network
+
+- The core binds to loopback unless `LF_ALLOW_NON_LOOPBACK=1`. It then warns, and it refuses a
+  plain-HTTP public base URL and development secrets.
+- The web UI is server-rendered with a strict Content Security Policy (`script-src 'self'`, no
+  inline scripts, nothing from other sites), because it displays hostile feed text.
+- Forms carry a CSRF token and must pass an origin check. Sign-in is rate-limited, and wrong
+  passwords back off per account.
+
+See [SECURITY.md](SECURITY.md) for the threat model.
+
+## 9. Data model
+
+The schema lives in `apps/core/src/db/migrations/`. At a high level:
+
+- **Tenancy:** `workspace`, `app_user`, `membership`, `login_identity`, `user_session`,
+  `setup_token`, `api_token`.
+- **Sources:** `source` (kind, platform, key, scope, owner if personal, config including feed
+  health), `subscription` (workspace ↔ source, folder, ended), `source_credential` (encrypted),
+  `social_feed`, `newsletter_connection`.
+- **Items:** `item` (one row per post, article, comment or newsletter entry; dedupe key
+  `(source, source_item_id)`; thread root and parent), `item_appearance` (each time a social post
+  was seen, in which feed), `listing` and `listing_entry` (ordered lists such as one day's HN
+  front page).
+- **Derived data:** `enrichment` (item, kind, input hash, model, prompt version, output),
+  `theme_embedding`, `workspace_theme_embedding`, `story_pair_answer`, `social_digest`,
+  `edition_topic`.
+- **Editions:** `edition` (workspace, day, HTML, trace).
+- **The reader's taste:** `preference_event` (votes, with origin and undo), `interest`,
+  `interest_proposal`, `text_mute`.
+- **Settings:** `workspace_setting`, `setting_change` (history), `instance_setting` (models),
+  `edition_schedule`.
+- **Running:** `pipeline_run`, `pipeline_step`, `hn_fetch_claim`, `embedding_job`, `interest_job`,
+  and graphile-worker's own schema.
+- **Metering:** `llm_usage` (workspace, feature, model, tokens).
+
+Vector caches are keyed by the embedding model, and query caches by the query template too.
+Changing the embedding model never mixes vectors from two models.
+
+## 10. Clients
+
+### Tokens
+
+Each client gets its own token, tied to one user. Tokens are scoped:
+
+- `ingest`: append items to that user's personal sources. **It can't read anything.** A leaked
+  extension token can add junk but can't expose the ledger.
+- `feed`: read the workspace's editions as a feed.
+- `read` and `admin` are reserved.
+
+Tokens are created and revoked in the web UI (**Connected devices**, and the feed-reader page)
+and stored hashed.
+
+### The Firefox extension
+
+`apps/browser-extension/` is plain JavaScript with no build step.
+
+- It captures Reddit while the reader browses signed in: the home feed, subreddit listings and
+  post pages on `www.reddit.com`.
+- It reads only what is on screen. It never scrolls, clicks or fetches anything from Reddit.
+- Each post sends its title, text, subreddit, permalink, outbound link, time, score and comment
+  count, plus the visible comments on a post page. It never sends usernames.
+- It skips NSFW, promoted, spoiler, crossposted and quarantined posts, and blocklisted subreddits.
+- **Pairing:** the reader pastes the server URL and a token from Connected devices. The extension
+  requests host permission for that one origin at runtime.
+- Captures queue in extension storage and sync in batches, retrying until the server is
+  reachable. The server validates every item again.
+
+### The IMAP bridge
+
+`bridges/imap/bridge.py` reads one folder over TLS and pushes each message to the ingest API. It
+uses only the Python standard library. The core normally runs it as part of a run (§3). It can
+also run on its own with an ingest token.
+
+### The Hacker News bridge
+
+`bridges/hn` holds the front-page and story fetchers. The core calls them in-process during a run.
+They also run as a standalone program that pushes through the ingest API with a service token.
+
+## 11. Stack
+
+- **Core:** TypeScript on Node.js 22, run directly with type stripping, with no build step.
+  Type-checking is `tsc --noEmit`.
+- **HTTP:** Hono, with server-rendered HTML and plain forms. One small same-origin script adds
+  in-place actions as progressive enhancement; every page works without JavaScript.
+- **Database:** Postgres 17 through Kysely and `pg`, with row-level security. Vectors are stored
+  in Postgres as plain arrays and compared in the core.
+- **Jobs:** graphile-worker, in-process, on the same Postgres. No Redis.
+- **Schemas:** zod, shared between the core, the HN bridge and the ingest contract
+  (`packages/schema`).
+- **Parsing:** fast-xml-parser for feeds and OPML; Mozilla Readability and jsdom for articles.
+- **Models:** any OpenAI-compatible endpoint, one for chat and one for embeddings. The model
+  never gets tools and always returns bounded, schema-checked values. Provider quirks are
+  retried once and remembered per endpoint and model.
+- **Packaging:** a `Dockerfile` on `node:22-slim` (with Python for the IMAP bridge), run as a
+  non-root user; `compose.yaml` with Postgres and the core. The entrypoint bootstraps roles,
+  runs migrations, then drops the superuser password.
+- **Monorepo:** a pnpm workspace with `apps/core`, `apps/browser-extension`, `packages/schema`
+  and `bridges/*`.
+
+## 12. Decisions
+
+- **AGPL-3.0.** Anyone who runs a modified core as a service for others shares their changes.
+- **Postgres, not SQLite.** More than one reader needs row-level security, concurrent writers and
+  one database to back up. Self-hosting stays small: the core plus one Postgres container.
+- **A Postgres-backed job queue,** so there is nothing else to run.
+- **Connectors talk HTTP to the core.** No third-party code is loaded into the core.
+- **Social posts are signals, not sections.** They show which stories people the reader follows
+  shared, and how they reacted.
+- **Read on the web or in any feed reader.** The core publishes Atom and JSON Feed; it doesn't
+  depend on a particular reader.
+- **Server-rendered UI with progressive enhancement,** not a single-page app. No build step, and
+  a strict Content Security Policy.
+- **Email and password sign-in,** with closed signup and one-time links from the CLI.
+- **Paste-a-token pairing** for the extension. It is simple and revocable.
+- **Models only through standard APIs.** No built-in model defaults: the admin chooses hosted or
+  local endpoints. Thresholds that depend on the embedding model are settings, and they reset
+  when the model changes.
+- **Manual first, scheduled by choice.** Everything runs from Today's button. The daily schedule
+  is off until the admin turns it on.
+- **The filter file is JSON,** to avoid a YAML dependency.
+- **Stable feed ids.** Edition feed and entry ids keep the `urn:great-filter:` prefix from
+  before the rename, so feed readers don't duplicate every entry.
+- **Milestones, then releases.** Work before the first release was numbered as milestones (v1 to
+  v6, then M7 to M10); code comments use those names to say when a feature arrived. From 0.1.0,
+  releases use semantic versioning (see [CHANGELOG.md](CHANGELOG.md)).

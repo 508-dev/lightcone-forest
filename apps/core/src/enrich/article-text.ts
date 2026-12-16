@@ -1,0 +1,239 @@
+import { JSDOM } from 'jsdom';
+import { Readability } from '@mozilla/readability';
+import { sql, type Kysely } from 'kysely';
+import type { Database } from '../db/types.ts';
+import { inputHash } from './hash.ts';
+import { getEnrichment, insertEnrichment, loadItem } from './db.ts';
+import { isIpLiteralHost } from '@lightcone-forest/schema';
+import {
+  fetchArticleGuarded,
+  HttpStatusError,
+  UnsupportedContentError,
+} from './ssrf.ts';
+import type { SsrfDeps } from './ssrf.ts';
+import { recoverViaWayback } from './wayback.ts';
+import type { EnrichConfig } from './config.ts';
+
+export const ARTICLE_TEXT_KIND = 'article_text';
+const PROMPT_VERSION = 'v1';
+const MAX_TEXT_CHARS = 100_000;
+const READABILITY_MODEL = 'readability';
+
+/** HTTP statuses that trigger the archived-copy fallback. */
+const WAYBACK_STATUSES = new Set([401, 403, 429]);
+
+export type EnrichStatus = 'done' | 'skipped' | 'unsupported' | 'failed';
+
+function isHnItemUrl(url: string): boolean {
+  try {
+    return new URL(url).hostname === 'news.ycombinator.com';
+  } catch {
+    return false;
+  }
+}
+
+export function extractArticle(html: string): {
+  text: string;
+  title: string | null;
+  byline: string | null;
+  excerpt: string | null;
+} {
+  const dom = new JSDOM(html, { url: 'https://lightcone-forest.invalid/' });
+  const reader = new Readability(dom.window.document);
+  const article = reader.parse();
+  if (!article) throw new Error('Readability could not parse the page');
+  return {
+    text: article.textContent ?? '',
+    title: article.title ?? null,
+    byline: article.byline ?? null,
+    excerpt: article.excerpt ?? null,
+  };
+}
+
+interface FetchedWithMeta {
+  html: string;
+  wayback: { url: string; timestamp: string } | null;
+}
+
+/**
+ * Fetch the article, falling back to the Internet Archive when the live fetch
+ * fails with 401/403/429 (after retries) or Readability finds nothing. The
+ * fallback never runs for personal sources (that would disclose a private URL
+ * to a third party) and can be disabled with `enrich.wayback_fallback`.
+ */
+async function fetchArticleHtml(
+  url: string,
+  isShared: boolean,
+  waybackFallback: boolean,
+  refuseIpLiterals = false,
+  deps: SsrfDeps = {},
+): Promise<FetchedWithMeta> {
+  let directFailure: Error;
+
+  try {
+    const { html } = await fetchArticleGuarded(url, { ...deps, refuseIpLiterals });
+    const article = extractArticle(html);
+    if (article.text.trim().length > 0) {
+      return { html, wayback: null };
+    }
+    directFailure = new UnsupportedContentError('readability found no article text');
+  } catch (error) {
+    if (error instanceof HttpStatusError && WAYBACK_STATUSES.has(error.status)) {
+      directFailure = error;
+    } else if (error instanceof Error && /readability could not parse/i.test(error.message)) {
+      directFailure = error;
+    } else {
+      throw error;
+    }
+  }
+
+  if (!isShared || !waybackFallback) {
+    throw directFailure;
+  }
+  const result = await recoverViaWayback(url);
+  if (result.recovered) {
+    return { html: result.html, wayback: { url: result.snapshotUrl, timestamp: result.timestamp } };
+  }
+  if (result.reason === 'no-snapshot') {
+    throw new UnsupportedContentError(`${directFailure.message} and no archived copy`);
+  }
+  throw new Error(`${directFailure.message}; archived-copy fallback failed: ${result.message}`);
+}
+
+async function loadSourceScope(db: Kysely<Database>, sourceId: string): Promise<string | null> {
+  const result = await sql<{ scope: string }>`
+    select scope from source where id = ${sourceId}
+  `.execute(db);
+  return result.rows[0]?.scope ?? null;
+}
+
+export async function runArticleText(
+  db: Kysely<Database>,
+  itemId: string,
+  config?: EnrichConfig,
+  deps: SsrfDeps = {},
+): Promise<EnrichStatus> {
+  const waybackFallback = config?.waybackFallback ?? true;
+  const item = await loadItem(db, itemId);
+  if (!item) {
+    await insertEnrichment(db, {
+      itemId,
+      kind: ARTICLE_TEXT_KIND,
+      inputHash: inputHash(PROMPT_VERSION, ''),
+      promptVersion: PROMPT_VERSION,
+      model: READABILITY_MODEL,
+      status: 'failed',
+      output: null,
+      error: 'item not found',
+    });
+    return 'failed';
+  }
+
+  // Mail URLs may be tracking or one-click actions. Never fetch them.
+  if (['email','bluesky','mastodon'].includes(item.source_platform)) return 'skipped';
+
+  const outbound = (item.raw?.capture as {outboundUrl?:string} | undefined)?.outboundUrl;
+  const articleUrl = item.source_platform === 'reddit' ? outbound : item.url;
+
+  // A HN text post carries its own text and points at news.ycombinator.com; the
+  // article fetcher must never crawl HN, so use the post text directly.
+  if ((item.source_platform === 'reddit' && !outbound) ||
+      (item.source_platform === 'rss' && (item.content_text ?? '').trim().split(/\s+/).length >= 150) ||
+      (item.type === 'note' && item.content_text != null && item.url != null && isHnItemUrl(item.url))) {
+    const text = item.content_text ?? '';
+    const hash = inputHash(PROMPT_VERSION, `own-content:${item.source_item_id}:${text}`);
+    const existing = await getEnrichment(db, itemId, ARTICLE_TEXT_KIND, hash, PROMPT_VERSION);
+    if (existing && existing.status === 'done') return 'skipped';
+    await insertEnrichment(db, {
+      itemId,
+      kind: ARTICLE_TEXT_KIND,
+      inputHash: hash,
+      promptVersion: PROMPT_VERSION,
+      model: READABILITY_MODEL,
+      status: 'done',
+      output: {
+        text,
+        title: item.title ?? null,
+        byline: (item.actor as { name?: string } | null)?.name ?? null,
+        excerpt: text.slice(0, 500),
+      },
+      error: null,
+    });
+    return 'done';
+  }
+
+  if (!articleUrl) {
+    await insertEnrichment(db, {
+      itemId,
+      kind: ARTICLE_TEXT_KIND,
+      inputHash: inputHash(PROMPT_VERSION, ''),
+      promptVersion: PROMPT_VERSION,
+      model: READABILITY_MODEL,
+      status: 'unsupported',
+      output: null,
+      error: 'item has no URL',
+    });
+    return 'unsupported';
+  }
+
+  const hash = inputHash(PROMPT_VERSION, articleUrl);
+  const existing = await getEnrichment(db, itemId, ARTICLE_TEXT_KIND, hash, PROMPT_VERSION);
+  if (existing && existing.status === 'done') return 'skipped';
+
+  const scope = await loadSourceScope(db, item.source_id);
+  const isShared = scope === 'shared';
+
+  try {
+    const reddit = item.source_platform === 'reddit';
+    // A Reddit capture's outbound link must name a host: an IP literal could be
+    // Reddit's own CDN. Refused before any fetch; redirects are checked per hop.
+    if (reddit && isIpLiteralHost(new URL(articleUrl).hostname)) {
+      throw new UnsupportedContentError('IP-literal outbound link refused for a Reddit capture');
+    }
+    const { html, wayback } = await fetchArticleHtml(articleUrl, isShared, waybackFallback, reddit, deps);
+    const article = extractArticle(html);
+    const output = {
+      text: article.text.slice(0, MAX_TEXT_CHARS),
+      title: article.title,
+      byline: article.byline,
+      excerpt: article.excerpt,
+      ...(wayback ? { wayback } : {}),
+    };
+    await insertEnrichment(db, {
+      itemId,
+      kind: ARTICLE_TEXT_KIND,
+      inputHash: hash,
+      promptVersion: PROMPT_VERSION,
+      model: READABILITY_MODEL,
+      status: 'done',
+      output,
+      error: null,
+    });
+    return 'done';
+  } catch (error) {
+    if (error instanceof UnsupportedContentError) {
+      await insertEnrichment(db, {
+        itemId,
+        kind: ARTICLE_TEXT_KIND,
+        inputHash: hash,
+        promptVersion: PROMPT_VERSION,
+        model: READABILITY_MODEL,
+        status: 'unsupported',
+        output: null,
+        error: error.message,
+      });
+      return 'unsupported';
+    }
+    await insertEnrichment(db, {
+      itemId,
+      kind: ARTICLE_TEXT_KIND,
+      inputHash: hash,
+      promptVersion: PROMPT_VERSION,
+      model: READABILITY_MODEL,
+      status: 'failed',
+      output: null,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return 'failed';
+  }
+}

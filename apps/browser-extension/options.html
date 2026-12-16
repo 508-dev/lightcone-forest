@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lightcone Forest — Reddit capture options</title>
+  <link rel="stylesheet" href="ui.css">
+</head>
+<body>
+<main>
+  <h1>Lightcone Forest — Reddit capture</h1>
+  <p>Pair this browser with your Lightcone Forest server using a device token from its
+    <strong>Connected devices</strong> page.</p>
+  <p id="paired" role="status"></p>
+
+  <form id="pair">
+    <label for="server">Server address</label>
+    <input id="server" name="server" type="url" required autocomplete="off" spellcheck="false" value="http://127.0.0.1:47801">
+    <label for="token">Device token</label>
+    <input id="token" name="token" type="password" autocomplete="off" spellcheck="false" aria-describedby="token-help">
+    <p id="token-help" class="muted">Leave blank to keep the saved token. A saved token is never shown again.</p>
+    <label for="blocklist">Subreddits never to capture (one per line)</label>
+    <textarea id="blocklist" name="blocklist" rows="6" spellcheck="false"></textarea>
+    <button type="submit">Save and allow this server</button>
+  </form>
+
+  <label class="switch"><input id="paused" type="checkbox"> Pause capture and syncing</label>
+
+  <div class="actions">
+    <button id="test" type="button">Test connection</button>
+    <button id="clear" type="button">Clear queue</button>
+    <button id="unpair" type="button">Unpair</button>
+  </div>
+  <p id="result" role="status" aria-live="polite"></p>
+
+  <h2>What is captured</h2>
+  <ul>
+    <li>Only on www.reddit.com: the home feed, subreddit listings and post pages.</li>
+    <li>Only posts and comments that are on screen while the tab is visible.</li>
+    <li>Post title, text, subreddit, link, time, score and comment count; comment text and score.
+      Never usernames.</li>
+    <li>Not NSFW, promoted, spoiler, crossposted or quarantined posts, blocked subreddits, or
+      deleted, removed, collapsed and bot or moderator sticky comments.</li>
+  </ul>
+  <p>Unpairing removes the token and queued captures from this browser. Revoke the device on
+    the server's Connected devices page as well.</p>
+  <p class="muted">Capturing pages from your logged-in Reddit account is your own choice under
+    Reddit's terms. Captures go only to the server above.</p>
+</main>
+<script src="scope.js"></script>
+<script src="options.js"></script>
+</body>
+</html>

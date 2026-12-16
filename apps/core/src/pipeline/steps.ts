@@ -1,0 +1,148 @@
+import { newsletterHandler } from '../newsletters/fetch.ts';
+import { sql, type Kysely } from 'kysely';
+import type { Database } from '../db/types.ts';
+import type { Config } from '../config.ts';
+import { endpointSet, type EnrichConfig } from '../enrich/config.ts';
+import { resolveEnrichConfig } from '../models/settings.ts';
+import { fetchHnFrontPage, type HnDeps } from '../../../../bridges/hn/src/front-page.ts';
+import { ingestShared } from '../ingest.ts';
+import { pollSource, hostSlots } from '../feeds/poll.ts';
+import type { FeedConfig } from '../feeds/detect.ts';
+import { fetchSocial } from '../social/poll.ts';
+import type { SocialDeps } from '../social/http.ts';
+import { enrichWindow } from '../feeds/enrich.ts';
+import { buildEditionForWorkspace } from '../edition/build.ts';
+import { validateDay } from '../edition/window.ts';
+import { claimHn } from './runs.ts';
+import { StepFailure, type Handlers, type StepHandler } from './runner.ts';
+import { checkModels } from './models.ts';
+import { runSignals, markSignalsFailed } from '../signals/step.ts';
+/** The bridge reaches the core on loopback, also when the core listens on every address (as in a container). */
+export function loopbackHost(host: string): string {
+  return host === '0.0.0.0' ? '127.0.0.1' : host === '::' || host === '::1' ? '[::1]' : host;
+}
+export interface PipelineDeps { hn?: HnDeps; network?: SocialDeps; enrich?: EnrichConfig; newsletters?: StepHandler; now?: () => Date }
+/** HN's front page for UTC day D keeps changing until D ends; allow it this long to settle. */
+export const HN_SETTLE_MS = 2 * 60 * 60 * 1000;
+/** Whether a fetch that started at `startedAt` saw the final front page for `day`. */
+export function hnDayFinal(day: string, startedAt: Date): boolean {
+  validateDay(day);
+  return startedAt.getTime() >= Date.parse(`${day}T00:00:00.000Z`) + 86_400_000 + HN_SETTLE_MS;
+}
+/** HN listings are UTC calendar pages, not the workspace's publication window. */
+export function hnListingDays(day:string): string[] { validateDay(day);return [day]; }
+const plural=(n:number,noun:string)=>`${n} ${noun}${n===1?'':'s'}`;
+/** A Feeds step fails only when every due feed failed; some failures are reported, and the run goes on. */
+export function feedsStatus(polled:number,failed:number):'done'|'skipped'|'failed' {
+  return !polled?'skipped':failed===polled?'failed':'done';
+}
+export function feedsMessage(polled:number,failed:number):string {
+  if (!polled) return 'No feeds are due. The fetch limit and backoff still apply.';
+  if (failed===polled) return `${failed===1?'The due feed':`All ${failed} due feeds`} couldn't be fetched; see Sources & feeds.`;
+  if (failed) return `${plural(failed,'feed')} couldn't be fetched; see Sources & feeds. ${plural(polled-failed,'feed')} polled.`;
+  return `${plural(polled,'feed')} polled.`;
+}
+export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:PipelineDeps = {}): Handlers {
+  // Model settings can change under Settings → Models between runs, so each step reads them when it starts.
+  const models=()=>resolveEnrichConfig(db,deps.enrich);
+  return {
+    hn:async ctx=> {
+      const source=(await sql<{id:string}>`select s.id from source s join subscription sub on sub.source_id=s.id
+        where s.scope='shared' and s.key='hn:front' and sub.workspace_id=${ctx.run.workspace_id}
+        and sub.ended_at is null`.execute(db)).rows[0];
+      if (!source) return {status:'skipped',message:'Subscribe to Hacker News on Sources & feeds first.'};
+      let fetched=0,added=0;const unfinished:string[]=[];
+      for (const day of hnListingDays(ctx.run.day)) {
+        await ctx.check();
+        if (!await claimHn(db,day,ctx.run)) continue;
+        try {
+          const startedAt=(deps.now??(()=>new Date()))();
+          const page=await fetchHnFrontPage(day,{...deps.hn,check:ctx.check,signal:ctx.signal});
+          for (let i=0;i<page.items.length;i+=500) {
+            await ctx.check();
+            const result=await ingestShared({systemDb:db,sourceId:source.id,sourcePlatform:'hacker-news',
+              items:page.items.slice(i,i+500),listings:i+500>=page.items.length?[page.listing]:[]});
+            if (result.rejected) throw new StepFailure('Some Hacker News items could not be stored. Try again.');
+            fetched+=result.accepted+result.updated;added+=result.accepted;
+            await ctx.progress({fetched,new:added},'Saving Hacker News stories and comments.');
+          }
+          // Store what was fetched either way; only a settled day is marked complete.
+          if (hnDayFinal(day,startedAt)) await sql`update hn_fetch_claim set completed_at=now() where day=${day} and run_id=${ctx.run.id}`.execute(db);
+          else unfinished.push(day);
+        } finally { await sql`update hn_fetch_claim set run_id=null where day=${day} and run_id=${ctx.run.id}`.execute(db); }
+      }
+      return {status:fetched?'done':'skipped',message:fetched?(unfinished.length?`Hacker News for ${unfinished.join(', ')} isn't final yet; it will update on a later run.`:'Hacker News fetched.'):'The HN day is already complete or another run is fetching it.',counts:{fetched,new:added}};
+    },
+    feeds:async ctx=> {
+      const sources=(await sql<{id:string}>`select s.id from source s join subscription sub on sub.source_id=s.id
+        where s.kind='rss' and sub.workspace_id=${ctx.run.workspace_id} and sub.ended_at is null
+        and (s.scope='shared' or s.owner_workspace_id=${ctx.run.workspace_id}) order by s.id`.execute(db)).rows;
+      const counts={fetched:0,new:0,failed:0};let polled=0;
+      for (const source of sources) {
+        await ctx.check();
+        const claimed=(await sql<{id:string;config:FeedConfig}>`update source set ui_last_fetch_at=now() where id=${source.id}
+          and (ui_last_fetch_at is null or ui_last_fetch_at<now()-interval '5 minutes')
+          and not coalesce((config->>'dead')::boolean,false)
+          and (config->>'nextPollAt' is null or (config->>'nextPollAt')::timestamptz<=now()) returning id,config`.execute(db)).rows[0];
+        if (!claimed)continue;
+        const result=await pollSource(db,claimed,{...deps.network,acquireHost:hostSlots()});polled++;
+        counts.fetched+=result.fetched;counts.new+=result.accepted;counts.failed+=result.error?1:0;
+        await ctx.progress(counts,'Polling subscribed feeds.');
+      }
+      return {status:feedsStatus(polled,counts.failed),counts,message:feedsMessage(polled,counts.failed)};
+    },
+    social:async ctx=> {
+      const results=await fetchSocial(db,ctx.run.workspace_id,{}, {...deps.network,check:ctx.check});
+      const counts={fetched:results.reduce((n,r)=>n+r.received,0),stored:results.reduce((n,r)=>n+r.stored,0),failed:results.filter(r=>r.error).length};
+      const attempted=results.filter(r=>!r.skipped).length;
+      return {status:!attempted?'skipped':counts.failed===attempted?'failed':'done',counts,
+        message:!attempted?'No connected social feeds are due.':counts.failed===attempted?'No social feeds could be fetched. Check the connected accounts on Sources & feeds.':
+          counts.failed?`${plural(counts.failed,'social feed')} couldn't be fetched; see the connected accounts on Sources & feeds. The rest were saved.`:'Social posts saved.'};
+    },
+    newsletters:deps.newsletters??newsletterHandler(db,`http://${loopbackHost(config.host)}:${config.port}`),
+    enrich:async ctx=> {
+      const enrich=await models();
+      if (!endpointSet(enrich.articleSummary)) throw new StepFailure('No language model is set. Connect one under Settings → Models.');
+      if (!endpointSet(enrich.embedding)) throw new StepFailure('No embedding model is set. Connect one under Settings → Models.');
+      const health=await checkModels(enrich);
+      if (!health.llm) throw new StepFailure('The language model did not answer. Check it under Settings → Models.');
+      if (!health.embedding) throw new StepFailure('The embedding model did not answer. Check it under Settings → Models.');
+      let counts={enriched:0,total:0,failed:0};
+      const results=await enrichWindow(db,ctx.run.workspace_id,ctx.run.day,enrich,{check:ctx.check,articleDeps:deps.network,
+        progress:async(done,total,failed)=>{counts={enriched:done-failed,total,failed};await ctx.progress(counts,`${done} of ${total} items processed.`);}});
+      const stories=results.filter(r=>!r.social);
+      const failedStories=stories.filter(r=>[r.articleText,r.summary,r.embedding].includes('failed')).length;
+      const modelFailures=stories.filter(r=>[r.summary,r.embedding].includes('failed')).length;
+      const systemic=stories.length>0 && (failedStories===stories.length || modelFailures>stories.length/2);
+      return {status:systemic?'failed':'done',counts,message:systemic?
+        'Enrichment could not complete enough stories. Check the model settings and try again.':counts.failed?
+        `${counts.enriched} of ${counts.total} items processed; ${counts.failed} could not be enriched (often paywalls or blocked sites). The edition uses the rest.`:
+        'Enrichment complete.'};
+    },
+    // Social is additive: any failure here is recorded and the build goes ahead without social signals.
+    signals:async ctx=> {
+      await ctx.check();
+      const {workspace_id:workspace,day}=ctx.run;
+      const enrich=await models();
+      try {
+        if (!endpointSet(enrich.articleSummary) || !(await checkModels(enrich)).llm) {
+          await markSignalsFailed(db,workspace,day,'The LLM endpoint did not answer.');
+          return {status:'failed',message:'The LLM endpoint did not answer. The edition will be built without social signals.'};
+        }
+        const result=await runSignals(db,workspace,day,{enrich,check:ctx.check});
+        const d=result.digest;
+        return {status:result.status,message:result.message,counts:d?{posts:d.counts.posts,matched:d.counts.matched,topics:d.counts.topics}:{} as Record<string,number>};
+      } catch (error) {
+        if (ctx.signal.aborted) throw error;
+        await markSignalsFailed(db,workspace,day,'The step failed.').catch(()=>{});
+        return {status:'failed',message:'Social signals could not be computed. The edition will be built without them.'};
+      }
+    },
+    build:async ctx=> {
+      await ctx.check();
+      const result=await buildEditionForWorkspace(db,ctx.run.workspace_id,ctx.run.day,{waitMs:0,enrichConfig:await models(),check:ctx.check,
+        linkSecret:config.linkSecret,publicBaseUrl:config.publicBaseUrl});
+      return {status:result?'done':'skipped',message:result?'Your edition is ready to read.':'No stories are available for this day.',counts:{stories:result?.storyCount??0}};
+    },
+  };
+}

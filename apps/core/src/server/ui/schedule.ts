@@ -1,0 +1,82 @@
+import type { Hono } from 'hono';
+import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
+import { html, join, page, notices, invalid, fieldError, type Html } from './html.ts';
+import { localTime } from './time.ts';
+import { addDays, DEFAULT_TIME } from '../../schedule.ts';
+
+/**
+ * Settings → Schedule (admin only): each workspace's daily edition, off by default, at a local time in
+ * the workspace's time zone, and the instance-wide catch-up window for missed runs.
+ */
+const OUTCOME: Record<string, string> = { queued: 'Made', missed: 'Missed', 'already-running': 'Already running', 'no-account': 'Skipped' };
+
+export function nextEditionText(schedule: { enabled: boolean; timezone: string; next: { day: string; at: Date; due: boolean } | null } | null,
+  jobsEnabled: boolean): Html {
+  if (!schedule?.enabled) return html`Schedule off.`;
+  if (!jobsEnabled) return html`Schedule on, but paused while jobs are off on this server.`;
+  if (!schedule.next) return html`Schedule on.`;
+  return schedule.next.due
+    ? html`Next edition: due now (the edition of ${addDays(schedule.next.day, -1)}).`
+    : html`Next edition: ${localTime(schedule.next.at, schedule.timezone)}, the edition of ${addDays(schedule.next.day, -1)}.`;
+}
+
+export function scheduleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
+  app.get('/settings/schedule', async (c) => {
+    const session = c.get('session');
+    const flash = await ctx.auth.takeFlash(session);
+    const view = await ctx.actions.scheduleView(session);
+    const errors = flash.errors ?? {};
+    const jobs = ctx.actions.jobsEnabled();
+    return c.html(page('Schedule', html`${notices(flash)}
+      <p>When a workspace's schedule is on, its edition for yesterday is made every day at the time below, in the workspace's
+        time zone (Edition settings), by the same steps as Today's button. Schedules are off until you turn them on.</p>
+      ${jobs ? html`` : html`<p class="notice" role="status">Jobs are off on this server, so nothing runs on a schedule until they are on again.</p>`}
+      ${join(view.workspaces.map((w) => html`<section aria-labelledby="ws-${w.workspace_id}" id="schedule-${w.workspace_id}">
+        <h2 id="ws-${w.workspace_id}">${w.name}</h2>
+        <form method="post" action="/settings/schedule">${hiddenCsrf(session)}<input type="hidden" name="workspace" value="${w.workspace_id}">
+        <label for="enabled-${w.workspace_id}"><input type="checkbox" id="enabled-${w.workspace_id}" name="enabled" value="1" ${w.enabled ? html`checked` : html``}>
+          Make the edition every day</label>
+        <label for="time-${w.workspace_id}">Time (${w.timezone})</label>
+        <input type="time" id="time-${w.workspace_id}" name="time" required value="${w.local_time || DEFAULT_TIME}" ${invalid(`time-${w.workspace_id}`, errors)}>${fieldError(`time-${w.workspace_id}`, errors)}
+        <button>Save</button></form>
+        <p>${nextEditionText(w, jobs)}</p>
+        ${w.last_day ? html`<p>Last: ${OUTCOME[w.last_outcome ?? ''] ?? 'Handled'} on ${w.last_day}. ${w.last_message ?? ''}</p>` : html``}
+      </section>`))}
+      <section aria-labelledby="catch-up"><h2 id="catch-up">Missed runs</h2>
+        <p>If the machine was asleep or the core was stopped at the scheduled time, the edition is still made when the core comes back
+          within this many hours. Older misses are skipped and noted here and in the log.</p>
+        <form method="post" action="/settings/schedule/catch-up">${hiddenCsrf(session)}
+        <label for="hours">Catch-up window (hours, 0–48)</label>
+        <input type="number" id="hours" name="hours" min="0" max="48" step="1" required value="${view.hours}" ${invalid('hours', errors)}>${fieldError('hours', errors)}
+        <button>Save</button></form></section>
+      <p>From the command line: <code>pnpm lf schedule status</code>.</p>`, session));
+  });
+
+  app.post('/settings/schedule', async (c) => {
+    const session = c.get('session');
+    const form = c.get('form');
+    const workspace = formText(form, 'workspace');
+    const time = formText(form, 'time');
+    try {
+      await ctx.actions.saveSchedule(session, workspace, { enabled: formText(form, 'enabled') === '1', time });
+      await ctx.auth.flash(session, { message: formText(form, 'enabled') === '1' ? `Schedule saved: every day at ${time}.` : 'Schedule saved: off.' });
+    } catch (error) {
+      if (!(error instanceof Error) || !/time such as|Workspace not found/.test(error.message)) throw error;
+      await ctx.auth.flash(session, { errors: { [`time-${workspace}`]: error.message } });
+    }
+    return c.redirect(`/settings/schedule#schedule-${encodeURIComponent(workspace)}`, 303);
+  });
+
+  app.post('/settings/schedule/catch-up', async (c) => {
+    const session = c.get('session');
+    const raw = formText(c.get('form'), 'hours');
+    try {
+      await ctx.actions.saveCatchUp(session, /^\d+$/.test(raw) ? Number(raw) : NaN);
+      await ctx.auth.flash(session, { message: `Missed runs are made up to ${raw} hours late.` });
+    } catch (error) {
+      if (!(error instanceof Error) || !/whole number/.test(error.message)) throw error;
+      await ctx.auth.flash(session, { errors: { hours: error.message } });
+    }
+    return c.redirect('/settings/schedule#catch-up', 303);
+  });
+}
