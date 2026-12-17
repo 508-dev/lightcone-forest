@@ -61,11 +61,11 @@ For v0.1.0. Each step is manual and is done once.
 
 ## 7. Turning on CI
 
-- [ ] **Once this repository exists on GitHub, and before allowing Actions:** pin every action
-      in `.github/workflows/*.yml` to a full commit SHA
-      (`uses: actions/checkout@<40-character SHA> # v4`), looked up from each action's release.
-      Tags can be moved; a SHA can't.
-- [ ] In the repository's Actions settings, allow GitHub Actions.
+- [x] **Pin every action** in `.github/workflows/*.yml` to a full commit SHA, with the release
+      in a comment (`uses: actions/checkout@<40-character SHA> # v7.0.1`), looked up from each
+      action's release. Tags can be moved; a SHA can't. To update an action, look up the new
+      release's commit and change both the SHA and the comment.
+- [x] In the repository's Actions settings, allow GitHub Actions.
 - [ ] `ci.yml` runs on pull requests and by hand. Run it once by hand on `main` and check it
       passes (it needs no secrets).
 - [ ] `image.yml` needs `packages: write`, which the workflow requests; no other secret.
