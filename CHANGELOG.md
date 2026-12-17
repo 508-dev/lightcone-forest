@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 — unreleased
+## 0.1.0 — 2026-12-17
 
 The first release. Lightcone Forest collects what you read, groups it into stories, ranks it by
 rules you can inspect and change, and makes one finite edition a day that also records what it

@@ -19,7 +19,7 @@ Each edition also records what it left out, and why.
 
 ![What was left out: each story considered and not shown, with the reason and Like / Less like this buttons](docs/images/left-out.png)
 
-**Status:** 0.1.0, the first release, is being prepared. It runs end to end for one reader or a
+**Status:** 0.1.0 is the first release. It runs end to end for one reader or a
 small group.
 
 ## Quick start
@@ -28,7 +28,7 @@ You need Docker with Compose, and a language model and an embedding model behind
 OpenAI-compatible API, hosted or local (see [docs/models.md](docs/models.md)).
 
 ```sh
-git clone https://github.com/<owner>/lightcone-forest.git
+git clone https://github.com/508-dev/lightcone-forest.git
 cd lightcone-forest
 cp .env.example .env      # fill in the required passwords and secrets
 docker compose up -d --build
@@ -51,8 +51,8 @@ connecting a model and your sources and making your first edition. The core list
 - [Upgrading from great-filter](docs/upgrading.md).
 - [Security](SECURITY.md): reporting a vulnerability, the threat model, what is stored encrypted.
 - [Changelog](CHANGELOG.md).
-- For contributors: [Development](docs/DEVELOPMENT.md) and [Architecture](ARCHITECTURE.md)
-  (how the system fits together, and the main design decisions).
+- For contributors: [Contributing](CONTRIBUTING.md), [Development](docs/DEVELOPMENT.md) and
+  [Architecture](ARCHITECTURE.md) (how the system fits together, and the main design decisions).
 
 ## License
 
