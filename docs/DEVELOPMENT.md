@@ -455,7 +455,7 @@ temporary add-on, so nothing is uploaded to Mozilla.
 1. Start the core (`pnpm lf migrate` first if the database is behind, then
    `pnpm core`), sign in, open **Connected devices** and add a device, for
    example "Firefox on desktop". Copy the token now; it is shown only once.
-2. In Firefox 127 or newer, open `about:debugging#/runtime/this-firefox`,
+2. In Firefox 140 or newer, open `about:debugging#/runtime/this-firefox`,
    choose **Load Temporary Add-on** and pick `apps/browser-extension/manifest.json`.
    Firefox removes temporary add-ons when it restarts; load it again after a
    restart, and pair again if the options page says "Not paired".

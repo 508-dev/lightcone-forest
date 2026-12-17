@@ -1,12 +1,21 @@
 {
   "manifest_version": 3,
   "name": "Lightcone Forest — Reddit captures",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Sends the Reddit posts and comments you see to your own Lightcone Forest server. No usernames.",
   "browser_specific_settings": {
     "gecko": {
       "id": "reddit-capture@great-filter.local",
-      "strict_min_version": "127.0"
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": [
+          "websiteContent",
+          "browsingActivity"
+        ]
+      }
+    },
+    "gecko_android": {
+      "strict_min_version": "142.0"
     }
   },
   "incognito": "not_allowed",

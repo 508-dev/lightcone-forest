@@ -20,7 +20,7 @@ Without Docker: Node.js 22, pnpm, Postgres 17 and Python 3.11+ (for newsletters)
 ## First start
 
 ```sh
-git clone https://github.com/<owner>/lightcone-forest.git
+git clone https://github.com/508-dev/lightcone-forest.git
 cd lightcone-forest
 cp .env.example .env
 ```

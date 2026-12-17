@@ -1,5 +1,5 @@
 # Builds the core image and pushes it to the GitHub container registry of the repository's owner:
-# ghcr.io/<owner>/lightcone-forest. Runs only for version tags (v*) and by hand.
+# ghcr.io/508-dev/lightcone-forest. Runs only for version tags (v*) and by hand.
 name: Image
 
 on:

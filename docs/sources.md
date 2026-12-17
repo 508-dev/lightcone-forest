@@ -73,10 +73,12 @@ a topic from the edition.
 The Firefox add-on in `apps/browser-extension/` sends the Reddit posts and comments you see to
 your server, where they become the edition's Reddit section. It reads only what is on screen on
 `www.reddit.com` (the home feed, subreddit listings and post pages), never scrolls or fetches
-anything itself, and never sends usernames.
+anything itself, and never sends usernames. Firefox asks you at install to allow it to send
+website content and browsing activity (which Reddit posts you saw); it sends them only to the
+server you pair it with.
 
 1. On **Connected devices**, add a device and copy its token (shown once).
-2. In Firefox 127 or newer, open `about:debugging#/runtime/this-firefox`, choose **Load Temporary
+2. In Firefox 140 or newer, open `about:debugging#/runtime/this-firefox`, choose **Load Temporary
    Add-on** and pick `apps/browser-extension/manifest.json`. (A temporary add-on is removed when
    Firefox restarts; load it again then.)
 3. In the add-on's options, enter your server's address (the `LF_PUBLIC_BASE_URL`), paste the
