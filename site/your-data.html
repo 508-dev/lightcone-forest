@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Your Data: Lightcone Forest</title>
+<meta name="description" content="Where your reading goes when you run Lightcone Forest, and what never leaves your machine.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="page">
+
+<header>
+  <a class="wordmark" href="./">Lightcone Forest</a>
+  <p class="tagline">A self-hosted information filter for the age of LLM slop</p>
+</header>
+
+<nav class="top" aria-label="Site">
+  <ul>
+    <li><a href="./">Home</a></li>
+    <li><a href="how-it-works.html">How It Works</a></li>
+    <li><span aria-current="page">Your Data</span></li>
+    <li><a href="get-it.html">Get It</a></li>
+  </ul>
+</nav>
+
+<main>
+  <h1>Your Data</h1>
+  <p>
+    What you read says a lot about you. Lightcone Forest runs on your own computer or server,
+    and keeps what you read, what you voted on, and what you're interested in, all in your own
+    database. Here's everything that leaves it.
+  </p>
+
+  <h2>What Leaves Your Machine</h2>
+  <div class="table-wrap">
+  <table>
+    <tr><th>Where</th><th>What</th><th>When</th></tr>
+    <tr>
+      <td>Your language and embedding models</td>
+      <td>The text of the stories being summarized: titles, article text, discussions and posts from people you follow</td>
+      <td>Only if you use a hosted model. With a local model, nothing leaves.</td>
+    </tr>
+    <tr>
+      <td>The sites you follow</td>
+      <td>Ordinary requests for feeds and articles, as any feed reader makes</td>
+      <td>Every run</td>
+    </tr>
+    <tr>
+      <td>The Internet Archive</td>
+      <td>A request for an article's saved copy</td>
+      <td>Only when the article's own site refuses the request</td>
+    </tr>
+    <tr>
+      <td>Your mailbox, Bluesky, Mastodon</td>
+      <td>Read-only requests with the credentials you gave it</td>
+      <td>Only if you connect them</td>
+    </tr>
+  </table>
+  </div>
+  <div class="note">
+    <p><strong>Nothing is sent to us.</strong> There are no analytics, no telemetry and no
+    accounts with us. Once it's installed, nothing it does reports back to anyone.</p>
+  </div>
+
+  <h2 id="choosing-a-model">Choosing a Model</h2>
+  <p>
+    Lightcone Forest works with any server that speaks the OpenAI-compatible API. That includes
+    hosted services like OpenAI and OpenRouter, and programs you run yourself, like Ollama,
+    llama.cpp, vLLM and LM Studio. A hosted model is faster and easier. A local model keeps every
+    word on your machine, but enriching a busy day can take up to an hour on a small computer.
+    The choice is yours, and you can change it later.
+  </p>
+
+  <h2>The Reddit Add-on</h2>
+  <p>
+    The Firefox add-on reads only what is on your screen on reddit.com. It never scrolls or
+    fetches anything by itself, never sends usernames, and sends only to the server you pair it
+    with. You can pause it from the toolbar at any time.
+  </p>
+
+  <h2>Secrets</h2>
+  <p>
+    Mailbox passwords, social tokens and model API keys are stored encrypted, under a key that
+    only lives in your configuration file. Once saved, a secret is never shown again.
+  </p>
+
+  <h2>Sharing an Instance</h2>
+  <p>
+    One instance can serve a small group, each person in their own workspace. The database
+    itself keeps workspaces apart, so a bug in one page can't show you someone else's reading.
+    Feeds that more than one person follows are fetched once and shared. A feed address that
+    looks like it contains a secret stays private to the workspace that added it.
+  </p>
+
+  <h2>Taking It With You</h2>
+  <p>
+    Your taste is portable. The <em>filter file</em> exports your interests, mutes and edition
+    settings as one JSON file that you can import into any other install. Your sources export as
+    OPML, which every feed reader understands. Titles from private sources, like your
+    newsletters, are left out of the export unless you tick a box.
+  </p>
+
+  <h2>If Something Is Wrong</h2>
+  <p>
+    Please report security problems privately, as described in the
+    <a href="https://github.com/508-dev/lightcone-forest/blob/main/SECURITY.md">security policy</a>.
+    It also covers the threat model in more detail.
+  </p>
+</main>
+
+<footer>
+  <span><a href="https://github.com/508-dev/lightcone-forest">Source code</a> |
+    <a href="https://github.com/508-dev/lightcone-forest/blob/main/CHANGELOG.md">Changelog</a> |
+    <a href="https://github.com/508-dev/lightcone-forest/blob/main/SECURITY.md">Security</a></span>
+  <span>Made by <a href="https://508.dev">508.dev</a>. AGPL-3.0.</span>
+</footer>
+
+</div>
+</body>
+</html>

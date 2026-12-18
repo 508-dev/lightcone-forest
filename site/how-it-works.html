@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How It Works: Lightcone Forest</title>
+<meta name="description" content="How Lightcone Forest turns your feeds, newsletters and social timelines into one finite, explained edition a day.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="page">
+
+<header>
+  <a class="wordmark" href="./">Lightcone Forest</a>
+  <p class="tagline">A self-hosted information filter for the age of LLM slop</p>
+</header>
+
+<nav class="top" aria-label="Site">
+  <ul>
+    <li><a href="./">Home</a></li>
+    <li><span aria-current="page">How It Works</span></li>
+    <li><a href="your-data.html">Your Data</a></li>
+    <li><a href="get-it.html">Get It</a></li>
+  </ul>
+</nav>
+
+<main>
+  <h1>How It Works</h1>
+  <p>
+    Each day's edition is made in four steps: <em>fetch</em> what you follow, <em>enrich</em> it
+    with summaries, turn your social timelines into <em>signals</em>, and <em>build</em> the
+    edition. You can start a run with one button, or have it run every morning at a time you
+    choose.
+  </p>
+
+  <h2>What It Reads</h2>
+  <p>You don't need all of these. An edition can be made from feeds alone.</p>
+  <div class="table-wrap">
+  <table>
+    <tr><th>Source</th><th>How it arrives</th></tr>
+    <tr><td>Feeds</td><td>RSS, Atom and JSON Feed, added one by one or imported from your feed reader's OPML. Folders become sections of the edition.</td></tr>
+    <tr><td>Hacker News</td><td>The day's front page, with each discussion summarized.</td></tr>
+    <tr><td>Newsletters</td><td>Read from one mailbox folder over IMAP, TLS only.</td></tr>
+    <tr><td>Bluesky and Mastodon</td><td>As signals, not posts. See below.</td></tr>
+    <tr><td>Reddit</td><td>A Firefox add-on sends the posts and comments you actually saw, without usernames.</td></tr>
+    <tr><td>Your own scripts</td><td>A small HTTP API takes anything else you want to send it.</td></tr>
+  </table>
+  </div>
+
+  <h2>One Story, Not Five Copies</h2>
+  <p>
+    When several sources cover the same event, it appears once, led by the best version, with
+    "Also covered by" links to the rest. Stories are matched by link, then by title, then by
+    meaning. When a pair is close but uncertain, the model is asked one yes-or-no question. The
+    rules lean toward caution: a wrong merge would hide a story, while a missed one only repeats
+    it.
+  </p>
+
+  <h2>Summaries You Can Check</h2>
+  <p>
+    Each lead story gets a short summary of the article. For Hacker News and Reddit threads, it
+    also gets a summary of the discussion: what people agree on, what they push back on, and
+    corrections, with a few quotes. Every quote must appear word for word in the thread, or it's
+    dropped. A story is summarized once, however many times you rebuild.
+  </p>
+
+  <h2>People You Follow Are Signals, Not More Feeds</h2>
+  <p>
+    Posts from Bluesky and Mastodon are never listed on their own. Instead, they tell you which
+    stories the people you follow shared, and what they said about them. Topics they discussed
+    that matched none of your stories get a short section of their own, "Among people you follow."
+    Followers-only and content-warned posts are counted, but never quoted or linked.
+  </p>
+
+  <h2>Ranking You Can Read</h2>
+  <p>Each story's score is built from a few plain parts:</p>
+  <ul>
+    <li><strong>Base:</strong> how it stands within its own section that day</li>
+    <li><strong>Coverage:</strong> a boost for each other source that carried it</li>
+    <li><strong>Preference:</strong> how close it is to things you liked, minus things you didn't</li>
+    <li><strong>Interests:</strong> the interests you've accepted (below)</li>
+    <li><strong>Social:</strong> how many people you follow discussed it</li>
+  </ul>
+  <p>
+    The same data always gives the same edition. Every part, with a sentence explaining it, is
+    kept, and "Why is this here?" shows it to you.
+  </p>
+
+  <h2>Teaching It</h2>
+  <p>
+    Every story, discussion theme and social topic has Like and Less like this links, and topics
+    can be muted. Votes from "What was left out" count the same as votes in the edition. The
+    links work from the web, a feed reader or an email. They're signed, and opening one only
+    shows a button, so the link scanners in mail and chat apps can't vote for you.
+  </p>
+  <p>
+    When you ask, the filter looks over your votes and proposes <em>interests</em>, short
+    plain-language lines like "more about local energy policy." You accept, edit or reject each
+    one, and you can try a proposal against a recent edition before you accept it. Nothing about
+    your taste changes behind your back.
+  </p>
+
+  <h2>Reading It</h2>
+  <p>
+    Read the edition in Lightcone Forest's own web pages, or subscribe to it in any feed reader
+    as Atom or JSON Feed. Editions are plain HTML with ordinary links, and they don't need
+    JavaScript.
+  </p>
+
+  <h2>What It Doesn't Do</h2>
+  <ul>
+    <li>It doesn't recommend things from outside your sources. It filters what you chose.</li>
+    <li>It doesn't scroll forever. Its "more" is tomorrow's edition.</li>
+    <li>It doesn't post, reply or like anything for you, anywhere.</li>
+    <li>It doesn't let a model decide what you see. The model only proposes.</li>
+  </ul>
+  <p>
+    For the full design, see the
+    <a href="https://github.com/508-dev/lightcone-forest/blob/main/ARCHITECTURE.md">architecture notes</a>.
+  </p>
+</main>
+
+<footer>
+  <span><a href="https://github.com/508-dev/lightcone-forest">Source code</a> |
+    <a href="https://github.com/508-dev/lightcone-forest/blob/main/CHANGELOG.md">Changelog</a> |
+    <a href="https://github.com/508-dev/lightcone-forest/blob/main/SECURITY.md">Security</a></span>
+  <span>Made by <a href="https://508.dev">508.dev</a>. AGPL-3.0.</span>
+</footer>
+
+</div>
+</body>
+</html>

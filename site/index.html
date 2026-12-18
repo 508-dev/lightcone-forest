@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lightcone Forest: one finite edition a day</title>
+<meta name="description" content="Lightcone Forest is a self-hosted information filter. It collects what you choose to read, ranks it by rules you can inspect, and makes one finite edition a day.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="page">
+
+<header>
+  <a class="wordmark" href="./">Lightcone Forest</a>
+  <p class="tagline">A self-hosted information filter for the age of LLM slop</p>
+</header>
+
+<nav class="top" aria-label="Site">
+  <ul>
+    <li><span aria-current="page">Home</span></li>
+    <li><a href="how-it-works.html">How It Works</a></li>
+    <li><a href="your-data.html">Your Data</a></li>
+    <li><a href="get-it.html">Get It</a></li>
+  </ul>
+</nav>
+
+<main>
+  <h1>One Edition a Day, Then You're Done</h1>
+  <p>
+    Lightcone Forest collects what you already choose to read: feeds, newsletters, Hacker News,
+    Bluesky and Mastodon, and the Reddit posts you scroll past. It groups them into stories,
+    ranks the stories by rules you can read and change, and once a day makes one edition with a
+    word budget. When you've read it, you're done.
+  </p>
+
+  <h2>What You Get</h2>
+  <ul>
+    <li>One edition a day, about 3,000 words by default, on the web or in any feed reader</li>
+    <li>Summaries of each story and of its discussion, with quotes checked against the thread</li>
+    <li>The same story from several sources, shown once</li>
+    <li>A written reason for every story's place in the edition</li>
+    <li>"What was left out": every story considered and not shown, and why</li>
+    <li>Like and Less like this buttons that change tomorrow's edition</li>
+    <li>Any language model you like, hosted or on your own machine</li>
+    <li>Free and open source, under the <a href="https://github.com/508-dev/lightcone-forest/blob/main/LICENSE">AGPL</a></li>
+  </ul>
+
+  <figure>
+    <img src="images/edition.png" width="1200" height="900"
+         alt="An edition: a lead story with its summary, discussion and feedback buttons, then what people you follow are discussing">
+    <figcaption>An edition. A lead story, its discussion, and what people you follow said about it.</figcaption>
+  </figure>
+
+  <h2>Why It Ends</h2>
+  <p>
+    Sure, it could show you everything, sorted by whatever keeps you scrolling. Most feeds do,
+    because they earn more the longer you stay, and they earn the most when you never finish.
+    Lightcone Forest doesn't earn anything from you. It runs on your own computer, with no ads
+    and no engagement numbers to hit, so <strong>its only job is to make the edition worth
+    reading.</strong> When the edition ends, you're done for the day.
+  </p>
+
+  <h2>Why It Shows Its Work</h2>
+  <p>
+    You have to take a filter you can't inspect on faith. Here, every story has a "Why is this
+    here?" that gives its score and the reasons behind it. Everything that didn't make the
+    edition is listed too, with the reason: it didn't fit, it was grouped with another story, it
+    wasn't ready, or your feedback lowered it. If the filter gets something wrong, you can see
+    it, and one click tells it so.
+  </p>
+
+  <figure>
+    <img src="images/left-out.png" width="1200" height="900" loading="lazy"
+         alt="What was left out: each story considered and not shown, with the reason and Like / Less like this buttons">
+    <figcaption>What was left out, with the reason for each story.</figcaption>
+  </figure>
+
+  <h2>The Model Writes, the Code Decides</h2>
+  <p>
+    Language models write the summaries and answer narrow questions, like "are these two
+    articles about the same event?" Ordinary code makes every decision about what is grouped,
+    what ranks, and what is shown. Every model answer is checked against a strict format and
+    against the source text, and a quote that isn't really in the thread is dropped. You get
+    the model's help with reading, without having to trust it with your attention.
+  </p>
+
+  <h2>Is It for Me?</h2>
+  <p>
+    Lightcone Forest is for people who are comfortable running a Docker container, and who will
+    either pay for a hosted language model or run one themselves. There is no hosted version and
+    no sign-up. You run it, and it's yours. If that sounds like more than you want to take on, it
+    probably isn't for you yet.
+  </p>
+  <p>
+    It's at version 0.1.0, its first release, and runs end to end for one reader or a small
+    group. <a href="get-it.html">Here's what it takes to set up.</a>
+  </p>
+</main>
+
+<footer>
+  <span><a href="https://github.com/508-dev/lightcone-forest">Source code</a> |
+    <a href="https://github.com/508-dev/lightcone-forest/blob/main/CHANGELOG.md">Changelog</a> |
+    <a href="https://github.com/508-dev/lightcone-forest/blob/main/SECURITY.md">Security</a></span>
+  <span>Made by <a href="https://508.dev">508.dev</a>. AGPL-3.0.</span>
+</footer>
+
+</div>
+</body>
+</html>
