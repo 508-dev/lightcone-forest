@@ -1,0 +1,257 @@
+/* Lightcone Forest site. One accent colour, system fonts, no scripts. */
+
+:root {
+  --green: #2d6a35;
+  --green-dark: #173a1c;
+  --ink: #333;
+  --muted: #666;
+  --paper: #fff;
+  --ground: #f9f9f9;
+  --rule: #c9d6cb;
+}
+
+html {
+  font-family: "Lucida Grande", Lucida, Geneva, Helvetica, Arial, sans-serif;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--ground);
+  color: var(--ink);
+  font-size: 100%;
+  line-height: 1.5;
+  margin: 0;
+  padding: 0;
+}
+
+.page {
+  margin: 0 auto;
+  max-width: 50em;
+  padding: 0 12px;
+}
+
+/* --- Header --- */
+
+header {
+  padding: 24px 0 12px;
+  text-align: center;
+}
+
+.wordmark {
+  color: var(--green);
+  font-size: 2em;
+  font-weight: bold;
+  letter-spacing: -0.01em;
+  margin: 0;
+  text-decoration: none;
+}
+
+.wordmark:hover {
+  background: none;
+  color: var(--green-dark);
+}
+
+.tagline {
+  color: var(--muted);
+  font-size: 0.88em;
+  margin: 4px 0 0;
+}
+
+/* --- Navigation --- */
+
+nav.top ul {
+  display: flex;
+  flex-wrap: wrap;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+nav.top li {
+  margin: 0 4px 0 0;
+}
+
+nav.top a,
+nav.top [aria-current] {
+  border: 1px solid var(--green);
+  border-bottom: none;
+  display: block;
+  font-weight: bold;
+  padding: 6px 14px;
+  text-decoration: none;
+}
+
+nav.top a {
+  background: var(--ground);
+}
+
+nav.top [aria-current] {
+  background: var(--paper);
+  color: var(--ink);
+  position: relative;
+  top: 1px;
+}
+
+/* --- Body --- */
+
+main {
+  background: var(--paper);
+  border: 1px solid var(--green);
+  padding: 6px 0 18px;
+}
+
+h1, h2, h3 {
+  line-height: 1.25;
+  margin: 18px 18px 0;
+}
+
+h1 {
+  color: #000;
+  font-size: 150%;
+}
+
+h2 {
+  font-size: 125%;
+}
+
+h3 {
+  font-size: 105%;
+}
+
+p {
+  margin: 12px 18px 18px;
+}
+
+ul, ol {
+  margin: 12px 18px 18px 36px;
+  padding: 0 0 0 18px;
+}
+
+ul {
+  list-style-type: square;
+}
+
+li {
+  margin-bottom: 4px;
+}
+
+em {
+  color: var(--green);
+  font-style: normal;
+  font-weight: bold;
+}
+
+/* --- Links: the hover inverts. --- */
+
+a {
+  color: var(--green);
+}
+
+a:visited {
+  color: var(--green-dark);
+}
+
+a:hover,
+a:active {
+  background: var(--green);
+  color: #fff;
+  text-decoration: none;
+}
+
+a:focus-visible {
+  outline: 2px solid var(--green-dark);
+  outline-offset: 2px;
+}
+
+/* --- Figures, code, tables --- */
+
+figure {
+  margin: 12px 18px 18px;
+}
+
+figure img {
+  border: 1px solid var(--rule);
+  display: block;
+  height: auto;
+  max-width: 100%;
+}
+
+figcaption {
+  color: var(--muted);
+  font-size: 0.88em;
+  margin-top: 6px;
+}
+
+code {
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 0.92em;
+}
+
+pre {
+  background: var(--ground);
+  border: 1px solid var(--rule);
+  margin: 12px 18px 18px;
+  overflow-x: auto;
+  padding: 12px;
+}
+
+table {
+  border-collapse: collapse;
+  margin: 12px 18px 18px;
+}
+
+th, td {
+  border: 1px solid var(--rule);
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+th {
+  background: var(--ground);
+}
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+/* A plain box for the one thing on a page that matters most. */
+.note {
+  background: #f1f7f1;
+  border: 1px solid var(--green);
+  margin: 12px 18px 18px;
+  padding: 0 0 0;
+}
+
+.note p {
+  margin: 12px;
+}
+
+/* --- Footer --- */
+
+footer {
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 0.75em;
+  gap: 6px 18px;
+  justify-content: space-between;
+  padding: 8px 2px 24px;
+}
+
+@media (max-width: 34em) {
+  nav.top a,
+  nav.top [aria-current] {
+    padding: 6px 9px;
+  }
+
+  h1, h2, h3, p, figure, pre, table, .note {
+    margin-left: 12px;
+    margin-right: 12px;
+  }
+
+  ul, ol {
+    margin-left: 18px;
+  }
+}

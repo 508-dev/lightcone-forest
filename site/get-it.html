@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Get It: Lightcone Forest</title>
+<meta name="description" content="What you need to run Lightcone Forest, what it costs, and how to start it.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="page">
+
+<header>
+  <a class="wordmark" href="./">Lightcone Forest</a>
+  <p class="tagline">A self-hosted information filter for the age of LLM slop</p>
+</header>
+
+<nav class="top" aria-label="Site">
+  <ul>
+    <li><a href="./">Home</a></li>
+    <li><a href="how-it-works.html">How It Works</a></li>
+    <li><a href="your-data.html">Your Data</a></li>
+    <li><span aria-current="page">Get It</span></li>
+  </ul>
+</nav>
+
+<main>
+  <h1>Get It</h1>
+  <p>
+    Lightcone Forest is free and open source. You run it yourself, on a computer that's on when
+    you want your edition made: a home server, a small rented server, or your laptop.
+  </p>
+
+  <h2>What You Need</h2>
+  <ul>
+    <li>Docker with Compose, on Linux, macOS or Windows (WSL 2)</li>
+    <li>About 1 GB of memory and a few GB of disk, growing with your sources</li>
+    <li>A language model and an embedding model, hosted or local (see <a href="your-data.html#choosing-a-model">choosing a model</a>)</li>
+    <li>Firefox, if you want the Reddit add-on</li>
+  </ul>
+
+  <h2>What It Costs</h2>
+  <p>
+    The software costs nothing. The only running cost is your model. With a local model, that's
+    your own electricity. With a hosted one, you pay the provider for what you use.
+  </p>
+  <p>
+    For a sense of scale: a day with 150 stories, 40 of them with discussions, and no social
+    accounts takes about 200 language-model calls and 150 embedding inputs the first time it is
+    built. A story is summarized only once, so rebuilding the same day costs almost nothing.
+    Every call is recorded with its token counts, so you can see what you actually spent instead
+    of guessing.
+  </p>
+
+  <h2>Starting It</h2>
+<pre><code>git clone https://github.com/508-dev/lightcone-forest.git
+cd lightcone-forest
+cp .env.example .env      # fill in the required passwords and secrets
+docker compose up -d --build
+docker compose logs core  # open the one-time setup link printed here</code></pre>
+  <p>
+    The setup link creates your account. Then the Today page walks you through connecting a
+    model, adding your sources and making your first edition. By default it only listens on your
+    own machine. To read it from your phone, put it behind a private network like Tailscale or
+    WireGuard, or a reverse proxy with TLS. The self-hosting guide covers both.
+  </p>
+
+  <h2>The Guides</h2>
+  <ul>
+    <li><a href="https://github.com/508-dev/lightcone-forest/blob/main/docs/self-hosting.md">Self-hosting</a>: exposing it safely, backups, upgrades, the daily schedule</li>
+    <li><a href="https://github.com/508-dev/lightcone-forest/blob/main/docs/models.md">Models</a>: hosted and local set-ups, and what each feature costs</li>
+    <li><a href="https://github.com/508-dev/lightcone-forest/blob/main/docs/sources.md">Sources</a>: feeds, Hacker News, newsletters, Bluesky, Mastodon, Reddit</li>
+    <li><a href="https://github.com/508-dev/lightcone-forest/blob/main/docs/upgrading.md">Upgrading from great-filter</a>, its earlier name</li>
+  </ul>
+
+  <h2>Getting Help</h2>
+  <p>
+    Lightcone Forest is a small project with no support staff. If something is broken, please
+    <a href="https://github.com/508-dev/lightcone-forest/issues">open an issue</a> with what you
+    did and what happened. If you'd like to help, start with the
+    <a href="https://github.com/508-dev/lightcone-forest/blob/main/CONTRIBUTING.md">contributing guide</a>.
+  </p>
+</main>
+
+<footer>
+  <span><a href="https://github.com/508-dev/lightcone-forest">Source code</a> |
+    <a href="https://github.com/508-dev/lightcone-forest/blob/main/CHANGELOG.md">Changelog</a> |
+    <a href="https://github.com/508-dev/lightcone-forest/blob/main/SECURITY.md">Security</a></span>
+  <span>Made by <a href="https://508.dev">508.dev</a>. AGPL-3.0.</span>
+</footer>
+
+</div>
+</body>
+</html>
