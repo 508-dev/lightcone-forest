@@ -1,0 +1,310 @@
+export type ColorScheme = 'light' | 'dark';
+export type DemoAccountKey = 'anon' | 'reader' | 'fresh' | 'running' | 'failed' | 'admin';
+
+export const DEFAULT_WIDTHS: readonly number[] = [360, 768, 1280];
+export const DEFAULT_SCHEMES: readonly ColorScheme[] = ['light', 'dark'];
+
+export interface DynamicRoutes {
+  latestEditionId: string;
+  feedbackPath: string;
+  runningRunProgressPath: string;
+  sourceUnsubscribePath: string;
+  socialDisconnectPath: string;
+  deviceRevokePath: string;
+  feedReaderRevokePath: string;
+  setupInvitePath: string;
+}
+
+export interface ScreenshotTarget {
+  /** Short group slug used in filenames (`page--state--width--scheme.png`) and `--only`. */
+  page: string;
+  /** Variant or state slug (e.g. `default`, `never-run`, `running`, `failed`, `trace-open`). */
+  state: string;
+  /** The exact Hono GET route pattern this target covers (checked by the coverage test). */
+  route: string;
+  /** Which demo account session to use (`anon` = signed out). */
+  account: DemoAccountKey;
+  /** Human-readable label shown on the contact sheet. */
+  label: string;
+  /** Resolve the concrete URL path for this target. */
+  resolvePath: (routes: DynamicRoutes) => string;
+  /** Also capture this target in the JavaScript-off pass. */
+  jsOff?: boolean;
+  /** Optional browser expression evaluated after navigation (JS-on pass only) to open a UI state. */
+  prepareJs?: string;
+}
+
+/**
+ * Every UI GET route that should be captured in a full screenshot run.
+ * Order here is the order shown on the contact sheet.
+ */
+export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
+  {
+    page: 'login',
+    state: 'default',
+    route: '/login',
+    account: 'anon',
+    label: 'Sign in',
+    resolvePath: () => '/login',
+  },
+  {
+    page: 'setup',
+    state: 'invite',
+    route: '/setup/:token',
+    account: 'anon',
+    label: 'Set password (invite link)',
+    resolvePath: (r) => r.setupInvitePath,
+  },
+  {
+    page: 'today',
+    state: 'done',
+    route: '/today',
+    account: 'reader',
+    label: 'Today — done (latest edition ready)',
+    resolvePath: () => '/today',
+    jsOff: true,
+  },
+  {
+    page: 'today',
+    state: 'never-run',
+    route: '/today',
+    account: 'fresh',
+    label: 'Today — never run (no sources)',
+    resolvePath: () => '/today',
+  },
+  {
+    page: 'today',
+    state: 'running',
+    route: '/today',
+    account: 'running',
+    label: 'Today — run in progress',
+    resolvePath: () => '/today',
+  },
+  {
+    page: 'today',
+    state: 'failed',
+    route: '/today',
+    account: 'failed',
+    label: 'Today — failed enrichment step',
+    resolvePath: () => '/today',
+  },
+  {
+    page: 'run-progress',
+    state: 'running',
+    route: '/runs/:id/progress',
+    account: 'running',
+    label: 'Run progress (standalone fragment)',
+    resolvePath: (r) => r.runningRunProgressPath,
+  },
+  {
+    page: 'editions',
+    state: 'populated',
+    route: '/editions',
+    account: 'reader',
+    label: 'All editions (5 days)',
+    resolvePath: () => '/editions',
+  },
+  {
+    page: 'editions',
+    state: 'empty',
+    route: '/editions',
+    account: 'fresh',
+    label: 'All editions (empty)',
+    resolvePath: () => '/editions',
+  },
+  {
+    page: 'edition',
+    state: 'default',
+    route: '/editions/:id',
+    account: 'reader',
+    label: 'Daily edition (latest)',
+    resolvePath: (r) => `/editions/${r.latestEditionId}`,
+    jsOff: true,
+  },
+  {
+    page: 'edition',
+    state: 'trace-open',
+    route: '/editions/:id',
+    account: 'reader',
+    label: 'Daily edition — "Why these stories?" open',
+    resolvePath: (r) => `/editions/${r.latestEditionId}`,
+    prepareJs: `(() => {
+      const trace = document.querySelector('details.trace');
+      if (trace) {
+        trace.open = true;
+        const first = trace.querySelector('section > details');
+        if (first) first.open = true;
+        for (const extra of trace.querySelectorAll(':scope > section > details')) {
+          if (extra.querySelector('summary')?.textContent?.match(/^(Grouping|Social signals)/)) extra.open = true;
+        }
+      }
+      return true;
+    })()`,
+  },
+  {
+    page: 'left-out',
+    state: 'default',
+    route: '/editions/:id/left-out',
+    account: 'reader',
+    label: 'What was left out',
+    resolvePath: (r) => `/editions/${r.latestEditionId}/left-out`,
+  },
+  {
+    page: 'feedback',
+    state: 'confirm',
+    route: '/f/:token',
+    account: 'anon',
+    label: 'Feedback confirmation (signed link)',
+    resolvePath: (r) => r.feedbackPath,
+    jsOff: true,
+  },
+  {
+    page: 'sources',
+    state: 'populated',
+    route: '/sources',
+    account: 'reader',
+    label: 'Sources & feeds (full)',
+    resolvePath: () => '/sources',
+  },
+  {
+    page: 'sources',
+    state: 'empty',
+    route: '/sources',
+    account: 'fresh',
+    label: 'Sources & feeds (empty)',
+    resolvePath: () => '/sources',
+  },
+  {
+    page: 'source-unsubscribe',
+    state: 'confirm',
+    route: '/sources/:id/unsubscribe',
+    account: 'reader',
+    label: 'Unsubscribe confirmation',
+    resolvePath: (r) => r.sourceUnsubscribePath,
+  },
+  {
+    page: 'social-disconnect',
+    state: 'confirm',
+    route: '/social/:id/disconnect',
+    account: 'reader',
+    label: 'Disconnect social account confirmation',
+    resolvePath: (r) => r.socialDisconnectPath,
+  },
+  {
+    page: 'settings-edition',
+    state: 'default',
+    route: '/settings/edition',
+    account: 'reader',
+    label: 'Edition settings',
+    resolvePath: () => '/settings/edition',
+  },
+  {
+    page: 'settings-interests',
+    state: 'default',
+    route: '/settings/interests',
+    account: 'reader',
+    label: 'Interests & filter file',
+    resolvePath: () => '/settings/interests',
+  },
+  {
+    page: 'settings-models',
+    state: 'admin',
+    route: '/settings/models',
+    account: 'admin',
+    label: 'Models (instance admin)',
+    resolvePath: () => '/settings/models',
+  },
+  {
+    page: 'settings-schedule',
+    state: 'admin',
+    route: '/settings/schedule',
+    account: 'admin',
+    label: 'Schedule (instance admin)',
+    resolvePath: () => '/settings/schedule',
+  },
+  {
+    page: 'devices',
+    state: 'default',
+    route: '/devices',
+    account: 'reader',
+    label: 'Connected devices',
+    resolvePath: () => '/devices',
+  },
+  {
+    page: 'device-revoke',
+    state: 'confirm',
+    route: '/devices/:id/revoke',
+    account: 'reader',
+    label: 'Revoke device confirmation',
+    resolvePath: (r) => r.deviceRevokePath,
+  },
+  {
+    page: 'feed-reader',
+    state: 'default',
+    route: '/feed-reader',
+    account: 'reader',
+    label: 'Read in a feed reader',
+    resolvePath: () => '/feed-reader',
+  },
+  {
+    page: 'feed-reader-revoke',
+    state: 'confirm',
+    route: '/feed-reader/:id/revoke',
+    account: 'reader',
+    label: 'Revoke feed reader confirmation',
+    resolvePath: (r) => r.feedReaderRevokePath,
+  },
+  {
+    page: 'account',
+    state: 'default',
+    route: '/account',
+    account: 'reader',
+    label: 'Account (change password)',
+    resolvePath: () => '/account',
+  },
+];
+
+/**
+ * GET routes registered on the Hono app that are deliberately excluded from screenshots,
+ * each with an explicit reason verified by `screenshots-coverage.test.ts`.
+ */
+export const EXCLUDED_ROUTES: Readonly<Record<string, string>> = {
+  '/': 'Redirects immediately to /today (303).',
+  '/healthz': 'JSON liveness probe, not an HTML UI page.',
+  '/static/app.css': 'Static CSS asset, not an HTML UI page.',
+  '/static/app.js': 'Static client script asset, not an HTML UI page.',
+  '/feeds/:token/editions.atom': 'Atom XML feed for feed readers, not an HTML UI page.',
+  '/feeds/:token/editions.json': 'JSON Feed document for feed readers, not an HTML UI page.',
+  '/sources/export-opml': 'OPML file download attachment, not an HTML UI page.',
+  '/settings/interests/export': 'JSON filter file download attachment, not an HTML UI page.',
+  '/setup': 'First-run setup is closed (404) once any account exists; /setup/:token covers password setup on a seeded instance.',
+  '/sources/add': 'Transient feed-discovery draft page that redirects to /sources without a live external fetch.',
+  '/sources/import': 'Transient post-upload OPML import results page that requires a prior POST upload.',
+  '/social/:id/lists': 'Queries a live Bluesky or Mastodon API endpoint, which is blocked in the offline harness.',
+};
+
+/** Exact filename format required by #9: `page--state--width--scheme.png`. */
+export function screenshotFilename(page: string, state: string, width: number, scheme: ColorScheme): string {
+  return `${page}--${state}--${width}--${scheme}.png`;
+}
+
+export interface CoverageReport {
+  missing: string[];
+  unknownTargets: string[];
+  unknownExcluded: string[];
+  overlapping: string[];
+}
+
+/** Verify every live GET route is either in `SCREENSHOT_TARGETS` or in `EXCLUDED_ROUTES`. */
+export function checkRouteCoverage(getRoutes: readonly string[]): CoverageReport {
+  const live = new Set(getRoutes);
+  const covered = new Set(SCREENSHOT_TARGETS.map((t) => t.route));
+  const excluded = new Set(Object.keys(EXCLUDED_ROUTES));
+
+  const missing = [...live].filter((r) => !covered.has(r) && !excluded.has(r)).sort();
+  const unknownTargets = [...covered].filter((r) => !live.has(r)).sort();
+  const unknownExcluded = [...excluded].filter((r) => !live.has(r)).sort();
+  const overlapping = [...covered].filter((r) => excluded.has(r)).sort();
+
+  return { missing, unknownTargets, unknownExcluded, overlapping };
+}
