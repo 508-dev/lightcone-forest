@@ -301,6 +301,7 @@ export const EXCLUDED_ROUTES: Readonly<Record<string, string>> = {
   '/feeds/:token/editions.json': 'JSON Feed document for feed readers, not an HTML UI page.',
   '/sources/export-opml': 'OPML file download attachment, not an HTML UI page.',
   '/settings/interests/export': 'JSON filter file download attachment, not an HTML UI page.',
+  '/settings/export': 'ZIP export download attachment, not an HTML UI page.',
   '/setup': 'First-run setup is closed (404) once any account exists; /setup/:token covers password setup on a seeded instance.',
   '/sources/add': 'Transient feed-discovery draft page that redirects to /sources without a live external fetch.',
   '/sources/import': 'Transient post-upload OPML import results page that requires a prior POST upload.',

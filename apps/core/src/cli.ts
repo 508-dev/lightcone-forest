@@ -4,8 +4,11 @@ import { applyFilter, exportFilter, importMode, previewFilterReadOnly } from './
 import { parseFilter } from './filter/schema.ts';
 import { inviteUser, resetLink, disableLogin, listLogins, promoteAdmin } from './login-auth.ts';
 import { deleteAccount } from './account/delete.ts';
+import { exportAccount } from './account/export.ts';
+import { importAccountExport } from './account/import.ts';
 import { normalizeEmail } from './passwords.ts';
 import { createInterface } from 'node:readline/promises';
+import { once } from 'node:events';
 import { generateSecretsKey } from './social/crypto.ts';
 import { listSocial } from './social/list.ts';
 import { fetchSocial } from './social/poll.ts';
@@ -51,6 +54,10 @@ const USAGE = `Lightcone Forest CLI (lf)
   lf account delete                  <email> [--yes]
                                     permanently delete an account and its personal data
                                     (asks for confirmation unless --yes)
+  lf account export                  <email> > file.zip
+                                    export a reader's workspace data as a zip (version 1)
+  lf account import                  <zip> --email <email>
+                                    import an export into that reader's workspace
   lf schedule status                 each workspace's daily edition schedule and next run
   lf feeds poll                      [--workspace W] [--source ID]
   lf feeds import-opml               --workspace W <file> [--personal]
@@ -382,6 +389,48 @@ export async function main(): Promise<void> {
         throw new Error('Account not found.');
       }
       printJson({ deleted: true, ...result });
+    } finally { await pool.end(); }
+    return;
+  }
+
+  if (command === 'account' && positional[1] === 'export') {
+    const email = positional[2] ?? one(flags, 'email');
+    if (!email) throw new Error('account export requires <email> (or --email E)');
+    const pool = createPool(config.db, config.db.system);
+    try {
+      const db = createKysely(pool);
+      const row = (await sql<{ workspace_id: string }>`
+        select coalesce(m.workspace_id, u.workspace_id) as workspace_id
+        from login_identity l join app_user u on u.id = l.user_id
+        left join lateral (select workspace_id from membership where user_id = u.id order by created_at, workspace_id limit 1) m on true
+        where l.normalized_email = ${normalizeEmail(email)}
+      `.execute(db)).rows[0];
+      if (!row) throw new Error('Account not found.');
+      const archive = await exportAccount(db, row.workspace_id);
+      for await (const chunk of archive.chunks) {
+        if (!process.stdout.write(chunk)) await once(process.stdout, 'drain');
+      }
+    } finally { await pool.end(); }
+    return;
+  }
+
+  if (command === 'account' && positional[1] === 'import') {
+    const path = positional[2];
+    const email = one(flags, 'email') ?? positional[3];
+    if (!path || !email) throw new Error('account import requires <zip> --email <email>');
+    const pool = createPool(config.db, config.db.system);
+    try {
+      const db = createKysely(pool);
+      const row = (await sql<{ user_id: string; workspace_id: string }>`
+        select u.id as user_id, coalesce(m.workspace_id, u.workspace_id) as workspace_id
+        from login_identity l join app_user u on u.id = l.user_id
+        left join lateral (select workspace_id from membership where user_id = u.id order by created_at, workspace_id limit 1) m on true
+        where l.normalized_email = ${normalizeEmail(email)}
+      `.execute(db)).rows[0];
+      if (!row) throw new Error('Account not found.');
+      const zip = readFileSync(path);
+      const summary = await importAccountExport(db, row.workspace_id, row.user_id, zip, await resolveEnrichConfig(db));
+      printJson(summary);
     } finally { await pool.end(); }
     return;
   }
