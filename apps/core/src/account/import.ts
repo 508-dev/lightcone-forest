@@ -10,6 +10,7 @@ import { canonicalUrl } from '../feeds/canonical.ts';
 import { isPersonalFeed } from '../feeds/detect.ts';
 import { addFeed } from '../feeds/admin.ts';
 import { parseOpml } from '../feeds/opml.ts';
+import { QuotaError } from '../quotas.ts';
 import { getSetting, setSetting, validateSetting, SETTING_KEYS } from '../edition/settings.ts';
 import { readZip, ZipError } from '../archive/zip.ts';
 import {
@@ -343,14 +344,19 @@ export async function importAccountExport(
       applied = await applyFilterInTransaction(trx, workspaceId, userId, parsed.filter, 'merge', preview.token);
       let feeds = 0;
     for (const feed of parsed.feeds) {
-      await addFeed(trx, workspaceId, feed.url, {
-        personal: feed.personal || isPersonalFeed(feed.url),
-        folder: feed.folder,
-        folderOrder: feed.folderOrder,
-        title: feed.title,
-        siteUrl: feed.siteUrl,
-      });
-      feeds++;
+      try {
+        await addFeed(trx, workspaceId, feed.url, {
+          personal: feed.personal || isPersonalFeed(feed.url),
+          folder: feed.folder,
+          folderOrder: feed.folderOrder,
+          title: feed.title,
+          siteUrl: feed.siteUrl,
+        });
+        feeds++;
+      } catch (error) {
+        if (!(error instanceof QuotaError)) throw error;
+        ignored.push(`feed ${feed.title || feed.url}: ${error.message}`);
+      }
     }
 
     let hnSubscription = false;

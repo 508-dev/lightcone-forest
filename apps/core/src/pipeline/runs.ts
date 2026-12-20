@@ -1,12 +1,13 @@
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import { validateDay } from '../edition/window.ts';
+import { checkManualBuildAllowed } from '../quotas.ts';
 export const STEPS = ['hn','feeds','social','newsletters','enrich','signals','build'] as const;
 export type StepName = typeof STEPS[number];
 export const ACTIVE_STATUSES: readonly string[] = ['queued','running','cancelling'];
 export interface Run {
   id: string; workspace_id: string; user_id: string | null; day: string; requested_steps: StepName[];
-  refresh_hn: boolean; status: string; created_at: Date; started_at: Date | null; finished_at: Date | null;
+  refresh_hn: boolean; origin: 'manual' | 'schedule'; status: string; created_at: Date; started_at: Date | null; finished_at: Date | null;
   /** Set by requestRun when the workspace already had an active run. */
   existing?: boolean;
 }
@@ -24,16 +25,18 @@ export async function enqueueStep(db: Kysely<Database>, id: string, name: StepNa
 }
 /** Called only after session authorization. Creation and enqueue commit together. */
 export async function requestRun(db: Kysely<Database>, workspace: string, user: string, day: string,
-  steps: readonly StepName[] = STEPS, refreshHn = false): Promise<Run> {
+  steps: readonly StepName[] = STEPS, refreshHn = false, opts: { origin?: 'manual' | 'schedule' } = {}): Promise<Run> {
   validateDay(day);
   if (!steps.length || new Set(steps).size !== steps.length || steps.some(s=>!STEPS.includes(s))) throw new Error('Invalid steps');
+  const origin = opts.origin ?? 'manual';
   return db.transaction().execute(async trx => {
     await sql`select pg_advisory_xact_lock(hashtextextended(${workspace},51))`.execute(trx);
     const existing = (await sql<Run>`select * from pipeline_run where workspace_id=${workspace}
       and status in ('queued','running','cancelling')`.execute(trx)).rows[0];
     if (existing) return {...existing, existing: true};
-    const run = (await sql<Run>`insert into pipeline_run(workspace_id,user_id,day,requested_steps,refresh_hn)
-      values(${workspace},${user},${day},${[...steps]}::text[],${refreshHn}) returning *`.execute(trx)).rows[0]!;
+    if (origin === 'manual' && steps.includes('build')) await checkManualBuildAllowed(trx, workspace);
+    const run = (await sql<Run>`insert into pipeline_run(workspace_id,user_id,day,requested_steps,refresh_hn,origin)
+      values(${workspace},${user},${day},${[...steps]}::text[],${refreshHn},${origin}) returning *`.execute(trx)).rows[0]!;
     for (const [position,name] of steps.entries()) await sql`insert into pipeline_step(run_id,workspace_id,name,position)
       values(${run.id},${workspace},${name},${position})`.execute(trx);
     await enqueueStep(trx,run.id,steps[0]!,workspace);

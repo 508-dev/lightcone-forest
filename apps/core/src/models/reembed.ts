@@ -50,7 +50,7 @@ export async function runReembedJob(db: Kysely<Database>, config: EnrichConfig, 
   const job = (await sql<EmbeddingJob>`update embedding_job set status = 'running', started_at = now(), message = 'Starting.'
     where id::text = ${id} and status = 'queued' returning *`.execute(db)).rows[0];
   if (!job) return;
-  const counts = { items: 0, done: 0, failed: 0, preferences: 0, interests: 0 };
+  const counts = { items: 0, done: 0, failed: 0, overLimit: 0, preferences: 0, interests: 0 };
   const progress = async (message: string) => {
     check();
     await sql`update embedding_job set counts = ${JSON.stringify(counts)}::jsonb, message = ${message} where id = ${job.id}`.execute(db);
@@ -70,8 +70,8 @@ export async function runReembedJob(db: Kysely<Database>, config: EnrichConfig, 
     await runStoryEmbeddings(db, items.map(item => item.id), config, {
       check: async () => { check(); },
       progress: async (_id, status) => {
-        if (status === 'failed') counts.failed++; else counts.done++;
-        await progress(`${counts.done + counts.failed} of ${items.length} stories and posts.`);
+        if (status === 'failed') counts.failed++; else if (status === 'over_limit') counts.overLimit++; else counts.done++;
+        await progress(`${counts.done + counts.failed + counts.overLimit} of ${items.length} stories and posts.`);
       },
     });
     if (items.length && counts.failed === items.length) throw new Error('every item failed');
@@ -107,6 +107,7 @@ export async function runReembedJob(db: Kysely<Database>, config: EnrichConfig, 
     await sql`update embedding_job set status = 'done', counts = ${JSON.stringify(counts)}::jsonb, finished_at = now(),
       message = ${`Done: ${counts.done} of ${counts.items} recent stories and posts re-embedded` +
         (counts.failed ? `, ${counts.failed} failed (they keep lacking the meaning signals)` : '') +
+        (counts.overLimit ? `, ${counts.overLimit} skipped over today's model token limit` : '') +
         `; ${counts.preferences} liked or less-liked texts and ${counts.interests} interests and mutes.`}
       where id = ${job.id}`.execute(db);
   } catch {

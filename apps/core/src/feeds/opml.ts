@@ -3,6 +3,7 @@ import type { Database } from '../db/types.ts';
 import { parseXml } from './parse.ts';
 import { addFeed } from './admin.ts';
 import { isPersonalFeed } from './detect.ts';
+import { QuotaError } from '../quotas.ts';
 export interface OpmlFeed { url: string; title: string; folder: string | null; folderOrder: number; siteUrl?: string; personal?: boolean }
 export function parseOpml(xml: string): OpmlFeed[] {
   const doc = parseXml(xml) as {opml?: {body?: {outline?: unknown}}};
@@ -24,10 +25,20 @@ export function parseOpml(xml: string): OpmlFeed[] {
   walk(doc.opml.body.outline,[]);
   return feeds;
 }
-export async function importOpml(db: Kysely<Database>, workspace: string, xml: string, personal = false): Promise<{imported:number}> {
+export async function importOpml(db: Kysely<Database>, workspace: string, xml: string, personal = false): Promise<{imported:number; skipped:Array<{title:string; url:string; reason:string}>}> {
   const feeds = parseOpml(xml);
-  for (const feed of feeds) await addFeed(db,workspace,feed.url,{...feed,personal:personal || Boolean(feed.personal)});
-  return {imported:feeds.length};
+  const skipped: Array<{title:string; url:string; reason:string}> = [];
+  let imported = 0;
+  for (const feed of feeds) {
+    try {
+      await addFeed(db,workspace,feed.url,{...feed,personal:personal || Boolean(feed.personal)});
+      imported++;
+    } catch (error) {
+      if (error instanceof QuotaError) skipped.push({ title: feed.title || feed.url, url: feed.url, reason: error.message });
+      else throw error;
+    }
+  }
+  return {imported, skipped};
 }
 
 /** Shared import orchestration. The UI supplies its authorized add operation so
@@ -37,7 +48,9 @@ export async function importOpmlReport(xml: string, add: (feed: OpmlFeed) => Pro
   const results: Array<{title: string; status: string}> = [];
   for (const feed of feeds) {
     try { results.push({title: feed.title || 'Untitled feed', status: await add(feed)}); }
-    catch { results.push({title: feed.title || 'Untitled feed', status: 'Failed: check the feed URL and try again.'}); }
+    catch (error) {
+      results.push({title: feed.title || 'Untitled feed', status: error instanceof QuotaError ? `Skipped: ${error.message}` : 'Failed: check the feed URL and try again.'});
+    }
   }
   return results;
 }

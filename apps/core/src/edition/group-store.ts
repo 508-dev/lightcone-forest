@@ -57,10 +57,13 @@ export function sameStoryMessages(a: DayCandidate, b: DayCandidate): ChatMessage
   ];
 }
 
-/** The configured chat model as a judge, charged to the workspace (`record: false` writes no usage rows). */
+/** The configured chat model as a judge, charged to the workspace (`record: false` writes no usage rows).
+ * A pair of shared items is shared work: it is recorded with no workspace and never charged to one. */
 export function modelJudge(db: Kysely<Database>, workspaceId: string, cfg: LlmFeatureConfig, record = true, signal?: AbortSignal) {
   return async (a: DayCandidate, b: DayCandidate) =>
-    (await completeJson(db, 'story_group', cfg, sameStoryMessages(a, b), sameStorySchema, { workspaceId, record, maxTokens: 20, signal })).answer === 'yes';
+    (await completeJson(db, 'story_group', cfg, sameStoryMessages(a, b), sameStorySchema, {
+      workspaceId: a.shared && b.shared ? null : workspaceId, record, maxTokens: 20, signal,
+    })).answer === 'yes';
 }
 
 /** Earlier answers for pairs among these items: workspace rows plus shared rows for shared pairs. */

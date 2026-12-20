@@ -4,6 +4,7 @@ import type { EmbeddingConfig, EnrichConfig, LlmFeatureConfig } from './config.t
 import { abortableSleep, acquireModelSlot } from '../models/concurrency.ts';
 import { ModelHttpError, ModelNotSetError } from './llm.ts';
 import { BatchMismatch, modelErrorCode } from './errors.ts';
+import { checkModelBudget, estimateEmbeddingTokens, QuotaError } from '../quotas.ts';
 import { inputHash } from './hash.ts';
 import {
   currentEmbeddingModel,
@@ -47,7 +48,7 @@ export function queryEmbeddingInput(text: string, template = ''): string {
   return template.includes('{text}') ? template.replaceAll('{text}', text) : text;
 }
 
-export type EnrichStatus = 'done' | 'skipped' | 'unsupported' | 'failed';
+export type EnrichStatus = 'done' | 'skipped' | 'unsupported' | 'failed' | 'over_limit';
 
 /** Cosine similarity between two vectors. Vectors of unequal length compare on
  * their shared prefix (defensive; all real vectors here share one dimension). */
@@ -161,6 +162,7 @@ async function embedManyOutcomes(
     if (signal?.aborted) throw signal.reason ?? new DOMException('This operation was aborted', 'AbortError');
     const size = oneAtATime.has(key) ? 1 : Math.max(1, batchSize);
     const chunk = inputs.slice(i, i + size);
+    await checkModelBudget(db, workspaceId, estimateEmbeddingTokens(chunk));
     let result: Awaited<ReturnType<typeof embedOnce>>;
     try {
       result = await withRetry(() => embedOnce(cfg, chunk, { signal }), 3, signal);
@@ -291,7 +293,9 @@ export async function runStoryEmbeddings(
               remaining[0]!.workspaceId, true, hooks.signal);
           } catch (error) { failure = error; }
           if (hooks.signal?.aborted) throw failure ?? hooks.signal.reason ?? new DOMException('This operation was aborted', 'AbortError');
-          for (let i = 0; i < remaining.length; i++) {
+          if (failure instanceof QuotaError) {
+            for (const entry of remaining) adopted.set(entry.itemId, 'over_limit');
+          } else for (let i = 0; i < remaining.length; i++) {
             const entry = remaining[i]!;
             const outcome = outcomes?.[i];
             const vector = outcome && 'vector' in outcome ? outcome.vector : undefined;
