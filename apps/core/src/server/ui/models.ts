@@ -70,6 +70,12 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           ? 'Leave blank to keep the current key. A saved key is stored encrypted and never shown again.'
           : html`Saving a key here needs <code>LF_SECRETS_KEY</code>. You can set <code>${names.apiKey}</code> in the environment instead.`}</small>
         ${key.source === 'saved' ? html`<label><input type="checkbox" name="clear_key" value="1"> Forget the saved key</label>` : html``}
+        <label for="${id('input_price')}">Input price (USD per million tokens)</label>
+        <input id="${id('input_price')}" name="input_price" type="number" min="0" max="1000000" step="any" value="${values[id('input_price')] ?? v.inputPrice}" ${invalid(id('input_price'), errors)}>
+        ${fieldError(id('input_price'), errors)}<small>Leave blank if the price is unknown.</small>
+        ${endpoint === 'chat' ? html`<label for="${id('output_price')}">Output price (USD per million tokens)</label>
+        <input id="${id('output_price')}" name="output_price" type="number" min="0" max="1000000" step="any" value="${values[id('output_price')] ?? v.outputPrice}" ${invalid(id('output_price'), errors)}>
+        ${fieldError(id('output_price'), errors)}` : html``}
         ${template ? html`<fieldset><legend>Query prefix</legend>
           <p>Your likes, interests and mutes are compared with stories as queries. Some embedding models expect an instruction before
             each query; most need none. Changing this re-embeds those texts as they are next used.</p>
@@ -87,7 +93,7 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           </fieldset>` : html``}
         <div class="actions"><button name="action" value="save">Save</button>
           <button name="action" value="test" formnovalidate>Test</button>
-          ${v.baseUrl.source === 'saved' || v.model.source === 'saved' || key.source === 'saved' || template?.queryTemplate.source === 'saved'
+          ${v.baseUrl.source === 'saved' || v.model.source === 'saved' || key.source === 'saved' || template?.queryTemplate.source === 'saved' || v.inputPrice !== '' || v.outputPrice !== ''
             ? html`<button name="action" value="reset" formnovalidate>Use the environment's values</button>` : html``}</div>
         </fieldset></form>`;
     };
@@ -104,6 +110,13 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <form method="post" action="/settings/models/dismiss">${hiddenCsrf(session)}<button>Dismiss</button></form></section>` : html``}
       ${endpointForm('chat')}
       ${endpointForm('embedding')}
+      <section aria-labelledby="usage"><h2 id="usage">Model usage</h2>
+        <p>Last 7 and 30 days. A group with any unpriced calls says no price set.</p>
+        ${join([7,30].map(days => html`<h3>Last ${days} days</h3>
+          <table><thead><tr><th scope="col">Workspace</th><th scope="col">Feature</th><th scope="col">Model</th><th scope="col">Calls</th><th scope="col">Input tokens</th><th scope="col">Output tokens</th><th scope="col">Cost</th></tr></thead>
+          <tbody>${join(view.usage.filter(row => row.days === days).map(row => html`<tr><td>${row.workspace}</td><td>${row.feature}</td><td>${row.model}</td><td>${row.calls}</td><td>${row.input_tokens}</td><td>${row.output_tokens}</td><td>${row.cost === null ? 'no price set' : `$${row.cost}`}</td></tr>`))}</tbody></table>`))}
+      </section>
+      <section><h2>Recent price changes</h2><ul>${join(view.priceHistory.map(change => html`<li>${localTime(new Date(change.created_at), tz)} (UTC): ${change.key}: ${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}</li>`))}</ul></section>
       <section aria-labelledby="reembed" id="reembed-section" tabindex="-1" ${active ? html`data-poll="/settings/models"` : html``}>
         <h2 id="reembed">Re-embed recent items</h2>
         <p>Vectors from different embedding models are never compared. After a model change, stories and posts embedded with the old
@@ -125,7 +138,11 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const baseUrl = preset ? preset.baseUrl : formText(form, 'base_url');
     const model = formText(form, 'model');
     const apiKey = formText(form, 'api_key');
+    const inputPrice = formText(form, 'input_price');
+    const outputPrice = formText(form, 'output_price');
     const values: Record<string, string> = { [`${endpoint}-base_url`]: baseUrl, [`${endpoint}-model`]: model };
+    values[`${endpoint}-input_price`] = inputPrice;
+    values[`${endpoint}-output_price`] = outputPrice;
     let template: string | undefined;
     if (endpoint === 'embedding') {
       template = action === 'use-suggested'
@@ -147,11 +164,11 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       return back;
     }
     try {
-      const result = await ctx.actions.saveModels(session, endpoint, { baseUrl, model, apiKey, clearKey: formText(form, 'clear_key') === '1', queryTemplate: template });
+      const result = await ctx.actions.saveModels(session, endpoint, { baseUrl, model, apiKey, clearKey: formText(form, 'clear_key') === '1', queryTemplate: template, inputPrice, outputPrice });
       await ctx.auth.flash(session, { message: `${ENDPOINT_LABEL[endpoint]} saved.${changedText(result.embeddingModelChanged)}` });
     } catch (error) {
       if (!(error instanceof ModelSettingsError)) throw error;
-      const field = error.field === 'baseUrl' ? 'base_url' : error.field === 'apiKey' ? 'api_key' : error.field === 'queryTemplate' ? 'query_template' : 'model';
+      const field = error.field === 'baseUrl' ? 'base_url' : error.field === 'apiKey' ? 'api_key' : error.field === 'queryTemplate' ? 'query_template' : error.field === 'input_price' || error.field === 'output_price' ? error.field : 'model';
       await ctx.auth.flash(session, { errors: { [`${endpoint}-${field}`]: error.message }, values });
     }
     return back;
