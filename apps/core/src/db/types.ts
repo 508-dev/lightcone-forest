@@ -2,8 +2,24 @@ export interface Workspace {
   id: string;
   name: string;
   slug: string;
+  plan: string;
   created_at: Date;
   updated_at: Date;
+}
+
+export interface QuotaPlan {
+  name: string;
+  limits: unknown;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface QuotaExclusion {
+  item_id: string;
+  workspace_id: string;
+  day: Date;
+  reason: 'newsletters' | 'captures' | 'model_tokens';
+  created_at: Date;
 }
 
 export interface AppUser {
@@ -43,6 +59,7 @@ export interface Subscription {
   folder: string | null;
   folder_order: number;
   ended_at: Date | null;
+  added_at: Date;
   created_at: Date;
 }
 
@@ -187,4 +204,6 @@ export interface Database {
   theme_embedding: ThemeEmbedding;
   preference_event: PreferenceEvent;
   workspace_setting: WorkspaceSetting;
+  quota_plan: QuotaPlan;
+  quota_exclusion: QuotaExclusion;
 }
