@@ -42,6 +42,7 @@ import { listSocial } from '../../social/list.ts';
 import { fetchSocial } from '../../social/poll.ts';
 import { SocialError, SocialInputError, type SocialDeps } from '../../social/http.ts';
 import { secretsAvailable } from '../../social/crypto.ts';
+import { features, saveFeatures, type Features } from '../../instance/features.ts';
 
 export class UiNotFound extends Error {}
 /** The signed-in reader isn't the instance admin. */
@@ -169,6 +170,7 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
     async modelConfig(session:Session) {
       await scoped(session,db=>authorizeWorkspace(db,session));
       const config=await models();
+      if (!await this.isAdmin(session)) return {llm:config.articleSummary.model ? 'set' : '',embedding:config.embedding.model ? 'set' : '',llmUrl:'',embeddingUrl:''};
       return {llm:config.articleSummary.model,embedding:config.embedding.model,
         llmUrl:config.articleSummary.baseUrl?displayUrl(config.articleSummary.baseUrl):'',embeddingUrl:config.embedding.baseUrl?displayUrl(config.embedding.baseUrl):''};
     },
@@ -180,7 +182,30 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
     },
     async modelNotice(session:Session) {
       await scoped(session,db=>authorizeWorkspace(db,session));
-      return modelNotice(systemDb,session.workspaceId);
+      const notice = await modelNotice(systemDb,session.workspaceId);
+      if (notice && !await this.isAdmin(session)) return {...notice, text:'The embedding model changed. Recent stories may need to be re-embedded.'};
+      return notice;
+    },
+    async instanceFeatures(session:Session) {
+      await requireAdmin(session);
+      const view = await features(systemDb);
+      const history = (await sql<{key:string;old_value:unknown;new_value:unknown;created_at:Date}>`
+        select key,old_value,new_value,created_at from instance_setting_change where key like 'feature.%'
+        order by created_at desc,id desc limit 12`.execute(systemDb)).rows;
+      return {...view, history};
+    },
+    async saveInstanceFeatures(session:Session, input:Features) {
+      await requireAdmin(session);
+      await saveFeatures(systemDb,input,session.userId);
+    },
+    async readerSchedulesEnabled(session:Session) {
+      await scoped(session,db=>authorizeWorkspace(db,session));
+      return (await features(systemDb)).values.reader_schedules;
+    },
+    async saveOwnSchedule(session:Session,input:{enabled:boolean;time:string}) {
+      await scoped(session,db=>authorizeWorkspace(db,session));
+      if (!(await features(systemDb)).values.reader_schedules) throw new UiForbidden();
+      await saveWorkspaceSchedule(systemDb,session.workspaceId,input,session.userId);
     },
     async scheduleView(session:Session) {
       await requireAdmin(session);
