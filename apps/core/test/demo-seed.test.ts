@@ -239,6 +239,7 @@ describe('demo seed (#8)', () => {
         '/sources',
         '/settings/edition',
         '/settings/interests',
+        '/settings/my-schedule',
         '/devices',
         '/feed-reader',
         '/account',
@@ -249,6 +250,11 @@ describe('demo seed (#8)', () => {
           const body = await res.text();
           assert.match(body, /href="\/f\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"/, 'web reader should rewrite matching feedback links to relative paths');
           assert.ok(!body.includes('127.0.0.1:47801/f/'), 'web reader must not leak 47801 feedback links');
+        }
+        if (path === '/settings/my-schedule') {
+          const body = await res.text();
+          assert.match(body, /Make the edition every day/);
+          assert.match(body, /value="06:30"/);
         }
       }
       assert.equal((await reader.request(`/feeds/${second.feedToken}/editions.atom`)).status, 200);
@@ -269,9 +275,10 @@ describe('demo seed (#8)', () => {
 
       const admin = new Browser(app, origin);
       await signIn(admin, DEMO_ACCOUNTS.admin.email);
-      for (const path of ['/settings/models', '/settings/schedule']) {
+      for (const path of ['/settings/models', '/settings/schedule', '/settings/instance']) {
         const res = await admin.request(path);
         assert.equal(res.status, 200, `expected 200 for admin on ${path}`);
+        if (path === '/settings/instance') assert.match(await res.text(), /Reader schedules/);
       }
 
       const anon = new Browser(app, origin);
