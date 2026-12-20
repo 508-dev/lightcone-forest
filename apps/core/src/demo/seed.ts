@@ -1,6 +1,7 @@
 import { sql, type Kysely } from 'kysely';
 import type { Pool } from 'pg';
 import type { Database } from '../db/types.ts';
+import { withLegacyEnv } from '../env.ts';
 import { hashPassword, normalizeEmail } from '../passwords.ts';
 import { hashToken } from '../tokens.ts';
 import { encryptSecret, secretsAvailable } from '../social/crypto.ts';
@@ -28,6 +29,7 @@ import { demoUuid, eventPairVectors, meanVector, socialTopicVector, topicBasis, 
 
 export const DEMO_MARKER_KEY = 'demo.seed';
 export const DEMO_DEFAULT_TODAY = '2026-12-18';
+export const DEMO_DEFAULT_BASE_URL = 'http://127.0.0.1:47811';
 export const DEMO_PASSWORD = 'demo-lightcone-2026';
 export const DEMO_SETUP_TOKEN = 'demo-setup-lightcone-forest-2026';
 export const DEMO_FEED_TOKEN = 'lf_demo_feed_token_morning_desk_2026';
@@ -47,14 +49,17 @@ export const DEMO_ACCOUNTS = {
 export interface DemoSeedOptions {
   today?: string;
   databaseName: string;
-  publicBaseUrl: string;
+  publicBaseUrl?: string;
   linkSecret: string;
   /** Optional lf_owner pool used to truncate an already-marked demo database before re-seeding. */
   ownerPool?: Pool;
+  /** Environment override for testing `gf` refusal paths. */
+  env?: NodeJS.ProcessEnv;
 }
 
 export interface DemoSeedResult {
   today: string;
+  publicBaseUrl: string;
   days: string[];
   password: string;
   setupPath: string;
@@ -63,6 +68,12 @@ export interface DemoSeedResult {
   editions: Array<{ day: string; editionId: string; storyCount: number; wordCount: number; leads: number }>;
   runningRunId: string;
   failedRunId: string;
+}
+
+export interface DemoMarker {
+  version: number;
+  today: string;
+  publicBaseUrl?: string;
 }
 
 function realArray(values: readonly number[]): string {
@@ -84,39 +95,127 @@ function demoEnrichConfig(): EnrichConfig {
   };
 }
 
-/** Refuse `gf` outright, and refuse any database with workspaces that isn't marked as a demo DB. */
+/** Tables that must all be empty before seeding a database without a `demo.seed` marker. */
+const FRESHNESS_TABLES = [
+  'workspace',
+  'app_user',
+  'login_identity',
+  'source',
+  'subscription',
+  'instance_setting',
+  'setup_token',
+  'api_token',
+  'edition',
+  'item',
+  'theme_embedding',
+  'llm_usage',
+] as const;
+
+function databaseFromUrl(raw: string | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    const name = decodeURIComponent(parsed.pathname.replace(/^\/+/, '').split('/')[0] ?? '');
+    return name || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Refuse `gf` however it is named: explicit databaseName, LF_DB_NAME, GF_DB_NAME, PGDATABASE, or connection URL. */
+export function assertNotGfDatabase(databaseName: string | undefined, env: NodeJS.ProcessEnv = process.env): void {
+  const merged = withLegacyEnv(env);
+  const candidates = [
+    databaseName,
+    merged.LF_DB_NAME,
+    env.LF_DB_NAME,
+    env.GF_DB_NAME,
+    env.PGDATABASE,
+    databaseFromUrl(env.DATABASE_URL),
+    databaseFromUrl(env.LF_DATABASE_URL),
+    databaseFromUrl(env.GF_DATABASE_URL),
+  ];
+  if (candidates.some((name) => name?.trim().toLowerCase() === 'gf')) {
+    throw new Error('Refusing to touch database "gf". Demo seeding and screenshots must only target a scratch or demo database.');
+  }
+}
+
+/** Validate a public base URL for demo seeding (http:// or https://). */
+export function normalizeDemoBaseUrl(raw: string | undefined): string {
+  const value = (raw ?? DEMO_DEFAULT_BASE_URL).trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error(`Invalid public base URL: ${value}`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Public base URL must use http:// or https://: ${value}`);
+  }
+  return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+}
+
+/**
+ * Refuse `gf` outright (including Postgres's own `current_database()`), and refuse any database
+ * that is neither genuinely fresh (every guarded table empty) nor already marked as a demo database.
+ */
 export async function assertDemoDatabaseSafe(
   db: Kysely<Database>,
   databaseName: string,
-): Promise<{ alreadyMarked: boolean; workspaceCount: number }> {
-  if (databaseName === 'gf' || process.env.LF_DB_NAME === 'gf') {
-    throw new Error('Refusing to seed database "gf". Demo seeding must only target a scratch or demo database.');
-  }
-  const marker = (await sql<{ key: string }>`
-    select key from instance_setting where key = ${DEMO_MARKER_KEY}
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{ alreadyMarked: boolean; marker: DemoMarker | null; nonEmptyTables: string[] }> {
+  assertNotGfDatabase(databaseName, env);
+  const liveDb = (await sql<{ name: string }>`select current_database() as name`.execute(db)).rows[0]?.name;
+  assertNotGfDatabase(liveDb, env);
+
+  const markerRow = (await sql<{ value: DemoMarker }>`
+    select value from instance_setting where key = ${DEMO_MARKER_KEY}
   `.execute(db)).rows[0];
-  const count = (await sql<{ n: number }>`
-    select count(*)::int as n from workspace
-  `.execute(db)).rows[0]?.n ?? 0;
-  if (count > 0 && !marker) {
+  const alreadyMarked = Boolean(markerRow);
+
+  const nonEmptyTables: string[] = [];
+  for (const table of FRESHNESS_TABLES) {
+    const exists = (await sql<{ found: number }>`
+      select 1 as found from ${sql.table(table)} limit 1
+    `.execute(db)).rows.length > 0;
+    if (exists) nonEmptyTables.push(table);
+  }
+
+  if (!alreadyMarked && nonEmptyTables.length > 0) {
     throw new Error(
-      `Refusing to seed "${databaseName}": it already contains ${count} workspace(s) and is not marked as a demo database.`,
+      `Refusing to seed "${liveDb ?? databaseName}": database is not fresh (found rows in ${nonEmptyTables.join(', ')}) and is not marked as a demo database.`,
     );
   }
-  return { alreadyMarked: Boolean(marker), workspaceCount: count };
+  return { alreadyMarked, marker: markerRow?.value ?? null, nonEmptyTables };
 }
 
-/** Wipe all application tables in schema `lf` (keeping migrations) on an already-marked demo database. */
+/**
+ * Wipe all application tables in schema `lf` (keeping migrations and `instance_setting`, so the
+ * `demo.seed` marker survives until the subsequent `lf_system` transaction replaces it atomically).
+ */
 async function resetDemoTables(ownerPool: Pool): Promise<void> {
   const res = await ownerPool.query<{ tablename: string }>(
     `select tablename from pg_tables
      where schemaname = 'lf'
-       and tablename not in ('kysely_migration', 'kysely_migration_lock')
+       and tablename not in ('kysely_migration', 'kysely_migration_lock', 'instance_setting')
      order by tablename`,
   );
   if (!res.rows.length) return;
   const quoted = res.rows.map((r) => `"lf"."${r.tablename.replace(/"/g, '""')}"`).join(', ');
   await ownerPool.query(`truncate table ${quoted} restart identity cascade`);
+}
+
+/** Clear all Graphile Worker queue/job tables (preserving `graphile_worker.migrations`) as `lf_system`. */
+async function clearGraphileWorkerJobs(db: Kysely<Database>): Promise<void> {
+  const res = await sql<{ tablename: string }>`
+    select tablename from pg_tables
+    where schemaname = 'graphile_worker'
+      and tablename <> 'migrations'
+    order by tablename
+  `.execute(db);
+  if (!res.rows.length) return;
+  const quoted = res.rows.map((r) => `"graphile_worker"."${r.tablename.replace(/"/g, '""')}"`).join(', ');
+  await sql.raw(`truncate table ${quoted} restart identity cascade`).execute(db);
 }
 
 function isoAt(day: string, hour: number, minute = 0): string {
@@ -177,32 +276,64 @@ async function seedAccount(
  * Makes zero external network or model calls.
  */
 export async function seedDemoDatabase(
-  db: Kysely<Database>,
+  rootDb: Kysely<Database>,
   opts: DemoSeedOptions,
 ): Promise<DemoSeedResult> {
   const today = opts.today ?? DEMO_DEFAULT_TODAY;
   validateDay(today);
+  const publicBaseUrl = normalizeDemoBaseUrl(opts.publicBaseUrl);
+  assertNotGfDatabase(opts.databaseName, opts.env);
 
-  const state = await assertDemoDatabaseSafe(db, opts.databaseName);
-  if (state.workspaceCount > 0 && state.alreadyMarked) {
-    if (!opts.ownerPool) {
-      throw new Error('Re-seeding a marked demo database requires owner credentials to reset tables.');
+  // Hash the demo password before taking database advisory locks.
+  const passwordHash = await hashPassword(DEMO_PASSWORD);
+
+  return rootDb.connection().execute(async (conn) => {
+    // Serialize concurrent demo seeds (5151, 9) and first-run setup (5151, 4).
+    await sql`select pg_advisory_lock(5151, 9), pg_advisory_lock(5151, 4)`.execute(conn);
+    try {
+      const state = await assertDemoDatabaseSafe(conn, opts.databaseName, opts.env);
+      if (state.alreadyMarked) {
+        if (!opts.ownerPool) {
+          throw new Error('Re-seeding a marked demo database requires owner credentials to reset tables.');
+        }
+        await resetDemoTables(opts.ownerPool);
+      }
+
+      return await conn.transaction().execute(async (trx) => {
+        // Re-check inside the transaction as defense in depth before any writes.
+        await assertDemoDatabaseSafe(trx, opts.databaseName, opts.env);
+        if (state.alreadyMarked) {
+          await sql`delete from instance_setting`.execute(trx);
+        }
+        await clearGraphileWorkerJobs(trx);
+        return populateDemoData(trx, {
+          today,
+          publicBaseUrl,
+          linkSecret: opts.linkSecret,
+          passwordHash,
+        });
+      });
+    } finally {
+      await sql`select pg_advisory_unlock(5151, 4), pg_advisory_unlock(5151, 9)`.execute(conn);
     }
-    await resetDemoTables(opts.ownerPool);
-  }
+  });
+}
 
+async function populateDemoData(
+  db: Kysely<Database>,
+  opts: { today: string; publicBaseUrl: string; linkSecret: string; passwordHash: string },
+): Promise<DemoSeedResult> {
+  const { today, publicBaseUrl, passwordHash } = opts;
   const days = [-4, -3, -2, -1, 0].map((offset) => addDays(today, offset));
   const firstDay = days[0]!;
   const baseTs = isoAt(firstDay, 6, 0);
   const latestTs = isoAt(today, 22, 0);
-  const passwordHash = await hashPassword(DEMO_PASSWORD);
   const enrichConfig = demoEnrichConfig();
 
-  // 1. Instance settings (demo marker + configured demo models + schedule catch-up window).
+  // 1. Instance settings (configured demo models + schedule catch-up window; demo.seed marker written last).
   await sql`
     insert into instance_setting (key, value, updated_at)
     values
-      (${DEMO_MARKER_KEY}, ${JSON.stringify({ version: 1, today })}::jsonb, ${latestTs}::timestamptz),
       ('models', ${JSON.stringify({
         chat: { baseUrl: DEMO_MODEL_BASE_URL, model: DEMO_CHAT_MODEL },
         embedding: { baseUrl: DEMO_MODEL_BASE_URL, model: DEMO_EMBEDDING_MODEL, queryTemplate: '' },
@@ -447,9 +578,9 @@ export async function seedDemoDatabase(
   await sql`
     insert into api_token (id, user_id, workspace_id, name, scopes, token_hash, last_used_at, revoked_at, created_at, updated_at)
     values
-      (${demoUuid('token', 'reader:laptop')}, ${readerAcc.userId}, ${readerAcc.workspaceId}, 'Firefox on laptop', array['ingest']::text[], ${hashToken('lf_demo_ingest_laptop_2026')}, ${isoAt(today, 20, 45)}::timestamptz, null, ${baseTs}::timestamptz, ${isoAt(today, 20, 45)}::timestamptz),
+      (${demoUuid('token', 'reader:laptop')}, ${readerAcc.userId}, ${readerAcc.workspaceId}, 'Browser on laptop', array['ingest']::text[], ${hashToken('lf_demo_ingest_laptop_2026')}, ${isoAt(today, 20, 45)}::timestamptz, null, ${baseTs}::timestamptz, ${isoAt(today, 20, 45)}::timestamptz),
       (${demoUuid('token', 'reader:old-desktop')}, ${readerAcc.userId}, ${readerAcc.workspaceId}, 'Old desktop browser', array['ingest']::text[], ${hashToken('lf_demo_ingest_old_2026')}, ${isoAt(days[1]!, 14, 20)}::timestamptz, ${isoAt(days[2]!, 9, 10)}::timestamptz, ${baseTs}::timestamptz, ${isoAt(days[2]!, 9, 10)}::timestamptz),
-      (${demoUuid('token', 'reader:feed')}, ${readerAcc.userId}, ${readerAcc.workspaceId}, 'NetNewsWire on tablet', array['feed']::text[], ${hashToken(DEMO_FEED_TOKEN)}, ${isoAt(today, 7, 12)}::timestamptz, null, ${baseTs}::timestamptz, ${isoAt(today, 7, 12)}::timestamptz)
+      (${demoUuid('token', 'reader:feed')}, ${readerAcc.userId}, ${readerAcc.workspaceId}, 'Feed reader on tablet', array['feed']::text[], ${hashToken(DEMO_FEED_TOKEN)}, ${isoAt(today, 7, 12)}::timestamptz, null, ${baseTs}::timestamptz, ${isoAt(today, 7, 12)}::timestamptz)
   `.execute(db);
 
   // Workspace settings + realistic recent changes history.
@@ -553,7 +684,7 @@ export async function seedDemoDatabase(
         : story.digestIssueId
           ? { digestEntry: { issue: story.digestIssueId, index: story.digestIndex ?? 0, linkRecovered: true } }
           : {};
-      const provenance = isReddit ? { device: 'Firefox on laptop' } : isEmail ? { fetchedVia: 'imap' } : { fetchedVia: platform };
+      const provenance = isReddit ? { device: 'Browser on laptop' } : isEmail ? { fetchedVia: 'imap' } : { fetchedVia: platform };
 
       await sql`
         insert into item (
@@ -1283,8 +1414,16 @@ export async function seedDemoDatabase(
     `.execute(db);
   }
 
+  // Write the demo marker last, inside the same transaction, so a failed seed never leaves a marker behind.
+  await sql`
+    insert into instance_setting (key, value, updated_at)
+    values (${DEMO_MARKER_KEY}, ${JSON.stringify({ version: 1, today, publicBaseUrl })}::jsonb, ${latestTs}::timestamptz)
+    on conflict (key) do update set value = excluded.value, updated_at = excluded.updated_at
+  `.execute(db);
+
   return {
     today,
+    publicBaseUrl,
     days,
     password: DEMO_PASSWORD,
     setupPath: `/setup/${DEMO_SETUP_TOKEN}`,
