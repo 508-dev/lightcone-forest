@@ -16,6 +16,8 @@ import type { EnrichConfig } from './config.ts';
 import { feedErrorWords } from '../feeds/poll.ts';
 import { adoptStoredStatus, claimsActive, enrichmentClaimKey, leaseLost, withWorkClaim } from './claim.ts';
 import { checkRobots, RobotsDeniedError } from './robots.ts';
+import { hostRefusal } from './host-limit.ts';
+import { activeFetchPolicy, optedOut } from '../instance/fetch-policy.ts';
 
 export const ARTICLE_TEXT_KIND = 'article_text';
 const PROMPT_VERSION = 'v1';
@@ -75,6 +77,9 @@ async function fetchArticleHtml(
   let directFailure: Error;
 
   try {
+    const host = new URL(url).hostname;
+    if (optedOut(host, (await activeFetchPolicy()).optOut)) throw new UnsupportedContentError('site opted out', 'site opted out');
+    if (hostRefusal(host)?.backedOff) throw new HttpStatusError(403);
     const { html } = await fetchArticleGuarded(url, { ...deps, refuseIpLiterals,
       beforeHop: async target => { await deps.beforeHop?.(target); await checkRobots(target, { ...deps, refuseIpLiterals }); } });
     const article = extractArticle(html);

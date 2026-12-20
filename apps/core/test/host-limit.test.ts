@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchGuardedRaw } from '../src/enrich/ssrf.ts';
+import { hostRefusal, noteHostTimeout } from '../src/enrich/host-limit.ts';
 
 const resolveFn = async () => [{ address: '8.8.8.8', family: 4 }];
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -106,4 +107,17 @@ test('configured concurrency and minimum start gap apply across callers', { time
     if (oldGap === undefined) delete process.env.LF_FETCH_HOST_GAP_MS;
     else process.env.LF_FETCH_HOST_GAP_MS = oldGap;
   }
+});
+
+test('challenge pages and repeated timeouts mark a host as blocked', { timeout: 3000 }, async () => {
+  const response = await fetchGuardedRaw('https://challenge.example/story', {
+    resolveFn, fetchFn: async () => new Response('<title>Just a moment</title>', { headers: { 'content-type': 'text/html' } }),
+  });
+  assert.equal(response.status, 403);
+  assert.match(hostRefusal('challenge.example')!.reason, /challenge/);
+  noteHostTimeout('timed-out.example');
+  assert.equal(hostRefusal('timed-out.example'), null);
+  noteHostTimeout('timed-out.example');
+  assert.match(hostRefusal('timed-out.example')!.reason, /timed out/);
+  assert.equal(hostRefusal('timed-out.example')!.backedOff, true);
 });

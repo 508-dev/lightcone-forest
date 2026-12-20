@@ -86,11 +86,19 @@ export async function pollSource(db: Kysely<Database>, source: FeedRow, deps: Ss
     config.nextPollAt = new Date(now + 3600_000).toISOString();
   } catch (error) {
     config.lastStatus = out.status;
+    out.error = feedErrorWords(out.status, error, stage);
+    if (out.error === 'site opted out') {
+      out.skipped = true;
+      config.nextPollAt = new Date(now + 3600_000).toISOString();
+      config.lastError = out.error;
+      config.lastErrorAt = new Date(now).toISOString();
+      await sql`update source set config = ${JSON.stringify(config)}::jsonb, updated_at = now() where id = ${source.id}`.execute(db);
+      return out;
+    }
     config.consecutiveErrors = (config.consecutiveErrors ?? 0) + 1;
     if (config.consecutiveErrors >= 10) config.dead = true;
     if (out.status !== 429) config.nextPollAt = new Date(now + Math.min(86400_000, 60_000 * 2 ** Math.min(config.consecutiveErrors, 10))).toISOString();
     // Persist no exception text: transport errors may contain a secret feed URL.
-    out.error = feedErrorWords(out.status, error, stage);
     config.lastError = out.error;
     config.lastErrorAt = new Date(now).toISOString();
   }
