@@ -103,8 +103,10 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const hnHosts = new Set(blocked.filter(host => host.shared && host.hn).map(host => host.host));
     const namedHosts = hostRows.filter(row => row.workspaces >= 3 || hnHosts.has(row.host));
     const otherHostCount = hostRows.length - namedHosts.length;
-    const namedBlocked = blocked.filter(host => host.shared && (host.hn || (hostWorkspaces.get(host.host) ?? 0) >= 3));
-    const otherBlockedCount = blocked.length - namedBlocked.length;
+    // Hosts known only from personal-source evidence are never named or counted.
+    const sharedBlocked = blocked.filter(host => host.shared);
+    const namedBlocked = sharedBlocked.filter(host => host.hn || (hostWorkspaces.get(host.host) ?? 0) >= 3);
+    const otherBlockedCount = sharedBlocked.length - namedBlocked.length;
     const actionRows = actions.map(row => {
       const detail = row.detail && typeof row.detail === 'object' ? row.detail as { plan?: unknown; rows?: unknown; searched?: unknown } : {};
       const what = ACTION_WORDS[row.action] ?? row.action;
@@ -146,7 +148,8 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <section id="health-blocked"><h2>Blocked hosts</h2>
         <p>Blocked hosts are remembered only by this core process; the list can be empty with the job runner off or before any
           request is made. A host is named only when shared-source evidence (never a personal source) crosses the threshold and
-          at least 3 workspaces follow a source on the host, or it was reached through Hacker News; other hosts are counted only.</p>
+          at least 3 workspaces follow a source on the host, or it was reached through Hacker News; other shared hosts are
+          counted only, and hosts known only from personal sources are neither named nor counted.</p>
         ${namedBlocked.length ? html`<div class="table-wrap"><table><caption>Hosts currently blocked or refused</caption>
           <thead><tr><th scope="col">Host</th><th scope="col">Reason</th><th scope="col">Until</th></tr></thead>
           <tbody>${join(namedBlocked.map(host => html`<tr><th scope="row">${host.host}</th><td>${host.reason}</td><td>${localTime(new Date(host.until), 'UTC')}</td></tr>`))}</tbody>
