@@ -188,3 +188,13 @@ export function hostRefusal(host: string, now = Date.now()): { reason: string; b
   if (!state?.refusedReason || state.refusedUntil <= now) return null;
   return { reason: state.refusedReason, backedOff: state.blockedUntil > now, until: state.blockedUntil };
 }
+
+/** Hosts currently marked blocked or refused by #25's process-local evidence; hosts and reasons only. */
+export function blockedHosts(now = Date.now()): Array<{ host: string; reason: string; until: number }> {
+  const out: Array<{ host: string; reason: string; until: number }> = [];
+  for (const host of hosts.keys()) {
+    const refusal = hostRefusal(host, now);
+    if (refusal) out.push({ host, reason: refusal.reason, until: refusal.until });
+  }
+  return out.sort((a, b) => a.host.localeCompare(b.host));
+}
