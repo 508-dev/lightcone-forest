@@ -12,7 +12,7 @@ import {
 } from './db.ts';
 import { completeJson } from './complete.ts';
 import { filterQuotes, verifyQuotes, type IncludedComment } from './quotes.ts';
-import { adoptStoredStatus, claimsActive, enrichmentClaimKey, withWorkClaim } from './claim.ts';
+import { adoptStoredStatus, claimsActive, enrichmentClaimKey, logLeaseLost, withWorkClaim } from './claim.ts';
 
 export const DISCUSSION_SUMMARY_KIND = 'discussion_summary';
 const PROMPT_VERSION = 'v3';
@@ -179,7 +179,7 @@ export async function runDiscussionSummary(
     return adopted ? { value: adopted } : null;
   };
   return withWorkClaim(db, shared, [enrichmentClaimKey(itemId, DISCUSSION_SUMMARY_KIND, hash, PROMPT_VERSION, model)],
-    { signal: opts.signal, check }, async () => {
+    { signal: opts.signal, check }, async info => {
       try {
         let proposed = await completeJson(
           db,
@@ -221,6 +221,7 @@ export async function runDiscussionSummary(
           quotes,
           attempts,
         };
+        if (!(await info.stillOwns())) { logLeaseLost(); return 'failed'; }
         await insertEnrichment(db, {
           itemId,
           kind: DISCUSSION_SUMMARY_KIND,
@@ -234,6 +235,7 @@ export async function runDiscussionSummary(
         return 'done';
       } catch (error) {
         if (opts.signal?.aborted) throw error;
+        if (!(await info.stillOwns())) { logLeaseLost(); return 'failed'; }
         await insertEnrichment(db, {
           itemId,
           kind: DISCUSSION_SUMMARY_KIND,

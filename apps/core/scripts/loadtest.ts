@@ -263,7 +263,7 @@ interface ScenarioResult {
   discussionSummaryCalls: number; discussionItemsOnce: number; themeEmbeddings: number; themesOnce: number;
   peakChatRequests: number; peakEmbeddingRequests: number;
   peakSessions: number; peakActiveSessions: number; peakIdleInTransaction: number; peakWaitingOnLock: number;
-  runsDone: number; editionsReady: number;
+  transactionsPerSecond: number; runsDone: number; editionsReady: number;
 }
 
 async function runScenario(concurrency: number, feedServer: Awaited<ReturnType<typeof startFeedServer>>,
@@ -343,11 +343,15 @@ async function runScenario(concurrency: number, feedServer: Awaited<ReturnType<t
     });
     for (const ws of subscribers) await requestRun(t.systemDb, ws.workspaceId, ws.userId, yesterday);
 
+    // Connect the monitor to the maintenance database so its own polling does not inflate the
+    // target database's session or transaction counts.
     monitorClient = new Client({
-      host: t.config.host, port: t.config.port, database: t.config.database,
+      host: t.config.host, port: t.config.port, database: 'postgres',
       user: t.config.admin.user, password: t.config.admin.password,
     });
     await monitorClient.connect();
+    const transactionCount = async () => Number((await monitorClient!.query<{ x: string }>(
+      'select xact_commit + xact_rollback as x from pg_stat_database where datname = $1', [t.name])).rows[0]!.x);
     let peakSessions = 0, peakActive = 0, peakIdleInTx = 0, peakWaiting = 0;
     const sampleSessions = async () => {
       const result = await monitorClient!.query<{ total: number; active: number; idle_tx: number; waiting: number }>(
@@ -356,7 +360,7 @@ async function runScenario(concurrency: number, feedServer: Awaited<ReturnType<t
           count(*) filter (where state like 'idle in transaction%')::int as idle_tx,
           count(*) filter (where wait_event_type = 'Lock')::int as waiting
          from pg_stat_activity
-         where datname = current_database() and usename in ('lf_system', 'lf_app')`);
+         where datname = $1 and usename in ('lf_system', 'lf_app')`, [t.name]);
       const row = result.rows[0]!;
       if (row.total > peakSessions) peakSessions = row.total;
       if (row.active > peakActive) peakActive = row.active;
@@ -369,6 +373,7 @@ async function runScenario(concurrency: number, feedServer: Awaited<ReturnType<t
       sampling = true;
       void sampleSessions().catch(() => {}).finally(() => { sampling = false; });
     }, 50);
+    const txBefore = await transactionCount();
     const started = Date.now();
     jobs = await startJobs(t.systemPool, t.systemDb, pipelineHandlers(t.systemDb, config, { enrich, network }), true, enrich, { concurrency });
     const deadline = started + 600_000;
@@ -382,6 +387,7 @@ async function runScenario(concurrency: number, feedServer: Awaited<ReturnType<t
     }
     const editionSeconds = (Date.now() - started) / 1000;
     clearInterval(monitor); monitor = undefined;
+    const transactionsPerSecond = Math.round((await transactionCount() - txBefore) / Math.max(0.001, editionSeconds));
     await sampleSessions();
     const statusRows = (await sql<{ status: string; n: number }>`select status, count(*)::int as n from pipeline_run group by status`.execute(t.systemDb)).rows;
     const runsDone = statusRows.find(r => r.status === 'done')?.n ?? 0;
@@ -448,7 +454,7 @@ async function runScenario(concurrency: number, feedServer: Awaited<ReturnType<t
       discussionItemsOnce, themeEmbeddings: valuesSum(themeValues), themesOnce,
       peakChatRequests: counters.chatPeak, peakEmbeddingRequests: counters.embeddingPeak,
       peakSessions, peakActiveSessions: peakActive, peakIdleInTransaction: peakIdleInTx, peakWaitingOnLock: peakWaiting,
-      runsDone, editionsReady,
+      transactionsPerSecond, runsDone, editionsReady,
     };
   } finally {
     if (monitor) clearInterval(monitor);
@@ -482,7 +488,8 @@ try {
       `bad item calls ${r.badItemChatCalls} (${r.badItemStatus}), flaky item calls ${r.flakyItemChatCalls}; ` +
       `shared pairs once ${r.sharedPairsAsked} (duplicates ${r.sharedPairDuplicates}), HN summaries once ${r.discussionItemsOnce}/${hnStories}, themes once ${r.themesOnce}/${hnStories}; ` +
       `peak model requests chat ${r.peakChatRequests}, embedding ${r.peakEmbeddingRequests}; ` +
-      `peak server sessions ${r.peakSessions} (active ${r.peakActiveSessions}, idle-in-tx ${r.peakIdleInTransaction}, waiting-lock ${r.peakWaitingOnLock})`);
+      `peak server sessions ${r.peakSessions} (active ${r.peakActiveSessions}, idle-in-tx ${r.peakIdleInTransaction}, waiting-lock ${r.peakWaitingOnLock}); ` +
+      `transactions ${r.transactionsPerSecond}/s`);
   }
 } finally {
   configureModelConcurrency({ chat: 1, embedding: 1 });

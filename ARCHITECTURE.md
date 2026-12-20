@@ -142,8 +142,9 @@ hn → feeds → social → newsletters → enrich → signals → build
 ### Concurrency
 
 - **Per-workspace queues.** Every workspace has one graphile-worker queue. Its steps, runs and
-  interest proposals run one at a time, in order; re-embedding has its own serial queue and waits
-  for active runs before it starts. Different workspaces run in parallel, up to
+  interest proposals run one at a time, in order; re-embedding has its own serial queue and can
+  run alongside workspace runs because vector writes are compare-and-set on the current embedding
+  model. Different workspaces run in parallel, up to
   `LF_JOB_CONCURRENCY` jobs at once (default 1, unchanged for self-hosted installs). The background
   database pool is sized to match.
 - **Fair scheduling.** graphile-worker takes ready jobs first-ready-first-served across available
@@ -155,12 +156,17 @@ hn → feeds → social → newsletters → enrich → signals → build
   article text, summaries, embeddings, shared theme and query caches, and grouping answers for
   pairs of shared items (`story_pair_answer_shared`). The holder renews the lease during a long
   call and deletes it when done; no transaction or connection is held across the call. A second
-  workspace polls with an abortable wait, adopts a stored `done` or `unsupported` result, or takes
-  over when the lease is gone or expires. Deterministic failures are negatively cached for a day;
-  transient failures (429, 5xx, timeout) are retried once by a waiter. At job concurrency 1 claims
-  are skipped because the single runner already guarantees no overlap. Personal items belong to
-  one workspace, and pairs with a personal item stay in the workspace's own answer cache. Shared
-  feeds and Hacker News days keep their existing fetch claims.
+  workspace polls with an abortable wait whose delay backs off from 250 ms towards 1 s with
+  jitter, adopts a stored `done` or `unsupported` result, or takes over when the lease is gone or
+  expires. Only item-specific failures (invalid JSON, an empty or malformed vector) are negatively
+  cached for a day; configuration, network, timeout and 5xx failures are retried. A holder checks
+  it still owns the lease before writing a result, and a renewal failure is logged. At job
+  concurrency 1 claims are skipped because the single runner already guarantees no overlap.
+  Personal items belong to one workspace, and pairs with a personal item stay in the workspace's
+  own answer cache. Shared feeds and Hacker News days keep their existing fetch claims.
+- **Vector writes.** An embedding or theme vector made by the instance's current embedding model
+  is never overwritten by one from another model: writes compare the row's model with the current
+  model at write time. That makes re-embedding safe beside a run that still holds old settings.
 - **Model caps.** `LF_MODEL_CONCURRENCY_CHAT` and `LF_MODEL_CONCURRENCY_EMBEDDING` (default 1
   each) cap concurrent requests to each model endpoint across the process, whatever the job
   concurrency. Interactive checks (Settings → Models Test) use one reserved slot per endpoint so
@@ -168,10 +174,11 @@ hn → feeds → social → newsletters → enrich → signals → build
   stops promptly when the reader presses **Stop**.
 - **Lead window.** The instance setting `schedule.lead_minutes` (default 0) lets scheduled runs
   start deterministically spread within that many minutes before their local slot, so editions are
-  ready by the slot instead of starting at it. A start is clamped to no earlier than the end of the
-  edition day in the workspace's time zone, and for Hacker News subscribers to no earlier than two
-  hours after that UTC day ends. Catch-up, no double runs and DST handling are unchanged, and the
-  Hacker News settle rule still decides when a day counts as complete.
+  ready by the slot instead of starting at it. The clamp only limits how early a lead may start:
+  never before the end of the edition day in the workspace's time zone, and for Hacker News
+  subscribers never before two hours after that UTC day ends, but never later than the slot either.
+  Catch-up, no double runs and DST handling are unchanged, and the Hacker News settle rule still
+  decides when a day counts as complete.
 
 ### Fetch
 
