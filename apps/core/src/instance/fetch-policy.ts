@@ -30,10 +30,14 @@ export function optedOut(host: string, list: readonly string[]): boolean {
 export async function fetchPolicy(db?: Kysely<Database>): Promise<FetchPolicy> {
   const rows = db ? (await sql<{key:string;value:unknown}>`select key,value from instance_setting
     where key in ('fetch.info_url', 'fetch.opt_out')`.execute(db)).rows : [];
-  const rawUrl = process.env.LF_FETCH_INFO_URL ?? rows.find(row => row.key === 'fetch.info_url')?.value ?? DEFAULT_FETCH_INFO_URL;
+  const rawUrl = process.env.LF_FETCH_INFO_URL?.trim() || rows.find(row => row.key === 'fetch.info_url')?.value || DEFAULT_FETCH_INFO_URL;
   const rawList = rows.find(row => row.key === 'fetch.opt_out')?.value;
-  const infoUrl = validFetchInfoUrl(typeof rawUrl === 'string' ? rawUrl : DEFAULT_FETCH_INFO_URL);
-  const optOut = Array.isArray(rawList) ? rawList.map(value => normalizeOptOut(String(value))) : [];
+  let infoUrl = DEFAULT_FETCH_INFO_URL;
+  try { infoUrl = validFetchInfoUrl(typeof rawUrl === 'string' ? rawUrl : DEFAULT_FETCH_INFO_URL); } catch { /* startup validates the environment */ }
+  const optOut: string[] = [];
+  if (Array.isArray(rawList)) for (const value of rawList) {
+    try { optOut.push(normalizeOptOut(String(value))); } catch { /* ignore malformed saved entries */ }
+  }
   return { infoUrl, optOut };
 }
 
@@ -44,7 +48,7 @@ export async function saveFetchPolicy(db: Kysely<Database>, input: FetchPolicy, 
   await db.transaction().execute(async trx => {
     await sql`select pg_advisory_xact_lock(5151, 10)`.execute(trx);
     for (const [name, value] of [['fetch.info_url', infoUrl], ['fetch.opt_out', optOut]] as const) {
-      if (name === 'fetch.info_url' && process.env.LF_FETCH_INFO_URL !== undefined) continue;
+      if (name === 'fetch.info_url' && process.env.LF_FETCH_INFO_URL?.trim()) continue;
       const old = (await sql<{value:unknown}>`select value from instance_setting where key=${name}`.execute(trx)).rows[0]?.value;
       if (JSON.stringify(old) === JSON.stringify(value)) continue;
       await sql`insert into instance_setting(key,value) values (${name},${JSON.stringify(value)}::jsonb)

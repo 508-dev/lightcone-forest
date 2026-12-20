@@ -69,7 +69,8 @@ test('partial article and summary failures still build; unavailable models stop 
     assert.equal(ingested.accepted,8);
     const config=readConfig();
     const enrich=readEnrichConfig({LF_LLM_BASE_URL:`http://127.0.0.1:${port}`,LF_LLM_MODEL:'test-chat',LF_EMBEDDING_BASE_URL:`http://127.0.0.1:${port}`,LF_EMBEDDING_MODEL:'test-embedding',LF_WAYBACK_FALLBACK:'false'});
-    const jobs=await startJobs(t.systemPool,t.systemDb,pipelineHandlers(t.systemDb,config,{enrich,network:{resolveFn:async()=>[{address:'93.184.216.34',family:4}],fetchFn:async()=>{throw new Error('Fixture article timeout');}}}));
+    const fetchFn=async(url:string)=>{if(url.endsWith('/robots.txt'))return new Response('');throw new Error('Fixture article timeout');};
+    const jobs=await startJobs(t.systemPool,t.systemDb,pipelineHandlers(t.systemDb,config,{enrich,network:{resolveFn:async()=>[{address:'93.184.216.34',family:4}],fetchFn}}));
     try {
       const r=await requestRun(t.systemDb,a.workspaceId,a.userId,'2026-01-01',['enrich','build']);
       assert.equal(await waitRun(t,r.id),'done');
@@ -78,7 +79,7 @@ test('partial article and summary failures still build; unavailable models stop 
       assert.equal((await sql`select id from edition where workspace_id=${a.workspaceId}`.execute(t.systemDb)).rows.length,1);
     }finally{await jobs.stop();}
     await new Promise<void>(resolve=>server.close(()=>resolve()));
-    const jobs2=await startJobs(t.systemPool,t.systemDb,pipelineHandlers(t.systemDb,config,{enrich,network:{resolveFn:async()=>[{address:'93.184.216.34',family:4}],fetchFn:async()=>{throw new Error('Fixture article timeout');}}}));
+    const jobs2=await startJobs(t.systemPool,t.systemDb,pipelineHandlers(t.systemDb,config,{enrich,network:{resolveFn:async()=>[{address:'93.184.216.34',family:4}],fetchFn}}));
     try {
       const r=await requestRun(t.systemDb,a.workspaceId,a.userId,'2026-01-02',['enrich','build']);
       assert.equal(await waitRun(t,r.id),'failed');

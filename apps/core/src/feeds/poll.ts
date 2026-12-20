@@ -4,13 +4,16 @@ import { fetchGuardedRaw, UnsupportedContentError, type SsrfDeps } from '../enri
 import { ingestSource } from '../ingest.ts';
 import { parseFeed } from './parse.ts';
 import type { FeedConfig } from './detect.ts';
+import { HostDeferredError } from '../enrich/host-limit.ts';
 
 interface FeedRow { id: string; config: FeedConfig }
 export interface PollResult { sourceId: string; status: number | null; fetched: number; accepted: number; updated: number; rejected: number; error?: string; skipped?: boolean }
 export function retryAfter(value: string | null, now: number): number {
   if (!value) return now + 60_000;
   const seconds = Number(value);
-  return Number.isFinite(seconds) ? now + Math.max(0, seconds) * 1000 : Math.max(now, Date.parse(value) || now + 60_000);
+  const target = Number.isFinite(seconds) ? (seconds >= 0 ? now + seconds * 1000 : now + 60_000)
+    : Math.max(now, Date.parse(value) || now + 60_000);
+  return Math.min(target, now + 3_600_000);
 }
 /**
  * A feed failure in plain words, from the HTTP status or the error's class and code only. Never the
@@ -85,6 +88,12 @@ export async function pollSource(db: Kysely<Database>, source: FeedRow, deps: Ss
     config.lastSuccessAt = new Date(now).toISOString();
     config.nextPollAt = new Date(now + 3600_000).toISOString();
   } catch (error) {
+    if (error instanceof HostDeferredError) {
+      out.skipped = true;
+      config.nextPollAt = new Date(error.until).toISOString();
+      await sql`update source set config = ${JSON.stringify(config)}::jsonb, updated_at = now() where id = ${source.id}`.execute(db);
+      return out;
+    }
     config.lastStatus = out.status;
     out.error = feedErrorWords(out.status, error, stage);
     if (out.error === 'site opted out') {

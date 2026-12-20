@@ -170,12 +170,16 @@ export interface SsrfDeps {
   beforeHop?: (url: URL) => Promise<void>;
   /** A robots.txt 403 means an unavailable robots file, not a blocked article host. */
   robotsRequest?: boolean;
+  /** Only article page responses count towards host-wide refusal evidence. */
+  articleRequest?: boolean;
+  /** Robots policy is parsed from the capped prefix rather than discarded. */
+  truncateBody?: boolean;
 }
 
 const defaultFetchFn = (input: string, init?: RequestInit): Promise<Response> =>
   undiciFetch(input, { ...init, dispatcher: defaultAgent } as never) as unknown as Promise<Response>;
 
-async function readCapped(res: Response, maxBytes = MAX_BYTES): Promise<string> {
+async function readCapped(res: Response, maxBytes = MAX_BYTES, truncate = false): Promise<string> {
   const reader = res.body?.getReader();
   if (!reader) return '';
   const chunks: string[] = [];
@@ -187,6 +191,11 @@ async function readCapped(res: Response, maxBytes = MAX_BYTES): Promise<string> 
     total += value.byteLength;
     if (total > maxBytes) {
       await reader.cancel().catch(() => {});
+      if (truncate) {
+        chunks.push(decoder.decode(value.subarray(0, value.byteLength - (total - maxBytes)), { stream: true }), decoder.decode());
+        const prefix = chunks.join('');
+        return prefix.slice(0, Math.max(0, prefix.lastIndexOf('\n') + 1));
+      }
       throw new UnsupportedContentError(`body exceeds ${maxBytes} bytes`, 'too large');
     }
     chunks.push(decoder.decode(value, { stream: true }));
@@ -234,7 +243,8 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
   const fetchFn = deps.fetchFn ?? defaultFetchFn;
   const resolveFn = deps.resolveFn ?? defaultResolve;
   const timeoutMs = deps.timeoutMs ?? TIMEOUT_MS;
-  const signal = AbortSignal.timeout(timeoutMs);
+  let signal = AbortSignal.timeout(timeoutMs);
+  let deadline = Date.now() + timeoutMs;
 
   let current = url;
   const initialOrigin = new URL(url).origin;
@@ -269,7 +279,10 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
 
     // Reserve the shared slot after DNS and caller-specific waiting, immediately before
     // starting the HTTP request, so those delays cannot bunch up request starts.
-    releaseShared = await acquireSharedHost(parsed.hostname, signal);
+    releaseShared = await acquireSharedHost(parsed.hostname, signal, Math.max(0, deadline - Date.now()));
+    // Host spacing is not part of the HTTP request's own network timeout.
+    signal = AbortSignal.timeout(timeoutMs);
+    deadline = Date.now() + timeoutMs;
     const res = await fetchFn(parsed.href, {
       method: deps.method ?? 'GET',
       body: deps.body,
@@ -277,7 +290,7 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
       signal,
       headers,
     });
-    if (!(deps.robotsRequest && res.status === 403)) noteHostResponse(parsed.hostname, res.status, res.headers.get('retry-after'));
+    if (res.status !== 200) noteHostResponse(parsed.hostname, res.status, res.headers.get('retry-after'), Date.now(), deps.articleRequest ? parsed.pathname : undefined);
 
     if ([301, 302, 303, 307, 308].includes(res.status)) {
       await res.body?.cancel();
@@ -291,17 +304,18 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
 
     const contentType = res.headers.get('content-type') ?? '';
     const readBody = res.status === 200 || deps.readErrorBody;
-    const body = readBody ? await readCapped(res, Math.min(deps.maxBytes ?? MAX_BYTES, MAX_BYTES)) : '';
+    const body = readBody ? await readCapped(res, Math.min(deps.maxBytes ?? MAX_BYTES, MAX_BYTES), deps.truncateBody) : '';
     if (!readBody) await res.body?.cancel();
-    if (res.status === 200 && /text\/html/i.test(contentType) &&
-      /(?:<title>\s*just a moment\s*<\/title>|cf-chl-(?:challenge|widget)|checking your browser before accessing)/i.test(body)) {
-      noteHostRefusal(parsed.hostname, 'the site presented an access challenge');
+    if (deps.articleRequest && res.status === 200 && /text\/html/i.test(contentType) &&
+      res.headers.get('cf-mitigated') === 'challenge' && /<title>\s*just a moment\s*<\/title>/i.test(body.slice(0, 8192))) {
+      noteHostRefusal(parsed.hostname, parsed.pathname, 'the site presented an access challenge');
       return { body: '', contentType, finalUrl: current, status: 403, headers: res.headers };
     }
+    if (res.status === 200 && !deps.robotsRequest) noteHostResponse(parsed.hostname, 200, null);
     return { body, contentType, finalUrl: current, status: res.status, headers: res.headers };
     } catch (error) {
       // Waiting for the slot is not a refusal by the remote host.
-      if (releaseShared && isTimeout(error)) noteHostTimeout(parsed.hostname);
+      if (releaseShared && deps.articleRequest && isTimeout(error)) noteHostTimeout(parsed.hostname, parsed.pathname);
       throw error;
     } finally { try { releaseShared?.(); } finally { release?.(); } }
   }

@@ -55,7 +55,13 @@ export async function setupTestDb(options: { systemPoolMax?: number; idleInTrans
     database: name,
   });
   await dbClient.connect();
-  await dbClient.query(bootstrapSql);
+  for (let attempt = 0; ; attempt++) {
+    try { await dbClient.query(bootstrapSql); break; }
+    catch (error) {
+      if (attempt >= 5 || !(error instanceof Error) || !/tuple concurrently updated/.test(error.message)) throw error;
+      await new Promise<void>(resolve => setTimeout(resolve, 25 * (attempt + 1)));
+    }
+  }
   if (options.idleInTransactionTimeoutMs !== undefined) {
     await dbClient.query(`alter database "${name}" set idle_in_transaction_session_timeout = '${Math.max(1, Math.floor(options.idleInTransactionTimeoutMs))}ms'`);
   }
