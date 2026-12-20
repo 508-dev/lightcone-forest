@@ -1,0 +1,37 @@
+/**
+ * Scheduled housekeeping (#30): purge operational records past their retention. Error events are
+ * kept for 14 days. Runs at start and hourly in the core that runs jobs; the same helper is used by
+ * tests and can be run by an operator from a timer.
+ */
+import type { Kysely } from 'kysely';
+import type { Database } from '../db/types.ts';
+import { purgeExpiredErrors } from './errors.ts';
+
+export interface MaintenanceResult { errorsPurged: number }
+
+export async function runMaintenance(db: Kysely<Database>, now: Date = new Date()): Promise<MaintenanceResult> {
+  return { errorsPurged: await purgeExpiredErrors(db, now) };
+}
+
+export function startMaintenance(
+  db: Kysely<Database>,
+  options: { active?: boolean; intervalMs?: number; now?: () => Date; log?: (message: string) => void } = {},
+): { stop: () => Promise<void> } {
+  if (options.active === false) return { stop: async () => {} };
+  const log = options.log ?? ((message: string) => console.log(message));
+  const intervalMs = options.intervalMs ?? 3600_000;
+  let running: Promise<unknown> = Promise.resolve();
+  let stopped = false;
+  const run = () => {
+    if (stopped) return;
+    running = runMaintenance(db, options.now?.() ?? new Date())
+      .then(result => {
+        if (result.errorsPurged > 0) log(`Maintenance: purged ${result.errorsPurged} expired error records.`);
+      })
+      .catch(() => log('Maintenance: housekeeping failed; it will try again later.'));
+  };
+  run();
+  const handle = setInterval(run, intervalMs);
+  handle.unref?.();
+  return { stop: async () => { stopped = true; clearInterval(handle); await running; } };
+}

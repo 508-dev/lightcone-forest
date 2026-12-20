@@ -7,6 +7,8 @@ import { chatLlm } from './llm.ts';
 import { insertLlmUsage } from './db.ts';
 import { checkModelBudget, estimateChatTokens } from '../quotas.ts';
 import type { BackgroundOperation } from '../models/concurrency.ts';
+import { modelErrorCode } from './errors.ts';
+import { recordErrorSafely } from '../operations/errors.ts';
 
 /**
  * Parse JSON from a model's answer. Models differ: some wrap it in a ```json code fence, some add a line
@@ -67,7 +69,14 @@ export async function completeJson<T>(
     if (opts.record !== false && opts.enforceBudget !== false) {
       await checkModelBudget(db, opts.workspaceId, estimateChatTokens(messages), { quotasOn: opts.quotasOn });
     }
-    const result = await chatLlm(cfg, messages, { ...(opts.maxTokens ? { maxTokens: opts.maxTokens } : {}), signal: opts.signal, backgroundOperation: operation });
+    let result;
+    try {
+      result = await chatLlm(cfg, messages, { ...(opts.maxTokens ? { maxTokens: opts.maxTokens } : {}), signal: opts.signal,
+        backgroundOperation: operation });
+    } catch (error) {
+      if (opts.record !== false) await recordErrorSafely(db, { place: 'model:chat', code: modelErrorCode(error), error });
+      throw error;
+    }
     opts.onUsage?.({ inputTokens: result.inputTokens, outputTokens: result.outputTokens });
     if (opts.record !== false) await insertLlmUsage(db, {
       feature,
@@ -92,5 +101,6 @@ export async function completeJson<T>(
       });
     }
   }
+  if (opts.record !== false) await recordErrorSafely(db, { place: 'model:chat', code: 'model-invalid-json' });
   throw new Error(`model did not return valid JSON (last content: ${lastContent.slice(0, 200)})`);
 }

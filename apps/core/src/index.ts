@@ -1,7 +1,7 @@
 import { pathToFileURL } from 'node:url';
 import { serve } from '@hono/node-server';
 import { assertSafeConfig, checkBindAddress, readConfig, systemPoolSize } from './config.ts';
-import { applyLegacyEnv } from './env.ts';
+import { applyLegacyEnv, withLegacyEnv } from './env.ts';
 import { noteEmbeddingModel, resolveEnrichConfig } from './models/settings.ts';
 import { configureModelConcurrency } from './models/concurrency.ts';
 import { createKysely, createPool } from './db/pool.ts';
@@ -14,6 +14,8 @@ import { startScheduler } from './schedule.ts';
 import { createApp } from './server/app.ts';
 import type { JobsOff } from './server/ui/system-actions.ts';
 import { configureFetchPolicyDb } from './instance/fetch-policy.ts';
+import { startMaintenance } from './operations/maintenance.ts';
+import { recordError } from './operations/errors.ts';
 
 export async function main(): Promise<void> {
   applyLegacyEnv();
@@ -33,19 +35,30 @@ export async function main(): Promise<void> {
   // The environment may name another embedding model than last time: if so, reset the absolute thresholds.
   if (jobsOff !== 'migrations') {
     const change = await noteEmbeddingModel(systemDb, (await resolveEnrichConfig(systemDb)).embedding.model, null);
-    if (change) console.warn(`The embedding model changed from ${change.from} to ${change.to}; ${change.reset} similarity thresholds went back to their defaults. Re-embed recent items under Settings → Models.`);
+    if (change) console.warn(`The embedding model changed; ${change.reset} similarity thresholds went back to their defaults. Re-embed recent items under Settings → Models.`);
   }
   // No account yet: a one-time link for the first run in the browser, new at each start until it is used.
   const setupToken = jobsOff === 'migrations' ? null : await issueFirstRunToken(systemDb);
   const jobs = await startJobs(systemPool, systemDb, pipelineHandlers(systemDb, config), !jobsOff, undefined, { concurrency: config.jobConcurrency });
   // The daily schedule runs beside the job runner, never without it (LF_JOBS=off or pending migrations).
   const scheduler = startScheduler(systemDb, { active: jobs.active });
+  const maintenance = startMaintenance(systemDb, { active: jobs.active });
+  // Process-level unexpected errors are recorded sanitised in error_event (never with their message).
+  process.on('uncaughtException', (error) => {
+    console.error('Uncaught exception recorded.');
+    void recordError(systemDb, { place: 'process:uncaught-exception', code: 'uncaught-exception', error })
+      .catch(() => {}).finally(() => process.exit(1));
+  });
+  process.on('unhandledRejection', (reason) => {
+    console.error('Unhandled rejection recorded.');
+    void recordError(systemDb, { place: 'process:unhandled-rejection', code: 'unhandled-rejection', error: reason }).catch(() => {});
+  });
   // The UI offers runs only when this process's runner really started.
   const app = createApp({
     config,
     appDb: createKysely(appPool),
     systemDb,
-  }, {}, { jobsEnabled: jobs.active, jobsOff });
+  }, {}, { jobsEnabled: jobs.active, jobsOff }, { expectsJobs: withLegacyEnv(process.env).LF_JOBS !== 'off' });
 
   const server = serve(
     { fetch: app.fetch, hostname: config.host, port: config.port },
@@ -59,6 +72,7 @@ export async function main(): Promise<void> {
     if (stopping) return;
     stopping = true;
     await scheduler.stop();
+    await maintenance.stop();
     await jobs.stop();
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     configureFetchPolicyDb(undefined);

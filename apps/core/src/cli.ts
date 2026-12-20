@@ -37,8 +37,9 @@ import { all, one, parseArgs } from './args.ts';
 import type { Database } from './db/types.ts';
 import { createPlan, editPlan, LIMIT_LABELS, listPlans, validatePlanLimits, workspaceUsage, type LimitKey } from './quotas.ts';
 import { configureFetchPolicyDb, fetchPolicy, normalizeOptOut, saveFetchPolicy } from './instance/fetch-policy.ts';
-import { ACCOUNT_SORTS, accountView, findAccountId, listAccounts, type AccountSort } from './console/queries.ts';
+import { ACCOUNT_SORTS, accountView, errorSummary24h, findAccountId, listAccounts, type AccountSort } from './console/queries.ts';
 import { assignWorkspacePlanCli, suspendAccount, unsuspendAccount } from './console/actions.ts';
+import { runChecks } from './operations/check.ts';
 
 const USAGE = `Lightcone Forest CLI (lf)
 
@@ -68,6 +69,8 @@ const USAGE = `Lightcone Forest CLI (lf)
   lf account import                  <zip> --email <email> [--workspace W]
                                     import an export into that reader's workspace
   lf schedule status                 each workspace's daily edition schedule and next run
+  lf check                           exit 1 with one line per operational problem
+  lf errors                          unexpected errors from the last 24 hours, grouped by code
   lf plans list                      list quota plans and how many workspaces use each
   lf plans create <name> [--active-feeds N] [--new-feeds-per-day N] [--social-accounts N]
                                      [--newsletters-per-day N] [--captures-per-day N]
@@ -665,6 +668,29 @@ export async function main(): Promise<void> {
           last: s.last_day ? { day: s.last_day, outcome: s.last_outcome, message: s.last_message } : null };
       }) });
     } finally { await pool.end(); }
+    return;
+  }
+
+  if (command === 'check') {
+    const pool = createPool(config.db, config.db.system);
+    try {
+      const problems = await runChecks(createKysely(pool));
+      for (const problem of problems) console.log(problem);
+      if (problems.length) process.exitCode = 1;
+    } finally {
+      await pool.end();
+    }
+    return;
+  }
+
+  if (command === 'errors') {
+    const pool = createPool(config.db, config.db.system);
+    try {
+      const rows = await errorSummary24h(createKysely(pool));
+      printJson({ windowHours: 24, codes: rows });
+    } finally {
+      await pool.end();
+    }
     return;
   }
 

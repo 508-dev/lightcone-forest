@@ -255,6 +255,21 @@ export async function databaseSize(db: Kysely<Database>): Promise<number> {
   return Number(row?.bytes ?? 0);
 }
 
+export interface ErrorSummaryRow { code: string; count: number; last_at: Date }
+
+
+/** Unexpected errors recorded in the last 24 hours, grouped by sanitised code. */
+export async function errorSummary24h(db: Kysely<Database>, now: Date = new Date()): Promise<ErrorSummaryRow[]> {
+  const since = new Date(now.getTime() - 24 * 3600_000);
+  return (await sql<ErrorSummaryRow>`
+    select code, count(*)::int as count, max(created_at) as last_at
+    from error_event
+    where created_at >= ${since} and created_at <= ${now}
+    group by code
+    order by count desc, code asc
+  `.execute(db)).rows;
+}
+
 /** Recent operator actions with actor and target emails when those accounts still exist. */
 export async function actionLog(db: Kysely<Database>, opts: { limit?: number; offset?: number } = {}): Promise<ActionRow[]> {
   const limit = Math.min(500, Math.max(1, Math.floor(opts.limit ?? 50)));

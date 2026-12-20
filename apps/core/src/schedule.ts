@@ -183,7 +183,7 @@ export async function tick(db: Kysely<Database>, now: Date, log: (message: strin
           // on the core being down (and so the day is not retried after unsuspending).
           const message = `Paused the ${ws.local_time} edition of ${day}: the only member's account was suspended.`;
           await record('suspended', message);
-          log(`Schedule: ${ws.slug}: ${message}`);
+          log(`Schedule: ${message}`);
         } else {
           // Within the window the slot is not marked handled, so unsuspending lets it run.
           outcomes.push({ workspaceId: ws.workspace_id, day, outcome: 'suspended' });
@@ -193,7 +193,7 @@ export async function tick(db: Kysely<Database>, now: Date, log: (message: strin
       if (now.getTime() - slotAt.getTime() > hours * 3600_000) {
         const message = `Missed the ${ws.local_time} edition of ${day}: the core was not running within ${hours} hours of it.`;
         await record('missed', message);
-        log(`Schedule: ${ws.slug}: ${message}`);
+        log(`Schedule: ${message}`);
         continue;
       }
       const active = (await sql<{ day: string }>`select day from pipeline_run where workspace_id = ${ws.workspace_id}
@@ -209,7 +209,7 @@ export async function tick(db: Kysely<Database>, now: Date, log: (message: strin
       const run = await requestRun(db, ws.workspace_id, owner.user_id, editionDay, undefined, false, { origin: 'schedule' });
       if ((run as { existing?: boolean }).existing) { outcomes.push({ workspaceId: ws.workspace_id, day, outcome: 'waiting' }); break; }
       await record('queued', `Made the edition of ${editionDay}.`, run.id);
-      log(`Schedule: ${ws.slug}: queued the edition of ${editionDay}.`);
+      log(`Schedule: queued the edition of ${editionDay}.`);
     }
   }
   return outcomes;

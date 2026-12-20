@@ -3,6 +3,7 @@ import type { Database } from '../db/types.ts';
 import { endpointSet, type EnrichConfig } from '../enrich/config.ts';
 import { ensureStoryQueryEmbeddings, ensureThemeQueryEmbeddings, runStoryEmbeddings } from '../enrich/embedding.ts';
 import { REEMBED_QUEUE } from '../pipeline/runs.ts';
+import { recordErrorSafely } from '../operations/errors.ts';
 
 /**
  * "Re-embed recent items": after the embedding model changes, embed again with the current model the
@@ -112,7 +113,8 @@ export async function runReembedJob(db: Kysely<Database>, config: EnrichConfig, 
         (counts.failed ? `, ${counts.failed} failed (they keep lacking the meaning signals)` : '') +
         `; ${counts.preferences} liked or less-liked texts and ${counts.interests} interests and mutes.`}
       where id = ${job.id}`.execute(db);
-  } catch {
+  } catch (error) {
+    await recordErrorSafely(db, { place: 'task:reembed', code: 'job-failed', error });
     await sql`update embedding_job set status = 'failed', counts = ${JSON.stringify(counts)}::jsonb, finished_at = now(),
       message = 'Re-embedding stopped. Check the embedding model under Settings → Models, then start it again.'
       where id = ${job.id}`.execute(db);
