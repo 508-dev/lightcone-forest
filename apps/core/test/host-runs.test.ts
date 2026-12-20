@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer, type Server } from 'node:http';
 import { sql } from 'kysely';
 import { setupTestDb, teardownTestDb, createWorkspaceUser } from './helpers.ts';
 import { readConfig } from '../src/config.ts';
@@ -10,6 +11,7 @@ import { requestRun } from '../src/pipeline/runs.ts';
 test('two workspace runs share the same host request limit', { timeout: 30000 }, async () => {
   const t = await setupTestDb({ systemPoolMax: 10 });
   let jobs: Awaited<ReturnType<typeof startJobs>> | undefined;
+  let server: Server | undefined;
   try {
     for (const name of ['Host run one', 'Host run two']) {
       const workspace = await createWorkspaceUser(t.systemDb, name, 'reader');
@@ -20,9 +22,8 @@ test('two workspace runs share the same host request limit', { timeout: 30000 },
       await requestRun(t.systemDb, workspace.workspaceId, workspace.userId, '2026-01-01', ['feeds']);
     }
     let active = 0, peak = 0, calls = 0, overlapped = false;
-    const handlers = pipelineHandlers(t.systemDb, { ...readConfig(), db: t.config }, { network: {
-      resolveFn: async () => [{ address: '8.8.8.8', family: 4 }],
-      fetchFn: async () => {
+    server = createServer((_req, res) => {
+      void (async () => {
         calls++; peak = Math.max(peak, ++active);
         try {
           if (calls === 1) {
@@ -34,9 +35,18 @@ test('two workspace runs share the same host request limit', { timeout: 30000 },
             }
           }
           await new Promise<void>(resolve => setTimeout(resolve, 80));
-          return new Response('<rss version="2.0"><channel><title>Fixture</title></channel></rss>');
-        } finally { active--; }
-      },
+          res.writeHead(200, { 'content-type': 'application/rss+xml' });
+          res.end('<rss version="2.0"><channel><title>Fixture</title></channel></rss>');
+        } catch { res.writeHead(500); res.end(); } finally { active--; }
+      })();
+    });
+    await new Promise<void>(resolve => server!.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const handlers = pipelineHandlers(t.systemDb, { ...readConfig(), db: t.config }, { network: {
+      resolveFn: async () => [{ address: '8.8.8.8', family: 4 }],
+      // Keep the logical publisher hostname for the guard, but send every fixture request to loopback.
+      fetchFn: async (url, init) => fetch(`http://127.0.0.1:${address.port}${new URL(url).pathname}`, init),
     } });
     jobs = await startJobs(t.systemPool, t.systemDb, handlers, true, undefined, { concurrency: 2 });
     const deadline = Date.now() + 15_000;
@@ -50,7 +60,9 @@ test('two workspace runs share the same host request limit', { timeout: 30000 },
     assert.ok(overlapped, 'both workspace steps were running at once');
     assert.equal(peak, 1);
   } finally {
-    await jobs?.stop();
-    await teardownTestDb(t);
+    try { await jobs?.stop(); } finally {
+      if (server?.listening) await new Promise<void>((resolve, reject) => server!.close(error => error ? reject(error) : resolve()));
+      await teardownTestDb(t);
+    }
   }
 });

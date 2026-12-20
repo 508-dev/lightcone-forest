@@ -246,9 +246,9 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
     if (deps.refuseIpLiterals && isIpLiteralHost(parsed.hostname)) {
       throw new UnsupportedContentError(`blocked IP-literal host ${parsed.hostname}`, 'blocked: not a public address');
     }
-    const policy = await activeFetchPolicy();
+    const policy = await withDeadline(activeFetchPolicy(), signal);
     if (optedOut(parsed.hostname, policy.optOut)) throw new UnsupportedContentError('site opted out', 'site opted out');
-    await deps.beforeHop?.(parsed);
+    if (deps.beforeHop) await withDeadline(deps.beforeHop(parsed), signal);
     const releaseShared = await acquireSharedHost(parsed.hostname, signal);
     let release: (() => void) | undefined;
     try {

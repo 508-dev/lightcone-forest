@@ -88,7 +88,8 @@ async function fetchArticleHtml(
     }
     directFailure = new UnsupportedContentError('readability found no article text', 'no article text found');
   } catch (error) {
-    if (error instanceof RobotsDeniedError || (error instanceof HttpStatusError && WAYBACK_STATUSES.has(error.status))) {
+    if (error instanceof RobotsDeniedError || (error instanceof HttpStatusError && WAYBACK_STATUSES.has(error.status)) ||
+        (error instanceof Error && feedErrorWords(null, error) === 'timed out' && hostRefusal(new URL(url).hostname)?.backedOff)) {
       directFailure = error;
     } else if (error instanceof Error && /readability could not parse/i.test(error.message)) {
       directFailure = error;

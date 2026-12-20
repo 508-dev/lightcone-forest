@@ -176,6 +176,10 @@ hn → feeds → social → newsletters → enrich → signals → build
   host, including redirect destinations. `LF_FETCH_HOST_CONCURRENCY` defaults to 1 and
   `LF_FETCH_HOST_GAP_MS` defaults to 0. A 429 or 503 pauses that host for `Retry-After`, or one
   minute without it. The request deadline includes time waiting for a slot or a paused host.
+  Guarded requests identify the core with a configurable information URL and check the instance
+  opt-out domains (including subdomains) on every hop. Admins can manage the list in Settings →
+  Instance or the CLI. Core Hacker News requests also check it; the standalone bridge has no
+  instance settings and does not use these guarded slots.
 - **Lead window.** The instance setting `schedule.lead_minutes` (default 0) lets scheduled runs
   start deterministically spread within that many minutes before their local slot, so editions are
   ready by the slot instead of starting at it. The clamp only limits how early a lead may start:
