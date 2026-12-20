@@ -21,6 +21,8 @@ import { signedIn, deadUrl } from './run-fixtures.ts';
 import { formData } from './ui-helpers.ts';
 import { z } from 'zod';
 import { runStoryEmbeddings } from '../src/enrich/embedding.ts';
+import { insertLlmUsage } from '../src/enrich/db.ts';
+import { usageTotals } from '../src/models/usage.ts';
 
 let t: TestDb;
 const savedKey = process.env.LF_SECRETS_KEY;
@@ -271,6 +273,42 @@ test('embedding usage records the reported token count for each batch', async ()
     `.execute(t.systemDb)).rows;
     assert.deepEqual(rows.map(r => r.input_tokens), [17, 23, 0]);
     assert.deepEqual(rows.map(r => r.output_tokens), [0, 0, 0]);
+  } finally { await server.close(); }
+});
+
+test('prices apply at write time and usage totals keep unpriced calls distinct', async () => {
+  const admin = await asAdmin();
+  const ws = await createWorkspaceUser(t.systemDb, 'Usage workspace', 'reader');
+  const server = await fakeServer((path, body) => path === '/embeddings'
+    ? { json: { ...(embeddingReply(body).json as object), usage: { prompt_tokens: 100 } } }
+    : chatReply('{"answer":"yes"}'));
+  try {
+    const env = config(server.url, { chatModel: 'priced-chat', embeddingModel: 'priced-embed' });
+    await completeJson(t.systemDb, 'price-test', env.articleSummary, [{ role: 'user', content: 'q' }], z.object({ answer: z.string() }));
+    await embedMany(t.systemDb, env.embedding, ['a'], 2);
+    await saveEndpoint(t.systemDb, 'chat', { baseUrl: server.url, model: 'priced-chat', inputPrice: '2', outputPrice: '4' }, admin.session.userId, env);
+    await saveEndpoint(t.systemDb, 'embedding', { baseUrl: server.url, model: 'priced-embed', inputPrice: '5' }, admin.session.userId, env);
+    await completeJson(t.systemDb, 'price-test', env.articleSummary, [{ role: 'user', content: 'q' }], z.object({ answer: z.string() }));
+    await embedMany(t.systemDb, env.embedding, ['b'], 2, ws.workspaceId);
+    await insertLlmUsage(t.systemDb, { feature: 'price-test', model: 'priced-chat', inputTokens: 3, outputTokens: 2, workspaceId: ws.workspaceId });
+    const rows = (await sql<{ feature: string; cost_usd: string | null; workspace_id: string | null }>`select feature,cost_usd,workspace_id from llm_usage
+      where model in ('priced-chat','priced-embed') order by created_at,id`.execute(t.systemDb)).rows;
+    assert.deepEqual(rows.map(row => row.cost_usd === null ? null : Number(row.cost_usd)), [null, null, 0.000014, 0.0005, 0.000014]);
+    await saveEndpoint(t.systemDb, 'chat', { baseUrl: server.url, model: 'priced-chat', inputPrice: '7', outputPrice: '4' }, admin.session.userId, env);
+    assert.equal(Number((await sql<{ cost_usd:string }>`select cost_usd from llm_usage where workspace_id=${ws.workspaceId} and feature='price-test'`.execute(t.systemDb)).rows[0]!.cost_usd), 0.000014);
+    const totals = await usageTotals(t.systemDb);
+    const shared = totals.find(row => row.days === 7 && row.workspace === 'Shared' && row.feature === 'price-test')!;
+    assert.equal(shared.calls, '2'); assert.equal(shared.input_tokens, '6'); assert.equal(shared.output_tokens, '4'); assert.equal(shared.cost, null);
+    const personal = totals.find(row => row.days === 30 && row.workspace.includes(ws.workspaceId) && row.feature === 'embedding')!;
+    assert.equal(personal.calls, '1'); assert.equal(personal.input_tokens, '100'); assert.equal(Number(personal.cost), 0.0005);
+    const page = await admin.browser.get('/settings/models');
+    assert.match(page, /no price set/); assert.match(page, /priced-embed/); assert.match(page, /Recent price changes/);
+    assert.ok((await sql`select * from instance_setting_change`.execute(t.systemDb)).rows.length >= 4);
+    const form = formData(page, 'form#chat');
+    const posted = await admin.browser.post('/settings/models', { ...form, base_url: server.url, model: 'priced-chat', input_price: '9', output_price: '3', action: 'save' }, form.csrf!);
+    assert.equal(posted.status, 303);
+    assert.match(await admin.browser.get('/settings/models'), /name="input_price"[^>]*value="9"/);
+    await assert.rejects(saveEndpoint(t.systemDb, 'embedding', { baseUrl: server.url, model: 'priced-embed', inputPrice: '-1' }, null, env), ModelSettingsError);
   } finally { await server.close(); }
 });
 

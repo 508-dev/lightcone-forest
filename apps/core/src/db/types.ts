@@ -132,7 +132,7 @@ export interface LlmUsage {
   model: string;
   input_tokens: number;
   output_tokens: number;
-  cost_usd: string;
+  cost_usd: string | null;
   created_at: Date;
 }
 

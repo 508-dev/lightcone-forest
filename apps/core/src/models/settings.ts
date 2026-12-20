@@ -97,11 +97,15 @@ export async function resolveEnrichConfig(db: Kysely<Database>, base: EnrichConf
   };
 }
 
+interface SavedEndpoint { inputPrice?: number; outputPrice?: number; priceModel?: string }
+
 export interface FieldView { value: string; source: ValueSource }
 export interface EndpointView {
   baseUrl: FieldView;
   model: FieldView;
   apiKey: { set: boolean; source: ValueSource; unreadable: boolean };
+  inputPrice: string;
+  outputPrice: string;
 }
 export interface ModelsView {
   chat: EndpointView;
@@ -128,11 +132,13 @@ export async function describeModels(db: Kysely<Database>, base: EnrichConfig = 
       baseUrl: field(saved.chat?.baseUrl, base.articleSummary.baseUrl),
       model: field(saved.chat?.model, base.articleSummary.model),
       apiKey: keyView('chat', saved.chat?.apiKey, base.articleSummary.apiKey),
+      inputPrice: saved.chat?.inputPrice?.toString() ?? '', outputPrice: saved.chat?.outputPrice?.toString() ?? '',
     },
     embedding: {
       baseUrl: field(saved.embedding?.baseUrl, base.embedding.baseUrl),
       model: embeddingModel,
       apiKey: keyView('embedding', saved.embedding?.apiKey, base.embedding.apiKey),
+      inputPrice: saved.embedding?.inputPrice?.toString() ?? '', outputPrice: '',
       queryTemplate: field(saved.embedding?.queryTemplate, base.embedding.queryTemplate),
       suggestedTemplate: suggestsQueryTemplate(embeddingModel.value),
     },
@@ -155,6 +161,8 @@ export interface EndpointInput {
   clearKey?: boolean;
   /** Embedding only: '' for no prefix, or a template with `{text}`. */
   queryTemplate?: string;
+  inputPrice?: string;
+  outputPrice?: string;
 }
 
 export function validBaseUrl(value: string): string {
@@ -180,6 +188,14 @@ export async function saveEndpoint(db: Kysely<Database>, endpoint: Endpoint, inp
   actorUserId: string | null, base: EnrichConfig = readEnrichConfig()): Promise<SaveResult> {
   const baseUrl = validBaseUrl(input.baseUrl);
   const model = input.model.trim();
+  const parsePrice = (value: string | undefined, field: string): number | undefined => {
+    if (value === undefined || value.trim() === '') return undefined;
+    const price = Number(value);
+    if (!Number.isFinite(price) || price < 0 || price > 1000000) throw new ModelSettingsError(field, 'Enter a non-negative price up to 1000000.');
+    return price;
+  };
+  const inputPrice = parsePrice(input.inputPrice, 'input_price');
+  const outputPrice = parsePrice(input.outputPrice, 'output_price');
   if (model.length > 200) throw new ModelSettingsError('model', 'That model name is too long.');
   if (/\s/.test(model)) throw new ModelSettingsError('model', 'A model name has no spaces.');
   const newKey = (input.apiKey ?? '').trim();
@@ -205,6 +221,9 @@ export async function saveEndpoint(db: Kysely<Database>, endpoint: Endpoint, inp
       baseUrl: keep(baseUrl, env.baseUrl),
       model: keep(model, env.model),
       apiKey: newKey ? encryptSecret(newKey, secretContext(endpoint)) : input.clearKey ? undefined : current.apiKey,
+      inputPrice: input.inputPrice === undefined ? (current.priceModel === model ? current.inputPrice : undefined) : inputPrice,
+      outputPrice: endpoint === 'chat' ? (input.outputPrice === undefined ? (current.priceModel === model ? current.outputPrice : undefined) : outputPrice) : undefined,
+      priceModel: model,
     };
     if (endpoint === 'embedding') {
       const nextTemplate = template ?? current.queryTemplate;
@@ -212,6 +231,13 @@ export async function saveEndpoint(db: Kysely<Database>, endpoint: Endpoint, inp
     }
     const cleaned = Object.fromEntries(Object.entries(next).filter(([, v]) => v !== undefined)) as SavedEndpoint;
     await writeInstance(trx, MODELS_KEY, { ...saved, [endpoint]: cleaned });
+    for (const key of ['inputPrice', 'outputPrice'] as const) {
+      if (current[key] !== next[key] || (current.priceModel !== next.priceModel && (current[key] !== undefined || next[key] !== undefined))) {
+        await sql`insert into instance_setting_change (user_id, key, old_value, new_value)
+          values (${actorUserId}, ${`models.${endpoint}.${key}`}, ${JSON.stringify({ model: current.priceModel ?? null, price: current[key] ?? null })}::jsonb,
+            ${JSON.stringify({ model: next.priceModel ?? null, price: next[key] ?? null })}::jsonb)`.execute(trx);
+      }
+    }
     const after = await resolveEnrichConfig(trx, base);
     if (endpoint !== 'embedding' || before.embedding.model === after.embedding.model) return {};
     const change = await noteEmbeddingModel(trx, after.embedding.model, actorUserId);
@@ -225,6 +251,11 @@ export async function resetEndpoint(db: Kysely<Database>, endpoint: Endpoint, ac
   return db.transaction().execute(async (trx) => {
     await sql`select pg_advisory_xact_lock(5151, 2)`.execute(trx);
     const saved = await loadSaved(trx);
+    const current = saved[endpoint];
+    for (const key of ['inputPrice', 'outputPrice'] as const) if (current?.[key] !== undefined) {
+      await sql`insert into instance_setting_change (user_id, key, old_value, new_value)
+        values (${actorUserId}, ${`models.${endpoint}.${key}`}, ${JSON.stringify({ model: current.priceModel ?? null, price: current[key] })}::jsonb, null)`.execute(trx);
+    }
     delete saved[endpoint];
     await writeInstance(trx, MODELS_KEY, saved);
     const after = await resolveEnrichConfig(trx, base);
