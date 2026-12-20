@@ -71,6 +71,18 @@ export const ACCOUNT_INVENTORY: Readonly<Record<string, TableInventory>> = {
     delete: 'anonymise',
     note: 'workspace_id is set to null by the foreign key; the usage counts stay.',
   },
+  quota_plan: {
+    link: 'instance-wide plan definitions (workspace.plan names one)',
+    export: { mode: 'exclude', reason: 'Operator-defined plan limits, not reader content.' },
+    delete: 'keep',
+    note: 'Plans are instance configuration; a workspace only holds its plan name.',
+  },
+  quota_exclusion: {
+    link: 'workspace and held item',
+    export: { mode: 'exclude', reason: 'Quota hold markers; the held items themselves are exported.' },
+    delete: 'delete',
+    note: 'Cascades with the item or workspace; a held item is still exported with its other personal items.',
+  },
 
   // Workspace and sources.
   workspace: {
