@@ -22,6 +22,7 @@ const OPEN_UP_TO = 25;
 interface TracedStory {
   itemId: string; title?: string; section?: string; sourceTitle?: string; source?: string; url?: string; gist?: string | null;
   score?: number; decision?: string; sectionRank?: number | null; leftOut?: LeftOutReason | null;
+  fetchReason?: string | null;
 }
 interface TracedGrouped {
   itemId: string; title?: string; url?: string; gist?: string | null; source?: string; section?: string; score?: number;
@@ -83,7 +84,7 @@ function entriesOf(trace: LeftOutTrace, editionId: string): Entry[] {
   const shown = new Set(stories.filter(s => s.decision === 'lead' || s.decision === 'brief').map(s => s.itemId));
   const omitted: Entry[] = stories.filter(s => s.decision === 'omitted').map(s => ({
     itemId: s.itemId ?? '', title: s.title || '(untitled)', url: s.url ?? '', gist: s.gist ?? '', source: s.source ?? s.sourceTitle ?? '',
-    section: s.section || 'Stories', score: s.score ?? null, why: reasonText(s) }));
+    section: s.section || 'Stories', score: s.score ?? null, why: html`${reasonText(s)}${s.fetchReason ? html` ${s.fetchReason}.` : html``}` }));
   const grouped: Entry[] = groupedRows.map(g => {
     // A shown story is linked in the edition; one that was itself left out is linked on this page.
     const target = g.groupedIntoShown ?? shown.has(g.groupedInto) ? `/editions/${editionId}#story-${g.groupedInto}` : `#left-${g.groupedInto}`;

@@ -17,6 +17,7 @@ import { QuotaError } from '../../quotas.ts';
 import type { Context } from 'hono';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
 import { html, join, page, notices, invalid, fieldError, type Html } from './html.ts';
+import { hostRefusal } from '../../enrich/host-limit.ts';
 
 export interface SourceRow {
   id: string | null; source_id: string; kind: string; platform: string; scope: string;
@@ -52,11 +53,14 @@ export function feedHealth(config: FeedConfig, timezone: string): Html {
   const when = (value?: string) => localTime(value ?? null, timezone);
   const failures = config.consecutiveErrors ?? 0;
   const success = config.lastSuccessAt ? when(config.lastSuccessAt) : html`not recorded yet`;
+  let hostStatus: ReturnType<typeof hostRefusal> = null;
+  try { hostStatus = hostRefusal(new URL(config.url).hostname); } catch { /* malformed saved URL */ }
   const state = config.dead ? html`<strong>Dead</strong>: no longer fetched automatically after ${config.lastError?.startsWith('gone') ? 'the server said the feed is gone' : 'too many failures in a row'}. Try again now to check it.`
     : failures ? html`<strong>Failing</strong>: ${failures} ${failures === 1 ? 'failure' : 'failures in a row'}.${config.nextPollAt ? html` Next retry ${when(config.nextPollAt)}.` : html``}`
     : config.lastPollAt ? html`<strong>Working</strong>.` : html`Not fetched yet.`;
   return html`<p>${state}</p><p>Last fetched: ${when(config.lastPollAt)} · Last success: ${success}${config.lastStatus ? html` · Status: ${config.lastStatus}` : html``}</p>
-    ${config.lastError && (failures || config.dead) ? html`<p>Last error: ${config.lastError}${config.lastErrorAt ? html` (${when(config.lastErrorAt)})` : html``}</p>` : html``}`;
+    ${config.lastError && (failures || config.dead || config.lastError === 'site opted out') ? html`<p>Last error: ${config.lastError}${config.lastErrorAt ? html` (${when(config.lastErrorAt)})` : html``}</p>` : html``}
+    ${hostStatus ? html`<p>This host may be blocking the core: ${hostStatus.reason}.${hostStatus.backedOff ? ' The core will wait before checking again.' : ''}</p>` : html``}`;
 }
 function feedRow(row: SourceRow, session: Session, timezone: string, folders: string[], errors?: Record<string,string>): Html {
   const config = row.config;
