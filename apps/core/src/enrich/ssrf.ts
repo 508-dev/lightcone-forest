@@ -273,7 +273,7 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
     const body = readBody ? await readCapped(res, Math.min(deps.maxBytes ?? MAX_BYTES, MAX_BYTES)) : '';
     if (!readBody) await res.body?.cancel();
     return { body, contentType, finalUrl: current, status: res.status, headers: res.headers };
-    } finally { release?.(); releaseShared(); }
+    } finally { try { release?.(); } finally { releaseShared(); } }
   }
 }
 

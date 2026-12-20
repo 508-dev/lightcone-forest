@@ -80,3 +80,30 @@ test('a timed-out waiter cannot let another request pass an active host request'
     await last?.catch(() => {});
   }
 });
+
+test('configured concurrency and minimum start gap apply across callers', { timeout: 3000 }, async () => {
+  const oldConcurrency = process.env.LF_FETCH_HOST_CONCURRENCY;
+  const oldGap = process.env.LF_FETCH_HOST_GAP_MS;
+  process.env.LF_FETCH_HOST_CONCURRENCY = '2';
+  process.env.LF_FETCH_HOST_GAP_MS = '30';
+  let active = 0, peak = 0;
+  const starts: number[] = [];
+  try {
+    const fetchFn = async () => {
+      starts.push(Date.now());
+      peak = Math.max(peak, ++active);
+      await delay(80);
+      active--;
+      return new Response('ok');
+    };
+    await Promise.all(Array.from({ length: 4 }, (_, i) =>
+      fetchGuardedRaw(`https://configurable.example/${i}`, { resolveFn, fetchFn })));
+    assert.equal(peak, 2);
+    for (let i = 1; i < starts.length; i++) assert.ok(starts[i]! - starts[i - 1]! >= 25);
+  } finally {
+    if (oldConcurrency === undefined) delete process.env.LF_FETCH_HOST_CONCURRENCY;
+    else process.env.LF_FETCH_HOST_CONCURRENCY = oldConcurrency;
+    if (oldGap === undefined) delete process.env.LF_FETCH_HOST_GAP_MS;
+    else process.env.LF_FETCH_HOST_GAP_MS = oldGap;
+  }
+});
