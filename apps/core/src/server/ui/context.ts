@@ -6,7 +6,7 @@ import type { SystemActions } from './system-actions.ts';
 import { html } from './html.ts';
 import { csrfToken } from './protection.ts';
 export interface UiEnv { Variables: { session: Session; form: Record<string, string | File> } }
-export interface UiContext { config: Config; appDb: Kysely<Database>; auth: LoginAuth; actions: SystemActions }
+export interface UiContext { config: Config; appDb: Kysely<Database>; systemDb: Kysely<Database>; auth: LoginAuth; actions: SystemActions }
 export function formText(form: Record<string, string | File>, key: string): string {
   return typeof form[key] === 'string' ? form[key] : '';
 }

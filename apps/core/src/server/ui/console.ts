@@ -1,0 +1,344 @@
+import type { Hono } from 'hono';
+import { statfs } from 'node:fs/promises';
+import type { Session } from '../../login-auth.ts';
+import {
+  ACCOUNT_SORTS, accountView, actionLog, databaseSize, feedHealthCounts, listAccounts,
+  modelErrors24h, queueDepth, runsLast24h, sharedFeedHosts, type AccountSort,
+} from '../../console/queries.ts';
+import { accountsCsv, assignAccountPlan, logAdminAction, suspendAccount, unsuspendAccount } from '../../console/actions.ts';
+import { blockedHosts } from '../../enrich/host-limit.ts';
+import { listPlans } from '../../quotas.ts';
+import { UiForbidden, UiNotFound } from './system-actions.ts';
+import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
+import { html, join, notices, page, type Html } from './html.ts';
+import { localTime } from './time.ts';
+
+const PAGE_SIZE = 25;
+const SORT_LABELS: Record<AccountSort, string> = {
+  email: 'Email', created: 'Created', plan: 'Plan', last_edition: 'Last edition',
+  workspaces: 'Workspaces', suspended: 'Status', last_sign_in: 'Last sign-in',
+};
+const ACTION_WORDS: Record<string, string> = {
+  suspend: 'Suspended account', unsuspend: 'Unsuspended account', plan_assign: 'Assigned plan', export: 'Exported accounts CSV',
+};
+
+interface ListQuery { search: string; sort: AccountSort; dir: 'asc' | 'desc'; page: number }
+
+function parseListQuery(query: Record<string, string | undefined>): ListQuery {
+  const search = (query.q ?? '').trim().slice(0, 320);
+  const sort = (ACCOUNT_SORTS as readonly string[]).includes(query.sort ?? '') ? query.sort as AccountSort : 'email';
+  const dir = query.dir === 'desc' ? 'desc' as const : 'asc' as const;
+  const page = /^\d+$/.test(query.page ?? '') && Number(query.page) >= 1 ? Number(query.page) : 1;
+  return { search, sort, dir, page };
+}
+
+function listPath(q: Pick<ListQuery, 'search' | 'sort' | 'dir'> & { page?: number }): string {
+  const params = new URLSearchParams();
+  if (q.search) params.set('q', q.search);
+  params.set('sort', q.sort);
+  params.set('dir', q.dir);
+  if (q.page && q.page > 1) params.set('page', String(q.page));
+  return `/admin/accounts?${params.toString()}`;
+}
+
+function consoleNav(active: 'overview' | 'accounts'): Html {
+  return html`<nav aria-label="Operator console">${active === 'overview' ? html`<strong>Overview</strong>` : html`<a href="/admin">Overview</a>`}
+    ${active === 'accounts' ? html`<strong>Accounts</strong>` : html`<a href="/admin/accounts">Accounts</a>`}</nav>`;
+}
+
+function formatBytes(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return 'Unavailable';
+  if (value >= 1024 ** 4) return `${(value / 1024 ** 4).toFixed(2)} TB`;
+  if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(2)} GB`;
+  if (value >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(1)} MB`;
+  if (value >= 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${value} bytes`;
+}
+
+async function diskFree(): Promise<{ freeBytes: number | null; totalBytes: number | null }> {
+  try {
+    const stats = await statfs('/');
+    return { freeBytes: Number(stats.bavail) * Number(stats.bsize), totalBytes: Number(stats.blocks) * Number(stats.bsize) };
+  } catch {
+    return { freeBytes: null, totalBytes: null };
+  }
+}
+
+async function requireAdmin(ctx: UiContext, session: Session): Promise<void> {
+  if (!await ctx.actions.isAdmin(session)) throw new UiForbidden();
+}
+
+function sortHeader(q: ListQuery, sort: AccountSort, label: string): Html {
+  const nextDir = q.sort === sort && q.dir === 'asc' ? 'desc' : 'asc';
+  const current = q.sort === sort ? (q.dir === 'asc' ? ' ↑' : ' ↓') : '';
+  return html`<a href="${listPath({ search: q.search, sort, dir: nextDir })}">${label}${current}</a>`;
+}
+
+export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
+  const db = ctx.systemDb;
+
+  app.get('/admin', async c => {
+    const session = c.get('session');
+    await requireAdmin(ctx, session);
+    const flash = await ctx.auth.takeFlash(session);
+    const [queue, runs, feeds, hosts, errors, dbBytes, actions, disk] = await Promise.all([
+      queueDepth(db), runsLast24h(db), feedHealthCounts(db), sharedFeedHosts(db),
+      modelErrors24h(db), databaseSize(db), actionLog(db, { limit: 50 }), diskFree(),
+    ]);
+    const blocked = blockedHosts();
+    const actionRows = actions.map(row => {
+      const detail = row.detail && typeof row.detail === 'object' ? row.detail as { plan?: unknown; rows?: unknown } : {};
+      const what = ACTION_WORDS[row.action] ?? row.action;
+      const details = row.action === 'plan_assign' && typeof detail.plan === 'string' ? html` plan ${detail.plan}`
+        : row.action === 'export' && typeof detail.rows === 'number' ? html` (${detail.rows} rows)` : html``;
+      const who = row.actor_email ?? (row.source === 'cli' ? 'Operator (CLI)' : 'Former account');
+      const account = row.target_email ?? (row.action === 'export' ? 'All accounts' : 'Deleted account');
+      return html`<tr><td>${localTime(row.created_at, 'UTC')}</td><td>${who}</td><td>${what}${details}</td><td>${account}</td><td>${row.note ?? ''}</td></tr>`;
+    });
+    return c.html(page('Operator console', html`${consoleNav('overview')}${notices(flash)}
+      <p>One place for accounts, plan usage and instance health. It shows counts, dates, statuses and account emails only,
+        never what readers read. Times are UTC. <a href="/admin/accounts">Manage accounts</a>.</p>
+      <section id="health-queue"><h2>Queue</h2>
+        ${queue.rows.length ? html`<div class="table-wrap"><table><caption>Waiting jobs by task</caption>
+          <thead><tr><th scope="col">Task</th><th scope="col">Waiting</th><th scope="col">Oldest waiting</th></tr></thead>
+          <tbody>${join(queue.rows.map(row => html`<tr><th scope="row">${row.task}</th><td>${row.waiting}</td><td>${localTime(row.oldest_at, 'UTC')}</td></tr>`))}</tbody>
+        </table></div>` : html`<p>No waiting jobs.</p>`}
+        <p>Oldest waiting job: ${queue.oldest ? html`${queue.oldest.task}, waiting since ${localTime(queue.oldest.at, 'UTC')}` : html`none`}.</p>
+      </section>
+      <section id="health-runs"><h2>Runs in the last 24 hours</h2>
+        ${runs.length ? html`<div class="table-wrap"><table><caption>Pipeline runs by status</caption>
+          <thead><tr><th scope="col">Status</th><th scope="col">Runs</th></tr></thead>
+          <tbody>${join(runs.map(row => html`<tr><th scope="row">${row.status}</th><td>${row.count}</td></tr>`))}</tbody>
+        </table></div>` : html`<p>No runs in the last 24 hours.</p>`}
+      </section>
+      <section id="health-feeds"><h2>Feeds</h2>
+        <p>${feeds.failing} failing, ${feeds.paused} paused.</p>
+        <p>Shared feed hosts (personal feed URLs and hosts are never shown):</p>
+        ${hosts.length ? html`<ul>${join(hosts.map(host => html`<li>${host}</li>`))}</ul>` : html`<p>No shared feed hosts.</p>`}
+      </section>
+      <section id="health-models"><h2>Model errors in the last 24 hours</h2>
+        ${errors.length ? html`<div class="table-wrap"><table><caption>Model errors by code</caption>
+          <thead><tr><th scope="col">Code</th><th scope="col">Errors</th></tr></thead>
+          <tbody>${join(errors.map(row => html`<tr><th scope="row">${row.code}</th><td>${row.count}</td></tr>`))}</tbody>
+        </table></div>` : html`<p>No model errors in the last 24 hours.</p>`}
+      </section>
+      <section id="health-blocked"><h2>Blocked hosts</h2>
+        ${blocked.length ? html`<div class="table-wrap"><table><caption>Hosts currently blocked or refused</caption>
+          <thead><tr><th scope="col">Host</th><th scope="col">Reason</th><th scope="col">Until</th></tr></thead>
+          <tbody>${join(blocked.map(host => html`<tr><th scope="row">${host.host}</th><td>${host.reason}</td><td>${localTime(new Date(host.until), 'UTC')}</td></tr>`))}</tbody>
+        </table></div>` : html`<p>No hosts are currently blocked.</p>`}
+      </section>
+      <section id="health-storage"><h2>Storage</h2>
+        <p>Disk free: ${formatBytes(disk.freeBytes)}${disk.totalBytes !== null ? html` of ${formatBytes(disk.totalBytes)}` : html``}. Database size: ${formatBytes(dbBytes)}.</p>
+      </section>
+      <section id="action-log"><h2>Action log</h2>
+        <p>The 50 most recent operator actions.</p>
+        ${actions.length ? html`<div class="table-wrap"><table><caption>Operator actions</caption>
+          <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">What</th><th scope="col">Account</th><th scope="col">Note</th></tr></thead>
+          <tbody>${join(actionRows)}</tbody></table></div>` : html`<p>No operator actions yet.</p>`}
+      </section>`, session));
+  });
+
+  app.get('/admin/accounts', async c => {
+    const session = c.get('session');
+    await requireAdmin(ctx, session);
+    const flash = await ctx.auth.takeFlash(session);
+    const q = parseListQuery(c.req.query());
+    const result = await listAccounts(db, { search: q.search, sort: q.sort, dir: q.dir, limit: PAGE_SIZE, offset: (q.page - 1) * PAGE_SIZE });
+    const totalPages = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
+    const csvParams = new URLSearchParams();
+    if (q.search) csvParams.set('q', q.search);
+    csvParams.set('sort', q.sort); csvParams.set('dir', q.dir);
+    const rows = result.rows.map(row => html`<tr>
+      <th scope="row"><a href="/admin/accounts/${row.id}">${row.email}</a></th>
+      <td>${localTime(row.created_at, 'UTC')}</td>
+      <td>${row.plan}</td>
+      <td>${row.billing_status ?? 'Not available yet'}</td>
+      <td>${localTime(row.last_edition_at, 'UTC')}</td>
+      <td>${row.workspaces}</td>
+      <td>${row.suspended_at ? html`Suspended ${localTime(row.suspended_at, 'UTC')}` : html`Active`}</td>
+      <td>${localTime(row.last_sign_in_at, 'UTC')}</td>
+    </tr>`);
+    return c.html(page('Accounts', html`${consoleNav('accounts')}${notices(flash)}
+      <p>One row per account. Times are UTC. <a href="/admin/accounts.csv?${csvParams.toString()}">Export CSV</a>.</p>
+      <form method="get" action="/admin/accounts">
+        <label for="q">Search by email</label><input id="q" name="q" type="search" value="${q.search}" maxlength="320">
+        <label for="sort">Sort by</label><select id="sort" name="sort">${join(ACCOUNT_SORTS.map(sort => html`<option value="${sort}" ${sort === q.sort ? html`selected` : html``}>${SORT_LABELS[sort]}</option>`))}</select>
+        <label for="dir">Direction</label><select id="dir" name="dir">
+          <option value="asc" ${q.dir === 'asc' ? html`selected` : html``}>Ascending</option>
+          <option value="desc" ${q.dir === 'desc' ? html`selected` : html``}>Descending</option></select>
+        <button>Search</button>
+      </form>
+      ${result.rows.length ? html`<div class="table-wrap"><table><caption>Accounts</caption>
+        <thead><tr>
+          <th scope="col">${sortHeader(q, 'email', 'Email')}</th>
+          <th scope="col">${sortHeader(q, 'created', 'Created')}</th>
+          <th scope="col">${sortHeader(q, 'plan', 'Plan')}</th>
+          <th scope="col">Billing status</th>
+          <th scope="col">${sortHeader(q, 'last_edition', 'Last edition')}</th>
+          <th scope="col">${sortHeader(q, 'workspaces', 'Workspaces')}</th>
+          <th scope="col">${sortHeader(q, 'suspended', 'Status')}</th>
+          <th scope="col">${sortHeader(q, 'last_sign_in', 'Last sign-in')}</th>
+        </tr></thead><tbody>${join(rows)}</tbody></table></div>`
+        : html`<p>No accounts match that search.</p>`}
+      <p>Page ${q.page} of ${totalPages} · ${result.total} account${result.total === 1 ? '' : 's'}.
+        ${q.page > 1 ? html`<a href="${listPath({ ...q, page: q.page - 1 })}">Previous page</a>` : html``}
+        ${q.page < totalPages ? html`<a href="${listPath({ ...q, page: q.page + 1 })}">Next page</a>` : html``}</p>`, session));
+  });
+
+  app.get('/admin/accounts.csv', async c => {
+    const session = c.get('session');
+    await requireAdmin(ctx, session);
+    const q = parseListQuery(c.req.query());
+    const rows = [];
+    for (let offset = 0; ; offset += 1000) {
+      const page = await listAccounts(db, { search: q.search, sort: q.sort, dir: q.dir, limit: 1000, offset });
+      rows.push(...page.rows);
+      if (!page.rows.length || rows.length >= page.total) break;
+    }
+    await logAdminAction(db, {
+      actorUserId: session.userId, targetUserId: null, source: 'console', action: 'export',
+      detail: { search: q.search || null, sort: q.sort, dir: q.dir, rows: rows.length },
+    });
+    return c.body(accountsCsv(rows), 200, {
+      'content-type': 'text/csv; charset=utf-8',
+      'content-disposition': 'attachment; filename="accounts.csv"',
+      'cache-control': 'no-store',
+    });
+  });
+
+  app.get('/admin/accounts/:id', async c => {
+    const session = c.get('session');
+    await requireAdmin(ctx, session);
+    const flash = await ctx.auth.takeFlash(session);
+    const view = await accountView(db, c.req.param('id'));
+    if (!view) throw new UiNotFound();
+    const account = view.account;
+    const plans = await listPlans(db);
+    const usageRows = view.usage.entries.map(entry => {
+      const used = entry.limit === null
+        ? `${entry.used} used ${entry.daily ? 'today' : 'now'} · No limit on this plan`
+        : `${entry.used} of ${entry.limit} used ${entry.daily ? 'today' : 'now'}`;
+      return html`<tr><th scope="row">${entry.label}</th><td>${used}</td><td>${entry.daily ? 'Daily' : 'Not daily'}</td></tr>`;
+    });
+    const runRows = view.runs.map(run => html`<tr>
+      <td>${localTime(run.created_at, 'UTC')}</td><td>${run.status}</td><td>${run.steps.length ? run.steps.join(', ') : '—'}</td>
+    </tr>`);
+    return c.html(page(`Account ${account.email}`, html`${consoleNav('accounts')}${notices(flash)}
+      <p><a href="/admin/accounts">Back to accounts</a></p>
+      <section id="account-facts"><h2>Account</h2>
+        <dl>
+          <dt>Email</dt><dd>${account.email}</dd>
+          <dt>Created</dt><dd>${localTime(account.created_at, 'UTC')}</dd>
+          <dt>Plan</dt><dd>${account.plan}</dd>
+          <dt>Billing status</dt><dd>${account.billing_status ?? 'Not available yet'}</dd>
+          <dt>Last edition</dt><dd>${localTime(account.last_edition_at, 'UTC')}</dd>
+          <dt>Workspaces</dt><dd>${account.workspaces}</dd>
+          <dt>Status</dt><dd>${account.suspended_at ? html`Suspended since ${localTime(account.suspended_at, 'UTC')}` : html`Active`}</dd>
+          <dt>Last sign-in</dt><dd>${localTime(account.last_sign_in_at, 'UTC')}</dd>
+        </dl>
+      </section>
+      <section id="suspend"><h2>${account.suspended_at ? 'Unsuspend' : 'Suspend'}</h2>
+        ${account.suspended_at ? html`<p>This account is suspended. Sign-in, API tokens and ingest are refused, and scheduled runs for
+          workspaces where it is the only member are paused. Nothing was deleted; unsuspending restores access.</p>
+          <form method="post" action="/admin/accounts/${account.id}/unsuspend">${hiddenCsrf(session)}
+            <label for="unsuspend-note">Note (optional)</label><input id="unsuspend-note" name="note" maxlength="1000">
+            <button>Unsuspend account</button></form>`
+          : html`<p>Suspending signs the account out everywhere, refuses sign-in, its API tokens and ingest, and pauses scheduled
+          runs for workspaces where it is the only member. Nothing is deleted. Shared workspaces keep working for their other
+          members, and the last active instance admin cannot be suspended.</p>
+          <form method="post" action="/admin/accounts/${account.id}/suspend">${hiddenCsrf(session)}
+            <label for="suspend-note">Note (optional)</label><input id="suspend-note" name="note" maxlength="1000">
+            <button>Suspend account</button></form>`}
+      </section>
+      <section id="plan"><h2>Plan</h2>
+        <form method="post" action="/admin/accounts/${account.id}/plan">${hiddenCsrf(session)}
+          <label for="plan-name">Plan for this account's home workspace</label>
+          <select id="plan-name" name="plan">${join(plans.map(plan => html`<option value="${plan.name}" ${plan.name === account.plan ? html`selected` : html``}>${plan.name}</option>`))}</select>
+          <button>Assign plan</button>
+        </form>
+      </section>
+      <section id="usage"><h2>Usage</h2>
+        <p>Plan <strong>${view.usage.plan}</strong>. Today is ${view.usage.day} in ${view.usage.timezone}.
+          Daily limits reset ${localTime(view.usage.dayEnd, view.usage.timezone)}.</p>
+        <div class="table-wrap"><table id="usage"><caption>Plan limits and usage</caption>
+          <thead><tr><th scope="col">Limit</th><th scope="col">Used</th><th scope="col">Resets</th></tr></thead>
+          <tbody>${join(usageRows)}</tbody></table></div>
+      </section>
+      <section id="runs"><h2>Recent runs</h2>
+        ${runRows.length ? html`<div class="table-wrap"><table><caption>Recent pipeline runs (status, date and step names only)</caption>
+          <thead><tr><th scope="col">Date</th><th scope="col">Status</th><th scope="col">Steps</th></tr></thead>
+          <tbody>${join(runRows)}</tbody></table></div>` : html`<p>No runs yet.</p>`}
+      </section>`, session));
+  });
+
+  app.post('/admin/accounts/:id/suspend', async c => {
+    const session = c.get('session');
+    await requireAdmin(ctx, session);
+    const id = c.req.param('id');
+    const note = formText(c.get('form'), 'note');
+    let result;
+    try {
+      result = await suspendAccount(db, id, { actorUserId: session.userId, source: 'console', note });
+    } catch (error) {
+      if (error instanceof Error && /Note must be/.test(error.message)) {
+        await ctx.auth.flash(session, { errors: { suspend: error.message } });
+        return c.redirect(`/admin/accounts/${encodeURIComponent(id)}`, 303);
+      }
+      throw error;
+    }
+    if (!result.ok) {
+      if (result.error === 'not-found') throw new UiNotFound();
+      await ctx.auth.flash(session, { errors: { suspend: result.error === 'last-admin'
+        ? 'The last active instance admin cannot be suspended. Make another account the instance admin first.'
+        : 'Could not suspend this account.' } });
+      return c.redirect(`/admin/accounts/${encodeURIComponent(id)}`, 303);
+    }
+    await ctx.auth.flash(session, { message: result.changed ? 'Account suspended.' : 'Account was already suspended.' });
+    return c.redirect(`/admin/accounts/${encodeURIComponent(id)}`, 303);
+  });
+
+  app.post('/admin/accounts/:id/unsuspend', async c => {
+    const session = c.get('session');
+    await requireAdmin(ctx, session);
+    const id = c.req.param('id');
+    const note = formText(c.get('form'), 'note');
+    let result;
+    try {
+      result = await unsuspendAccount(db, id, { actorUserId: session.userId, source: 'console', note });
+    } catch (error) {
+      if (error instanceof Error && /Note must be/.test(error.message)) {
+        await ctx.auth.flash(session, { errors: { suspend: error.message } });
+        return c.redirect(`/admin/accounts/${encodeURIComponent(id)}`, 303);
+      }
+      throw error;
+    }
+    if (!result.ok) {
+      if (result.error === 'not-found') throw new UiNotFound();
+      await ctx.auth.flash(session, { errors: { suspend: 'This account is not suspended.' } });
+      return c.redirect(`/admin/accounts/${encodeURIComponent(id)}`, 303);
+    }
+    await ctx.auth.flash(session, { message: 'Account unsuspended.' });
+    return c.redirect(`/admin/accounts/${encodeURIComponent(id)}`, 303);
+  });
+
+  app.post('/admin/accounts/:id/plan', async c => {
+    const session = c.get('session');
+    await requireAdmin(ctx, session);
+    const id = c.req.param('id');
+    const plan = formText(c.get('form'), 'plan').trim();
+    if (!plan) {
+      await ctx.auth.flash(session, { errors: { plan: 'Choose a plan.' } });
+      return c.redirect(`/admin/accounts/${encodeURIComponent(id)}`, 303);
+    }
+    try {
+      const result = await assignAccountPlan(db, { actorUserId: session.userId, targetUserId: id, planName: plan, source: 'console' });
+      if (!result.ok) throw new UiNotFound();
+      await ctx.auth.flash(session, { message: `Plan changed to ${result.plan}.` });
+    } catch (error) {
+      if (error instanceof UiNotFound) throw error;
+      await ctx.auth.flash(session, { errors: { plan: error instanceof Error ? error.message : 'Could not assign that plan.' } });
+    }
+    return c.redirect(`/admin/accounts/${encodeURIComponent(id)}`, 303);
+  });
+}
