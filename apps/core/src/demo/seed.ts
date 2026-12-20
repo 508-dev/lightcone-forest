@@ -330,7 +330,7 @@ async function populateDemoData(
   const latestTs = isoAt(today, 22, 0);
   const enrichConfig = demoEnrichConfig();
 
-  // 1. Instance settings (configured demo models + schedule catch-up window; demo.seed marker written last).
+  // 1. Instance settings (demo models and reader schedule; demo.seed marker written last).
   await sql`
     insert into instance_setting (key, value, updated_at)
     values
@@ -339,7 +339,8 @@ async function populateDemoData(
         embedding: { baseUrl: DEMO_MODEL_BASE_URL, model: DEMO_EMBEDDING_MODEL, queryTemplate: '' },
       })}::jsonb, ${latestTs}::timestamptz),
       ('models.last_embedding_model', ${JSON.stringify(DEMO_EMBEDDING_MODEL)}::jsonb, ${latestTs}::timestamptz),
-      ('schedule.catch_up_hours', ${JSON.stringify(12)}::jsonb, ${latestTs}::timestamptz)
+      ('schedule.catch_up_hours', ${JSON.stringify(12)}::jsonb, ${latestTs}::timestamptz),
+      ('feature.reader_schedules', 'true'::jsonb, ${latestTs}::timestamptz)
     on conflict (key) do update set value = excluded.value, updated_at = excluded.updated_at
   `.execute(db);
 

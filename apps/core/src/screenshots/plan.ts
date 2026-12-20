@@ -215,6 +215,22 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     resolvePath: () => '/settings/models',
   },
   {
+    page: 'settings-instance',
+    state: 'admin',
+    route: '/settings/instance',
+    account: 'admin',
+    label: 'Instance settings (instance admin)',
+    resolvePath: () => '/settings/instance',
+  },
+  {
+    page: 'settings-my-schedule',
+    state: 'reader',
+    route: '/settings/my-schedule',
+    account: 'reader',
+    label: 'My schedule (reader)',
+    resolvePath: () => '/settings/my-schedule',
+  },
+  {
     page: 'settings-schedule',
     state: 'admin',
     route: '/settings/schedule',
