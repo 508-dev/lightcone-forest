@@ -377,7 +377,8 @@ The visibility rule, in one place:
   once).
 - **Only in the environment:** the database role passwords, the link secret and the secrets key.
 - Errors are stored as codes or plain words, never as exception text or response bodies. Model
-  failures use `model-error`, `model-timeout`, `model-invalid-json` or `model-http-<status>`;
+  failures use `model-error`, `model-timeout`, `model-invalid-json`, `model-not-set`, `model-no-vector`,
+  `model-bad-vectors` or `model-http-<status>`;
   fetch failures use fixed plain reasons.
 
 ### The network
