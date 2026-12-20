@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Operator console (#29): `/admin` for the instance admin shows accounts, plan usage, instance
+  health and an action log, with suspend/unsuspend, plan assignment and CSV export; `lf accounts`
+  list/show/suspend/unsuspend covers the same from the shell. Suspending an account (also what
+  `lf users disable` now does) signs it out, refuses sign-in, API tokens, ingest and signed
+  feedback links, stops scheduled runs for sole-member workspaces and cancels their queued or
+  running runs, without deleting anything. The console never shows reader content, and names feed
+  or blocked hosts only at a 3-workspace threshold or when reached through Hacker News.
+
 ## 0.1.0 — 2026-12-17
 
 The first release. Lightcone Forest collects what you read, groups it into stories, ranks it by

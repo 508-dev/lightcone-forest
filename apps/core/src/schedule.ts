@@ -173,6 +173,23 @@ export async function tick(db: Kysely<Database>, now: Date, log: (message: strin
         last = day;
         outcomes.push({ workspaceId: ws.workspace_id, day, outcome, ...(runId ? { runId } : {}) });
       };
+      const members = (await sql<{ user_id: string; suspended: boolean }>`select m.user_id, (l.disabled_at is not null) as suspended
+        from membership m join app_user u on u.id = m.user_id left join login_identity l on l.user_id = u.id
+        where m.workspace_id = ${ws.workspace_id}
+        order by (m.role = 'owner') desc, m.created_at, m.user_id`.execute(db)).rows;
+      if (members.length && members.every(member => member.suspended)) {
+        if (now.getTime() - slotAt.getTime() > hours * 3600_000) {
+          // Past the catch-up window: record why the slot was skipped so it is not later blamed
+          // on the core being down (and so the day is not retried after unsuspending).
+          const message = `Paused the ${ws.local_time} edition of ${day}: the only member's account was suspended.`;
+          await record('suspended', message);
+          log(`Schedule: ${ws.slug}: ${message}`);
+        } else {
+          // Within the window the slot is not marked handled, so unsuspending lets it run.
+          outcomes.push({ workspaceId: ws.workspace_id, day, outcome: 'suspended' });
+        }
+        continue;
+      }
       if (now.getTime() - slotAt.getTime() > hours * 3600_000) {
         const message = `Missed the ${ws.local_time} edition of ${day}: the core was not running within ${hours} hours of it.`;
         await record('missed', message);
@@ -186,18 +203,9 @@ export async function tick(db: Kysely<Database>, now: Date, log: (message: strin
         else outcomes.push({ workspaceId: ws.workspace_id, day, outcome: 'waiting' });
         break;
       }
-      const members = (await sql<{ user_id: string; suspended: boolean }>`select m.user_id, (l.disabled_at is not null) as suspended
-        from membership m join app_user u on u.id = m.user_id left join login_identity l on l.user_id = u.id
-        where m.workspace_id = ${ws.workspace_id}
-        order by (m.role = 'owner') desc, m.created_at, m.user_id`.execute(db)).rows;
       if (!members.length) { await record('no-account', 'This workspace has no account to run as.'); continue; }
       const owner = members.find(member => !member.suspended);
-      if (!owner) {
-        // A suspended account's sole-user workspace pauses: the slot is not marked handled, so
-        // unsuspending within the catch-up window lets it run.
-        outcomes.push({ workspaceId: ws.workspace_id, day, outcome: 'suspended' });
-        continue;
-      }
+      if (!owner) { await record('no-account', 'This workspace has no account to run as.'); continue; }
       const run = await requestRun(db, ws.workspace_id, owner.user_id, editionDay, undefined, false, { origin: 'schedule' });
       if ((run as { existing?: boolean }).existing) { outcomes.push({ workspaceId: ws.workspace_id, day, outcome: 'waiting' }); break; }
       await record('queued', `Made the edition of ${editionDay}.`, run.id);

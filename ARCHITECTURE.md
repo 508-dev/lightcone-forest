@@ -449,27 +449,39 @@ hosted operator and works without JavaScript; the rest of the reader UI is uncha
 
 - **What it can see:** account emails, creation dates, plan names, suspension state, workspace
   counts, last edition dates, last recorded sign-in dates (from existing session rows), usage
-  against plan limits (the same numbers as Settings → Usage), recent run status, date and step
-  names, instance health counts (waiting jobs by task and the oldest waiting job, runs by status in
-  the last 24 hours, failing and paused feed counts, model error codes, currently blocked hosts,
-  disk free and database size), the hosts of shared feeds only, and the operator action log.
+  against plan limits (the same numbers as Settings → Usage), recent run status, date and allowlisted
+  step names, instance health counts (waiting jobs by task and the oldest waiting job, runs by
+  status in the last 24 hours, failing and paused feed counts, allowlisted model error codes,
+  currently blocked hosts, disk free and database size), feed and blocked hosts at the naming
+  threshold below, and the operator action log.
 - **What it can never see:** editions, items, titles, URLs of personal sources (or their hosts),
   votes, interests, mutes, newsletters, captures or social handles. All console read queries live
   in one module, `apps/core/src/console/queries.ts`, so that can be checked in one place. A test
   seeds marker strings into every content table and renders every console page and CSV to prove no
   marker appears. The console runs on `lf_system` only after checking the signed-in account is an
   active instance admin; `lf_app` gains no bypass of row-level security.
+- **Host naming and k-anonymity:** a feed host or blocked host is named only when at least 3
+  workspaces follow a shared source on that host, or when the host was reached through Hacker News
+  (public); every other host appears only as "N other hosts". A blocked host also needs refusal
+  evidence from shared sources or Hacker News that crosses the threshold on its own: the limiter
+  still counts personal-source evidence for politeness, but the console never names a host learned
+  from a personal feed, newsletter or capture. Blocked hosts are process-local (#25).
 - **Actions:** suspending and unsuspending reuse the sign-in identity's `disabled_at` state, the
   same mechanism as `lf users disable`. Suspending revokes sessions, refuses sign-in with a plain
-  message, rejects API tokens and ingest, and makes the scheduler skip a workspace whose members
-  are all suspended (a shared workspace still runs for its active members). The last active admin
-  cannot be suspended, nothing is deleted, and unsuspending restores access. Plan assignment calls
-  the same quotas code as `lf plans assign`; CSV export uses the accounts list columns.
+  message, rejects API tokens, ingest and signed feedback links, cancels queued or running runs for
+  a workspace where the account is the only member, and makes the scheduler skip a workspace whose
+  members are all suspended (a shared workspace still runs for its active members). A slot that
+  elapses while suspended is recorded as paused rather than missed. The last active admin cannot
+  be suspended, nothing is deleted, and unsuspending restores access. Plan assignment calls the
+  same quotas code as `lf plans assign`; CSV export uses the accounts list columns, is a
+  CSRF-protected form POST, prefixes spreadsheet formula characters, and records only that a search
+  was used (not its text).
 - **Action log:** every console action (suspend, unsuspend, plan assignment, CSV export) inserts
   into `admin_action` with actor and target user links (`on delete set null`), action, optional
   note, detail and time. The account inventory classifies it as anonymised on deletion, as
-  `instance_setting_change` is. The CLI has matching `lf accounts list|show|suspend|unsuspend`
-  commands that write the same log with source `cli`.
+  `instance_setting_change` is; account deletion also clears the free-text note of every action
+  that targeted the deleted account. The CLI has matching
+  `lf accounts list|show|suspend|unsuspend` commands that write the same log with source `cli`.
 
 ### Row-level security
 

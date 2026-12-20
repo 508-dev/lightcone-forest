@@ -19,6 +19,9 @@ interface Waiter {
   abort: () => void;
   deadline: number;
 }
+/** Where refusal evidence came from: shared sources, Hacker News (public), or personal sources. */
+export type HostEvidenceScope = 'shared' | 'personal' | 'hn';
+type Refusal = { path: string; source: string; at: number; scope: HostEvidenceScope };
 interface HostState {
   active: number;
   waiters: Waiter[];
@@ -30,7 +33,7 @@ interface HostState {
   refusedUntil: number;
   refusedReason?: string;
   lastEvidenceAt: number;
-  refusals: Array<{ path: string; source: string; at: number }>;
+  refusals: Refusal[];
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -144,8 +147,8 @@ export function acquireSharedHost(host: string, signal: AbortSignal, maxGap = In
 }
 
 /** A 408, 429 or 503 tells all callers to give the host time to recover. */
-export function noteHostResponse(host: string, status: number, retryAfter: string | null, now = Date.now(), articlePath?: string, source?: string): void {
-  if (status === 403 && articlePath !== undefined && source !== undefined) { noteHostRefusal(host, articlePath, 'access was denied', now, source); return; }
+export function noteHostResponse(host: string, status: number, retryAfter: string | null, now = Date.now(), articlePath?: string, source?: string, scope: HostEvidenceScope = 'personal'): void {
+  if (status === 403 && articlePath !== undefined && source !== undefined) { noteHostRefusal(host, articlePath, 'access was denied', now, source, scope); return; }
   if (status !== 408 && status !== 429 && status !== 503) {
     if (status === 200) {
       const state = hosts.get(key(host));
@@ -162,25 +165,32 @@ export function noteHostResponse(host: string, status: number, retryAfter: strin
   pump(host, state);
 }
 
-export function noteHostRefusal(host: string, path: string, reason: string, now = Date.now(), source?: string): void {
+/** Evidence crosses the refusal threshold: 3 events across at least 2 paths and 2 sources. */
+function crossesThreshold(evidence: readonly Refusal[]): boolean {
+  return evidence.length >= 3 && new Set(evidence.map(entry => entry.path)).size >= 2
+    && new Set(evidence.map(entry => entry.source)).size >= 2;
+}
+
+export function noteHostRefusal(host: string, path: string, reason: string, now = Date.now(), source?: string, scope: HostEvidenceScope = 'personal'): void {
   if (!source) return;
   const state = stateFor(host);
   // Keep only short opaque path identifiers, never URLs or credentials.
   const id = createHash('sha256').update(path).digest('hex').slice(0, 16);
   const sourceId = createHash('sha256').update(source).digest('hex').slice(0, 16);
-  state.refusals = [...state.refusals.filter(entry => now - entry.at < 600_000), { path: id, source: sourceId, at: now }].slice(-100);
+  state.refusals = [...state.refusals.filter(entry => now - entry.at < 600_000), { path: id, source: sourceId, at: now, scope }].slice(-100);
   state.lastEvidenceAt = now;
-  if (state.refusals.length < 3 || new Set(state.refusals.map(entry => entry.path)).size < 2 || new Set(state.refusals.map(entry => entry.source)).size < 2) return;
+  // Politeness counts all evidence, including personal sources.
+  if (!crossesThreshold(state.refusals)) return;
   state.refusedReason = reason;
   state.refusedUntil = now + 300_000;
   state.blockedUntil = Math.max(state.blockedUntil, now + 300_000);
   pump(host, state);
 }
 
-export function noteHostTimeout(host: string, path: string, now = Date.now(), source?: string): void {
+export function noteHostTimeout(host: string, path: string, now = Date.now(), source?: string, scope: HostEvidenceScope = 'personal'): void {
   const state = stateFor(host);
   if (state.refusedUntil <= now) state.refusedReason = undefined;
-  noteHostRefusal(host, path, 'requests repeatedly timed out', now, source);
+  noteHostRefusal(host, path, 'requests repeatedly timed out', now, source, scope);
 }
 
 export function hostRefusal(host: string, now = Date.now()): { reason: string; backedOff: boolean; until: number } | null {
@@ -189,12 +199,23 @@ export function hostRefusal(host: string, now = Date.now()): { reason: string; b
   return { reason: state.refusedReason, backedOff: state.blockedUntil > now, until: state.blockedUntil };
 }
 
-/** Hosts currently marked blocked or refused by #25's process-local evidence; hosts and reasons only. */
-export function blockedHosts(now = Date.now()): Array<{ host: string; reason: string; until: number }> {
-  const out: Array<{ host: string; reason: string; until: number }> = [];
-  for (const host of hosts.keys()) {
+/**
+ * Hosts currently marked blocked or refused by #25's process-local evidence; hosts and reasons only.
+ * `shared` says the shared-source/Hacker News evidence alone crosses the refusal threshold; `hn`
+ * says the host was reached through Hacker News (public). The console decides whether a host can be
+ * named from these flags and the k-anonymity threshold.
+ */
+export function blockedHosts(now = Date.now()): Array<{ host: string; reason: string; until: number; shared: boolean; hn: boolean }> {
+  const out: Array<{ host: string; reason: string; until: number; shared: boolean; hn: boolean }> = [];
+  for (const [host, state] of hosts) {
     const refusal = hostRefusal(host, now);
-    if (refusal) out.push({ host, reason: refusal.reason, until: refusal.until });
+    if (!refusal) continue;
+    const sharedEvidence = state.refusals.filter(entry => entry.scope === 'shared' || entry.scope === 'hn');
+    out.push({
+      host, reason: refusal.reason, until: refusal.until,
+      shared: crossesThreshold(sharedEvidence),
+      hn: sharedEvidence.some(entry => entry.scope === 'hn'),
+    });
   }
   return out.sort((a, b) => a.host.localeCompare(b.host));
 }

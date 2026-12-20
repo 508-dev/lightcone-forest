@@ -138,7 +138,8 @@ export async function getAccount(db: Kysely<Database>, userId: string): Promise<
 export async function recentRuns(db: Kysely<Database>, workspaceId: string, limit = 20): Promise<RunSummary[]> {
   return (await sql<RunSummary>`
     select r.id, r.status, r.created_at,
-      coalesce(array_agg(s.name order by s.position) filter (where s.name is not null), array[]::text[]) as steps
+      coalesce(array_agg(s.name order by s.position)
+        filter (where s.name in ('hn','feeds','social','newsletters','enrich','signals','build')), array[]::text[]) as steps
     from pipeline_run r
     left join pipeline_step s on s.run_id = r.id
     where r.workspace_id = ${workspaceId}
@@ -173,7 +174,7 @@ export async function queueDepth(db: Kysely<Database>): Promise<{ rows: QueueRow
     select t.identifier as task, count(*)::int as waiting, min(j.created_at) as oldest_at
     from graphile_worker._private_jobs j
     join graphile_worker._private_tasks t on t.id = j.task_id
-    where j.locked_at is null and j.attempts < j.max_attempts
+    where j.locked_at is null and j.attempts < j.max_attempts and j.run_at <= now()
     group by t.identifier
     order by waiting desc, t.identifier
   `.execute(db)).rows;
@@ -210,27 +211,39 @@ export async function feedHealthCounts(db: Kysely<Database>): Promise<{ failing:
   return { failing: Number(row?.failing ?? 0), paused: Number(row?.paused ?? 0) };
 }
 
-/** Hosts of active shared RSS sources only. Personal feed URLs and hosts are never selected. */
-export async function sharedFeedHosts(db: Kysely<Database>): Promise<string[]> {
-  const rows = (await sql<{ host: string | null }>`
-    select distinct lower(split_part(
-      regexp_replace(
-        split_part(regexp_replace(s.config->>'url', '^[A-Za-z][A-Za-z0-9+.-]*://', ''), '/', 1),
-        '^.*@', ''),
-      ':', 1)) as host
-    from source s
-    where s.kind = 'rss' and s.scope = 'shared' and s.config->>'url' is not null
-      and exists (select 1 from subscription sub where sub.source_id = s.id and sub.ended_at is null)
+/**
+ * Hosts of active shared RSS sources only, with the number of distinct workspaces following a
+ * source on each host. Personal feed URLs and hosts are never selected. The console names a host
+ * only at the k-anonymity threshold (at least 3 workspaces) or when reached through Hacker News.
+ */
+export async function sharedFeedHosts(db: Kysely<Database>): Promise<Array<{ host: string; workspaces: number }>> {
+  const rows = (await sql<{ host: string | null; workspaces: number }>`
+    select host, count(distinct workspace_id)::int as workspaces
+    from (
+      select lower(split_part(
+        regexp_replace(
+          split_part(regexp_replace(s.config->>'url', '^[A-Za-z][A-Za-z0-9+.-]*://', ''), '/', 1),
+          '^.*@', ''),
+        ':', 1)) as host, sub.workspace_id
+      from source s
+      join subscription sub on sub.source_id = s.id and sub.ended_at is null
+      where s.kind = 'rss' and s.scope = 'shared' and s.config->>'url' is not null
+    ) hosts
+    where host is not null and host <> ''
+    group by host
+    order by host
   `.execute(db)).rows;
-  return rows.map(row => row.host).filter((host): host is string => Boolean(host)).sort();
+  return rows.map(row => ({ host: row.host!, workspaces: Number(row.workspaces) }));
 }
 
-/** Model error codes recorded on enrichment rows in the last 24 hours. */
+/** Model error codes recorded on enrichment rows in the last 24 hours (fixed codes only). */
 export async function modelErrors24h(db: Kysely<Database>): Promise<Array<{ code: string; count: number }>> {
   return (await sql<{ code: string; count: number }>`
     select error as code, count(*)::int as count
     from enrichment
-    where error like 'model-%' and updated_at >= now() - interval '24 hours'
+    where updated_at >= now() - interval '24 hours'
+      and (error in ('model-error','model-timeout','model-invalid-json','model-not-set','model-no-vector','model-bad-vectors')
+        or error ~ '^model-http-[1-5][0-9][0-9]$')
     group by error
     order by count desc, code asc
   `.execute(db)).rows;

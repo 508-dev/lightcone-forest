@@ -1,6 +1,7 @@
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import { assignPlan } from '../quotas.ts';
+import { cancelRun } from '../pipeline/runs.ts';
 import type { AccountRow } from './queries.ts';
 
 export type ConsoleSource = 'console' | 'cli';
@@ -78,6 +79,20 @@ export async function suspendAccount(
     await sql`update login_identity set disabled_at = coalesce(disabled_at, now()), updated_at = now()
       where user_id = ${row.id}`.execute(trx);
     await sql`update user_session set revoked_at = now() where user_id = ${row.id} and revoked_at is null`.execute(trx);
+    // Stop spending on this account's sole workspaces: cancel their queued or running runs. Shared
+    // workspaces keep running for their other active members.
+    const soleWorkspaces = (await sql<{ id: string }>`
+      select w.id from workspace w
+      where (exists (select 1 from membership m where m.workspace_id = w.id and m.user_id = ${row.id})
+          or exists (select 1 from app_user u where u.workspace_id = w.id and u.id = ${row.id}))
+        and not exists (select 1 from membership m where m.workspace_id = w.id and m.user_id <> ${row.id})
+        and not exists (select 1 from app_user u where u.workspace_id = w.id and u.id <> ${row.id})
+    `.execute(trx)).rows;
+    for (const workspace of soleWorkspaces) {
+      const runs = (await sql<{ id: string }>`select id from pipeline_run
+        where workspace_id = ${workspace.id} and status in ('queued','running')`.execute(trx)).rows;
+      for (const run of runs) await cancelRun(trx, workspace.id, run.id);
+    }
     await logAdminAction(trx, {
       actorUserId: opts.actorUserId ?? null, targetUserId: row.id, source: opts.source ?? 'console',
       action: 'suspend', note,
@@ -175,8 +190,10 @@ export async function assignWorkspacePlanCli(
 
 function csvCell(value: unknown): string {
   if (value === null || value === undefined) return '';
-  const text = String(value);
-  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  let text = String(value);
+  // Spreadsheet formula injection: a leading apostrophe keeps the cell text.
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  return /[",\r\n\t]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
 const iso = (value: Date | null): string => value ? value.toISOString() : '';
