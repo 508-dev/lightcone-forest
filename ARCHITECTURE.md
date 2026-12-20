@@ -142,25 +142,36 @@ hn → feeds → social → newsletters → enrich → signals → build
 ### Concurrency
 
 - **Per-workspace queues.** Every workspace has one graphile-worker queue. Its steps, runs and
-  interest proposals run one at a time, in order; re-embedding has its own serial queue. Different
-  workspaces run in parallel, up to `LF_JOB_CONCURRENCY` jobs at once (default 1, unchanged for
-  self-hosted installs). The background database pool is sized to match.
-- **Fair scheduling.** One workspace can occupy at most one job slot, and its next job enters
-  behind work already ready for other workspaces, so a workspace with hundreds of feeds delays
-  only itself.
-- **Shared work is claimed.** Enriching a shared item (article text, summaries, embeddings) and
-  computing shared theme caches takes a transaction-scoped advisory lock per item or theme and
-  kind. A second workspace waits for the first and then reuses the stored result instead of
-  calling the model twice. Personal items belong to one workspace, so its serial queue is enough.
-  Shared feeds and Hacker News days keep their existing fetch claims.
+  interest proposals run one at a time, in order; re-embedding has its own serial queue and waits
+  for active runs before it starts. Different workspaces run in parallel, up to
+  `LF_JOB_CONCURRENCY` jobs at once (default 1, unchanged for self-hosted installs). The background
+  database pool is sized to match.
+- **Fair scheduling.** graphile-worker takes ready jobs first-ready-first-served across available
+  queues. One workspace can occupy at most one job slot, and its next job is enqueued only after
+  its predecessor finishes, so it enters behind work already ready for other workspaces: with a
+  single slot, ready work is taken round-robin between workspaces. A single job's length is not
+  bounded, though: one very large fetch or enrich step holds its slot until it finishes.
+- **Shared work is claimed.** Lease rows in `work_claim` (key, holder, expiry) claim shared work:
+  article text, summaries, embeddings, shared theme and query caches, and grouping answers for
+  pairs of shared items (`story_pair_answer_shared`). The holder renews the lease during a long
+  call and deletes it when done; no transaction or connection is held across the call. A second
+  workspace polls with an abortable wait, adopts a stored `done` or `unsupported` result, or takes
+  over when the lease is gone or expires. Deterministic failures are negatively cached for a day;
+  transient failures (429, 5xx, timeout) are retried once by a waiter. At job concurrency 1 claims
+  are skipped because the single runner already guarantees no overlap. Personal items belong to
+  one workspace, and pairs with a personal item stay in the workspace's own answer cache. Shared
+  feeds and Hacker News days keep their existing fetch claims.
 - **Model caps.** `LF_MODEL_CONCURRENCY_CHAT` and `LF_MODEL_CONCURRENCY_EMBEDDING` (default 1
   each) cap concurrent requests to each model endpoint across the process, whatever the job
-  concurrency. A job waiting for a slot still stops promptly when the reader presses **Stop**.
+  concurrency. Interactive checks (Settings → Models Test) use one reserved slot per endpoint so
+  they do not wait behind pipeline calls. A run waiting for a model slot or a shared-work lease
+  stops promptly when the reader presses **Stop**.
 - **Lead window.** The instance setting `schedule.lead_minutes` (default 0) lets scheduled runs
   start deterministically spread within that many minutes before their local slot, so editions are
-  ready by the slot instead of starting at it. Catch-up, no double runs and DST handling are
-  unchanged, and Hacker News still counts a day as complete only when fetched at least two hours
-  after it ended.
+  ready by the slot instead of starting at it. A start is clamped to no earlier than the end of the
+  edition day in the workspace's time zone, and for Hacker News subscribers to no earlier than two
+  hours after that UTC day ends. Catch-up, no double runs and DST handling are unchanged, and the
+  Hacker News settle rule still decides when a day counts as complete.
 
 ### Fetch
 
@@ -454,15 +465,15 @@ The schema lives in `apps/core/src/db/migrations/`. At a high level:
   was seen, in which feed), `listing` and `listing_entry` (ordered lists such as one day's HN
   front page).
 - **Derived data:** `enrichment` (item, kind, input hash, model, prompt version, output),
-  `theme_embedding`, `workspace_theme_embedding`, `story_pair_answer`, `social_digest`,
-  `edition_topic`.
+  `theme_embedding`, `workspace_theme_embedding`, `story_pair_answer`, `story_pair_answer_shared`
+  (pairs of shared items), `social_digest`, `edition_topic`.
 - **Editions:** `edition` (workspace, day, HTML, trace).
 - **The reader's taste:** `preference_event` (votes, with origin and undo), `interest`,
   `interest_proposal`, `text_mute`.
 - **Settings:** `workspace_setting`, `setting_change` (history), `instance_setting` (models),
   `edition_schedule`.
-- **Running:** `pipeline_run`, `pipeline_step`, `hn_fetch_claim`, `embedding_job`, `interest_job`,
-  and graphile-worker's own schema.
+- **Running:** `pipeline_run`, `pipeline_step`, `hn_fetch_claim`, `work_claim` (shared-work
+  leases), `embedding_job`, `interest_job`, and graphile-worker's own schema.
 - **Metering:** `llm_usage` (workspace, feature, model, tokens).
 
 Vector caches are keyed by the embedding model, and query caches by the query template too.
@@ -518,7 +529,8 @@ They also run as a standalone program that pushes through the ingest API with a 
   in Postgres as plain arrays and compared in the core.
 - **Jobs:** graphile-worker, in-process, on the same Postgres, with one queue per workspace and
   configurable concurrency (`LF_JOB_CONCURRENCY`, default 1). No Redis. Process-wide model slots
-  bound chat and embedding requests; shared-item claims use Postgres advisory locks.
+  bound chat and embedding requests; shared work uses renewable lease rows in `work_claim`, and
+  shared-pair answers are cached in `story_pair_answer_shared`.
 - **Schemas:** zod, shared between the core, the HN bridge and the ingest contract
   (`packages/schema`).
 - **Parsing:** fast-xml-parser for feeds and OPML; Mozilla Readability and jsdom for articles.
