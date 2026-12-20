@@ -115,8 +115,9 @@ path; the example uses `/var/lib/lightcone-forest/backups`):
 
 - `daily/lf-YYYY-MM-DDTHHMMSSZ-PID.dump.gpg`: timestamped with the dump start time, so a later
   deploy never overwrites the pre-deploy backup; kept for 14 days;
-- `weekly/lf-YYYY-Www-YYYY-MM-DDTHHMMSSZ-PID.dump.gpg`: the latest backup of each ISO week, with
-  the dump start time in its name, kept for 4 weeks (28 days);
+- `weekly/lf-YYYY-Www-YYYY-MM-DDTHHMMSSZ-PID.dump.gpg`: one backup per ISO week (the newest; an
+  earlier copy from the same week is removed on each run), with the dump start time in its name,
+  kept for 4 weeks (28 days);
 - `ledger/lf-YYYY-MM-DDTHHMMSSZ-PID.log.gpg`: the deletion ledger (account ids only) encrypted to
   the same public key on every run when the ledger is enabled; kept for 35 days.
 
@@ -134,7 +135,8 @@ backup target from its own timer, for example daily:
 ```
 
 Copy `deploy/hosted/prune-offsite.sh` to the target (it needs only bash and `find`). It keeps 14
-daily files, 4 weekly files, 35 days of ledger copies, and removes temp files older than a day.
+daily files, one weekly file per ISO week (the newest) for 4 weeks, 35 days of ledger copies, and
+removes temp files older than a day.
 
 **Retention and deleted accounts.** The 30-day deletion promise (#28) allows a deleted account to
 survive only until backups expire. Daily backups are kept 14 days and weekly backups 28 days, so a
@@ -205,12 +207,17 @@ rm -f "$LF_RESTORE_PRIVATE_KEY_FILE"
 
 **The deletion ledger is required.** `restore.sh` fails unless it finds a ledger; pass
 `--ledger <file>` with the encrypted off-site ledger copy (or a plain ledger file; it is decrypted
-with the same key and imported into the state volume), or leave both flags off to use the ledger in
-the state volume. `--no-ledger` overrides the check for an operator who knows the risk (deleted
-accounts in the backup will return). If the ledger is missing, fetch the newest
-`ledger/lf-…log.gpg` from the off-site backups, or accept the risk explicitly with `--no-ledger`.
-The backup's time must be in its filename (`daily/…dump.gpg` or `weekly/lf-YYYY-Www-…dump.gpg`);
-restore refuses names without a dump timestamp rather than guessing from mtime.
+with the same key and **merged** into the state-volume ledger under the ledger lock: the union of
+both files, deduplicated and sorted by time, with the old live file kept as
+`<ledger>.pre-restore`), or leave both flags off to use the ledger in the state volume. The
+off-site ledger is a copy from the last backup and can lag the live state-volume ledger by up to one
+backup interval; when the state volume survived, the live file is the better source and its
+deletions are preserved by the merge. `--no-ledger` overrides the check for an operator who knows
+the risk (deleted accounts in the backup will return). If no ledger exists anywhere, fetch the
+newest `ledger/lf-…log.gpg` from the off-site backups, or accept the risk explicitly with
+`--no-ledger`. The backup's time must be in its filename (`daily/…dump.gpg` or weekly
+`lf-YYYY-Www-…dump.gpg`); restore refuses names without a dump timestamp rather than guessing from
+mtime.
 
 The script streams the decrypted dump straight into `pg_restore` (no plaintext file), restoring into
 a new database `${LF_DB_NAME}_restore_<time>_<pid>`. It then stops the core, re-applies the ledger
@@ -297,8 +304,9 @@ untrusted hop to be used for that in-memory rate limiting only; forwarded header
 peer are ignored. Logs never contain reader content, personal URLs, email addresses, credentials or
 model text (the one-time setup link is printed until the first account exists, as noted above).
 Caddy's default logger removes request fields (`request>remote_ip`, `request>client_ip`,
-`request>uri`, `request>headers`), masks IPv4 and IPv6 literals inside message text with a `regexp`
-filter as well as such a filter can, and has no access log enabled. Run
+`request>uri`, `request>headers`) and applies the same `regexp` filter to `msg` and `error`,
+replacing IPv4 and unambiguous IPv6 literals (including IPv4-mapped forms as one match; clock times
+are left alone) with `[ip]` as well as such a filter can; no access log is enabled. Run
 `caddy validate --config deploy/hosted/Caddyfile --adapter caddyfile` (with `LF_DOMAIN` set) in
 staging before relying on it. Every hosted service uses Docker's `local` log driver capped at
 10 MB × 5 files per service: logs rotate by size, not by age, so no exact retention days are
