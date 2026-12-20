@@ -52,11 +52,17 @@ export async function computeDigest(input: DigestInput, deps: DigestDeps = {}): 
   const storyBy = new Map(input.stories.map(s => [s.key, s]));
   const eligible = new Set(posts.filter(p => p.vec && meaningEligible(p)).map(p => p.id));
   const units = new Map(posts.map(p => [p.id, eligible.has(p.id) ? unit(p.vec) : null]));
-  let postChecks = 0, clusterChecks = 0;
+  let postChecks = 0, clusterChecks = 0, quotaBlocked = false;
+  const recordError = (error: unknown) => {
+    const code = modelErrorCode(error);
+    errors.push(code);
+    if (code === 'quota-exceeded') quotaBlocked = true;
+  };
   const ask = async <T>(fn: () => Promise<T>): Promise<T | undefined> => {
+    if (quotaBlocked) return undefined;
     try { return await fn(); }
     catch (error) {
-      if (!(error instanceof ModelBudgetExceeded)) errors.push(modelErrorCode(error));
+      if (!(error instanceof ModelBudgetExceeded)) recordError(error);
       return undefined;
     }
   };
@@ -67,11 +73,12 @@ export async function computeDigest(input: DigestInput, deps: DigestDeps = {}): 
     input.stories.map(s => ({ key: s.key, linkKeys: s.linkKeys, vec: unit(s.vec) })),
     { threshold: settings.matchThreshold, band: settings.matchBand, cache, check: deps.check,
       judge: model ? async (postId, storyKey) => {
-        if (postChecks++ >= LIMITS.postChecks) throw new ModelBudgetExceeded();
+        if (quotaBlocked || postChecks++ >= LIMITS.postChecks) throw new ModelBudgetExceeded();
         const story = storyBy.get(storyKey)!;
         const answer = await model.json('match', judgeMessages(byId.get(postId)!.text, story), judgeSchema, 20);
         return answer.answer === 'yes';
-      } : undefined });
+      } : undefined,
+      onJudgeError: error => { if (!(error instanceof ModelBudgetExceeded)) recordError(error); } });
   for (const j of matchResult.judged) cache[`${j.post}|${j.story}`] = j.answer;
   const matches = new Map<string, DigestMatch & { story: string }>([...matchResult.matches].map(([post, m]: [string, Match]) => [post, { post, ...m }]));
 
@@ -108,7 +115,7 @@ export async function computeDigest(input: DigestInput, deps: DigestDeps = {}): 
     if (bestStory && bestStory.score >= settings.matchThreshold - settings.matchBand) {
       const key = `cluster:${id}|${bestStory.key}`;
       let answer = cache[key], cached = answer !== undefined;
-      if (answer === undefined && model && clusterChecks < LIMITS.clusterChecks) {
+      if (answer === undefined && model && clusterChecks < LIMITS.clusterChecks && !quotaBlocked) {
         clusterChecks++;
         await deps.check?.();
         const sample = [...group].sort((a, b) => b.engagement - a.engagement || (a.id < b.id ? -1 : 1)).slice(0, 5).map(p => p.text);
@@ -142,7 +149,8 @@ export async function computeDigest(input: DigestInput, deps: DigestDeps = {}): 
   // 5. Reactions, leads first.
   const reactable = stories.filter(s => s.authors >= MIN_REACTION_AUTHORS)
     .sort((a, b) => (leadRank.get(a.key) ?? 1e9) - (leadRank.get(b.key) ?? 1e9) || b.attention - a.attention);
-  if (model) for (const s of reactable.slice(0, LIMITS.reactions)) {
+  if (model && !quotaBlocked) for (const s of reactable.slice(0, LIMITS.reactions)) {
+    if (quotaBlocked) break;
     await deps.check?.();
     const story = storyBy.get(s.key)!;
     const result = await ask(() => storyReaction(model, story, s.matches.map(m => byId.get(m.post)!)));
@@ -158,8 +166,8 @@ export async function computeDigest(input: DigestInput, deps: DigestDeps = {}): 
   const ranked = rankTopics(candidates, input.preferences);
   const topics: DigestTopic[] = [];
   let attempts = 0;
-  if (model) for (const c of ranked) {
-    if (topics.length >= settings.topicsMax || attempts >= settings.topicsMax + LIMITS.topicAttempts) break;
+  if (model && !quotaBlocked) for (const c of ranked) {
+    if (quotaBlocked || topics.length >= settings.topicsMax || attempts >= settings.topicsMax + LIMITS.topicAttempts) break;
     attempts++;
     await deps.check?.();
     const result = await ask(() => summarizeTopic(model, c));
@@ -176,9 +184,13 @@ export async function computeDigest(input: DigestInput, deps: DigestDeps = {}): 
   if (settings.summary && (stories.some(s => s.reactions.length) || topics.length)) {
     await deps.check?.();
     const privateTexts = posts.filter(p => !p.quotable).map(p => p.text);
-    summary = await editorialSummary(model, summaryInput(
+    summary = await editorialSummary(quotaBlocked ? undefined : model, summaryInput(
       leadStories.map(l => ({ title: l.story!.title, source: input.sources?.get(l.key) ?? '', reactions: l.digest?.reactions ?? [] })),
       topics), settings.summaryWords, input.style, privateTexts);
+    if (summary.trace?.rejected['quota-exceeded'] && !quotaBlocked) {
+      errors.push('quota-exceeded');
+      quotaBlocked = true;
+    }
   }
 
   // 8. The trace: only posts the digest refers to, text only where it may be shown.

@@ -15,6 +15,7 @@ import { getSetting, setSetting } from '../src/edition/settings.ts';
 import { buildEditionForWorkspace, loadSocialDigest } from '../src/edition/build.ts';
 import { buildFeedbackUrl, verifyLinkToken } from '../src/links.ts';
 import { runSignals } from '../src/signals/step.ts';
+import { createPlan, assignPlan } from '../src/quotas.ts';
 import type { SocialDigest } from '../src/signals/types.ts';
 import { deadUrl, enrichFor, signedIn } from './run-fixtures.ts';
 import { formValues } from './ui-helpers.ts';
@@ -292,4 +293,22 @@ test('the Social signals settings fieldset validates, saves, resets and records 
   assert.equal(await getSetting(t.systemDb, s.workspaceId, 'social.match_threshold'), 0.6);
   const history = (await sql<{ key: string }>`select key from setting_change where workspace_id=${s.workspaceId}`.execute(t.systemDb)).rows.map(r => r.key);
   for (const key of ['social.match_threshold', 'social.feed_weights', 'social.mastodon', 'edition.summary_words']) assert.ok(history.includes(key), key);
+});
+test('over the token limit, signals model calls are skipped and the step says so', { timeout: 30000 }, async () => {
+  await createPlan(t.systemDb, 'signals-quota', { model_tokens_per_day: 0 });
+  await assignPlan(t.systemDb, main.workspaceId, 'signals-quota');
+  await sql`insert into instance_setting(key,value) values ('feature.quotas','true'::jsonb)
+    on conflict (key) do update set value=excluded.value`.execute(t.systemDb);
+  try {
+    const before = chatCalls(models);
+    const run = await runSteps(main, ['signals'], models.url);
+    assert.equal(run.steps.signals!.status, 'done', run.steps.signals!.message);
+    assert.match(run.steps.signals!.message, /Some model calls were skipped over today's model token limit/);
+    assert.equal(chatCalls(models), before, 'no chat call is sent over the limit');
+    const digest = await loadSocialDigest(t.systemDb, main.workspaceId, DAY);
+    assert.ok(digest?.errors.includes('quota-exceeded'));
+  } finally {
+    await assignPlan(t.systemDb, main.workspaceId, 'default');
+    await sql`delete from instance_setting where key='feature.quotas'`.execute(t.systemDb);
+  }
 });

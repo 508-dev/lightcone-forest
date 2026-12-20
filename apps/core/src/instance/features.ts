@@ -1,6 +1,7 @@
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import { DEFAULT_TIME, latestPastSlot } from '../schedule.ts';
+import { quotasFeatureValue } from '../quotas.ts';
 
 export const FEATURE_KEYS = ['signup', 'billing', 'quotas', 'reader_schedules'] as const;
 export type FeatureKey = typeof FEATURE_KEYS[number];
@@ -21,10 +22,13 @@ export async function features(db: Kysely<Database>, env: NodeJS.ProcessEnv = pr
   const environment: FeatureKey[] = [];
   for (const key of FEATURE_KEYS) {
     const raw = env[FEATURE_ENV[key]];
-    let value: unknown = rows.find(row => row.key === `feature.${key}`)?.value;
+    let value: unknown = key === 'quotas'
+      ? quotasFeatureValue(rows.find(row => row.key === `feature.${key}`)?.value, env)
+      : rows.find(row => row.key === `feature.${key}`)?.value;
     if (raw !== undefined) {
       environment.push(key);
-      value = key === 'signup' ? raw : raw === 'on' || raw === 'true' || raw === '1' ? true : raw === 'off' || raw === 'false' || raw === '0' ? false : undefined;
+      value = key === 'quotas' ? quotasFeatureValue(undefined, env)
+        : key === 'signup' ? raw : raw === 'on' || raw === 'true' || raw === '1' ? true : raw === 'off' || raw === 'false' || raw === '0' ? false : undefined;
     }
     if (valid(key, value)) (values as unknown as Record<string, unknown>)[key] = value;
   }
