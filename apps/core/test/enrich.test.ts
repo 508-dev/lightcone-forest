@@ -186,6 +186,25 @@ test('article_text marks an item with no URL as unsupported', async () => {
   assert.equal(await runArticleText(t.systemDb, itemId), 'unsupported');
 });
 
+test('robots refusal uses the item content without fetching the article', { timeout: 5000 }, async () => {
+  await ingestShared({ systemDb: t.systemDb, sourceId, sourcePlatform: 'hacker-news', items: [{
+    sourcePlatform: 'hacker-news', sourceId: 'robots-denied', type: 'article', title: 'Story',
+    url: 'https://robots-fallback.example/story', content: 'A short supplied description.',
+    engagement: { points: 1, comments: 0, asOf: AS_OF },
+  }] });
+  const id = await itemIdBySourceItemId(t.systemDb, 'robots-denied');
+  const cfg = makeConfig(1); cfg.waybackFallback = false;
+  const paths: string[] = [];
+  assert.equal(await runArticleText(t.systemDb, id, cfg, {
+    resolveFn: async () => [{ address: '8.8.8.8', family: 4 }],
+    fetchFn: async url => { paths.push(new URL(url).pathname); return new Response('User-agent: *\nDisallow: /story'); },
+  }), 'done');
+  assert.deepEqual(paths, ['/robots.txt']);
+  const row = (await sql<{output:{text:string;fetchReason:string}}>`select output from enrichment where item_id=${id} and kind='article_text'`.execute(t.systemDb)).rows[0]!;
+  assert.equal(row.output.text, 'A short supplied description.');
+  assert.match(row.output.fetchReason, /robots\.txt/);
+});
+
 test('article_summary summarizes article text and records llm_usage', async () => {
   await ingestShared({
     systemDb: t.systemDb,

@@ -22,6 +22,11 @@ and never shown again.
 - Feed, article, social and manual checks share request slots per host across the core. A host
   that responds with 429 or 503 is given its requested `Retry-After` pause, or one minute when it
   does not give one. Requests that cannot wait within their deadline fail and can be tried later.
+- Before fetching article text, the core checks the site's robots.txt, including on redirects. It
+  observes `Disallow` and `Crawl-delay` for LightconeForest and `*`; feeds are not subject to
+  robots.txt. A robots file is cached for 24 hours and limited to 512 KB. If it cannot be fetched,
+  the article is allowed. A refused article may use an archived copy for a shared source, or the
+  text supplied with the item; personal URLs are never sent to the archive.
 
 From the command line: `lf feeds add`, `lf feeds import-opml`, `lf feeds export-opml` and
 `lf feeds list`.
