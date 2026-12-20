@@ -260,6 +260,15 @@ test('hand-unsubscribing clears pack provenance so Resubscribe stays after remov
   assert.equal(row.ended_at, null);
 });
 
+test('status ignores ended subscriptions carrying a pack id', async () => {
+  const a = await workspace('Pack ended');
+  const source = await addFeed(t.systemDb, a.workspaceId, 'https://ended-pack.example.test/feed', { folder: 'Science' });
+  await sql`update subscription set pack_id='science', ended_at=now()
+    where workspace_id=${a.workspaceId} and source_id=${source}`.execute(t.systemDb);
+  const summary = (await packSummaries(t.systemDb, a.workspaceId)).find(pack => pack.id === 'science')!;
+  assert.deepEqual([summary.presentCount, summary.added, summary.hasPackSubscriptions], [0, false, false]);
+});
+
 test('with quotas on, a pack adds what fits through new and reused shared sources from clean workspaces', async () => {
   await quotas(true);
   try {
