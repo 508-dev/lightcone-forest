@@ -154,8 +154,12 @@ const vectorFor = (text: string): number[] => {
       const vector = new Array<number>(dimension).fill(0);
       const axis0 = pairDimBase + pairIndex * 2, axis1 = axis0 + 1;
       const sign = feed === pairFeeds[pairIndex]![0] ? 1 : -1;
-      vector[axis0] = Math.sqrt(0.85);
-      vector[axis1] = sign * Math.sqrt(0.15);
+      // In a small scenario the common HN vectors have a larger effect on day
+      // centring. Reduce the shared component so this pair remains in the
+      // uncertain band instead of becoming an automatic meaning match.
+      const shared = totalItems < 10 ? 0.80 : 0.85;
+      vector[axis0] = Math.sqrt(shared);
+      vector[axis1] = sign * Math.sqrt(1 - shared);
       return vector;
     }
   }
@@ -291,7 +295,10 @@ async function runScenario(concurrency: number, feedServer: Awaited<ReturnType<t
       hnItems.push({
         sourcePlatform: 'hacker-news', sourceId: `hn-load-${i}`, type: 'note', title: `Load HN story ${i}`,
         url: `https://news.ycombinator.com/item?id=hn-load-${i}`,
-        content: `An invented Hacker News text post number ${i} with a little context for the discussion.`,
+        // Small scenarios otherwise have fewer than ten vectors: the grouping
+        // algorithm correctly disables its centred meaning tier in that case.
+        content: `An invented Hacker News text post number ${i} with a little context for the discussion.` +
+          (totalItems < 10 ? ' Additional invented context for the discussion.'.repeat(16) : ''),
         published: `${yesterday}T03:${String(i).padStart(2, '0')}:00.000Z`,
         engagement: { points: 100 - i, comments: 2, asOf: `${yesterday}T05:00:00.000Z` },
       });
@@ -433,7 +440,10 @@ async function runScenario(concurrency: number, feedServer: Awaited<ReturnType<t
     const pairCounts = [...counters.storyPairCalls.values()];
     const sharedPairsAsked = pairCounts.length;
     const sharedPairDuplicates = pairCounts.filter(n => n > 1).length;
-    if (sharedPairsAsked === 0) throw new Error('no shared uncertain pair reached the model');
+    if (sharedPairsAsked === 0) {
+      const details = await sql`select trace->'grouping' as grouping from edition limit 1`.execute(t.systemDb);
+      throw new Error(`no shared uncertain pair reached the model: ${JSON.stringify(details.rows)}`);
+    }
     if (sharedPairDuplicates > 0) throw new Error(`shared pair questions were repeated: ${JSON.stringify([...counters.storyPairCalls])}`);
     const discussionValues = Array.from({ length: hnStories }, (_, i) => counters.discussionByMarker.get(`HN-COMMENT-${i}`) ?? 0);
     const discussionItemsOnce = discussionValues.filter(n => n === 1).length;
