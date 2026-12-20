@@ -20,6 +20,7 @@ import { addFeed } from '../src/feeds/admin.ts';
 import { signedIn, deadUrl } from './run-fixtures.ts';
 import { formData } from './ui-helpers.ts';
 import { z } from 'zod';
+import { runStoryEmbeddings } from '../src/enrich/embedding.ts';
 
 let t: TestDb;
 const savedKey = process.env.LF_SECRETS_KEY;
@@ -345,6 +346,40 @@ async function sharedStory(title: string, url: string): Promise<string> {
   await ingestSource(t.systemDb, feed, [{ sourcePlatform: 'rss', sourceId: id, type: 'article', title, url, published: new Date().toISOString() }]);
   return (await sql<{ id: string }>`select id from item where source_item_id=${id}`.execute(t.systemDb)).rows[0]!.id;
 }
+
+test('story embeddings batch requests and stop between batches', async () => {
+  const server = await fakeServer((_path, body) => embeddingReply(body));
+  try {
+    const items = [];
+    for (let i = 0; i < 5; i++) items.push(await sharedStory(`Batch story ${i}`, `https://news.example.test/batch-${i}`));
+    const cfg = config(server.url);
+    cfg.embeddingBatchSize = 2;
+    const progress: string[] = [];
+    const statuses = await runStoryEmbeddings(t.systemDb, items, cfg, { progress: async id => { progress.push(id); } });
+    assert.deepEqual(statuses, ['done', 'done', 'done', 'done', 'done']);
+    assert.deepEqual(progress, items);
+    assert.equal(server.seen.length, 3);
+    const another = config(server.url, { embeddingModel: 'stop-test' });
+    another.embeddingBatchSize = 2;
+    await assert.rejects(runStoryEmbeddings(t.systemDb, items, another, {
+      check: async () => { if (server.seen.length === 4) throw new Error('stop'); },
+    }), /stop/);
+    assert.equal(server.seen.length, 4);
+  } finally { await server.close(); }
+});
+
+test('a failed embedding batch does not fail other batches', async () => {
+  let calls = 0;
+  const server = await fakeServer((_path, body) => ++calls === 2 ? { status: 401 } : embeddingReply(body));
+  try {
+    const items = [];
+    for (let i = 0; i < 5; i++) items.push(await sharedStory(`Failure story ${i}`, `https://news.example.test/failure-${i}`));
+    const cfg = config(server.url);
+    cfg.embeddingBatchSize = 2;
+    assert.deepEqual(await runStoryEmbeddings(t.systemDb, items, cfg), ['done', 'done', 'failed', 'failed', 'done']);
+    assert.equal(calls, 3);
+  } finally { await server.close(); }
+});
 
 test('changing the embedding model: vectors stay per model, absolute thresholds reset with a notice, re-embedding is on demand', async () => {
   const server = await fakeServer((_path, body) => {

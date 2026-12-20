@@ -1,7 +1,7 @@
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import { endpointSet, type EnrichConfig } from '../enrich/config.ts';
-import { ensureStoryQueryEmbeddings, ensureThemeQueryEmbeddings, runStoryEmbedding } from '../enrich/embedding.ts';
+import { ensureStoryQueryEmbeddings, ensureThemeQueryEmbeddings, runStoryEmbeddings } from '../enrich/embedding.ts';
 
 /**
  * "Re-embed recent items": after the embedding model changes, embed again with the current model the
@@ -64,11 +64,13 @@ export async function runReembedJob(db: Kysely<Database>, config: EnrichConfig, 
       order by i.id`.execute(db)).rows;
     counts.items = items.length;
     await progress(`Re-embedding ${items.length} recent stories and posts.`);
-    for (const item of items) {
-      const status = await runStoryEmbedding(db, item.id, config);
-      if (status === 'failed') counts.failed++; else counts.done++;
-      if ((counts.done + counts.failed) % 10 === 0) await progress(`${counts.done + counts.failed} of ${items.length} stories and posts.`);
-    }
+    await runStoryEmbeddings(db, items.map(item => item.id), config, {
+      check: async () => { check(); },
+      progress: async (_id, status) => {
+        if (status === 'failed') counts.failed++; else counts.done++;
+        await progress(`${counts.done + counts.failed} of ${items.length} stories and posts.`);
+      },
+    });
     if (items.length && counts.failed === items.length) throw new Error('every item failed');
 
     await progress('Re-embedding liked and less-liked stories and themes.');
