@@ -71,7 +71,8 @@ request against that file with the feed's URL, title, folder and a short reason,
 output of `pnpm packs:check`. That command fetches every pack feed once, one at a time, and reports
 whether each feed fetched and parsed, its newest item and count, whether it carries a summary or
 full text, and anything odd such as redirects, a non-feed content type or no items in 30 days. It
-exits non-zero if any feed fails. Tests and CI do not use the network.
+exits non-zero if any feed fails. Tests and CI do not use the network. World news is still looking
+for free-to-read English feeds from Asia and Africa; proposals for those are welcome.
 
 ## Hacker News
 

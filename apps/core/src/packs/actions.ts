@@ -198,7 +198,7 @@ export async function packSummaries(db: Kysely<Database>, workspace: string): Pr
   const activeUrls = new Set(active.map(row => canonicalUrl(row.url)).filter((url): url is string => url !== null));
   const linked = (await sql<{ pack_id: string; n: number }>`
     select pack_id, count(*)::int as n from subscription
-    where workspace_id = ${workspace} and pack_id is not null
+    where workspace_id = ${workspace} and pack_id is not null and ended_at is null
     group by pack_id
   `.execute(db)).rows;
   const linkedCounts = new Map(linked.map(row => [row.pack_id, row.n]));
