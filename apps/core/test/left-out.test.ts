@@ -14,6 +14,8 @@ import { addFeed } from '../src/feeds/admin.ts';
 import { verifyLinkToken } from '../src/links.ts';
 import { LEFT_OUT_PER_SECTION } from '../src/server/ui/left-out.ts';
 import { signedIn, deadUrl, enrichFor } from './run-fixtures.ts';
+import { configureFetchPolicyDb, saveFetchPolicy } from '../src/instance/fetch-policy.ts';
+import { runArticleText } from '../src/enrich/article-text.ts';
 
 let t: TestDb;
 before(async () => { t = await setupTestDb(); });
@@ -97,6 +99,28 @@ test('every reason appears for a constructed day, from the trace, in plain words
     const votes = [...document.querySelectorAll('#left-out[data-votes] a.vote')].map(a => a.getAttribute('href')!);
     assert.ok(votes.length >= 4 && votes.every(h => /^\/f\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(h)), 'relative vote links, minted now');
   });
+});
+
+test('an opted-out article is explained on the left-out page', { timeout: 30000 }, async () => {
+  const { reader, ids, editionId } = await constructedDay('Left out opted out');
+  await saveFetchPolicy(t.systemDb, { infoUrl: 'https://info.example.test/', optOut: ['one.example.test'] }, null);
+  configureFetchPolicyDb(t.systemDb);
+  try {
+    let called = false;
+    const result = await runArticleText(t.systemDb, ids.get('unready')!, undefined, {
+      fetchFn: async () => { called = true; throw new Error('opted-out host must not be fetched'); },
+    });
+    assert.equal(result, 'unsupported');
+    assert.equal(called, false);
+    const config = readConfig();
+    await buildEditionForWorkspace(t.systemDb, reader.workspaceId, '2026-03-10', { waitMs: 0,
+      enrichConfig: enrichFor(await deadUrl()), linkSecret: config.linkSecret, publicBaseUrl: config.publicBaseUrl });
+    const page = await reader.browser.get(`/editions/${editionId}/left-out`);
+    assert.match(page, /the article text was not fetched because the site opted out/);
+  } finally {
+    configureFetchPolicyDb(undefined);
+    await saveFetchPolicy(t.systemDb, { infoUrl: 'https://info.example.test/', optOut: [] }, null);
+  }
 });
 
 test('the edition links to the page from "and N more" and a closing line, also from a feed reader', async () => {

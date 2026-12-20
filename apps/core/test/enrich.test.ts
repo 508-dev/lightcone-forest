@@ -236,6 +236,34 @@ test('blocked article hosts use the archive and appear in feed health', { timeou
   assert.match(feedHealth({url:'https://blocked-article.example/feed',title:'Blocked',consecutiveErrors:0}, 'UTC').value, /may be blocking/);
 });
 
+test('the timeout that marks a shared article host blocked uses the archive', { timeout: 5000 }, async () => {
+  const calls: string[] = [];
+  const article = `<html><body><article><h1>Recovered</h1><p>${'An invented article with useful context. '.repeat(30)}</p></article></body></html>`;
+  const deps = {
+    resolveFn: async () => [{ address: '8.8.8.8', family: 4 }],
+    fetchFn: async (url: string) => {
+      calls.push(url);
+      if (url.endsWith('/robots.txt')) return new Response('');
+      if (url.startsWith('https://timeout-article.example/')) throw new DOMException('fixture timeout', 'TimeoutError');
+      if (url.startsWith('https://archive.org/')) return new Response(JSON.stringify({ archived_snapshots: { closest: {
+        available: true, url: 'https://timeout-snapshot.example.test/article', timestamp: '20260101000000',
+      } } }));
+      if (url.startsWith('https://timeout-snapshot.example.test/')) return new Response(article);
+      throw new Error('unexpected fixture URL');
+    },
+  };
+  const cfg = makeConfig(1); cfg.waybackFallback = true;
+  for (const [index, key] of ['timeout-one', 'timeout-two'].entries()) {
+    await ingestShared({ systemDb: t.systemDb, sourceId, sourcePlatform: 'hacker-news', items: [{
+      sourcePlatform: 'hacker-news', sourceId: key, type: 'article', title: 'Story',
+      url: `https://timeout-article.example/${key}`, engagement: { points: 1, comments: 0, asOf: AS_OF },
+    }] });
+    const id = await itemIdBySourceItemId(t.systemDb, key);
+    assert.equal(await runArticleText(t.systemDb, id, cfg, deps), index === 0 ? 'failed' : 'done');
+  }
+  assert.equal(calls.filter(url => url.startsWith('https://archive.org/')).length, 1);
+});
+
 test('article_summary summarizes article text and records llm_usage', async () => {
   await ingestShared({
     systemDb: t.systemDb,
