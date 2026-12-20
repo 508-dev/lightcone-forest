@@ -1,0 +1,103 @@
+import { sql, type Kysely } from 'kysely';
+import type { Database } from '../db/types.ts';
+import { DUMMY_HASH, verifyPassword } from '../passwords.ts';
+
+export type DeleteAccountError = 'not-found' | 'invalid-password' | 'last-admin';
+
+export interface DeleteAccountOutcome {
+  ok: boolean;
+  error?: DeleteAccountError;
+  deletedWorkspaces: number;
+  leftWorkspaces: number;
+}
+
+/**
+ * Billing cancellation (#34) goes here. It runs inside the account-deletion transaction before any
+ * row is removed, once for each workspace the account belongs to. Billing is not built yet, so this
+ * deliberately does nothing.
+ */
+export async function cancelBilling(_db: Kysely<Database>, _workspaceIds: readonly string[]): Promise<void> {
+  // Intentionally empty: hosted billing (#34) will cancel subscriptions for these workspaces here.
+}
+
+/** Whether this account is the last instance admin and therefore cannot be deleted. */
+export async function isLastInstanceAdmin(db: Kysely<Database>, userId: string): Promise<boolean> {
+  const row = (await sql<{ is_admin: boolean; others: string }>`
+    select u.is_admin,
+      (select count(*)::text from app_user a where a.is_admin and a.id <> u.id) as others
+    from app_user u where u.id = ${userId}
+  `.execute(db)).rows[0];
+  return Boolean(row?.is_admin) && Number(row?.others ?? 0) === 0;
+}
+
+/**
+ * Delete one account in a single transaction:
+ * - each workspace where the user is the only member is deleted with its personal data;
+ * - each shared workspace stays for the other members, while the user's votes, devices, sessions,
+ *   credentials and membership go and history that named the user is anonymised by foreign keys;
+ * - llm_usage loses its workspace link and keeps its counts.
+ * With `password` set the password is checked like sign-in (including backoff) inside the same
+ * transaction; a wrong password deletes nothing. Operators using the CLI omit it.
+ */
+export async function deleteAccount(
+  db: Kysely<Database>,
+  userId: string,
+  opts: { password?: string } = {},
+): Promise<DeleteAccountOutcome> {
+  return db.transaction().execute(async trx => {
+    const user = (await sql<{ id: string; workspace_id: string; is_admin: boolean }>`
+      select id, workspace_id, is_admin from app_user where id = ${userId} for update
+    `.execute(trx)).rows[0];
+    if (!user) return { ok: false, error: 'not-found', deletedWorkspaces: 0, leftWorkspaces: 0 };
+
+    if (opts.password !== undefined) {
+      const identity = (await sql<{
+        password_hash: string | null; disabled_at: Date | null; failed_attempts: number; next_allowed_at: Date | null;
+      }>`select password_hash, disabled_at, failed_attempts, next_allowed_at
+        from login_identity where user_id = ${userId} for update`.execute(trx)).rows[0];
+      const valid = await verifyPassword(opts.password, identity?.password_hash ?? DUMMY_HASH);
+      if (!identity || identity.disabled_at || (identity.next_allowed_at && identity.next_allowed_at.getTime() > Date.now())) {
+        return { ok: false, error: 'invalid-password', deletedWorkspaces: 0, leftWorkspaces: 0 };
+      }
+      if (!valid || !identity.password_hash) {
+        const seconds = Math.min(900, 2 ** Math.min(identity.failed_attempts, 10));
+        await sql`update login_identity set failed_attempts = failed_attempts + 1,
+          next_allowed_at = now() + ${seconds} * interval '1 second', updated_at = now()
+          where user_id = ${userId}`.execute(trx);
+        return { ok: false, error: 'invalid-password', deletedWorkspaces: 0, leftWorkspaces: 0 };
+      }
+    }
+
+    // Serialize the last-admin check against concurrent deletions.
+    await sql`select pg_advisory_xact_lock(5151, 7)`.execute(trx);
+    if (user.is_admin) {
+      const others = Number((await sql<{ n: string }>`
+        select count(*)::text as n from app_user where is_admin and id <> ${userId}
+      `.execute(trx)).rows[0]!.n);
+      if (others === 0) return { ok: false, error: 'last-admin', deletedWorkspaces: 0, leftWorkspaces: 0 };
+    }
+
+    const memberships = (await sql<{ workspace_id: string }>`
+      select workspace_id from membership where user_id = ${userId} order by created_at, workspace_id
+    `.execute(trx)).rows.map(row => row.workspace_id);
+    const workspaceIds = [...new Set([...memberships, user.workspace_id])];
+    const sole: string[] = [];
+    const shared: string[] = [];
+    for (const workspaceId of workspaceIds) {
+      const others = Number((await sql<{ n: string }>`
+        select count(*)::text as n from membership where workspace_id = ${workspaceId} and user_id <> ${userId}
+      `.execute(trx)).rows[0]!.n);
+      (others === 0 ? sole : shared).push(workspaceId);
+    }
+
+    await cancelBilling(trx, workspaceIds);
+
+    for (const workspaceId of sole) {
+      await sql`delete from workspace where id = ${workspaceId}`.execute(trx);
+    }
+    // If the home workspace was sole, its cascade has already removed the account row.
+    await sql`delete from app_user where id = ${userId}`.execute(trx);
+
+    return { ok: true, deletedWorkspaces: sole.length, leftWorkspaces: shared.length };
+  });
+}

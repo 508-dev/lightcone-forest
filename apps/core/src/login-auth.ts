@@ -170,6 +170,12 @@ export async function resetLink(db: Kysely<Database>, email: string): Promise<st
   if (!row) throw new Error('Active login not found.');
   return issueSetupToken(db, row.user_id, 'reset');
 }
+export async function promoteAdmin(db: Kysely<Database>, email: string): Promise<void> {
+  const row = (await sql<{ user_id: string }>`update app_user set is_admin = true, updated_at = now()
+    where id = (select user_id from login_identity where normalized_email = ${normalizeEmail(email)} and disabled_at is null)
+    returning id as user_id`.execute(db)).rows[0];
+  if (!row) throw new Error('Active login not found.');
+}
 export async function disableLogin(db: Kysely<Database>, email: string): Promise<void> {
   const row = (await sql<{user_id: string}>`update login_identity set disabled_at=now(),updated_at=now()
     where normalized_email=${normalizeEmail(email)} returning user_id`.execute(db)).rows[0];
