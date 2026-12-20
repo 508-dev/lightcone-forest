@@ -107,17 +107,21 @@ export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:Pipeli
       const health=await checkModels(enrich);
       if (!health.llm) throw new StepFailure('The language model did not answer. Check it under Settings → Models.');
       if (!health.embedding) throw new StepFailure('The embedding model did not answer. Check it under Settings → Models.');
-      let counts={enriched:0,total:0,failed:0};
+      let counts={enriched:0,total:0,failed:0,overLimit:0};
+      let heldOver = 0;
       const results=await enrichWindow(db,ctx.run.workspace_id,ctx.run.day,enrich,{check:ctx.check,signal:ctx.signal,articleDeps:deps.network,
-        progress:async(done,total,failed)=>{counts={enriched:done-failed,total,failed};await ctx.progress(counts,`${done} of ${total} items processed.`);}});
+        progress:async(done,total,failed)=>{counts={...counts,enriched:done-failed,total,failed};await ctx.progress(counts,`${done} of ${total} items processed.`);},
+        onQuota:info=>{heldOver=info.held.newsletters+info.held.captures+info.held.model_tokens+info.newlyHeld;
+          counts={...counts,overLimit:heldOver};}});
       const stories=results.filter(r=>!r.social);
       const failedStories=stories.filter(r=>[r.articleText,r.summary,r.embedding].includes('failed')).length;
       const modelFailures=stories.filter(r=>[r.summary,r.embedding].includes('failed')).length;
       const systemic=stories.length>0 && (failedStories===stories.length || modelFailures>stories.length/2);
-      return {status:systemic?'failed':'done',counts,message:systemic?
+      const quotaNote = heldOver ? ` ${plural(heldOver,'item')} ${heldOver===1?'was':'were'} left out over today's plan limits.` : '';
+      return {status:systemic?'failed':'done',counts,message:(systemic?
         'Enrichment could not complete enough stories. Check the model settings and try again.':counts.failed?
         `${counts.enriched} of ${counts.total} items processed; ${counts.failed} could not be enriched (often paywalls or blocked sites). The edition uses the rest.`:
-        'Enrichment complete.'};
+        'Enrichment complete.')+quotaNote};
     },
     // Social is additive: any failure here is recorded and the build goes ahead without social signals.
     signals:async ctx=> {
@@ -131,7 +135,8 @@ export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:Pipeli
         }
         const result=await runSignals(db,workspace,day,{enrich,check:ctx.check,signal:ctx.signal});
         const d=result.digest;
-        return {status:result.status,message:result.message,counts:d?{posts:d.counts.posts,matched:d.counts.matched,topics:d.counts.topics}:{} as Record<string,number>};
+        const quotaNote=d?.errors?.includes('quota-exceeded')?' Some model calls were skipped over today\'s model token limit.':'';
+        return {status:result.status,message:result.message+quotaNote,counts:d?{posts:d.counts.posts,matched:d.counts.matched,topics:d.counts.topics}:{} as Record<string,number>};
       } catch (error) {
         if (ctx.signal.aborted) throw error;
         await markSignalsFailed(db,workspace,day,'The step failed.').catch(()=>{});
@@ -142,7 +147,10 @@ export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:Pipeli
       await ctx.check();
       const result=await buildEditionForWorkspace(db,ctx.run.workspace_id,ctx.run.day,{waitMs:0,enrichConfig:await models(),check:ctx.check,signal:ctx.signal,
         linkSecret:config.linkSecret,publicBaseUrl:config.publicBaseUrl});
-      return {status:result?'done':'skipped',message:result?'Your edition is ready to read.':'No stories are available for this day.',counts:{stories:result?.storyCount??0}};
+      const over=result?.overLimit??0;
+      const quotaNote = over ? ` ${plural(over,'item')} ${over===1?'was':'were'} left out over today's plan limits.` : '';
+      return {status:result?'done':'skipped',message:(result?'Your edition is ready to read.':'No stories are available for this day.')+quotaNote,
+        counts:{stories:result?.storyCount??0,...(over?{overLimit:over}:{})}};
     },
   };
 }

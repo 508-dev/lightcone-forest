@@ -10,7 +10,7 @@
   const SEEN_MAX = 20_000;
 
   function initial() {
-    return { queue: [], dropped: 0, rejected: 0, failures: 0, nextAttempt: 0, lastSync: null, lastAttempt: null,
+    return { queue: [], dropped: 0, rejected: 0, overLimit: 0, failures: 0, nextAttempt: 0, lastSync: null, lastAttempt: null,
       lastResult: 'Not synced yet', day: '', posts: 0, comments: 0, seen: [] };
   }
 
@@ -19,7 +19,7 @@
   /** Queue the latest snapshot of an item, keeping its place if it is already queued. */
   function enqueue(state, item, now = Date.now()) {
     const day = utcDay(now);
-    if (state.day !== day) Object.assign(state, { day, posts: 0, comments: 0, seen: [] });
+    if (state.day !== day) Object.assign(state, { day, posts: 0, comments: 0, overLimit: 0, seen: [] });
     if (!state.seen.includes(item.sourceId)) {
       state.seen.push(item.sourceId);
       if (state.seen.length > SEEN_MAX) state.seen.shift();
@@ -58,14 +58,17 @@
   }
 
   /** Remove the sent entries. A newer snapshot queued meanwhile has a new key and stays. */
-  function success(state, entries, rejected = 0, now = Date.now()) {
+  function success(state, entries, rejected = 0, now = Date.now(), overLimit = 0) {
     const keys = new Set(entries.map(entry => entry.key));
     state.queue = state.queue.filter(entry => !keys.has(entry.key));
     state.failures = 0;
     state.nextAttempt = 0;
     state.lastSync = state.lastAttempt = new Date(now).toISOString();
     state.rejected += rejected;
-    state.lastResult = rejected ? `Synced; the server rejected ${rejected} of ${entries.length}` : `Synced ${entries.length}`;
+    state.overLimit = (state.overLimit ?? 0) + overLimit;
+    if (rejected) state.lastResult = `Synced; the server rejected ${rejected} of ${entries.length}`;
+    else if (overLimit) state.lastResult = `Synced ${entries.length}; ${overLimit} saved over today's limit (not in today's edition)`;
+    else state.lastResult = `Synced ${entries.length}`;
     return state;
   }
 

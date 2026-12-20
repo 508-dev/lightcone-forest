@@ -81,5 +81,7 @@ export async function ingestHandler(c: Context, ctx: AppContext): Promise<Respon
     updated: outcome.updated,
     rejected: outcome.rejected,
     errors: outcome.errors,
+    ...(outcome.overLimit ? { overLimit: outcome.overLimit } : {}),
+    ...(outcome.notice ? { notice: outcome.notice } : {}),
   });
 }

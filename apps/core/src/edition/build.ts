@@ -24,6 +24,7 @@ import { recheckSummary, summaryInput } from '../signals/summary.ts';
 import { words } from '../signals/text.ts';
 import type { SocialDigest } from '../signals/types.ts';
 import { loadTopicMutes, matchingMute, editionTopicId, type TopicMute } from '../signals/mutes.ts';
+import { loadQuotaExclusions, type QuotaExclusionReason } from '../quotas.ts';
 
 /** The day's social-signals digest, when the `signals` step finished. Any other status means none. */
 export async function loadSocialDigest(db: Kysely<Database>, workspaceId: string, day: string): Promise<SocialDigest | null> {
@@ -455,6 +456,13 @@ export type LeftOutReason =
   | { reason: 'didnt_fit'; rank: number; score: number; cut: number | null }
   | { reason: 'not_ready'; rank: number; score: number; cut: number | null; text: string; summary: string }
   | { reason: 'lowered'; rank: number; score: number; cut: number; without: number; preferences: string[] };
+export type HeldBackReason = 'over_newsletter_limit' | 'over_capture_limit' | 'over_model_token_limit';
+export interface HeldBackItem {
+  itemId: string; title: string; sender: string; section: string; reason: HeldBackReason;
+}
+const HELD_REASON: Record<QuotaExclusionReason, HeldBackReason> = {
+  newsletters: 'over_newsletter_limit', captures: 'over_capture_limit', model_tokens: 'over_model_token_limit',
+};
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
 
 /**
@@ -525,6 +533,8 @@ export interface BuildEditionResult {
   models: string[];
   /** Item ids of the leads, in order. */
   leadIds: string[];
+  /** Stored personal items left out over a daily quota (newsletters, captures or model tokens). */
+  overLimit?: number;
 }
 
 export async function buildEditionForWorkspace(
@@ -533,12 +543,25 @@ export async function buildEditionForWorkspace(
   validateDay(day);
   const settings = await loadEditionSettings(db, workspaceId);
   const listingId = await loadListingId(db, day);
-  const hn = listingId ? await loadStories(db, listingId, workspaceId) : [];
-  const window = await loadWindowItems(db,workspaceId,day,settings.timezone);
+  const allHn = listingId ? await loadStories(db, listingId, workspaceId) : [];
+  const allWindow = await loadWindowItems(db,workspaceId,day,settings.timezone,{includeHeld:true});
+  const exclusions = await loadQuotaExclusions(db, workspaceId, [...allHn.map(s=>s.id), ...allWindow.map(i=>i.id)]);
+  const heldBack: HeldBackItem[] = [];
+  for (const item of allWindow) {
+    const reason = exclusions.get(item.id);
+    if (!reason) continue;
+    heldBack.push({
+      itemId: item.id, title: item.title ?? '(untitled)', sender: item.source_name,
+      section: item.source_platform === 'reddit' ? 'Reddit' : item.source_platform === 'email' ? 'Newsletters' : item.folder || 'Feeds',
+      reason: HELD_REASON[reason],
+    });
+  }
+  const hn = allHn.filter(s => !exclusions.has(s.id));
+  const window = allWindow.filter(i => !exclusions.has(i.id));
   const stories: StoryRow[] = [...hn,...window.map(i=>({...i,source_title:i.source_title,
     section:i.source_platform==='reddit'?'Reddit':i.source_platform==='email'?'Newsletters':i.folder || 'Feeds',
     is_hn:false,is_reddit:i.source_platform==='reddit',rank:0}))];
-  if (!stories.length) return null;
+  if (!stories.length && !heldBack.length) return null;
   const byItem = await waitForEnrichments(db, stories.map(s=>s.id), stories, opts.dryRun ? 0 : opts.waitMs, opts.enrichConfig.embedding.model);
   const userId = await resolveWorkspaceUser(db,workspaceId);
   const allThemes = hn.flatMap(s=>discussionOf(byItem.get(s.id)?.get('discussion_summary'))?.themes ?? []);
@@ -644,7 +667,7 @@ export async function buildEditionForWorkspace(
     briefs:allocation.briefs.filter(i=>i.section===name).map(i=>briefById.get(i.id)!),
     omittedCount:allocation.omitted.filter(i=>i.section===name).length}));
   // Every candidate the edition doesn't show as its own story: the omitted, and the members grouped into another.
-  leftOut = {count:allocation.omitted.length+representatives.reduce((n,r)=>n+r.duplicates.length,0),href:leftOutHref};
+  leftOut = {count:allocation.omitted.length+representatives.reduce((n,r)=>n+r.duplicates.length,0)+heldBack.length,href:leftOutHref};
   // If even headings exceed a tiny budget, retain only the section headers that fit.
   const storyCount=allocation.leads.length+allocation.briefs.length;
   let html=render(leads,sections,storyCount,1);
@@ -662,6 +685,7 @@ export async function buildEditionForWorkspace(
     grouping:{settings:settings.grouping,widelyCovered:settings.widelyCovered,stats:grouping.stats,errors:grouping.errors,
       questions:grouping.questions.map(q=>({...q,titleA:storyById.get(q.a)?.title ?? '',titleB:storyById.get(q.b)?.title ?? ''}))},
     leftOutCount:leftOut.count,
+    ...(heldBack.length?{heldBack}:{}),
     grouped:representatives.flatMap(r=>r.duplicates.map(id=>{const m=storyById.get(id)!;const join=r.group.joins.find(j=>j.itemId===id);return {
       itemId:id,title:m.title,url:ownUrl(m),gist:m.oneLine ?? null,source:m.sourceName,section:m.section,score:scores.get(id)!.score,
       groupedInto:r.id,groupedIntoTitle:r.title,groupedIntoShown:decision.has(r.id),tier:join?.tier ?? null,similarity:join?.similarity ?? null};})),
@@ -681,7 +705,8 @@ export async function buildEditionForWorkspace(
     // This is our escaped renderer output, not source HTML. Preview links are
     // plain text, including quotes and story links; no tokens were minted.
     html = html.replace(/<a\b[^>]*>([\s\S]*?)<\/a>/g, '$1');
-    return {editionId:null,html,trace,storyCount,wordCount:totalWords,models,leadIds:allocation.leads.map(i=>i.id)};
+    return {editionId:null,html,trace,storyCount,wordCount:totalWords,models,leadIds:allocation.leads.map(i=>i.id),
+      ...(heldBack.length?{overLimit:heldBack.length}:{})};
   }
   // Topic links stay valid across rebuilds: keep every topic an edition linked to (never overwritten).
   for (const t of snapshots) await sql`insert into edition_topic(id,workspace_id,day,title,centroid,embedding_model)
@@ -691,7 +716,8 @@ export async function buildEditionForWorkspace(
     values (${editionId},${workspaceId},${EDITION_KIND},${day},${title},${html},${JSON.stringify(trace)})
     on conflict(workspace_id,kind,period) do update set title=excluded.title,html=excluded.html,trace=excluded.trace,updated_at=now()
     returning id`.execute(db);
-  return {editionId:result.rows[0]!.id,storyCount,wordCount:totalWords,models,leadIds:allocation.leads.map(i=>i.id)};
+  return {editionId:result.rows[0]!.id,storyCount,wordCount:totalWords,models,leadIds:allocation.leads.map(i=>i.id),
+    ...(heldBack.length?{overLimit:heldBack.length}:{})};
 }
 
 export interface BuildDayResult { workspaces: number; editions: BuildEditionResult[] }
