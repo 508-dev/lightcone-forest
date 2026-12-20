@@ -160,3 +160,15 @@ Today, in plain words.
 
 `docker compose stop` stops both containers and keeps everything. `docker compose down` removes
 the containers but keeps the volumes. Only `docker compose down --volumes` deletes your data.
+# Instance features
+
+The instance admin can open Settings → Instance to configure features for this installation.
+Signup defaults to closed; waitlist and open are reserved for future signup pages. Billing and
+quotas are off and are reserved for future work. Reader schedules are off by default. When enabled,
+workspace members can change their own daily schedule, and new workspaces start with it on at
+06:00 in their time zone. Existing schedules do not change. The admin keeps the instance-wide view.
+
+Environment variables override the saved settings: `LF_SIGNUP` is `closed`, `waitlist`, or `open`;
+`LF_BILLING`, `LF_QUOTAS`, and `LF_READER_SCHEDULES` are `on` or `off`. Invalid values fail closed.
+The settings page identifies environment overrides. Changes to saved settings are recorded in the
+instance setting history.

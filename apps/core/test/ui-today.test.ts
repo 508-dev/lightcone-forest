@@ -65,11 +65,14 @@ test('sign-in lands on Today; the checklist reflects real state with endpoints d
   assert.equal((await sql`select 1 from subscription sub join source s on s.id=sub.source_id where s.key='hn:front' and sub.workspace_id=${a.workspaceId}`.execute(t.systemDb)).rows.length, 1);
 });
 
-test('endpoints that answer are shown as answering, with the configured models', async () => {
+test('readers see model health without the configured endpoints or model names', async () => {
   const a = await signedIn(t, 'Today models', {enrich: enrichFor(models.url), jobsEnabled: true});
   const words = text(await a.browser.get('/today'));
-  assert.match(words, /Language model test-chat at http:\/\/127\.0\.0\.1:\d+\/v1: answering/);
-  assert.match(words, /Embedding model .* answering\./);
+  assert.match(words, /Language model: answering\./);
+  assert.match(words, /Embedding model: answering\./);
+  assert.ok(!words.includes(models.url));
+  assert.ok(!words.includes('test-chat'));
+  assert.ok(!words.includes('test-embedding'));
 });
 
 test('a run: the refresh tag only while active, a second press shows it, Stop, and workspace isolation', async () => {

@@ -331,8 +331,11 @@ version 1).
 
 - Readers belong to a **workspace**. A self-hosted instance may have one workspace or several.
 - The first account is the **instance admin**. Only the admin sets the model endpoints and the
-  schedule. More accounts are invited from the CLI, which prints a one-time link, so a password
-  never passes through the shell. Signup is closed.
+  instance schedule. Readers can set their own workspace schedule if the admin enables it. More
+  accounts are invited from the CLI, which prints a one-time link, so a password never passes
+  through the shell. Signup is closed.
+- `apps/core/src/instance/features.ts` resolves instance features from saved settings and environment
+  overrides. They default to closed or off.
 - The core connects to Postgres as three roles:
 
 | Role | Used by | Row-level security |

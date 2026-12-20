@@ -14,6 +14,7 @@ import { hashPassword, normalizeEmail, passwordError } from './passwords.ts';
 import { slugify } from './admin.ts';
 import { validateSetting } from './edition/settings.ts';
 import { newSession, type NewSession } from './login-auth.ts';
+import { initializeSchedule } from './instance/features.ts';
 
 export const SETUP_KEY = 'setup.first_run';
 export const SETUP_HOURS = 24;
@@ -95,6 +96,7 @@ export async function createFirstAdmin(db: Kysely<Database>, token: string, inpu
     if ((await sql`select 1 from workspace where slug = ${slugify(name)}`.execute(trx)).rows.length)
       return { workspace: 'A workspace with this name already exists. Choose another name.' };
     const ws = (await sql<{ id: string }>`insert into workspace (name, slug) values (${name}, ${slugify(name)}) returning id`.execute(trx)).rows[0]!;
+    await initializeSchedule(trx, ws.id);
     const user = (await sql<{ id: string }>`insert into app_user (workspace_id, handle, is_admin)
       values (${ws.id}, ${`reader-${randomUUID()}`}, true) returning id`.execute(trx)).rows[0]!;
     await sql`insert into membership (workspace_id, user_id, role) values (${ws.id}, ${user.id}, 'owner')`.execute(trx);
