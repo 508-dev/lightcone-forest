@@ -286,19 +286,31 @@ How limits behave when they apply:
   when a capture is over the limit. A newsletter or capture hold applies only to its own local
   day; a later day's edition does not carry it forward. Holds are not cleared when a plan's limit
   is raised during the same day.
-- **Model tokens:** before a personal-item enrichment call, the workspace's usage for the day is
-  checked against a token estimate. When the limit is reached the item is left out with the reason
-  in **What was left out** and the run carries on; shared work still proceeds. Small ranking
-  embeddings (preference and theme queries) are counted but never blocked, and re-embedding is
-  operator maintenance that is never charged or blocked by a workspace limit. A token hold applies
-  only on the workspace's current local day, so a later day, or a rebuild after the reset, can
-  enrich the item again. A call can overshoot the limit and UI model work can run alongside a
-  workspace's run, so the limit can be exceeded by about one call; the next call is checked again.
-  When a model endpoint omits usage, the prompt and response estimates are recorded with
-  `llm_usage.estimated` set.
+- **Model tokens:** the limit blocks workspace-personal chat work and personal-item enrichment:
+  - personal-item enrichment: article summaries, discussion summaries, and item embeddings. When
+    the limit is reached the item is held with the reason in **What was left out**, and the enrich
+    step notes how many items were left out; the run carries on and shared work still proceeds.
+  - the signals step's model calls judging social posts: post matching, cluster-to-story checks,
+    reactions, topic summaries and the social opening summary. Skipped calls leave the digest
+    without those pieces, and the signals step message says "Some model calls were skipped over
+    today's model token limit."
+  - interest-proposal wording: proposals fall back to their keyword title and carry the visible
+    flag "wording skipped over today's model token limit".
+  Counted but never blocked are the ranking and theme query embeddings (preferences, interests,
+  mutes) and the story-grouping questions the build asks (which the signals step may also cache).
+  Re-embedding is operator maintenance that is never charged to a workspace or blocked by a
+  workspace limit. A token hold applies only on its edition day while the workspace's local day is
+  still the day that created it, so a later day, or a rebuild after the reset, can enrich the item
+  again. A call can overshoot the limit and concurrent model work can run alongside a workspace's
+  run, so a limit can be exceeded by about one call; the next call is checked again. When a model
+  endpoint omits usage, prompt and response-length estimates are recorded with `llm_usage.estimated`
+  set and are marked as estimated in Settings → Models usage.
 - **Holds and quotas off:** while quotas are off, stored holds are ignored and their items appear
   normally; **What was left out** stops listing them as over-limit. Turning quotas off does not
   delete the rows, so turning them back on on the same day can make same-day holds apply again.
+  Three metering and UI behaviours are the same whether quotas are on or off: endpoints that omit
+  usage are metered from estimates (marked estimated in Settings → Models usage), re-embedding is
+  recorded with no workspace, and OPML import results are grouped by status.
 - **Manual builds:** **Make edition** / **Make another edition** beyond the daily limit are
   refused with a message saying when the daily limit resets.
 

@@ -19,7 +19,7 @@ import { signedIn, enrichFor, deadUrl } from './run-fixtures.ts';
 import { Browser } from './ui-helpers.ts';
 import { createLoginAuth, inviteUser } from '../src/login-auth.ts';
 import { createPlan, assignPlan, listPlans, QuotaError, workspaceUsage, localDayBounds, resetText, DEFAULT_PLAN_LIMITS, quotaLimitsSchema,
-  checkSocialAccountAllowed, estimateChatTokens, estimateEmbeddingTokens } from '../src/quotas.ts';
+  checkSocialAccountAllowed, quotasEnabled, estimateChatTokens, estimateEmbeddingTokens } from '../src/quotas.ts';
 import { enrichWindow } from '../src/feeds/enrich.ts';
 import { loadWindowItems } from '../src/edition/window.ts';
 import { buildEditionForWorkspace } from '../src/edition/build.ts';
@@ -32,6 +32,7 @@ import { importAccountExport } from '../src/account/import.ts';
 import { generateSecretsKey } from '../src/social/crypto.ts';
 import { storeCredential } from '../src/social/credentials.ts';
 import { modelJudge } from '../src/edition/group-store.ts';
+import { features } from '../src/instance/features.ts';
 import { embedMany } from '../src/enrich/embedding.ts';
 import { requestReembed, runReembedJob, latestEmbeddingJob } from '../src/models/reembed.ts';
 
@@ -398,10 +399,16 @@ test('model tokens: personal work is checked and charged, items over the limit a
     try {
       const candidate = (id: string) => ({ id, url: `https://${id}.example.test/a`, title: `Shared ${id}`, sourceKey: `src-${id}`,
         sourceName: 'Shared', published: 1, gist: '', summary: '', vec: null, shared: true });
-      const answer = await modelJudge(t.systemDb, a.workspaceId, enrichFor(judgeModels.url).articleSummary)(candidate('a'), candidate('b'));
+      const judge = modelJudge(t.systemDb, a.workspaceId, enrichFor(judgeModels.url).articleSummary);
+      const answer = await judge(candidate('a'), candidate('b'));
       assert.equal(answer, true);
       const row = (await sql<{workspace_id:string|null}>`select workspace_id from llm_usage where feature='story_group' order by created_at desc limit 1`.execute(t.systemDb)).rows[0]!;
       assert.equal(row.workspace_id, null);
+      // A personal grouping question is counted but not blocked by the limit.
+      const personalAnswer = await judge({ ...candidate('pa'), shared: false }, { ...candidate('pb'), shared: false });
+      assert.equal(personalAnswer, true);
+      const personalRow = (await sql<{workspace_id:string|null}>`select workspace_id from llm_usage where feature='story_group' order by created_at desc limit 1`.execute(t.systemDb)).rows[0]!;
+      assert.equal(personalRow.workspace_id, a.workspaceId);
     } finally { await judgeModels.close(); }
 
     // With the workspace already past its limit, the personal item is left out with a plain reason; shared work still runs.
@@ -790,6 +797,8 @@ test('stale holds: quotas off releases them, and newsletter/capture holds only c
 
     await quotas(false);
     assert.equal((await loadWindowItems(t.systemDb, a.workspaceId, day, 'UTC')).some(i => i.id === heldId), true, 'quotas off shows held items normally');
+    const offEnriched = await enrichWindow(t.systemDb, a.workspaceId, day, cfg);
+    assert.equal(offEnriched.some(r => r.id === heldId), true, 'quotas off enriches previously held items');
     const builtOff = await buildEditionForWorkspace(t.systemDb, a.workspaceId, day,
       { waitMs: 0, enrichConfig: cfg, linkSecret: 'secret', publicBaseUrl: 'http://127.0.0.1:47816' });
     assert.ok(builtOff?.editionId);
@@ -1017,4 +1026,67 @@ test('a model-token hold from one edition day does not carry over to a later day
     assert.equal(result?.summary, 'done');
     assert.equal(result?.embedding, 'done');
   } finally { await models.close(); await quotas(false); }
+});
+test('concurrent resubscribes of different ended feeds stop at the active-feed limit', { timeout: 30000 }, async () => {
+  await quotas(true);
+  try {
+    const a = await workspace('Resubscribe race');
+    await planWith(a.workspaceId, { active_feeds: 20, new_feeds_per_day: 99 });
+    for (let i = 0; i < 5; i++) await addFeed(t.systemDb, a.workspaceId, `https://resub-race-${i}.example.test/feed`);
+    const subs = (await sql<{id:string}>`select id from subscription where workspace_id=${a.workspaceId} order by id`.execute(t.systemDb)).rows;
+    await sql`update subscription set ended_at=now() where workspace_id=${a.workspaceId}`.execute(t.systemDb);
+    await planWith(a.workspaceId, { active_feeds: 1, new_feeds_per_day: 99 });
+    const results = await Promise.all(subs.map(sub => resubscribeFeed(t.systemDb, a.workspaceId, sub.id).then(() => true, (error: unknown) => {
+      assert.ok(error instanceof QuotaError, String(error));
+      return false;
+    })));
+    assert.equal(results.filter(Boolean).length, 1);
+    assert.equal((await sql<{n:number}>`select count(*)::int as n from subscription where workspace_id=${a.workspaceId} and ended_at is null`.execute(t.systemDb)).rows[0]!.n, 1);
+  } finally { await quotas(false); }
+});
+
+test('a model-token hold created on an earlier local day expires even for the same edition day', { timeout: 40000 }, async () => {
+  await quotas(true);
+  const models = await modelServer();
+  try {
+    const a = await workspace('Token hold created earlier');
+    await setSetting(t.systemDb, a.workspaceId, 'edition.timezone', 'UTC');
+    await planWith(a.workspaceId, { model_tokens_per_day: 0 });
+    const feed = await addFeed(t.systemDb, a.workspaceId, 'https://hold-earlier.example.test/feed', { personal: true, title: 'Personal' });
+    await ingestSource(t.systemDb, feed, [feedItem('hold-earlier')]);
+    const itemId = (await sql<{id:string}>`select id from item where source_item_id='hold-earlier'`.execute(t.systemDb)).rows[0]!.id;
+    const day = TODAY_UTC();
+    const cfg = enrichFor(models.url);
+    assert.equal((await enrichWindow(t.systemDb, a.workspaceId, day, cfg)).find(r => r.id === itemId)?.summary, 'over_limit');
+    // Same edition day, but the hold was created on the previous local day: it has expired.
+    await sql`update quota_exclusion set created_at=created_at-interval '1 day' where item_id=${itemId}`.execute(t.systemDb);
+    await planWith(a.workspaceId, { model_tokens_per_day: 100000 });
+    const again = await enrichWindow(t.systemDb, a.workspaceId, day, cfg);
+    assert.equal(again.find(r => r.id === itemId)?.summary, 'done');
+    assert.equal(again.find(r => r.id === itemId)?.embedding, 'done');
+    const built = await buildEditionForWorkspace(t.systemDb, a.workspaceId, day,
+      { waitMs: 0, enrichConfig: cfg, linkSecret: 'secret', publicBaseUrl: 'http://127.0.0.1:47816' });
+    assert.ok(built?.editionId);
+    assert.equal(built.overLimit, undefined);
+    const trace = (await sql<{trace:{heldBack?:unknown[]}}>`select trace from edition where id=${built.editionId}`.execute(t.systemDb)).rows[0]!.trace;
+    assert.equal(trace.heldBack, undefined);
+  } finally { await models.close(); await quotas(false); }
+});
+
+test('invalid LF_QUOTAS fails closed in both enforcement and the session UI flag', { timeout: 30000 }, async () => {
+  await quotas(true);
+  const reader = await signedIn(t, 'Invalid quota env', { jobsEnabled: false });
+  await planWith(reader.workspaceId, { captures_per_day: 5 });
+  const previous = process.env.LF_QUOTAS;
+  process.env.LF_QUOTAS = 'garbage';
+  try {
+    assert.equal(await quotasEnabled(t.systemDb), false);
+    assert.equal((await features(t.systemDb)).values.quotas, false);
+    assert.equal((await reader.browser.request('/settings/usage')).status, 404);
+    const today = await reader.browser.get('/today');
+    assert.doesNotMatch(today, /href="\/settings\/usage"/);
+  } finally {
+    if (previous === undefined) delete process.env.LF_QUOTAS; else process.env.LF_QUOTAS = previous;
+    await quotas(false);
+  }
 });
