@@ -49,3 +49,34 @@ test('a host pause respects the waiting request deadline', { timeout: 3000 }, as
   }));
   assert.equal(called, false);
 });
+
+test('a timed-out waiter cannot let another request pass an active host request', { timeout: 3000 }, async () => {
+  let finish!: () => void;
+  let started!: () => void;
+  const active = new Promise<void>(resolve => { started = resolve; });
+  const hold = new Promise<void>(resolve => { finish = resolve; });
+  const calls: string[] = [];
+  const fetchFn = async (url: string) => {
+    calls.push(new URL(url).pathname);
+    if (url.endsWith('/first')) { started(); await hold; }
+    return new Response('ok');
+  };
+  const first = fetchGuardedRaw('https://abort-queue.example/first', { resolveFn, fetchFn });
+  await active;
+  let last: Promise<unknown> | undefined;
+  const keepAlive = setTimeout(() => {}, 1000);
+  try {
+    const expired = fetchGuardedRaw('https://abort-queue.example/expired', { resolveFn, fetchFn, timeoutMs: 30 });
+    last = fetchGuardedRaw('https://abort-queue.example/last', { resolveFn, fetchFn });
+    await assert.rejects(expired);
+    assert.deepEqual(calls, ['/first']);
+    finish();
+    await Promise.all([first, last]);
+    assert.deepEqual(calls, ['/first', '/last']);
+  } finally {
+    finish();
+    clearTimeout(keepAlive);
+    await first.catch(() => {});
+    await last?.catch(() => {});
+  }
+});
