@@ -142,6 +142,25 @@ test('a shared workspace keeps working for its other active member; a suspended 
   assert.equal(queuedRun.user_id, other.userId, 'the active member ran the shared workspace');
 });
 
+test('a workspace with a membership-only second member keeps its run and schedule when one member is suspended', { timeout: 30000 }, async () => {
+  await sql`update app_user set is_admin=false`.execute(t.systemDb);
+  const owner = await account('Membership shared owner');
+  const member = await account('Membership-only member');
+  // The second member joins the owner's workspace by membership only; their home workspace is elsewhere.
+  await sql`insert into membership(workspace_id,user_id,role) values (${owner.workspaceId},${member.userId},'member')`.execute(t.systemDb);
+  const run = await requestRun(t.systemDb, owner.workspaceId, owner.userId, '2026-06-09', ['build']);
+  await saveSchedule(t.systemDb, owner.workspaceId, { enabled: true, time: '06:00' }, owner.userId, at('2026-06-10T00:00:00Z'));
+  assert.equal((await suspendAccount(t.systemDb, owner.userId, { source: 'console' })).ok, true);
+  assert.equal((await sql<{ status: string }>`select status from pipeline_run where id=${run.id}`.execute(t.systemDb)).rows[0]!.status, 'queued',
+    'the shared workspace run is not cancelled');
+  await sql`update pipeline_run set status='done', finished_at=now() where id=${run.id}`.execute(t.systemDb);
+  const outcomes = (await tick(t.systemDb, at('2026-06-10T06:00:00Z'))).filter(o => o.workspaceId === owner.workspaceId);
+  assert.deepEqual(outcomes.map(o => o.outcome), ['queued'], 'the active membership-only member still runs the schedule');
+  const queued = (await sql<{ user_id: string }>`select user_id from pipeline_run where workspace_id=${owner.workspaceId}
+    and status='queued'`.execute(t.systemDb)).rows[0]!;
+  assert.equal(queued.user_id, member.userId);
+});
+
 test('the last active admin cannot be suspended; a second admin makes suspension possible; users disable shares the mechanism', { timeout: 30000 }, async () => {
   await sql`update app_user set is_admin=false`.execute(t.systemDb);
   const admin = await account('Last admin', { admin: true });

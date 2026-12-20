@@ -11,7 +11,8 @@ import { readConfig } from '../src/config.ts';
 import { createLoginAuth, inviteUser, SUSPENDED_ERROR } from '../src/login-auth.ts';
 import { withSystem } from '../src/db/scope.ts';
 import { createPlan } from '../src/quotas.ts';
-import { noteHostRefusal } from '../src/enrich/host-limit.ts';
+import { blockedHosts, noteHostRefusal } from '../src/enrich/host-limit.ts';
+import { runArticleText } from '../src/enrich/article-text.ts';
 import { Browser, field } from './ui-helpers.ts';
 
 let t: TestDb;
@@ -391,8 +392,44 @@ test('feed and blocked host names obey the 3-workspace k-anonymity threshold', {
     const blockedSection = dom.window.document.querySelector('#health-blocked')?.textContent ?? '';
     assert.match(feeds, /2 other hosts\./, 'two hidden feed hosts are counted, not named');
     assert.doesNotMatch(feeds, /few-feed|few-blocked/);
-    assert.match(blockedSection, /2 other hosts\./, 'two hidden blocked hosts are counted, not named');
+    assert.match(blockedSection, /1 other host\./, 'only the hidden shared blocked host is counted');
     assert.doesNotMatch(blockedSection, /few-blocked|personal-blocked/);
+  } finally { dom.window.close(); }
+});
+
+test('a personal item fetched through article-text records personal evidence and is never named', { timeout: 30000 }, async () => {
+  const admin = await freshAdmin('Personal fetch admin');
+  const reader = await account('Personal fetch reader');
+  const host = 'personal-fetch-block.example.test';
+  const sourceIds: string[] = [];
+  for (const key of ['one', 'two']) {
+    sourceIds.push((await sql<{ id: string }>`insert into source(kind,platform,key,scope,owner_workspace_id,config)
+      values ('rss','rss',${`personal-fetch-${key}`},'personal',${reader.workspaceId},${JSON.stringify({ url: `https://${host}/feed-${key}`, title: 'Synthetic personal feed' })}::jsonb)
+      returning id`.execute(t.systemDb)).rows[0]!.id);
+  }
+  const items = await Promise.all([
+    ['one', 'a'], ['one', 'b'], ['two', 'c'],
+  ].map(async ([sourceIndex, path]) => (await sql<{ id: string }>`insert into item(source_id,source_platform,source_item_id,type,title,url,owner_workspace_id)
+    values (${sourceIds[sourceIndex === 'one' ? 0 : 1]},'rss',${`personal-fetch-${path}`},'article',${`Synthetic personal article ${path}`},${`https://${host}/${path}`},${reader.workspaceId})
+    returning id`.execute(t.systemDb)).rows[0]!.id));
+  const deps = {
+    resolveFn: async () => [{ address: '8.8.8.8', family: 4 }],
+    fetchFn: async (url: string) => url.endsWith('/robots.txt') ? new Response('') : new Response('', { status: 403 }),
+  };
+  for (const id of items) {
+    const status = await runArticleText(t.systemDb, id, undefined, deps);
+    assert.notEqual(status, 'done');
+  }
+  const evidence = blockedHosts(Date.now()).find(entry => entry.host === host);
+  assert.ok(evidence, 'the host is blocked for politeness');
+  assert.equal(evidence.shared, false, 'article-text records a personal source as personal evidence');
+  assert.equal(evidence.hn, false);
+  const body = await admin.browser.get('/admin');
+  assert.ok(!body.toLowerCase().includes(host), 'the console never names the personal item host');
+  const dom = new JSDOM(body);
+  try {
+    const blockedSection = dom.window.document.querySelector('#health-blocked')?.textContent ?? '';
+    assert.ok(!blockedSection.toLowerCase().includes(host));
   } finally { dom.window.close(); }
 });
 
