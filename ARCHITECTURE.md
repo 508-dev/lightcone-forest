@@ -565,6 +565,41 @@ first.
   `model-bad-vectors` or `model-http-<status>`;
   fetch failures use fixed plain reasons.
 
+### Logs, metrics and operational records
+
+- **Logs** are for operators: start-up and migrations, warnings, scheduled run outcomes and job
+  runner lease warnings. They carry fixed messages and ids, never item content, titles, URLs of
+  personal sources, newsletter or capture text, email addresses, tokens, cookies, passwords, API
+  keys, workspace names or model prompts and responses. Errors are stored and logged as sanitised
+  codes (#44), never as exception text. The one-time setup link is printed to the log on first
+  start by design; it works once and expires within 24 hours.
+- **IP addresses.** The core reads the connecting socket's address only to rate-limit actions in
+  memory: `AddressLimiter` keeps at most 10 requests a minute per address for sign-in, setup,
+  password change, feed discovery/fetch, social and newsletter actions, and drops entries when
+  their 60-second window ends or the process restarts. Forwarded headers are untrusted and
+  ignored. Sessions, sign-in backoff (kept per account, not per address), ingest, feedback and
+  logs store no IP address, and no other table does. Because none is stored, there is no IP
+  record to purge; anything added later must keep addresses no longer than 14 days with a
+  scheduled purge.
+- **Health.** `GET /healthz` is liveness and only answers `ok`. `GET /readyz` checks the database
+  and, on an instance that should run jobs (`LF_JOBS` not `off`), that a core holds the job
+  runner lease; it returns `{ok:true}` or `{ok:false, reason}` with `database` or `job-runner`.
+- **Metrics.** `GET /metrics` is Prometheus text format, off unless `LF_METRICS=on`, and then
+  reachable only from loopback or with `LF_METRICS_TOKEN` as a bearer token. It exposes counts
+  and ages only: waiting jobs by task and oldest wait, runs finished in 24 hours by status,
+  editions due but not built, model requests and errors by kind and sanitised code, feed polls
+  and failures, database size, disk free and total. Never content or workspace names.
+- **Error records.** `error_event` (instance data, `lf_system` only) stores unexpected errors:
+  uncaught exceptions, unhandled rejections, failed jobs, 500 responses and failed model calls.
+  Each row has a time, a place (route pattern or task name), a sanitised code and stack frames
+  with the message line removed; message text and reader data are never stored. Rows are kept
+  for 14 days and purged by hourly housekeeping in the core. The operator console shows the last
+  24 hours grouped by code, and `lf errors` prints the same grouping as JSON.
+- **Checks.** `lf check` exits non-zero with one plain line per problem when the queue is stuck,
+  too many runs failed in the last hour, the model error rate is too high, disk is low, or the
+  newest backup is too old or missing. Thresholds come from `LF_CHECK_*` and
+  `LF_BACKUP_STAMP_FILE`; see `.env.example`.
+
 ### The network
 
 - The core binds to loopback unless `LF_ALLOW_NON_LOOPBACK=1`. It then warns, and it refuses a

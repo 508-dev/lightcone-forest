@@ -295,6 +295,8 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
 export const EXCLUDED_ROUTES: Readonly<Record<string, string>> = {
   '/': 'Redirects immediately to /today (303).',
   '/healthz': 'JSON liveness probe, not an HTML UI page.',
+  '/readyz': 'JSON readiness probe, not an HTML UI page.',
+  '/metrics': 'Prometheus text metrics endpoint, not an HTML UI page.',
   '/static/app.css': 'Static CSS asset, not an HTML UI page.',
   '/static/app.js': 'Static client script asset, not an HTML UI page.',
   '/feeds/:token/editions.atom': 'Atom XML feed for feed readers, not an HTML UI page.',

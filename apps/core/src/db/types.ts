@@ -190,6 +190,14 @@ export interface WorkspaceSetting {
   updated_at: Date;
 }
 
+export interface ErrorEvent {
+  id: string;
+  created_at: Date;
+  place: string;
+  code: string;
+  stack: string;
+}
+
 export interface AdminAction {
   id: string;
   actor_user_id: string | null;
@@ -220,4 +228,5 @@ export interface Database {
   quota_plan: QuotaPlan;
   quota_exclusion: QuotaExclusion;
   admin_action: AdminAction;
+  error_event: ErrorEvent;
 }

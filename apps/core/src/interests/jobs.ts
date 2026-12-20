@@ -3,6 +3,7 @@ import type { Database } from '../db/types.ts';
 import type { EnrichConfig } from '../enrich/config.ts';
 import { workspaceQueue } from '../pipeline/runs.ts';
 import { proposeInterests } from './proposals.ts';
+import { recordErrorSafely } from '../operations/errors.ts';
 export interface InterestJob { id:string;workspace_id:string;user_id:string;status:string;message:string;created_at:Date;finished_at:Date|null }
 export async function requestProposals(db:Kysely<Database>,workspace:string,user:string):Promise<InterestJob> {
   return db.transaction().execute(async trx=>{
@@ -25,5 +26,8 @@ export async function runProposalJob(db:Kysely<Database>,config:EnrichConfig,pay
       check();await sql`update interest_job set message=${message} where id=${job.id}`.execute(db);
     });
     await sql`update interest_job set status='done',message=${`${n} proposals ready to review. Nothing has been accepted.`},finished_at=now() where id=${job.id}`.execute(db);
-  } catch {await sql`update interest_job set status='failed',message='Proposals could not finish. Try again.',finished_at=now() where id=${job.id}`.execute(db);}
+  } catch (error) {
+    await recordErrorSafely(db, { place: 'task:interest_proposals', code: 'job-failed', error });
+    await sql`update interest_job set status='failed',message='Proposals could not finish. Try again.',finished_at=now() where id=${job.id}`.execute(db);
+  }
 }
