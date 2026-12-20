@@ -50,7 +50,7 @@ export async function runReembedJob(db: Kysely<Database>, config: EnrichConfig, 
   const job = (await sql<EmbeddingJob>`update embedding_job set status = 'running', started_at = now(), message = 'Starting.'
     where id::text = ${id} and status = 'queued' returning *`.execute(db)).rows[0];
   if (!job) return;
-  const counts = { items: 0, done: 0, failed: 0, overLimit: 0, preferences: 0, interests: 0 };
+  const counts = { items: 0, done: 0, failed: 0, preferences: 0, interests: 0 };
   const progress = async (message: string) => {
     check();
     await sql`update embedding_job set counts = ${JSON.stringify(counts)}::jsonb, message = ${message} where id = ${job.id}`.execute(db);
@@ -67,11 +67,14 @@ export async function runReembedJob(db: Kysely<Database>, config: EnrichConfig, 
       order by i.id`.execute(db)).rows;
     counts.items = items.length;
     await progress(`Re-embedding ${items.length} recent stories and posts.`);
+    // Operator maintenance: re-embedding is counted with no workspace and never blocked by its token limit.
     await runStoryEmbeddings(db, items.map(item => item.id), config, {
+      chargeWorkspace: false,
+      enforceBudget: false,
       check: async () => { check(); },
       progress: async (_id, status) => {
-        if (status === 'failed') counts.failed++; else if (status === 'over_limit') counts.overLimit++; else counts.done++;
-        await progress(`${counts.done + counts.failed + counts.overLimit} of ${items.length} stories and posts.`);
+        if (status === 'failed') counts.failed++; else counts.done++;
+        await progress(`${counts.done + counts.failed} of ${items.length} stories and posts.`);
       },
     });
     if (items.length && counts.failed === items.length) throw new Error('every item failed');
@@ -87,8 +90,8 @@ export async function runReembedJob(db: Kysely<Database>, config: EnrichConfig, 
       const rows = preferences.filter(row => row.workspace_id === workspace);
       const stories = rows.flatMap(row => row.item_id ? [row.item_id] : []);
       const themes = rows.flatMap(row => row.theme_text ? [row.theme_text] : []);
-      counts.preferences += (await ensureStoryQueryEmbeddings(db, stories, config, false, workspace)).size;
-      counts.preferences += (await ensureThemeQueryEmbeddings(db, themes, config, false, workspace)).size;
+      counts.preferences += (await ensureStoryQueryEmbeddings(db, stories, config, false, workspace, undefined, { chargeWorkspace: false })).size;
+      counts.preferences += (await ensureThemeQueryEmbeddings(db, themes, config, false, workspace, undefined, { chargeWorkspace: false })).size;
     }
 
     await progress('Re-embedding interests and imported mutes.');
@@ -102,12 +105,11 @@ export async function runReembedJob(db: Kysely<Database>, config: EnrichConfig, 
     for (const row of texts) byWorkspace.set(row.workspace_id, [...(byWorkspace.get(row.workspace_id) ?? []), row.text]);
     for (const [workspace, list] of byWorkspace) {
       check();
-      counts.interests += (await ensureThemeQueryEmbeddings(db, list, config, false, workspace)).size;
+      counts.interests += (await ensureThemeQueryEmbeddings(db, list, config, false, workspace, undefined, { chargeWorkspace: false })).size;
     }
     await sql`update embedding_job set status = 'done', counts = ${JSON.stringify(counts)}::jsonb, finished_at = now(),
       message = ${`Done: ${counts.done} of ${counts.items} recent stories and posts re-embedded` +
         (counts.failed ? `, ${counts.failed} failed (they keep lacking the meaning signals)` : '') +
-        (counts.overLimit ? `, ${counts.overLimit} skipped over today's model token limit` : '') +
         `; ${counts.preferences} liked or less-liked texts and ${counts.interests} interests and mutes.`}
       where id = ${job.id}`.execute(db);
   } catch {

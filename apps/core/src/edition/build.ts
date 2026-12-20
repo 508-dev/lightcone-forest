@@ -24,7 +24,7 @@ import { recheckSummary, summaryInput } from '../signals/summary.ts';
 import { words } from '../signals/text.ts';
 import type { SocialDigest } from '../signals/types.ts';
 import { loadTopicMutes, matchingMute, editionTopicId, type TopicMute } from '../signals/mutes.ts';
-import { loadQuotaExclusions, type QuotaExclusionReason } from '../quotas.ts';
+import { loadQuotaExclusions, localDayBounds, quotasEnabled, type QuotaExclusionReason } from '../quotas.ts';
 
 /** The day's social-signals digest, when the `signals` step finished. Any other status means none. */
 export async function loadSocialDigest(db: Kysely<Database>, workspaceId: string, day: string): Promise<SocialDigest | null> {
@@ -542,10 +542,14 @@ export async function buildEditionForWorkspace(
 ): Promise<BuildEditionResult | null> {
   validateDay(day);
   const settings = await loadEditionSettings(db, workspaceId);
+  const quotasOn = await quotasEnabled(db);
+  const currentDay = localDayBounds(settings.timezone).day;
   const listingId = await loadListingId(db, day);
   const allHn = listingId ? await loadStories(db, listingId, workspaceId) : [];
   const allWindow = await loadWindowItems(db,workspaceId,day,settings.timezone,{includeHeld:true});
-  const exclusions = await loadQuotaExclusions(db, workspaceId, [...allHn.map(s=>s.id), ...allWindow.map(i=>i.id)]);
+  const exclusions = quotasOn
+    ? await loadQuotaExclusions(db, workspaceId, [...allHn.map(s=>s.id), ...allWindow.map(i=>i.id)], { day, currentDay, timezone: settings.timezone })
+    : new Map<string, QuotaExclusionReason>();
   const heldBack: HeldBackItem[] = [];
   for (const item of allWindow) {
     const reason = exclusions.get(item.id);

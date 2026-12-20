@@ -381,20 +381,29 @@ version 1).
 - **Quotas and plans.** With the `quotas` feature on, a workspace's work is capped by its plan
   (`quota_plan`, named by `workspace.plan`, `default` unless assigned). Limits cover active RSS
   feeds and new feeds per day (from `subscription.added_at`, counting shared and personal together);
-  active connected social accounts; newsletter messages and captured items per day; model tokens
-  per day; and manual edition builds per day (`pipeline_run.origin = 'manual'` with a `build` step;
-  scheduled runs have origin `schedule` and do not count). A day is the workspace's local day in
-  its time zone, resetting at local midnight; unset limits are unlimited. Enforcement lives where
-  the action happens: adding or resubscribing a feed, connecting an account, ingesting personal
-  items, every model call, and requesting a manual build. Newsletters and captures over the daily
-  limit are still stored, but marked in `quota_exclusion`; enrich and edition windows leave them out
-  and the build records them in the trace for "What was left out", titled and attributed only.
-  Model usage is counted from `llm_usage` rows whose `workspace_id` is set; the call guard
-  estimates tokens from prompt length before each call, so at most one call overshoots the limit.
-  Personal item summaries and discussions now record their workspace in `llm_usage`. **Shared work
-  is never charged to a workspace:** shared-item enrichments, shared theme caches and shared pair
-  answers are recorded with no workspace (or not checked), and anything with no workspace in
-  `llm_usage` is ignored by the quota. Usage is shown at Settings → Usage and near-limit notices on
+  active connected social accounts (social list and hashtag feeds belong to an account, not to the
+  RSS active-feed count); newsletter messages and captured items per day (a Reddit post counts
+  once; its comments do not each count); model tokens per day; and manual edition builds per day
+  (`pipeline_run.origin = 'manual'` with a `build` step; scheduled runs have origin `schedule` and
+  do not count; runs from before the migration were backfilled as `schedule`). A day is the
+  workspace's local day in its time zone, resetting at local midnight; unset limits are unlimited.
+  Enforcement lives where the action happens: adding or resubscribing a feed and connecting an
+  account under a per-workspace advisory lock, ingesting personal items, personal-item enrichment
+  model calls, and requesting a manual build. Newsletters and captures over the daily limit are
+  still stored, but marked in `quota_exclusion`; holds apply only for their local day and only while
+  quotas are on, and enrich and edition windows leave active holds out while the build records them
+  in the trace for "What was left out", titled and attributed only. Model token holds apply only on
+  the workspace's current local day. **Shared work is never charged to a workspace:** shared-item
+  enrichments, shared theme caches and shared pair answers are recorded with no workspace (or not
+  checked), and anything with no workspace in `llm_usage` is ignored by the quota. Small ranking
+  embeddings (preference and theme queries) are counted but never blocked; re-embedding is operator
+  maintenance recorded with no workspace and never blocked by a workspace limit. The call guard
+  estimates tokens from prompt length before each personal-item enrichment call; endpoints that
+  omit usage are recorded from prompt and response-length estimates with `llm_usage.estimated`, and
+  because calls can overshoot and concurrent model work exists, a limit can be exceeded by about
+  one call. Personal item summaries and discussions record their workspace in `llm_usage`, while
+  shared-pair answers are recorded with no workspace, even with quotas off, so accounting stays
+  right. Usage is shown at Settings → Usage and near-limit notices on
   Today; plans are listed read-only at Settings → Instance; operators manage plans and assignments
   with `lf plans`.
 - The core connects to Postgres as three roles:

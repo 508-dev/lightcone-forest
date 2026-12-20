@@ -15,9 +15,7 @@ export function usageRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       const used = entry.limit === null
         ? `${entry.used} used ${entry.daily ? 'today' : 'now'} · No limit on your plan`
         : `${entry.used} of ${entry.limit} used ${entry.daily ? 'today' : 'now'}`;
-      const resets = entry.resetAt
-        ? html`Resets ${localTime(entry.resetAt, view.timezone)}.`
-        : html`Not a daily limit; it goes down when you remove one.`;
+      const resets = entry.daily ? html`Daily` : html`Not daily`;
       return html`<tr><th scope="row">${entry.label}</th><td>${used}</td><td>${resets}</td></tr>`;
     });
     return c.html(page('Usage', html`${notices(flash)}

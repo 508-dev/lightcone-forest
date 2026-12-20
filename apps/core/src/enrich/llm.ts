@@ -1,5 +1,6 @@
 import type { LlmFeatureConfig } from './config.ts';
 import { abortableSleep, acquireModelSlot } from '../models/concurrency.ts';
+import { estimateChatTokens } from '../quotas.ts';
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
@@ -10,6 +11,8 @@ export interface LlmResult {
   content: string;
   inputTokens: number;
   outputTokens: number;
+  /** True when the endpoint omitted usage and the counts are estimates. */
+  estimated?: boolean;
 }
 
 const TIMEOUT_MS = 180_000;
@@ -94,10 +97,15 @@ export async function chatOnce(cfg: LlmFeatureConfig, messages: ChatMessage[], o
         choices?: Array<{ message?: { content?: unknown; reasoning_content?: unknown } }>;
         usage?: { prompt_tokens?: number; completion_tokens?: number };
       };
+      const content = messageText(data.choices?.[0]?.message);
+      const prompt = data.usage?.prompt_tokens;
+      const completion = data.usage?.completion_tokens;
+      const estimated = typeof prompt !== 'number' || typeof completion !== 'number';
       return {
-        content: messageText(data.choices?.[0]?.message),
-        inputTokens: data.usage?.prompt_tokens ?? 0,
-        outputTokens: data.usage?.completion_tokens ?? 0,
+        content,
+        inputTokens: typeof prompt === 'number' ? prompt : estimateChatTokens(messages),
+        outputTokens: typeof completion === 'number' ? completion : Math.max(0, Math.ceil(content.length / 4)),
+        ...(estimated ? { estimated: true } : {}),
       };
     }
   } finally {

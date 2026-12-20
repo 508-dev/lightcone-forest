@@ -147,6 +147,8 @@ async function withRetry<T>(fn: () => Promise<T>, attempts = 3, signal?: AbortSi
  */
 type EmbeddingOutcome = { vector: number[] } | { error: unknown };
 
+export interface EmbedManyOptions { enforceBudget?: boolean; quotasOn?: boolean }
+
 async function embedManyOutcomes(
   db: Kysely<Database>,
   cfg: LlmFeatureConfig,
@@ -155,6 +157,7 @@ async function embedManyOutcomes(
   workspaceId?: string | null,
   continueOnInputError = false,
   signal?: AbortSignal,
+  opts: EmbedManyOptions = {},
 ): Promise<EmbeddingOutcome[]> {
   const outcomes: EmbeddingOutcome[] = [];
   const key = JSON.stringify([cfg.baseUrl, cfg.model]);
@@ -162,7 +165,9 @@ async function embedManyOutcomes(
     if (signal?.aborted) throw signal.reason ?? new DOMException('This operation was aborted', 'AbortError');
     const size = oneAtATime.has(key) ? 1 : Math.max(1, batchSize);
     const chunk = inputs.slice(i, i + size);
-    await checkModelBudget(db, workspaceId, estimateEmbeddingTokens(chunk));
+    if (opts.enforceBudget !== false) {
+      await checkModelBudget(db, workspaceId, estimateEmbeddingTokens(chunk), { quotasOn: opts.quotasOn });
+    }
     let result: Awaited<ReturnType<typeof embedOnce>>;
     try {
       result = await withRetry(() => embedOnce(cfg, chunk, { signal }), 3, signal);
@@ -184,12 +189,14 @@ async function embedManyOutcomes(
     }
     i += chunk.length;
     outcomes.push(...result.vectors.map(vector => ({ vector })));
+    const estimated = result.inputTokens === undefined;
     await insertLlmUsage(db, {
       feature: EMBEDDING_KIND,
       workspaceId,
       model: cfg.model,
-      inputTokens: result.inputTokens ?? 0,
+      inputTokens: result.inputTokens ?? estimateEmbeddingTokens(chunk),
       outputTokens: 0,
+      estimated,
     });
   }
   return outcomes;
@@ -197,8 +204,9 @@ async function embedManyOutcomes(
 
 export async function embedMany(
   db: Kysely<Database>, cfg: LlmFeatureConfig, inputs: string[], batchSize: number, workspaceId?: string | null, signal?: AbortSignal,
+  opts: EmbedManyOptions = {},
 ): Promise<number[][]> {
-  const outcomes = await embedManyOutcomes(db, cfg, inputs, batchSize, workspaceId, false, signal);
+  const outcomes = await embedManyOutcomes(db, cfg, inputs, batchSize, workspaceId, false, signal, opts);
   return outcomes.map(outcome => {
     if ('error' in outcome) throw outcome.error;
     return outcome.vector;
@@ -255,7 +263,8 @@ async function prepareStoryEmbedding(db: Kysely<Database>, itemId: string, confi
 /** Embed batches without combining texts belonging to different workspaces. */
 export async function runStoryEmbeddings(
   db: Kysely<Database>, itemIds: string[], config: EnrichConfig,
-  hooks: { check?: () => Promise<void>; progress?: (id: string, status: EnrichStatus) => Promise<void>; signal?: AbortSignal } = {},
+  hooks: { check?: () => Promise<void>; progress?: (id: string, status: EnrichStatus) => Promise<void>; signal?: AbortSignal;
+    chargeWorkspace?: boolean; enforceBudget?: boolean; quotasOn?: boolean } = {},
 ): Promise<EnrichStatus[]> {
   const statuses: EnrichStatus[] = [];
   let pending: Array<{ itemId: string; input: string; hash: string; workspaceId: string | null; shared: boolean }> = [];
@@ -289,8 +298,9 @@ export async function runStoryEmbeddings(
           let outcomes: EmbeddingOutcome[] | undefined;
           let failure: unknown;
           try {
+            const workspaceId = hooks.chargeWorkspace === false ? null : remaining[0]!.workspaceId;
             outcomes = await embedManyOutcomes(db, config.embedding, remaining.map(p => p.input), config.embeddingBatchSize,
-              remaining[0]!.workspaceId, true, hooks.signal);
+              workspaceId, true, hooks.signal, { enforceBudget: hooks.enforceBudget, quotasOn: hooks.quotasOn });
           } catch (error) { failure = error; }
           if (hooks.signal?.aborted) throw failure ?? hooks.signal.reason ?? new DOMException('This operation was aborted', 'AbortError');
           if (failure instanceof QuotaError) {
@@ -506,8 +516,9 @@ export async function ensureThemeQueryEmbeddings(
   cacheOnly = false,
   workspaceId?: string,
   signal?: AbortSignal,
+  opts: { chargeWorkspace?: boolean } = {},
 ): Promise<Map<string, number[]>> {
-  if (workspaceId) return ensureWorkspaceThemeQueries(db, workspaceId, themes, config, cacheOnly, signal);
+  if (workspaceId) return ensureWorkspaceThemeQueries(db, workspaceId, themes, config, cacheOnly, signal, opts);
   themes = await sharedThemeTexts(db, themes);
   const normToText = new Map<string, string>();
   for (const theme of themes) {
@@ -557,6 +568,7 @@ export async function ensureThemeQueryEmbeddings(
         config.embeddingBatchSize,
         undefined,
         signal,
+        { enforceBudget: false },
       );
       if (!(await info.stillOwns())) leaseLost();
       for (let i = 0; i < todo.length; i++) {
@@ -582,6 +594,7 @@ export async function ensureStoryQueryEmbeddings(
   cacheOnly = false,
   workspaceId?: string,
   signal?: AbortSignal,
+  opts: { chargeWorkspace?: boolean } = {},
 ): Promise<Map<string, number[]>> {
   const result = new Map<string, number[]>();
   const unique = [...new Set(itemIds)];
@@ -635,7 +648,8 @@ export async function ensureStoryQueryEmbeddings(
     const work = async (info: { stillOwns: () => Promise<boolean> }): Promise<void> => {
       const todo = entries.filter(entry => !result.has(entry.itemId));
       if (!todo.length) return;
-      const vectors = await embedMany(db, config.embedding, todo.map(entry => entry.text), config.embeddingBatchSize, owner, signal);
+      const vectors = await embedMany(db, config.embedding, todo.map(entry => entry.text), config.embeddingBatchSize,
+        opts.chargeWorkspace === false ? null : owner, signal, { enforceBudget: false });
       if (!(await info.stillOwns())) leaseLost();
       for (let i = 0; i < todo.length; i++) {
         const { itemId, text } = todo[i]!;
@@ -667,7 +681,8 @@ export async function ensureStoryQueryEmbeddings(
 }
 
 /** Same query path as themes, but private text is cached only in its owning workspace and model. */
-async function ensureWorkspaceThemeQueries(db: Kysely<Database>, workspace: string, texts: string[], config: EnrichConfig, cacheOnly: boolean, signal?: AbortSignal) {
+async function ensureWorkspaceThemeQueries(db: Kysely<Database>, workspace: string, texts: string[], config: EnrichConfig, cacheOnly: boolean,
+  signal?: AbortSignal, opts: { chargeWorkspace?: boolean } = {}) {
   const result=new Map<string,number[]>();
   if(!texts.length)return result;
   const unique=new Map(texts.map(t=>[normalizeTheme(t),t]));
@@ -687,7 +702,7 @@ async function ensureWorkspaceThemeQueries(db: Kysely<Database>, workspace: stri
       const todo = missing.filter(n => !vectors.has(n));
       if (!todo.length) return;
       const embedded=await embedMany(db,config.embedding,todo.map(n=>queryEmbeddingInput(unique.get(n)!,config.embedding.queryTemplate)),
-        config.embeddingBatchSize,workspace,signal);
+        config.embeddingBatchSize, opts.chargeWorkspace === false ? null : workspace, signal, { enforceBudget: false });
       if (!(await info.stillOwns())) leaseLost();
       for(let i=0;i<todo.length;i++) {
         const vec=embedded[i];if(!vec?.length||!vec.every(Number.isFinite)||!vec.some(v=>v!==0))continue;

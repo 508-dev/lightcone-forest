@@ -10,7 +10,7 @@ import { JSDOM } from 'jsdom';
 import { setupTestDb, teardownTestDb, createWorkspaceUser, makeToken, type TestDb } from './helpers.ts';
 import { withSystem } from '../src/db/scope.ts';
 import * as admin from '../src/admin.ts';
-import { addFeed } from '../src/feeds/admin.ts';
+import { addFeed, resubscribeFeed } from '../src/feeds/admin.ts';
 import { importOpml, importOpmlReport } from '../src/feeds/opml.ts';
 import { ingestPersonal, ingestSource } from '../src/ingest.ts';
 import { createApp } from '../src/server/app.ts';
@@ -18,7 +18,8 @@ import { readConfig } from '../src/config.ts';
 import { signedIn, enrichFor, deadUrl } from './run-fixtures.ts';
 import { Browser } from './ui-helpers.ts';
 import { createLoginAuth, inviteUser } from '../src/login-auth.ts';
-import { createPlan, assignPlan, listPlans, QuotaError, workspaceUsage, localDayBounds, resetText, DEFAULT_PLAN_LIMITS, quotaLimitsSchema } from '../src/quotas.ts';
+import { createPlan, assignPlan, listPlans, QuotaError, workspaceUsage, localDayBounds, resetText, DEFAULT_PLAN_LIMITS, quotaLimitsSchema,
+  checkSocialAccountAllowed, estimateChatTokens, estimateEmbeddingTokens } from '../src/quotas.ts';
 import { enrichWindow } from '../src/feeds/enrich.ts';
 import { loadWindowItems } from '../src/edition/window.ts';
 import { buildEditionForWorkspace } from '../src/edition/build.ts';
@@ -31,6 +32,8 @@ import { importAccountExport } from '../src/account/import.ts';
 import { generateSecretsKey } from '../src/social/crypto.ts';
 import { storeCredential } from '../src/social/credentials.ts';
 import { modelJudge } from '../src/edition/group-store.ts';
+import { embedMany } from '../src/enrich/embedding.ts';
+import { requestReembed, runReembedJob, latestEmbeddingJob } from '../src/models/reembed.ts';
 
 let t: TestDb;
 const previousKey = process.env.LF_SECRETS_KEY;
@@ -63,10 +66,18 @@ async function planWith(workspaceId: string, limits: Record<string, number | und
 async function workspace(name: string) {
   return createWorkspaceUser(t.systemDb, name, 'reader');
 }
+async function browserFor(ws: { slug: string }) {
+  const token = await withSystem(t.systemDb, db => inviteUser(db, ws.slug, `${ws.slug}@example.test`));
+  const session = await createLoginAuth(t.systemDb).finishSetup(token, 'a synthetic quota password');
+  if (typeof session === 'string') throw new Error(session);
+  const browser = new Browser(createApp({ config: readConfig(), appDb: t.appDb, systemDb: t.systemDb }));
+  browser.cookies.set('lf_session', session.token);
+  return browser;
+}
 const TODAY_UTC = () => new Date().toISOString().slice(0, 10);
 
 /** A loopback OpenAI-compatible model server with configurable reported tokens and chat content. */
-async function modelServer(opts: { chatContent?: string; chatTokens?: [number, number]; embedTokens?: number } = {}) {
+async function modelServer(opts: { chatContent?: string; chatTokens?: [number, number]; embedTokens?: number; omitUsage?: boolean } = {}) {
   const requests: Array<{ path: string; body: Record<string, unknown> }> = [];
   const server: Server = createServer(async (req, res) => {
     let text = '';
@@ -78,12 +89,12 @@ async function modelServer(opts: { chatContent?: string; chatTokens?: [number, n
     if (req.url?.endsWith('/embeddings')) {
       const input = Array.isArray(body.input) ? body.input as string[] : [body.input as string];
       return res.end(JSON.stringify({ data: input.map((_, index) => ({ index, embedding: [1, 0, 0] })),
-        usage: { prompt_tokens: opts.embedTokens ?? 4 } }));
+        ...(opts.omitUsage ? {} : { usage: { prompt_tokens: opts.embedTokens ?? 4 } }) }));
     }
     const [input, output] = opts.chatTokens ?? [5, 5];
     res.end(JSON.stringify({ choices: [{ message: { content: opts.chatContent ??
       JSON.stringify({ summary: 'A synthetic summary.', one_line: 'Synthetic gist.', key_points: [] }) } }],
-      usage: { prompt_tokens: input, completion_tokens: output } }));
+      ...(opts.omitUsage ? {} : { usage: { prompt_tokens: input, completion_tokens: output } }) }));
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const port = (server.address() as { port: number }).port;
@@ -102,7 +113,9 @@ test('with quotas off, configured plans have no effect and no quota UI appears',
   await planWith(a.workspaceId, { active_feeds: 0, new_feeds_per_day: 0, social_accounts: 0,
     newsletters_per_day: 0, captures_per_day: 0, model_tokens_per_day: 0, manual_builds_per_day: 0 });
   await quotas(false);
-  await addFeed(t.systemDb, a.workspaceId, 'https://off.example.test/feed');
+  await setSetting(t.systemDb, a.workspaceId, 'edition.timezone', 'UTC');
+  await checkSocialAccountAllowed(t.systemDb, a.workspaceId); // social_accounts:0 is ignored while quotas are off
+  const offFeed = await addFeed(t.systemDb, a.workspaceId, 'https://off.example.test/feed', { personal: true });
   const captureSource = (await sql<{id:string}>`insert into source(kind,platform,key,scope,owner_workspace_id)
     values ('capture','reddit','capture:off','personal',${a.workspaceId}) returning id`.execute(t.systemDb)).rows[0]!.id;
   const outcome = await ingestPersonal({ appDb: t.appDb, userId: a.userId, workspaceId: a.workspaceId, sourceId: captureSource,
@@ -125,6 +138,10 @@ test('with quotas off, configured plans have no effect and no quota UI appears',
     const { completeJson } = await import('../src/enrich/complete.ts');
     const { z } = await import('zod');
     await completeJson(t.systemDb, 'off-test', cfg.articleSummary, [{ role: 'user', content: 'hello' }], z.object({ summary: z.string() }), { workspaceId: a.workspaceId });
+    // Intended metering correction: personal summaries carry their workspace even with quotas off.
+    await ingestSource(t.systemDb, offFeed, [feedItem('off-personal')]);
+    await enrichWindow(t.systemDb, a.workspaceId, TODAY_UTC(), cfg);
+    assert.ok((await sql`select 1 from llm_usage where feature='article_summary' and workspace_id=${a.workspaceId}`.execute(t.systemDb)).rows.length > 0);
     assert.ok(personal);
   } finally { await models.close(); }
   const reader = await signedIn(t, 'No quota UI', { enrich: enrichFor(await deadUrl()) });
@@ -285,6 +302,19 @@ test('newsletters and captures over the daily limit are stored, not enriched, an
     assert.match(String(cap2.notice), /capture limit/);
     const heldCap = (await sql<{id:string}>`select id from item where source_item_id='t3_held'`.execute(t.systemDb)).rows[0]!;
     assert.ok(heldCap, 'over-limit capture is stored');
+    // Reddit comments belong to the post capture and do not consume the daily capture count.
+    const comment = await app.request('/api/v1/ingest', { method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ items: [{
+        sourcePlatform: 'reddit', sourceId: 't1_commentkept', type: 'note', content: 'A captured comment in the kept thread.',
+        capture: { kind: 'comment', subreddit: 'FixtureGarden', capturedAt: now },
+        thread: { root: 't3_kept', parent: 't3_kept' }, engagement: { score: 1, comments: 0 },
+      }] }) });
+    assert.equal(comment.status, 200);
+    const commentBody = await comment.json() as Record<string, unknown>;
+    assert.equal(commentBody.accepted, 1);
+    assert.equal(commentBody.overLimit, undefined);
+    assert.equal((await sql<{n:number}>`select count(*)::int as n from quota_exclusion q join item i on i.id=q.item_id
+      where i.source_item_id='t1_commentkept'`.execute(t.systemDb)).rows[0]!.n, 0);
 
     // A normal feed story on the same day keeps the edition real.
     const feed = await addFeed(t.systemDb, a.workspaceId, 'https://normal.example.test/feed', { title: 'Normal Feed' });
@@ -296,7 +326,7 @@ test('newsletters and captures over the daily limit are stored, not enriched, an
     const results = await enrichWindow(t.systemDb, a.workspaceId, day, cfg);
     assert.ok(results.some(r => r.id === (heldMail as {id:string}).id) === false, 'held newsletter was not enriched');
     assert.equal((await sql<{n:number}>`select count(*)::int as n from enrichment where item_id in (${heldMail.id},${heldCap.id})`.execute(t.systemDb)).rows[0]!.n, 0);
-    assert.equal((await loadWindowItems(t.systemDb, a.workspaceId, day, 'UTC')).some(i => i.id === heldMail.id || i.id === heldCap.id), false);
+    assert.equal((await loadWindowItems(t.systemDb, a.workspaceId, day, 'UTC', { quotasOn: true })).some(i => i.id === heldMail.id || i.id === heldCap.id), false);
     assert.equal((await loadWindowItems(t.systemDb, a.workspaceId, day, 'UTC', { includeHeld: true })).some(i => i.id === heldMail.id), true);
 
     const built = await buildEditionForWorkspace(t.systemDb, a.workspaceId, day,
@@ -516,7 +546,17 @@ test('manual build limit refuses beyond the cap with reset time; scheduled runs 
   } finally { await quotas(false); }
 });
 
-test('day boundaries follow the workspace time zone (UTC+14)', { timeout: 30000 }, async () => {
+test('day boundaries follow the workspace time zone (UTC+14 and DST)', { timeout: 30000 }, async () => {
+  const spring = localDayBounds('America/New_York', new Date('2026-03-08T12:00:00Z'));
+  assert.equal(spring.day, '2026-03-08');
+  assert.equal(spring.start.toISOString(), '2026-03-08T05:00:00.000Z');
+  assert.equal(spring.end.toISOString(), '2026-03-09T04:00:00.000Z');
+  assert.equal(spring.end.getTime() - spring.start.getTime(), 23 * 3600_000);
+  const fall = localDayBounds('America/New_York', new Date('2026-11-01T12:00:00Z'));
+  assert.equal(fall.day, '2026-11-01');
+  assert.equal(fall.start.toISOString(), '2026-11-01T04:00:00.000Z');
+  assert.equal(fall.end.toISOString(), '2026-11-02T05:00:00.000Z');
+  assert.equal(fall.end.getTime() - fall.start.getTime(), 25 * 3600_000);
   const zone = 'Pacific/Kiritimati';
   const beforeMidnight = new Date('2026-12-20T09:59:00Z'); // 23:59 local on the 20th
   const afterMidnight = new Date('2026-12-20T10:01:00Z');  // 00:01 local on the 21st
@@ -576,6 +616,9 @@ test('plans: CLI create, edit, assign and usage; validation errors; unset means 
   await assert.rejects(run('create', 'neg', '--active-feeds', '-1'), /whole number of 0 or more/);
   await assert.rejects(run('create', 'frac', '--captures', '1.5'), /whole number of 0 or more/);
   await assert.rejects(run('create', 'unknown', '--nonsense', '1'), /Unknown plan limit option/);
+  await assert.rejects(run('create', 'alias', '--active-feeds-per-day', '1'), /Unknown plan limit option/);
+  await assert.rejects(run('edit', 'trial', '--model-tokens'), /whole number of 0 or more/);
+  await assert.rejects(run('edit', 'trial', '--model-tokens', ''), /whole number of 0 or more/);
   await assert.rejects(run('edit', 'missing', '--active-feeds', '1'), /Plan not found/);
   await assert.rejects(run('edit', 'trial'), /at least one limit/);
   await assert.rejects(run('assign', '--workspace', a.slug, '--plan', 'missing'), /Plan not found/);
@@ -591,8 +634,13 @@ test('plans: CLI create, edit, assign and usage; validation errors; unset means 
   assert.equal(usage.usage.active_feeds.limit, null, 'an edited-away limit is unlimited');
   assert.equal(usage.usage.social_accounts.used, 0);
   // Unset limits really mean unlimited: with only social_accounts set, adding several feeds works.
+  await createPlan(t.systemDb, 'broken', {});
+  await sql`update quota_plan set limits='{"active_feeds": -1}'::jsonb where name='broken'`.execute(t.systemDb);
+  const broken = await workspace('Broken plan workspace');
+  await assignPlan(t.systemDb, broken.workspaceId, 'broken');
   await quotas(true);
   try {
+    await addFeed(t.systemDb, broken.workspaceId, 'https://broken-plan.example.test/feed');
     await addFeed(t.systemDb, a.workspaceId, 'https://unlimited-1.example.test/feed');
     await addFeed(t.systemDb, a.workspaceId, 'https://unlimited-2.example.test/feed');
     await addFeed(t.systemDb, a.workspaceId, 'https://unlimited-3.example.test/feed');
@@ -605,7 +653,7 @@ test('Settings → Usage shows limits, usage and reset; Today notices at 80%; In
   try {
     const reader = await signedIn(t, 'Usage UI', { jobsEnabled: false });
     await setSetting(t.systemDb, reader.workspaceId, 'edition.timezone', 'Pacific/Kiritimati');
-    await planWith(reader.workspaceId, { active_feeds: 200, new_feeds_per_day: 50, social_accounts: 1, newsletters_per_day: 50,
+    await planWith(reader.workspaceId, { active_feeds: 200, new_feeds_per_day: 50, social_accounts: 2, newsletters_per_day: 50,
       captures_per_day: 5, model_tokens_per_day: 1000, manual_builds_per_day: 3 });
     const response = await reader.browser.request('/settings/usage');
     assert.equal(response.status, 200);
@@ -616,7 +664,10 @@ test('Settings → Usage shows limits, usage and reset; Today notices at 80%; In
       for (const label of ['Active feeds', 'New feeds today', 'Connected social accounts', 'Newsletter messages today',
         'Captured items today', 'Model tokens today', 'Manual editions today']) assert.ok(words.includes(label), label);
       assert.match(words, /Pacific\/Kiritimati/);
-      assert.match(words, /Resets/);
+      assert.match(words, /Daily limits reset/);
+      const resetCells = [...dom.window.document.querySelectorAll('#usage tbody tr')].map(tr => tr.children[2]?.textContent);
+      assert.equal(resetCells.filter(cell => cell === 'Daily').length, 5, 'daily rows share the reset note at the top');
+      assert.deepEqual(resetCells.filter(cell => cell === 'Not daily').length, 2);
       assert.ok(dom.window.document.querySelector('#usage'));
       assert.ok(dom.window.document.querySelector('.table-wrap'));
     } finally { dom.window.close(); }
@@ -633,6 +684,12 @@ test('Settings → Usage shows limits, usage and reset; Today notices at 80%; In
     assert.match(today, /near your plan's limit/i);
     assert.match(today, /4 of 5 captured items today/);
     assert.match(today, /href="\/settings\/usage"/);
+    // At or above a limit the notice says reached, not near.
+    await planWith(reader.workspaceId, { social_accounts: 1, captures_per_day: 10 });
+    const reachedPage = await reader.browser.get('/today');
+    assert.match(reachedPage, /You've reached your plan's limit/);
+    assert.match(reachedPage, /1 of 1 social accounts \(reached\)/);
+    assert.doesNotMatch(reachedPage, /near your plan's limit/i);
     // The admin sees plans read-only and a workspace count, with no reader content.
     await sql`update app_user set is_admin=true where id=${reader.userId}`.execute(t.systemDb);
     const instance = await reader.browser.get('/settings/instance');
@@ -643,4 +700,321 @@ test('Settings → Usage shows limits, usage and reset; Today notices at 80%; In
     assert.doesNotMatch(instance, /action="\/settings\/instance\/plan/);
     await sql`update app_user set is_admin=false where id=${reader.userId}`.execute(t.systemDb);
   } finally { await quotas(false); }
+});
+
+test('concurrent feed adds, social connects and OPML imports stop exactly at the plan limits', { timeout: 60000 }, async () => {
+  await quotas(true);
+  process.env.LF_SECRETS_KEY ??= generateSecretsKey();
+  try {
+    const feeds = await workspace('Race feeds');
+    await planWith(feeds.workspaceId, { active_feeds: 3, new_feeds_per_day: 10 });
+    const feedResults = await Promise.all(Array.from({ length: 8 }, (_, i) =>
+      addFeed(t.systemDb, feeds.workspaceId, `https://race-${i}.example.test/feed`).then(() => true, (error: unknown) => {
+        assert.ok(error instanceof QuotaError, String(error));
+        return false;
+      })));
+    assert.equal(feedResults.filter(Boolean).length, 3);
+    assert.equal((await sql<{n:number}>`select count(*)::int as n from subscription sub join source s on s.id=sub.source_id
+      where sub.workspace_id=${feeds.workspaceId} and sub.ended_at is null and s.kind='rss'`.execute(t.systemDb)).rows[0]!.n, 3);
+
+    const social = await workspace('Race social');
+    await planWith(social.workspaceId, { social_accounts: 2 });
+    const socialResults = await Promise.all(Array.from({ length: 6 }, (_, i) => storeCredential(t.systemDb, {
+      workspaceId: social.workspaceId, userId: social.userId, network: 'bluesky', accountId: `did:example:race-${i}`,
+      handle: `race-${i}.example.test`, server: 'https://pds.example.test', secret: 'synthetic-secret',
+    }).then(() => true, (error: unknown) => {
+      assert.ok(error instanceof QuotaError, String(error));
+      return false;
+    })));
+    assert.equal(socialResults.filter(Boolean).length, 2);
+    assert.equal((await sql<{n:number}>`select count(*)::int as n from source_credential
+      where workspace_id=${social.workspaceId} and disconnected_at is null`.execute(t.systemDb)).rows[0]!.n, 2);
+
+    const bulk = await workspace('Race bulk');
+    await planWith(bulk.workspaceId, { active_feeds: 4, new_feeds_per_day: 99 });
+    const xml = (prefix: string) => `<opml><body>${[1, 2, 3].map(n =>
+      `<outline text="${prefix} ${n}" xmlUrl="https://${prefix}-${n}.example.test/rss"/>`).join('')}</body></opml>`;
+    const imports = await Promise.all(['a', 'b', 'c'].map(prefix => importOpml(t.systemDb, bulk.workspaceId, xml(prefix))));
+    assert.equal(imports.reduce((n, r) => n + r.imported, 0), 4);
+    assert.equal(imports.reduce((n, r) => n + r.skipped.length, 0), 5);
+    assert.equal((await sql<{n:number}>`select count(*)::int as n from subscription sub join source s on s.id=sub.source_id
+      where sub.workspace_id=${bulk.workspaceId} and sub.ended_at is null and s.kind='rss'`.execute(t.systemDb)).rows[0]!.n, 4);
+  } finally { await quotas(false); }
+});
+
+test('duplicate resubscribe is a no-op and does not reset added_at or recheck the active limit', { timeout: 30000 }, async () => {
+  await quotas(true);
+  try {
+    const a = await workspace('Resubscribe duplicate');
+    await setSetting(t.systemDb, a.workspaceId, 'edition.timezone', 'UTC');
+    await planWith(a.workspaceId, { active_feeds: 2, new_feeds_per_day: 99 });
+    await addFeed(t.systemDb, a.workspaceId, 'https://resub-one.example.test/feed');
+    const second = await addFeed(t.systemDb, a.workspaceId, 'https://resub-two.example.test/feed');
+    const subId = (await sql<{id:string}>`select id from subscription where workspace_id=${a.workspaceId} and source_id=${second}`.execute(t.systemDb)).rows[0]!.id;
+    await sql`update subscription set ended_at=now(), added_at=now()-interval '3 days' where id=${subId}`.execute(t.systemDb);
+    assert.deepEqual(await Promise.all([resubscribeFeed(t.systemDb, a.workspaceId, subId), resubscribeFeed(t.systemDb, a.workspaceId, subId)]), [true, true]);
+    const firstAdded = (await sql<{added_at:Date}>`select added_at from subscription where id=${subId}`.execute(t.systemDb)).rows[0]!.added_at.getTime();
+    await new Promise(resolve => setTimeout(resolve, 25));
+    await planWith(a.workspaceId, { active_feeds: 1, new_feeds_per_day: 99 });
+    assert.equal(await resubscribeFeed(t.systemDb, a.workspaceId, subId), true, 'already active is a no-op even above the active limit');
+    const againAdded = (await sql<{added_at:Date}>`select added_at from subscription where id=${subId}`.execute(t.systemDb)).rows[0]!.added_at.getTime();
+    assert.equal(againAdded, firstAdded);
+    assert.equal((await sql<{n:number}>`select count(*)::int as n from subscription where workspace_id=${a.workspaceId} and ended_at is null`.execute(t.systemDb)).rows[0]!.n, 2);
+  } finally { await quotas(false); }
+});
+
+test('stale holds: quotas off releases them, and newsletter/capture holds only count for their day', { timeout: 40000 }, async () => {
+  await quotas(true);
+  const models = await modelServer();
+  try {
+    const a = await workspace('Stale holds');
+    await setSetting(t.systemDb, a.workspaceId, 'edition.timezone', 'UTC');
+    await planWith(a.workspaceId, { captures_per_day: 1 });
+    const source = (await sql<{id:string}>`insert into source(kind,platform,key,scope,owner_workspace_id)
+      values ('capture','reddit','capture:stale','personal',${a.workspaceId}) returning id`.execute(t.systemDb)).rows[0]!.id;
+    const post = (id: string) => ({ sourcePlatform: 'reddit', sourceId: `t3_${id}`, type: 'note', title: `Stale capture ${id}`,
+      url: `https://www.reddit.com/r/FixtureGarden/comments/${id}/`,
+      capture: { kind: 'post', subreddit: 'FixtureGarden', capturedAt: new Date().toISOString() }, engagement: { score: 1, comments: 0 } });
+    const first = await ingestPersonal({ appDb: t.appDb, userId: a.userId, workspaceId: a.workspaceId, sourceId: source, items: [post('kept')] });
+    assert.equal(first.overLimit, undefined);
+    const second = await ingestPersonal({ appDb: t.appDb, userId: a.userId, workspaceId: a.workspaceId, sourceId: source, items: [post('held')] });
+    assert.equal(second.overLimit, 1);
+    const heldId = (await sql<{id:string}>`select id from item where source_id=${source} and source_item_id='t3_held'`.execute(t.systemDb)).rows[0]!.id;
+    const day = TODAY_UTC();
+    const cfg = enrichFor(models.url);
+    assert.equal((await loadWindowItems(t.systemDb, a.workspaceId, day, 'UTC', { quotasOn: true })).some(i => i.id === heldId), false);
+    const built = await buildEditionForWorkspace(t.systemDb, a.workspaceId, day,
+      { waitMs: 0, enrichConfig: cfg, linkSecret: 'secret', publicBaseUrl: 'http://127.0.0.1:47816' });
+    assert.ok(built?.editionId);
+    assert.equal(built.overLimit, 1);
+
+    await quotas(false);
+    assert.equal((await loadWindowItems(t.systemDb, a.workspaceId, day, 'UTC')).some(i => i.id === heldId), true, 'quotas off shows held items normally');
+    const builtOff = await buildEditionForWorkspace(t.systemDb, a.workspaceId, day,
+      { waitMs: 0, enrichConfig: cfg, linkSecret: 'secret', publicBaseUrl: 'http://127.0.0.1:47816' });
+    assert.ok(builtOff?.editionId);
+    assert.equal(builtOff.overLimit, undefined);
+    const offTrace = (await sql<{trace:{heldBack?:unknown[]}}>`select trace from edition where id=${builtOff.editionId}`.execute(t.systemDb)).rows[0]!.trace;
+    assert.equal(offTrace.heldBack, undefined);
+    const browser = await browserFor(a);
+    const leftOutOff = await browser.get(`/editions/${builtOff.editionId}/left-out`);
+    assert.doesNotMatch(leftOutOff, /Over today(?:&#39;|')s capture limit/);
+
+    await quotas(true);
+    await sql`update quota_exclusion set day=${day}::date - 1 where workspace_id=${a.workspaceId} and item_id=${heldId}`.execute(t.systemDb);
+    assert.equal((await loadWindowItems(t.systemDb, a.workspaceId, day, 'UTC', { quotasOn: true })).some(i => i.id === heldId), true, 'a hold only counts for its own day');
+    const builtNext = await buildEditionForWorkspace(t.systemDb, a.workspaceId, day,
+      { waitMs: 0, enrichConfig: cfg, linkSecret: 'secret', publicBaseUrl: 'http://127.0.0.1:47816' });
+    assert.ok(builtNext?.editionId);
+    assert.equal(builtNext.overLimit, undefined);
+    const nextTrace = (await sql<{trace:{heldBack?:unknown[]}}>`select trace from edition where id=${builtNext.editionId}`.execute(t.systemDb)).rows[0]!.trace;
+    assert.equal(nextTrace.heldBack, undefined);
+  } finally { await models.close(); await quotas(false); }
+});
+
+test('a model-token hold is released after the reset and the item is enriched again', { timeout: 40000 }, async () => {
+  await quotas(true);
+  const models = await modelServer();
+  try {
+    const a = await workspace('Token hold reset');
+    await setSetting(t.systemDb, a.workspaceId, 'edition.timezone', 'UTC');
+    await planWith(a.workspaceId, { model_tokens_per_day: 0 });
+    const feed = await addFeed(t.systemDb, a.workspaceId, 'https://hold-reset.example.test/feed', { personal: true, title: 'Personal' });
+    await ingestSource(t.systemDb, feed, [feedItem('hold-reset')]);
+    const itemId = (await sql<{id:string}>`select id from item where source_item_id='hold-reset'`.execute(t.systemDb)).rows[0]!.id;
+    const day = TODAY_UTC();
+    const cfg = enrichFor(models.url);
+    const first = await enrichWindow(t.systemDb, a.workspaceId, day, cfg);
+    assert.equal(first.find(r => r.id === itemId)?.summary, 'over_limit');
+    const currentDay = localDayBounds('UTC').day;
+    const held = (await sql<{day:string;reason:string}>`select day::text,reason from quota_exclusion where item_id=${itemId}`.execute(t.systemDb)).rows[0]!;
+    assert.deepEqual([held.day, held.reason], [currentDay, 'model_tokens']);
+
+    // Simulate the local day reset: the hold belongs to yesterday and the plan has budget again.
+    await sql`update quota_exclusion set day=${currentDay}::date - 1 where item_id=${itemId}`.execute(t.systemDb);
+    await planWith(a.workspaceId, { model_tokens_per_day: 100000 });
+    const second = await enrichWindow(t.systemDb, a.workspaceId, day, cfg);
+    const result = second.find(r => r.id === itemId)!;
+    assert.equal(result.summary, 'done');
+    assert.equal(result.embedding, 'done');
+    const built = await buildEditionForWorkspace(t.systemDb, a.workspaceId, day,
+      { waitMs: 0, enrichConfig: cfg, linkSecret: 'secret', publicBaseUrl: 'http://127.0.0.1:47816' });
+    assert.ok(built?.editionId);
+    assert.equal(built.overLimit, undefined);
+    const trace = (await sql<{trace:{heldBack?:unknown[]}}>`select trace from edition where id=${built.editionId}`.execute(t.systemDb)).rows[0]!.trace;
+    assert.equal(trace.heldBack, undefined);
+  } finally { await models.close(); await quotas(false); }
+});
+
+test('personal item embeddings are held by the token limit', { timeout: 40000 }, async () => {
+  await quotas(true);
+  const models = await modelServer();
+  try {
+    const a = await workspace('Embedding hold');
+    await setSetting(t.systemDb, a.workspaceId, 'edition.timezone', 'UTC');
+    await planWith(a.workspaceId, { model_tokens_per_day: 100000 });
+    const feed = await addFeed(t.systemDb, a.workspaceId, 'https://embed-hold.example.test/feed', { personal: true, title: 'Personal' });
+    await ingestSource(t.systemDb, feed, [feedItem('embed-hold')]);
+    const itemId = (await sql<{id:string}>`select id from item where source_item_id='embed-hold'`.execute(t.systemDb)).rows[0]!.id;
+    const day = TODAY_UTC();
+    const cfg = enrichFor(models.url);
+    const first = await enrichWindow(t.systemDb, a.workspaceId, day, cfg);
+    assert.equal(first.find(r => r.id === itemId)?.embedding, 'done');
+    await sql`delete from enrichment where item_id=${itemId} and kind='embedding'`.execute(t.systemDb);
+    const embeddingsBefore = models.requests.filter(r => r.path.endsWith('/embeddings')).length;
+    await planWith(a.workspaceId, { model_tokens_per_day: 0 });
+    const second = await enrichWindow(t.systemDb, a.workspaceId, day, cfg);
+    assert.equal(second.find(r => r.id === itemId)?.embedding, 'over_limit');
+    assert.equal(models.requests.filter(r => r.path.endsWith('/embeddings')).length, embeddingsBefore, 'no embedding request is sent over the limit');
+    assert.equal((await sql<{reason:string}>`select reason from quota_exclusion where item_id=${itemId}`.execute(t.systemDb)).rows[0]?.reason, 'model_tokens');
+  } finally { await models.close(); await quotas(false); }
+});
+
+test('model endpoints that omit usage are metered from estimates and still hit the token limit', { timeout: 40000 }, async () => {
+  await quotas(true);
+  const chatContent = JSON.stringify({ summary: 's'.repeat(60) });
+  const models = await modelServer({ omitUsage: true, chatContent });
+  try {
+    const a = await workspace('Usage omitted');
+    await setSetting(t.systemDb, a.workspaceId, 'edition.timezone', 'UTC');
+    await planWith(a.workspaceId, { model_tokens_per_day: 1000000 });
+    const { completeJson } = await import('../src/enrich/complete.ts');
+    const { z } = await import('zod');
+    const cfg = enrichFor(models.url);
+    const messages = [{ role: 'user' as const, content: 'a'.repeat(40) }];
+    await completeJson(t.systemDb, 'no-usage-chat', cfg.articleSummary, messages, z.object({ summary: z.string() }), { workspaceId: a.workspaceId });
+    await embedMany(t.systemDb, cfg.embedding, ['b'.repeat(80)], 1, a.workspaceId);
+    const chatRow = (await sql<{input_tokens:number;output_tokens:number;estimated:boolean}>`select input_tokens,output_tokens,estimated from llm_usage
+      where workspace_id=${a.workspaceId} and feature='no-usage-chat'`.execute(t.systemDb)).rows[0]!;
+    assert.deepEqual(chatRow, { input_tokens: estimateChatTokens(messages), output_tokens: Math.ceil(chatContent.length / 4), estimated: true });
+    const embedRow = (await sql<{input_tokens:number;output_tokens:number;estimated:boolean}>`select input_tokens,output_tokens,estimated from llm_usage
+      where workspace_id=${a.workspaceId} and feature='embedding'`.execute(t.systemDb)).rows[0]!;
+    assert.deepEqual(embedRow, { input_tokens: estimateEmbeddingTokens(['b'.repeat(80)]), output_tokens: 0, estimated: true });
+    const used = chatRow.input_tokens + chatRow.output_tokens + embedRow.input_tokens;
+    assert.ok(used > 0);
+    await planWith(a.workspaceId, { model_tokens_per_day: used });
+    const chatRequests = models.requests.filter(r => r.path.endsWith('/chat/completions')).length;
+    await assert.rejects(completeJson(t.systemDb, 'no-usage-chat', cfg.articleSummary, messages, z.object({ summary: z.string() }), { workspaceId: a.workspaceId }),
+      (error: unknown) => error instanceof QuotaError && error.limit === 'model_tokens_per_day');
+    assert.equal(models.requests.filter(r => r.path.endsWith('/chat/completions')).length, chatRequests, 'estimated usage blocks the next call');
+  } finally { await models.close(); await quotas(false); }
+});
+
+test('token pre-check includes the prompt estimate before usage reaches the limit', { timeout: 30000 }, async () => {
+  await quotas(true);
+  const models = await modelServer();
+  try {
+    const a = await workspace('Estimate precheck');
+    await setSetting(t.systemDb, a.workspaceId, 'edition.timezone', 'UTC');
+    await planWith(a.workspaceId, { model_tokens_per_day: 10 });
+    await sql`insert into llm_usage(workspace_id,feature,model,input_tokens,output_tokens,created_at)
+      values (${a.workspaceId},'synthetic','test-chat',6,0,now())`.execute(t.systemDb);
+    const { completeJson } = await import('../src/enrich/complete.ts');
+    const { z } = await import('zod');
+    const cfg = enrichFor(models.url);
+    const messages = [{ role: 'user' as const, content: 'a'.repeat(20) }]; // estimate 5; used 6 + 5 > limit 10
+    await assert.rejects(completeJson(t.systemDb, 'estimate-precheck', cfg.articleSummary, messages, z.object({ summary: z.string() }), { workspaceId: a.workspaceId }),
+      (error: unknown) => error instanceof QuotaError && error.limit === 'model_tokens_per_day');
+    assert.equal(models.requests.length, 0, 'the call is refused before any model request');
+  } finally { await models.close(); await quotas(false); }
+});
+
+test('a held newsletter digest holds its entries, and re-delivery keeps them held', { timeout: 40000 }, async () => {
+  await quotas(true);
+  try {
+    const a = await workspace('Held digest');
+    await setSetting(t.systemDb, a.workspaceId, 'edition.timezone', 'UTC');
+    await planWith(a.workspaceId, { newsletters_per_day: 1 });
+    const mail = (await sql<{id:string}>`insert into source(kind,platform,key,scope,owner_workspace_id)
+      values ('imap','email','newsletters','personal',${a.workspaceId}) returning id`.execute(t.systemDb)).rows[0]!.id;
+    const now = new Date().toISOString();
+    const message = (id: string, html?: string) => ({ sourcePlatform: 'email', sourceId: id, type: 'article',
+      title: `Digest issue ${id}`, content: `Issue ${id} body.`, ...(html ? { contentHtml: html } : {}), published: now,
+      actor: { name: 'Invented Editor', handle: 'editor@news.example.test' }, provenance: { fetchedVia: 'imap' } });
+    const entry = (n: number) => `<div><b><a href="https://story${n}.example.test/a">An invented headline number ${n}</a></b><p>${'Several plain words here. '.repeat(5)}</p></div>`;
+    const first = await ingestPersonal({ appDb: t.appDb, userId: a.userId, workspaceId: a.workspaceId, sourceId: mail, items: [message('plain-held')] });
+    assert.equal(first.accepted, 1);
+    const second = await ingestPersonal({ appDb: t.appDb, userId: a.userId, workspaceId: a.workspaceId, sourceId: mail,
+      items: [message('digest-held', [1, 2, 3].map(n => entry(n)).join(''))] });
+    assert.equal(second.overLimit, 1);
+    assert.equal(second.digestEntries, 3);
+    const root = (await sql<{id:string}>`select id from item where source_item_id='digest-held'`.execute(t.systemDb)).rows[0]!;
+    const children = (await sql<{id:string;title:string}>`select id,title from item where source_id=${mail} and thread_root='digest-held' order by source_item_id`.execute(t.systemDb)).rows;
+    assert.equal(children.length, 3);
+    const excluded = async () => (await sql<{n:number}>`select count(*)::int as n from quota_exclusion
+      where workspace_id=${a.workspaceId} and reason='newsletters' and item_id = any(${[root.id, ...children.map(c => c.id)]}::uuid[])`.execute(t.systemDb)).rows[0]!.n;
+    assert.equal(await excluded(), 4, 'the issue and all its entries are held');
+    const day = TODAY_UTC();
+    const visible = await loadWindowItems(t.systemDb, a.workspaceId, day, 'UTC', { quotasOn: true });
+    assert.equal(visible.some(i => children.some(c => c.id === i.id)), false);
+    const built = await buildEditionForWorkspace(t.systemDb, a.workspaceId, day,
+      { waitMs: 0, enrichConfig: enrichFor(await deadUrl()), linkSecret: 'secret', publicBaseUrl: 'http://127.0.0.1:47816' });
+    assert.ok(built?.editionId);
+    assert.equal(built.overLimit, 3);
+    const trace = (await sql<{trace:{heldBack?:Array<{itemId:string;reason:string}>}}>`select trace from edition where id=${built.editionId}`.execute(t.systemDb)).rows[0]!.trace;
+    assert.deepEqual(trace.heldBack?.map(h => h.reason), ['over_newsletter_limit', 'over_newsletter_limit', 'over_newsletter_limit']);
+
+    // Re-delivering the held issue with one new entry must leave the new entry held too.
+    const again = await ingestPersonal({ appDb: t.appDb, userId: a.userId, workspaceId: a.workspaceId, sourceId: mail,
+      items: [message('digest-held', [1, 2, 3, 4].map(n => entry(n)).join(''))] });
+    assert.equal(again.digestEntries, 4);
+    const childExcluded = (await sql<{n:number}>`select count(*)::int as n from item i join quota_exclusion q on q.item_id=i.id
+      where i.source_id=${mail} and i.thread_root='digest-held' and q.workspace_id=${a.workspaceId} and q.reason='newsletters'`.execute(t.systemDb)).rows[0]!.n;
+    assert.equal(childExcluded, 4, 'all four entries stay held after re-delivery');
+  } finally { await quotas(false); }
+});
+
+test('re-embedding is operator maintenance: not blocked by a workspace token limit and not charged to it', { timeout: 40000 }, async () => {
+  await quotas(true);
+  const models = await modelServer();
+  try {
+    const a = await workspace('Reembed quota');
+    await setSetting(t.systemDb, a.workspaceId, 'edition.timezone', 'UTC');
+    await planWith(a.workspaceId, { model_tokens_per_day: 100000 });
+    const feed = await addFeed(t.systemDb, a.workspaceId, 'https://reembed-quota.example.test/feed', { personal: true, title: 'Personal' });
+    await ingestSource(t.systemDb, feed, [feedItem('reembed-quota')]);
+    const itemId = (await sql<{id:string}>`select id from item where source_item_id='reembed-quota'`.execute(t.systemDb)).rows[0]!.id;
+    const day = TODAY_UTC();
+    const base = enrichFor(models.url);
+    const oldCfg = { ...base, embedding: { ...base.embedding, model: 'old-embedding' } };
+    await enrichWindow(t.systemDb, a.workspaceId, day, oldCfg);
+    assert.equal((await sql<{n:number}>`select count(*)::int as n from enrichment where item_id=${itemId}
+      and kind='embedding' and status='done' and model='old-embedding'`.execute(t.systemDb)).rows[0]!.n, 1);
+    await planWith(a.workspaceId, { model_tokens_per_day: 0 });
+    const newCfg = { ...base, embedding: { ...base.embedding, model: 'new-embedding' } };
+    const job = await requestReembed(t.systemDb, a.userId, newCfg.embedding.model);
+    await runReembedJob(t.systemDb, newCfg, { id: job.id });
+    const done = await latestEmbeddingJob(t.systemDb);
+    assert.equal(done?.status, 'done', done?.message);
+    assert.doesNotMatch(done?.message ?? '', /limit/);
+    assert.equal((await sql<{n:number}>`select count(*)::int as n from enrichment where item_id=${itemId}
+      and kind='embedding' and status='done' and model='new-embedding'`.execute(t.systemDb)).rows[0]!.n, 1);
+    const usage = (await sql<{workspace_id:string|null}>`select workspace_id from llm_usage where model='new-embedding'`.execute(t.systemDb)).rows;
+    assert.ok(usage.length > 0);
+    assert.ok(usage.every(row => row.workspace_id === null), 're-embedding is not charged to a workspace');
+  } finally { await models.close(); await quotas(false); }
+});
+
+test('a model-token hold from one edition day does not carry over to a later day', { timeout: 30000 }, async () => {
+  await quotas(true);
+  const models = await modelServer();
+  try {
+    const a = await workspace('Token hold later day');
+    await setSetting(t.systemDb, a.workspaceId, 'edition.timezone', 'UTC');
+    await planWith(a.workspaceId, { model_tokens_per_day: 0 });
+    const feed = await addFeed(t.systemDb, a.workspaceId, 'https://hold-later.example.test/feed', { personal: true, title: 'Personal' });
+    await ingestSource(t.systemDb, feed, [feedItem('hold-later')]);
+    const itemId = (await sql<{id:string}>`select id from item where source_item_id='hold-later'`.execute(t.systemDb)).rows[0]!.id;
+    const cfg = enrichFor(models.url);
+    const day = TODAY_UTC();
+    assert.equal((await enrichWindow(t.systemDb, a.workspaceId, day, cfg)).find(r => r.id === itemId)?.summary, 'over_limit');
+    await planWith(a.workspaceId, { model_tokens_per_day: 100000 });
+    const nextDay = new Date(Date.parse(`${day}T12:00:00.000Z`) + 24 * 3600_000).toISOString();
+    await sql`update item set published_at=${nextDay} where id=${itemId}`.execute(t.systemDb);
+    const laterDay = nextDay.slice(0, 10);
+    const later = await enrichWindow(t.systemDb, a.workspaceId, laterDay, cfg);
+    const result = later.find(r => r.id === itemId);
+    assert.equal(result?.summary, 'done');
+    assert.equal(result?.embedding, 'done');
+  } finally { await models.close(); await quotas(false); }
 });

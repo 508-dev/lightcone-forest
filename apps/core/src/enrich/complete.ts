@@ -44,6 +44,10 @@ export interface CompleteOptions {
   maxTokens?: number;
   signal?: AbortSignal;
   onUsage?: (usage: { inputTokens: number; outputTokens: number }) => void;
+  /** Set false for calls that should be counted but never blocked by the workspace token limit. */
+  enforceBudget?: boolean;
+  /** Precomputed quota feature flag for a whole operation, avoiding per-call reads. */
+  quotasOn?: boolean;
 }
 
 export async function completeJson<T>(
@@ -56,7 +60,9 @@ export async function completeJson<T>(
 ): Promise<T> {
   let lastContent = '';
   for (let attempt = 0; attempt < 2; attempt++) {
-    if (opts.record !== false) await checkModelBudget(db, opts.workspaceId, estimateChatTokens(messages));
+    if (opts.record !== false && opts.enforceBudget !== false) {
+      await checkModelBudget(db, opts.workspaceId, estimateChatTokens(messages), { quotasOn: opts.quotasOn });
+    }
     const result = await chatLlm(cfg, messages, { ...(opts.maxTokens ? { maxTokens: opts.maxTokens } : {}), signal: opts.signal });
     opts.onUsage?.({ inputTokens: result.inputTokens, outputTokens: result.outputTokens });
     if (opts.record !== false) await insertLlmUsage(db, {
@@ -65,6 +71,7 @@ export async function completeJson<T>(
       model: cfg.model,
       inputTokens: result.inputTokens,
       outputTokens: result.outputTokens,
+      estimated: result.estimated === true,
     });
     lastContent = result.content;
     const parsed = parseJsonContent(lastContent);
