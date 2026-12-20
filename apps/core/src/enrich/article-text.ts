@@ -14,7 +14,7 @@ import type { SsrfDeps } from './ssrf.ts';
 import { recoverViaWayback } from './wayback.ts';
 import type { EnrichConfig } from './config.ts';
 import { feedErrorWords } from '../feeds/poll.ts';
-import { adoptStoredStatus, claimsActive, enrichmentClaimKey, withWorkClaim } from './claim.ts';
+import { adoptStoredStatus, claimsActive, enrichmentClaimKey, logLeaseLost, withWorkClaim } from './claim.ts';
 
 export const ARTICLE_TEXT_KIND = 'article_text';
 const PROMPT_VERSION = 'v1';
@@ -185,7 +185,7 @@ export async function runArticleText(
     return adopted ? { value: adopted } : null;
   };
   return withWorkClaim(db, isShared, [enrichmentClaimKey(itemId, ARTICLE_TEXT_KIND, hash, PROMPT_VERSION, READABILITY_MODEL)],
-    { signal: opts.signal, check }, async () => {
+    { signal: opts.signal, check }, async info => {
       try {
         const reddit = item.source_platform === 'reddit';
         // A Reddit capture's outbound link must name a host: an IP literal could be
@@ -202,6 +202,7 @@ export async function runArticleText(
           excerpt: article.excerpt,
           ...(wayback ? { wayback } : {}),
         };
+        if (!(await info.stillOwns())) { logLeaseLost(); return 'failed'; }
         await insertEnrichment(db, {
           itemId,
           kind: ARTICLE_TEXT_KIND,
@@ -215,6 +216,7 @@ export async function runArticleText(
         return 'done';
       } catch (error) {
         if (opts.signal?.aborted) throw error;
+        if (!(await info.stillOwns())) { logLeaseLost(); return 'failed'; }
         if (error instanceof UnsupportedContentError) {
           await insertEnrichment(db, {
             itemId,
