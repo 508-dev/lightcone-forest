@@ -44,6 +44,7 @@ import { SocialError, SocialInputError, type SocialDeps } from '../../social/htt
 import { secretsAvailable } from '../../social/crypto.ts';
 import { features, saveFeatures, type Features } from '../../instance/features.ts';
 import { checkSocialAccountAllowed, listPlans, workspaceUsage, type WorkspaceUsage } from '../../quotas.ts';
+import { fetchPolicy, saveFetchPolicy, type FetchPolicy } from '../../instance/fetch-policy.ts';
 import { deleteAccount as deleteAccountInDb, isLastInstanceAdmin } from '../../account/delete.ts';
 import { exportAccount } from '../../account/export.ts';
 import { importAccountExport } from '../../account/import.ts';
@@ -208,6 +209,15 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
     async saveInstanceFeatures(session:Session, input:Features) {
       await requireAdmin(session);
       await saveFeatures(systemDb,input,session.userId);
+    },
+    async instanceFetchPolicy(session:Session) {
+      await requireAdmin(session);
+      return { ...(await fetchPolicy(systemDb)), environment: process.env.LF_FETCH_INFO_URL !== undefined };
+    },
+    async saveInstanceFetchPolicy(session:Session, input:FetchPolicy) {
+      await requireAdmin(session);
+      const current = await fetchPolicy(systemDb);
+      await saveFetchPolicy(systemDb, { ...input, infoUrl: process.env.LF_FETCH_INFO_URL === undefined ? input.infoUrl : current.infoUrl }, session.userId);
     },
     async accountDeletionStatus(session:Session) {
       await scoped(session,db=>authorizeWorkspace(db,session));

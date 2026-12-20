@@ -17,6 +17,8 @@ import { claimHn } from './runs.ts';
 import { StepFailure, type Handlers, type StepHandler } from './runner.ts';
 import { checkModels } from './models.ts';
 import { runSignals, markSignalsFailed } from '../signals/step.ts';
+import { activeFetchPolicy, optedOut } from '../instance/fetch-policy.ts';
+import { USER_AGENT } from '@lightcone-forest/schema';
 /** The bridge reaches the core on loopback, also when the core listens on every address (as in a container). */
 export function loopbackHost(host: string): string {
   return host === '0.0.0.0' ? '127.0.0.1' : host === '::' || host === '::1' ? '[::1]' : host;
@@ -56,8 +58,16 @@ export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:Pipeli
         await ctx.check();
         if (!await claimHn(db,day,ctx.run)) continue;
         try {
+          const policy = await activeFetchPolicy();
+          const origins = [deps.hn?.frontOrigin ?? 'https://news.ycombinator.com',
+            deps.hn?.firebaseOrigin ?? 'https://hacker-news.firebaseio.com', deps.hn?.algoliaOrigin ?? 'https://hn.algolia.com'];
+          if (origins.some(origin => optedOut(new URL(origin).hostname, policy.optOut))) throw new StepFailure('A Hacker News host opted out of fetching.');
           const startedAt=(deps.now??(()=>new Date()))();
-          const page=await fetchHnFrontPage(day,{...deps.hn,check:ctx.check,signal:ctx.signal});
+          const page=await fetchHnFrontPage(day,{...deps.hn,check:ctx.check,signal:ctx.signal,userAgent:`${USER_AGENT} (+${policy.infoUrl})`,
+            checkUrl:async url => {
+              const current = await activeFetchPolicy();
+              if (optedOut(url.hostname, current.optOut)) throw Object.assign(new Error('site opted out'), {retryable:false});
+            }});
           for (let i=0;i<page.items.length;i+=500) {
             await ctx.check();
             const result=await ingestShared({systemDb:db,sourceId:source.id,sourcePlatform:'hacker-news',

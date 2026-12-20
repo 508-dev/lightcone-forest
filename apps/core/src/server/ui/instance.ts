@@ -13,6 +13,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
   app.get('/settings/instance', async c => {
     const session = c.get('session');
     const view = await ctx.actions.instanceFeatures(session);
+    const fetching = await ctx.actions.instanceFetchPolicy(session);
     const flash = await ctx.auth.takeFlash(session);
     return c.html(page('Instance', html`${notices(flash)}
       <p>These settings apply to the whole instance. Signup and billing are reserved for future features.</p>
@@ -25,6 +26,17 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           ${join(options.map(option => html`<option value="${option}" ${value === option ? html`selected` : html``}>${option}</option>`))}</select>
           ${overridden ? html`<p>Set by the environment (${FEATURE_ENV[key]}).</p>` : html``}`;
       }))}<button>Save</button></form>
+      <section><h2>Fetching</h2>
+        <form method="post" action="/settings/instance/fetching">${hiddenCsrf(session)}
+          <label for="fetch-info">Information URL for site owners</label>
+          <input id="fetch-info" name="infoUrl" type="url" maxlength="512" value="${fetching.infoUrl}" ${fetching.environment ? html`disabled` : html`required`}>
+          ${fetching.environment ? html`<p>Set by LF_FETCH_INFO_URL.</p>` : html``}
+          <label for="fetch-opt-out">Hosts that opted out (one per line)</label>
+          <textarea id="fetch-opt-out" name="optOut" rows="6">${fetching.optOut.join('\n')}</textarea>
+          <p>Each entry includes its subdomains. Guarded feed, article, social and manual requests skip those hosts.</p>
+          <button>Save fetching settings</button>
+        </form>
+      </section>
       <section><h2>Recent changes</h2><ul>${join(view.history.map(change => html`<li>${localTime(change.created_at, 'UTC')} (UTC): ${change.key} ${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}</li>`))}</ul></section>
       ${view.values.quotas ? html`<section id="plans"><h2>Quota plans</h2>
         <p>Read-only. Manage plans and assignments with <code>pnpm lf plans</code>; each workspace counts only, with no reader content here.</p>
@@ -39,6 +51,21 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <label for="export">Export archive (.zip)</label><input type="file" id="export" name="export" accept=".zip,application/zip" required>
           <button>Import export</button></form>
       </section>`, session));
+  });
+  app.post('/settings/instance/fetching', async c => {
+    const session = c.get('session');
+    const current = await ctx.actions.instanceFetchPolicy(session);
+    const form = c.get('form');
+    try {
+      await ctx.actions.saveInstanceFetchPolicy(session, {
+        infoUrl: current.environment ? current.infoUrl : formText(form, 'infoUrl'),
+        optOut: formText(form, 'optOut').split(/\r?\n/).map(v => v.trim()).filter(Boolean),
+      });
+      await ctx.auth.flash(session, { message: 'Fetching settings saved.' });
+    } catch {
+      await ctx.auth.flash(session, { errors: { fetching: 'Check the information URL and enter valid hostnames, one per line.' } });
+    }
+    return c.redirect('/settings/instance', 303);
   });
   app.post('/settings/instance/import', async c => {
     const session = c.get('session');

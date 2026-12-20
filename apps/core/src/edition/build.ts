@@ -487,7 +487,11 @@ function leftOutReasons(ranked: Array<{id:string;score:number;reasons:string[];f
     const cut = cuts.get(story.section) ?? (Number.isFinite(anywhere) ? anywhere : null);
     const feedback = s.features.storySimilarity*weights.storySimilarity+s.features.themeSimilarity*weights.themeSimilarity;
     const base = {rank:rank.get(s.id)!,score:round3(s.score),cut:cut===null?null:round3(cut)};
-    const status = (kind: string) => byItem.get(s.id)?.get(kind)?.status ?? 'missing';
+    const status = (kind: string) => {
+      const row = byItem.get(s.id)?.get(kind);
+      return kind === 'article_text' && (row?.error === 'site opted out' || row?.error === 'blocked by robots.txt')
+        ? row.error : row?.status ?? 'missing';
+    };
     if (feedback<0 && cut!==null && s.score-feedback>=cut) reasons.set(s.id,{...base,reason:'lowered',cut:round3(cut),without:round3(s.score-feedback),
       preferences:s.reasons.filter(r=>r.startsWith('avoids '))});
     else if (!story.summary?.trim()) reasons.set(s.id,{...base,reason:'not_ready',text:status('article_text'),summary:status('article_summary')});

@@ -27,6 +27,13 @@ and never shown again.
   robots.txt. A robots file is cached for 24 hours and limited to 512 KB. If it cannot be fetched,
   the article is allowed. A refused article may use an archived copy for a shared source, or the
   text supplied with the item; personal URLs are never sent to the archive.
+- Guarded requests identify the core as `LightconeForest/<version>` and include an information
+  URL. The default is the project repository. An instance admin can change the URL and list hosts
+  that have opted out under Settings → Instance. Each listed host includes its subdomains; guarded
+  requests to it are refused, and a feed's health shows the reason. The core also checks the list
+  for Hacker News requests; the separately run Hacker News bridge has no instance settings. The CLI commands
+  `lf fetch-policy list`, `lf fetch-policy add <host>` and `lf fetch-policy remove <host>` manage
+  the list too.
 
 From the command line: `lf feeds add`, `lf feeds import-opml`, `lf feeds export-opml` and
 `lf feeds list`.
