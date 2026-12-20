@@ -1,6 +1,8 @@
 {
 	# Keep Caddy's default logger for debugging but strip client addresses, URIs (which can carry
-	# feed tokens or setup tokens) and headers from request objects. No access log is enabled.
+	# feed tokens or setup tokens) and headers from request objects. Addresses embedded in message
+	# text are masked as well as a filter can. No access log is enabled. Validate in staging with
+	# caddy validate --config deploy/hosted/Caddyfile --adapter caddyfile.
 	log default {
 		format filter {
 			wrap json
@@ -9,6 +11,7 @@
 				request>client_ip delete
 				request>uri delete
 				request>headers delete
+				msg regexp "(?P<ip>(?:[0-9]{1,3}[.]){3}[0-9]{1,3}|(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4})" "[ip]"
 			}
 		}
 	}

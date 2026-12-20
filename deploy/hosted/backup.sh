@@ -25,7 +25,7 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 if [ -n "${LF_ENV_FILE:-}" ]; then
   if [ ! -r "$LF_ENV_FILE" ]; then echo "Cannot read LF_ENV_FILE: $LF_ENV_FILE" >&2; exit 1; fi
   load_env_keys "$LF_ENV_FILE" LF_DB_NAME LF_BACKUP_DIR LF_BACKUP_STAMP_FILE \
-    LF_BACKUP_GPG_RECIPIENT LF_BACKUP_OFFSITE LF_BACKUP_SSH_PORT
+    LF_BACKUP_GPG_RECIPIENT LF_BACKUP_OFFSITE LF_BACKUP_SSH_PORT LF_DELETION_LEDGER_FILE
 fi
 
 DB_NAME=${LF_DB_NAME:-lightcone}
@@ -65,15 +65,15 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 umask 077
-mkdir -p "$BACKUP_DIR" "$BACKUP_DIR/daily" "$BACKUP_DIR/weekly"
+mkdir -p "$BACKUP_DIR" "$BACKUP_DIR/daily" "$BACKUP_DIR/weekly" "$BACKUP_DIR/ledger"
 chmod 0755 "$BACKUP_DIR"
 
 # Prune leftover partial temp files older than a day.
-find "$BACKUP_DIR/daily" "$BACKUP_DIR/weekly" -type f -name '*.tmp' -mtime +0 -delete
+find "$BACKUP_DIR/daily" "$BACKUP_DIR/weekly" "$BACKUP_DIR/ledger" -type f -name '*.tmp' -mtime +0 -delete
 
 STAMP_TS=$(date -u +%Y-%m-%dT%H%M%SZ)
 DAILY="lf-${STAMP_TS}-$$.dump.gpg"
-WEEKLY="lf-$(date -u +%G-W%V).dump.gpg"
+WEEKLY="lf-$(date -u +%G-W%V)-${STAMP_TS}-$$.dump.gpg"
 DAILY_TMP="$BACKUP_DIR/daily/$DAILY.tmp"
 WEEKLY_TMP="$BACKUP_DIR/weekly/$WEEKLY.tmp"
 TMP_FILES+=("$DAILY_TMP" "$WEEKLY_TMP")
@@ -105,7 +105,25 @@ chmod 0600 "$BACKUP_DIR/weekly/$WEEKLY"
 # 30-day deleted-account promise (#28) as long as this job keeps succeeding.
 find "$BACKUP_DIR/daily" -type f -name 'lf-*.dump.gpg' -mtime +13 -delete
 find "$BACKUP_DIR/weekly" -type f -name 'lf-*.dump.gpg' -mtime +27 -delete
-find "$BACKUP_DIR/daily" "$BACKUP_DIR/weekly" -type f -name '*.tmp' -mtime +0 -delete
+find "$BACKUP_DIR/ledger" -type f -name 'lf-*.log.gpg' -mtime +34 -delete
+find "$BACKUP_DIR/daily" "$BACKUP_DIR/weekly" "$BACKUP_DIR/ledger" -type f -name '*.tmp' -mtime +0 -delete
+
+# The deletion ledger (account ids only) is copied encrypted on every run when it is enabled, so a
+# restore onto a server that lost its state volume still has the deletion record.
+if [ -n "${LF_DELETION_LEDGER_FILE:-}" ]; then
+  LEDGER_NAME="lf-${STAMP_TS}-$$.log.gpg"
+  LEDGER_TMP="$BACKUP_DIR/ledger/$LEDGER_NAME.tmp"
+  TMP_FILES+=("$LEDGER_TMP")
+  if [ "${LF_BACKUP_LOCAL_PG:-}" = "1" ]; then
+    if [ -f "$LF_DELETION_LEDGER_FILE" ]; then cat "$LF_DELETION_LEDGER_FILE"; fi
+  else
+    compose run --rm --no-deps --entrypoint sh -T core -c \
+      'if [ -f "$LF_DELETION_LEDGER_FILE" ]; then cat "$LF_DELETION_LEDGER_FILE"; fi'
+  fi | gpg --batch --yes --quiet --trust-model always --no-auto-key-locate \
+        --recipient "$RECIPIENT" --encrypt --output - > "$LEDGER_TMP"
+  mv "$LEDGER_TMP" "$BACKUP_DIR/ledger/$LEDGER_NAME"
+  chmod 0600 "$BACKUP_DIR/ledger/$LEDGER_NAME"
+fi
 
 # Copy encrypted backups off-site without --delete: pruning happens on the backup target with
 # prune-offsite.sh, so a compromised or misconfigured server cannot erase off-site history.
@@ -120,14 +138,15 @@ case "$OFFSITE" in
   *:*)
     host=${OFFSITE%%:*}
     path=${OFFSITE#*:}
-    ssh "${SSH_OPTS[@]}" "$host" "mkdir -p '$path/daily' '$path/weekly'"
+    ssh "${SSH_OPTS[@]}" "$host" "mkdir -p '$path/daily' '$path/weekly' '$path/ledger'"
     ;;
   *)
-    mkdir -p "$OFFSITE/daily" "$OFFSITE/weekly"
+    mkdir -p "$OFFSITE/daily" "$OFFSITE/weekly" "$OFFSITE/ledger"
     ;;
 esac
 rsync -a --exclude '*.tmp' "$BACKUP_DIR/daily/" "$OFFSITE/daily/"
 rsync -a --exclude '*.tmp' "$BACKUP_DIR/weekly/" "$OFFSITE/weekly/"
+rsync -a --exclude '*.tmp' "$BACKUP_DIR/ledger/" "$OFFSITE/ledger/"
 
 # Stamp only after dump, encryption and the off-site copy all succeeded. The stamp holds only a
 # time: 0644 in a 0755 directory so the unprivileged core container can read it.

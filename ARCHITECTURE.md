@@ -582,8 +582,10 @@ first.
   backoff (kept per account, not per address), ingest, feedback, error records and logs store no IP
   address, and no table does. Because none is stored, there is no IP record to purge; anything
   added later must keep addresses no longer than 14 days with a scheduled purge. The hosted stack
-  filters Caddy's default logger (no request address, URI or headers) and enables no access log;
-  Docker's `local` log driver caps each service's logs by size (10 MB × 5), not by age.
+  filters Caddy's default logger (request address, URI and headers removed; IP literals in message
+  text masked with a regexp filter as far as a filter can) and enables no access log; validate the
+  Caddyfile in staging. Docker's `local` log driver caps each service's logs by size (10 MB × 5),
+  not by age.
 - **Health.** `GET /healthz` is liveness and only answers `ok`. `GET /readyz` checks the database
   with a short statement timeout and, on an instance that should run jobs (`LF_JOBS` not `off`),
   that a core holds the job runner lease; it returns `{ok:true}` or `{ok:false, reason}` with
@@ -605,18 +607,24 @@ first.
   handlers record in the background; a crash exits within 3 seconds even if recording hangs.
 - **Checks.** `lf check` exits non-zero with one plain line per problem when the queue is stuck
   (oldest `run_at`), too many runs failed in the last hour, the model error rate is too high, disk
-  is low, or the newest backup is too old or missing. Rate checks need
-  `LF_CHECK_MIN_SAMPLE` (default 5); `LF_CHECK_BACKUP_MAX_AGE_HOURS=0` or `off` disables the backup
-  check. Thresholds come from `LF_CHECK_*` and `LF_BACKUP_STAMP_FILE`; see `.env.example`.
-- **Deletion ledger.** Account deletion appends only a UTC time and account id (no email or other
-  data) to `LF_DELETION_LEDGER_FILE` (default `var/deletions.log` in the state volume). A restore
-  re-applies entries newer than the backup with `lf account reapply-deletions`, so deleted
-  accounts stay deleted even if the backup contains them; entries older than 28 days are pruned.
+  is low, the newest backup is too old or missing, or a `deletion-ledger-write-failed` error was
+  recorded in the last 7 days. Rate checks need `LF_CHECK_MIN_SAMPLE` (default 5);
+  `LF_CHECK_BACKUP_MAX_AGE_HOURS=0` or `off` disables the backup check. Thresholds come from
+  `LF_CHECK_*` and `LF_BACKUP_STAMP_FILE`; see `.env.example`.
+- **Deletion ledger.** Opt-in: off unless `LF_DELETION_LEDGER_FILE` is set (the hosted env example
+  sets it in the state volume; self-hosters leave it unset). On deletion the core appends only a
+  UTC time and account id (no email or other data) under an exclusive `.lock` file; if that write
+  fails the deletion still succeeds and `error_event` records `deletion-ledger-write-failed`. A
+  restore re-applies entries newer than the backup with `lf account reapply-deletions` (requiring
+  a ledger unless `--no-ledger` is explicit), so deleted accounts stay deleted even if the backup
+  contains them; entries older than 35 days are pruned, and a last-admin deletion that cannot be
+  re-applied is a printed warning. Backups copy the ledger encrypted off-site.
 - **Hosted backups.** The hosted deploy kit (`deploy/hosted/`, see `docs/operations.md`) streams
-  `pg_dump` into GPG public-key encryption using a key fingerprint, writes timestamped backups, and
-  keeps 14 daily and 4 weekly backups. A deleted account survives in backups for at most 28 days,
-  provided the backup job and the off-site prune timer keep succeeding; `lf check` alerts after 26
-  hours without a good backup. The backup stamp is what `lf check` reads.
+  `pg_dump` into GPG public-key encryption using a key fingerprint, writes timestamped daily and
+  weekly backups, and keeps 14 daily and 4 weekly backups; the encrypted deletion ledger is copied
+  alongside and kept 35 days. A deleted account survives in backups for at most 28 days, provided
+  the backup job and the off-site prune timer keep succeeding; `lf check` alerts after 26 hours
+  without a good backup. The backup stamp is what `lf check` reads.
 
 ### The network
 

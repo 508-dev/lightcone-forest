@@ -16,6 +16,7 @@ import type { JobsOff } from './server/ui/system-actions.ts';
 import { configureFetchPolicyDb } from './instance/fetch-policy.ts';
 import { startMaintenance } from './operations/maintenance.ts';
 import { recordError } from './operations/errors.ts';
+import { recordCrashAndExit } from './operations/crash.ts';
 
 export async function main(): Promise<void> {
   applyLegacyEnv();
@@ -46,10 +47,10 @@ export async function main(): Promise<void> {
   // Process-level unexpected errors are recorded sanitised in error_event (never with their message),
   // then the process exits: at most 3 s after the error even if the insert hangs.
   const recordCrash = (place: string, code: string, error: unknown) => {
-    const timer = setTimeout(() => process.exit(1), 3000);
-    timer.unref();
-    void recordError(systemDb, { place, code, error })
-      .catch(() => {}).finally(() => { clearTimeout(timer); process.exit(1); });
+    recordCrashAndExit({
+      record: () => recordError(systemDb, { place, code, error }),
+      exit: code => process.exit(code),
+    });
   };
   process.on('uncaughtException', (error) => {
     console.error('Uncaught exception recorded.');

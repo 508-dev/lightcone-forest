@@ -113,8 +113,9 @@ steps.
 Account deletion removes rows from the live database at once, but older backups still hold them until
 those backups are replaced or expired. Keep a backup retention period of at most 30 days if you make
 the 30-day deletion promise in the privacy policy; the hosted scripts keep at most 28 days of
-backups while the backup job and off-site prune timer keep succeeding. Deleting a row does not
-rewrite existing dumps; the hosted restore re-applies deletions from the deletion ledger.
+backups while the backup job and off-site prune timer keep succeeding, and 35 days of encrypted
+deletion-ledger copies when the ledger is enabled. Deleting a row does not rewrite existing dumps;
+the hosted restore re-applies deletions from the deletion ledger.
 
 To restore, with the same `.env` as the backup:
 
@@ -313,8 +314,9 @@ the core can use the rightmost untrusted `X-Forwarded-For` hop for that in-memor
 forwarded headers from any other peer are ignored. Also configure your proxy so it does not log
 request addresses, URIs or headers. Unexpected errors are stored in `error_event` for 14 days,
 grouped per minute by place, code and stack hash with a count, with no message text, shown on
-`/admin` and with `lf errors`. Account deletion records only the time and account id in
-`LF_DELETION_LEDGER_FILE` (default `var/deletions.log`) so a restore keeps deleted accounts deleted.
+`/admin` and with `lf errors`. A deletion ledger is opt-in: set `LF_DELETION_LEDGER_FILE` to keep
+only UTC times and account ids (no emails) so a restore keeps deleted accounts deleted; entries are
+kept 35 days while backups keep account data at most 28 days.
 
 ## Health, metrics and checks
 

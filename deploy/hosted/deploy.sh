@@ -27,10 +27,19 @@ compose() {
   docker compose --env-file "$LF_ENV_FILE" -f "$COMPOSE_FILE" "$@"
 }
 
-# Back up before anything changes, except on a first deploy with no db container yet.
-if [ -z "$(compose ps -a -q db 2>/dev/null || true)" ]; then
-  echo "No db container yet (first deploy); skipping the pre-deploy backup."
+# Back up before anything changes, except on a first deploy with no db container yet. Only an
+# explicit, successful `compose ps` with empty output counts as "no container"; a failing compose
+# command must not silently skip the backup.
+SKIP_BACKUP=0
+if DB_CONTAINERS=$(compose ps -a -q db 2>/dev/null); then
+  if [ -z "$DB_CONTAINERS" ]; then
+    echo "No db container yet (first deploy); skipping the pre-deploy backup."
+    SKIP_BACKUP=1
+  fi
 else
+  echo "Could not check for the db container; attempting the pre-deploy backup." >&2
+fi
+if [ "$SKIP_BACKUP" != "1" ]; then
   LF_ENV_FILE="$LF_ENV_FILE" LF_COMPOSE_FILE="$COMPOSE_FILE" "$here/backup.sh"
 fi
 

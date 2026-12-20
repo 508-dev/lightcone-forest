@@ -7,7 +7,7 @@ import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from 'pg';
@@ -17,6 +17,7 @@ import { createPool, createKysely } from '../src/db/pool.ts';
 import { withSystem } from '../src/db/scope.ts';
 import { migrationsPending } from '../src/db/migrate.ts';
 import { deleteAccount } from '../src/account/delete.ts';
+import { pruneDeletionLedger } from '../src/account/deletions.ts';
 
 const missingTools = ['pg_dump', 'pg_restore', 'gpg', 'rsync', 'bash'].filter(tool => {
   const result = spawnSync(tool, ['--version'], { stdio: 'ignore' });
@@ -82,13 +83,12 @@ function localBackupEnv(backupDir: string, offsite: string, overrides: NodeJS.Pr
     LF_APP_PASSWORD: t.config.app.password,
     LF_SYSTEM_PASSWORD: t.config.system.password,
     LF_ADMIN_PASSWORD: t.config.admin.password,
-    ...overrides,
   };
   delete env.LF_ENV_FILE;
   delete env.LF_COMPOSE_FILE;
   delete env.LF_TRUSTED_PROXIES;
   delete env.LF_DELETION_LEDGER_FILE;
-  return env;
+  return { ...env, ...overrides };
 }
 
 async function dropTarget(name: string): Promise<void> {
@@ -155,7 +155,7 @@ test('backup, encrypt, retention and restore round trip; stamp mode and relative
   assert.equal(dailyFiles.length, 1);
   assert.equal(weeklyFiles.length, 1);
   assert.match(dailyFiles[0]!, /^lf-\d{4}-\d{2}-\d{2}T\d{6}Z-\d+\.dump\.gpg$/);
-  assert.match(weeklyFiles[0]!, /^lf-\d{4}-W\d{2}\.dump\.gpg$/);
+  assert.match(weeklyFiles[0]!, /^lf-\d{4}-W\d{2}-\d{4}-\d{2}-\d{2}T\d{6}Z-\d+\.dump\.gpg$/);
   assert.deepEqual(await readdir(join(offsite, 'daily')), dailyFiles, 'off-site copy matches daily');
   assert.deepEqual(await readdir(join(offsite, 'weekly')), weeklyFiles, 'off-site copy matches weekly');
   assert.equal((await stat(join(backupDir, 'last-good'))).mode & 0o777, 0o644, 'stamp is world-readable');
@@ -251,10 +251,35 @@ test('backup, encrypt, retention and restore round trip; stamp mode and relative
   const failWeekly = await readdir(join(failDir, 'weekly')).catch(() => []);
   assert.ok([...failDaily, ...failWeekly].every(name => !name.endsWith('.tmp')), 'no temp files left');
 
+  // A restore without a ledger fails; --no-ledger makes the operator's choice explicit.
+  const refused = await freshTarget();
+  try {
+    await assert.rejects(exec('bash', [restoreScript, '--yes', join(dailyDir, dailyFiles[0]!)], {
+      ...env, LF_RESTORE_LOCAL_PG: '1', LF_RESTORE_DB: refused.name,
+    }), /deletion ledger|No deletion ledger/i);
+  } finally {
+    await refused.admin.end();
+    await dropTarget(refused.name);
+    targets.splice(targets.indexOf(refused.name), 1);
+  }
+  // A backup name without a dump timestamp is refused rather than guessed from mtime.
+  const untimed = join(dir, 'lf-untimed.dump.gpg');
+  await copyFile(join(dailyDir, dailyFiles[0]!), untimed);
+  const untimedTarget = await freshTarget();
+  try {
+    await assert.rejects(exec('bash', [restoreScript, '--yes', '--no-ledger', untimed], {
+      ...env, LF_RESTORE_LOCAL_PG: '1', LF_RESTORE_DB: untimedTarget.name,
+    }), /no dump timestamp/i);
+  } finally {
+    await untimedTarget.admin.end();
+    await dropTarget(untimedTarget.name);
+    targets.splice(targets.indexOf(untimedTarget.name), 1);
+  }
+
   // Restore the encrypted backup into a fresh empty scratch database.
   const target = await freshTarget();
   try {
-    await exec('bash', [restoreScript, '--yes', join(dailyDir, dailyFiles[0]!)], {
+    await exec('bash', [restoreScript, '--yes', '--no-ledger', join(dailyDir, dailyFiles[0]!)], {
       ...env, LF_RESTORE_LOCAL_PG: '1', LF_RESTORE_DB: target.name,
     });
     const bootstrapSql = await readFile(join(root, 'apps/core/src/db/bootstrap.sql'), 'utf8');
@@ -280,12 +305,13 @@ test('backup, encrypt, retention and restore round trip; stamp mode and relative
   }
 });
 
-test('restore re-applies deletions newer than the backup and prunes ledger entries older than 28 days', { skip, timeout: 120_000 }, async () => {
+test('restore re-applies deletions from the encrypted off-site ledger and prunes entries older than 35 days', { skip, timeout: 120_000 }, async () => {
   const testDb = t!;
   const victim = await createWorkspaceUser(testDb.systemDb, 'Deleted before restore', 'victim');
   const ledgerPath = join(dir, 'deletions.log');
   const backupDir = join(dir, 'ledger-backup');
-  const env = localBackupEnv(backupDir, join(dir, 'ledger-offsite'), { LF_DELETION_LEDGER_FILE: ledgerPath });
+  const offsiteDir = join(dir, 'ledger-offsite');
+  const env = localBackupEnv(backupDir, offsiteDir, { LF_DELETION_LEDGER_FILE: ledgerPath });
   const backedUp = await exec('bash', [backupScript], env);
   const file = /backup ok: (lf-[^\s]+)/.exec(backedUp.stdout)![1]!;
   const stampMatch = /^lf-(\d{4})-(\d{2})-(\d{2})T(\d{2})(\d{2})(\d{2})Z/.exec(file)!;
@@ -294,14 +320,29 @@ test('restore re-applies deletions newer than the backup and prunes ledger entri
   // Delete after the backup; the ledger records only time and id, no email or other data.
   const deletedAt = new Date(Math.max(Date.now(), Date.parse(backupAt) + 2000));
   const oldId = randomUUID();
+  const keepId = randomUUID();
   const recentId = randomUUID();
-  await writeFile(ledgerPath, `${new Date(Date.now() - 40 * 86_400_000).toISOString()} ${oldId}\n${new Date(Date.now() - 10 * 86_400_000).toISOString()} ${recentId}\n`);
+  await writeFile(ledgerPath, [
+    `${new Date(Date.now() - 36 * 86_400_000).toISOString()} ${oldId}`,
+    `${new Date(Date.now() - 34 * 86_400_000).toISOString()} ${keepId}`,
+    `${new Date(Date.now() - 10 * 86_400_000).toISOString()} ${recentId}`,
+    '',
+  ].join('\n'));
   const removed = await deleteAccount(testDb.systemDb, victim.userId, { ledgerPath, now: deletedAt });
   assert.equal(removed.ok, true);
   const ledger = await readFile(ledgerPath, 'utf8');
   assert.match(ledger, new RegExp(`${deletedAt.toISOString()} ${victim.userId}`));
   assert.equal(ledger.toLowerCase().includes('deleted before restore'), false, 'no workspace name or email in the ledger');
   assert.equal(ledger.includes(`victim@`), false);
+  assert.equal((await stat(`${ledgerPath}.lock`).catch(() => null)), null, 'the ledger lock is removed after use');
+
+  // The next backup copies the ledger off-site, encrypted to the same key.
+  await exec('bash', [backupScript], env);
+  const ledgerCopies = (await readdir(join(offsiteDir, 'ledger'))).sort();
+  assert.ok(ledgerCopies.length >= 1, 'off-site ledger copy exists');
+  const encryptedLedger = join(offsiteDir, 'ledger', ledgerCopies.at(-1)!);
+  const ledgerBytes = await readFile(encryptedLedger);
+  assert.equal(ledgerBytes.includes(Buffer.from(victim.userId)), false, 'the off-site ledger is encrypted');
 
   const tables = ['workspace', 'app_user', 'membership', 'source', 'subscription', 'item', 'enrichment', 'edition', 'llm_usage', 'error_event'];
   const counts = async (db: typeof testDb.systemDb) => {
@@ -316,8 +357,8 @@ test('restore re-applies deletions newer than the backup and prunes ledger entri
   const target = await freshTarget();
   const targetAdmin = target.admin;
   try {
-    await exec('bash', [restoreScript, '--yes', join(backupDir, 'daily', file)], {
-      ...env, LF_RESTORE_LOCAL_PG: '1', LF_RESTORE_DB: target.name, LF_DELETION_LEDGER_FILE: ledgerPath,
+    await exec('bash', [restoreScript, '--yes', '--ledger', encryptedLedger, join(backupDir, 'daily', file)], {
+      ...env, LF_RESTORE_LOCAL_PG: '1', LF_RESTORE_DB: target.name,
     });
     const bootstrapSql = await readFile(join(root, 'apps/core/src/db/bootstrap.sql'), 'utf8');
     await targetAdmin.query(bootstrapSql);
@@ -334,11 +375,59 @@ test('restore re-applies deletions newer than the backup and prunes ledger entri
     } finally {
       await systemPool.end();
     }
-    const prunedLedger = await readFile(ledgerPath, 'utf8');
-    assert.equal(prunedLedger.includes(oldId), false, 'ledger entry older than 28 days is pruned');
-    assert.ok(prunedLedger.includes(recentId), 'recent ledger entry is kept');
-    assert.ok(prunedLedger.includes(victim.userId), 'new deletion entry is kept');
-    assert.equal(prunedLedger.includes('@'), false, 'ledger has no email addresses');
+  } finally {
+    await targetAdmin.end();
+    await dropTarget(target.name);
+    targets.splice(targets.indexOf(target.name), 1);
+  }
+  assert.ok(await pruneDeletionLedger(ledgerPath, new Date(), 35) >= 1);
+  const prunedLedger = await readFile(ledgerPath, 'utf8');
+  assert.equal(prunedLedger.includes(oldId), false, 'ledger entry older than 35 days is pruned');
+  assert.ok(prunedLedger.includes(keepId), '34-day ledger entry is kept');
+  assert.ok(prunedLedger.includes(recentId), 'recent ledger entry is kept');
+  assert.ok(prunedLedger.includes(victim.userId), 'new deletion entry is kept');
+  assert.equal(prunedLedger.includes('@'), false, 'ledger has no email addresses');
+});
+
+test('a last-admin deletion that cannot be re-applied is a warning and the restore finishes', { skip, timeout: 120_000 }, async () => {
+  const testDb = t!;
+  const admin = await createWorkspaceUser(testDb.systemDb, 'Sole admin in backup', 'admin');
+  await sql`update app_user set is_admin=true where id=${admin.userId}`.execute(testDb.systemDb);
+  const ledgerPath = join(dir, 'last-admin-deletions.log');
+  const backupDir = join(dir, 'last-admin-backup');
+  const env = localBackupEnv(backupDir, join(dir, 'last-admin-offsite'), { LF_DELETION_LEDGER_FILE: ledgerPath });
+  const backedUp = await exec('bash', [backupScript], env);
+  const file = /backup ok: (lf-[^\s]+)/.exec(backedUp.stdout)![1]!;
+
+  // In the live database another active admin makes deleting admin possible; that second admin is
+  // not in the backup, so in the restore admin is the last admin and cannot be deleted again.
+  const other = await createWorkspaceUser(testDb.systemDb, 'Second live admin', 'other');
+  await sql`update app_user set is_admin=true where id=${other.userId}`.execute(testDb.systemDb);
+  await sql`insert into login_identity(user_id,email,normalized_email) values (${other.userId},'other@example.test','other@example.test')`.execute(testDb.systemDb);
+  const removed = await deleteAccount(testDb.systemDb, admin.userId, { ledgerPath });
+  assert.equal(removed.ok, true);
+
+  const target = await freshTarget();
+  const targetAdmin = target.admin;
+  try {
+    const restored = await exec('bash', [restoreScript, '--yes', join(backupDir, 'daily', file)], {
+      ...env, LF_RESTORE_LOCAL_PG: '1', LF_RESTORE_DB: target.name,
+    });
+    assert.match(restored.stdout, /restore ok:/);
+    assert.match(restored.stderr, new RegExp(`warning: could not re-apply deletion ${admin.userId}`));
+    assert.match(restored.stderr, /last active/i);
+    const warningCount = restored.stderr.split(admin.userId).length - 1;
+    assert.ok(warningCount >= 2, 'the warning is printed and repeated in the final summary');
+    await targetAdmin.query(await readFile(join(root, 'apps/core/src/db/bootstrap.sql'), 'utf8'));
+    const targetConfig = { ...testDb.config, database: target.name };
+    const systemPool = createPool(targetConfig, targetConfig.system, { max: 2 });
+    try {
+      const systemDb = createKysely(systemPool);
+      const present = (await sql<{ n: number }>`select count(*)::int as n from app_user where id=${admin.userId}`.execute(systemDb)).rows[0]!.n;
+      assert.equal(present, 1, 'the last-admin account is left in place with a warning');
+    } finally {
+      await systemPool.end();
+    }
   } finally {
     await targetAdmin.end();
     await dropTarget(target.name);

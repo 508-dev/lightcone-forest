@@ -93,12 +93,18 @@ export function makePipelineTasks(db: Kysely<Database>, handlers: Handlers, shut
     });
   }]));
 }
-/** Writes only the log level and a fixed message: task error messages and stacks may hold data. */
+/**
+ * Logs only failed/warned task names and the level; drops debug/info and every message/meta/stack,
+ * which may hold data. Point operators at lf errors for details (#30).
+ */
 export function workerLogger(): WorkerLogger {
-  return new WorkerLogger(() => (level) => {
-    if (level === 'error') console.error(`Job runner: ${level}`);
-    else if (level === 'warning') console.warn(`Job runner: ${level}`);
-    else console.log(`Job runner: ${level}`);
+  return new WorkerLogger((scope) => (level) => {
+    if (level !== 'error' && level !== 'warning') return;
+    const raw = typeof scope.taskIdentifier === 'string' ? scope.taskIdentifier : '';
+    const task = /^[A-Za-z0-9_:.-]{1,80}$/.test(raw) ? raw : 'unknown';
+    const line = `Job runner: ${level}: task ${task} (see lf errors)`;
+    if (level === 'error') console.error(line);
+    else console.warn(line);
   });
 }
 export interface StartJobsOptions { concurrency?: number; extraTasks?: TaskList; network?: SsrfDeps; prefetchIdleMs?: number; prefetchWatchdogMs?: number; pollIntervalMs?: number }
