@@ -6,9 +6,10 @@ version are in `manifest.json`; this document describes version 1.
 
 Any workspace member can export it, with no billing check: it stays available after a subscription
 lapses. Nothing in the archive is secret: there are no passwords, password hashes, API token hashes,
-session data, mailbox or social credentials, or encrypted secret values. Feed URLs and site URLs in
-the OPML and sources file have user info and token-like query parameters removed. Shared items and
-shared caches belong to no one and are not included, and neither is data from another workspace.
+session data, mailbox or social credentials, or encrypted secret values. Feed URLs, site URLs and
+item URLs are normalised to HTTP(S) (empty or other schemes become null), with user info and
+token-like query parameters removed from exported URLs. Shared items and shared caches belong to
+no one and are not included, and neither is data from another workspace.
 
 ## Shared workspaces
 
@@ -25,7 +26,9 @@ Another member's votes, social handles, account ids, mailbox address, mailbox se
 connected-account feeds never appear in an export. Captures from a workspace-owned personal source
 (for example Reddit captures or a personal feed) are attributed by device name when it matches an API
 token; captures attributed to another member's device are left out, and unattributed workspace
-captures are included.
+captures are included. Active topic mutes are shared workspace filter state (all members see them on
+Edition settings), so they appear in every member's `filter.json`; `votes.json` still contains only
+the exporting member's own mute events and other votes.
 
 ## Files
 
@@ -58,9 +61,10 @@ The importer treats an archive as untrusted input:
 - encrypted zips, data descriptors and unsupported compression methods are refused;
 - every JSON file, the filter, and the OPML are validated with zod and bounded counts and lengths;
   JSON nesting depth, node count, key count and strings containing NUL bytes are rejected;
-- corrupt CRCs or sizes, malformed zips, high-ratio entries, lied-about uncompressed sizes, unknown
-  versions and unknown files are refused with a plain message; unused edition `.html` entries are
-  skipped without inflating;
+- corrupt CRCs or sizes, malformed zips, high-ratio entries (256 KiB or more at over 100:1),
+  archive-level expansion over 100:1, lied-about uncompressed sizes, unknown versions and unknown
+  files are refused with a plain message; unused `editions/<name>.html` entries are skipped without
+  inflating;
 - imported edition HTML is sanitised to the inert tags and attributes the edition renderer uses
   (`h2`, `h3`, `p`, `ul`, `li`, `blockquote`, `a`, `span`; `href` only http(s), classes only
   `votes`/`vote`/`sep`, ids only `story-*`), and imported edition traces are structurally validated

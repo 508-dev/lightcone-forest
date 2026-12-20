@@ -375,17 +375,22 @@ export async function main(): Promise<void> {
   if (command === 'users') {
     const pool = createPool(config.db, config.db.system);
     try {
-      await withSystem(createKysely(pool), async db => {
-        const sub = positional[1]; const email = one(flags, 'email');
-        const workspace = one(flags, 'workspace');
-        if (sub === 'list' && workspace) printJson(await listLogins(db, workspace));
-        else if (sub === 'disable' && email) { await disableLogin(db, email); printJson({ disabled: true }); }
-        else if (sub === 'promote' && email) { await promoteAdmin(db, email); printJson({ promoted: true }); }
-        else if ((sub === 'invite' && email && workspace) || (sub === 'reset-link' && email)) {
-          const token = sub === 'invite' ? await inviteUser(db, workspace!, email!) : await resetLink(db, email!);
-          printJson({ link: new URL(`/setup/${token}`, config.publicBaseUrl).href, expiresIn: '24 hours' });
-        } else throw new Error('users requires invite --workspace W --email E, reset-link --email E, list --workspace W, promote --email E, or disable --email E');
-      });
+      const root = createKysely(pool);
+      const sub = positional[1]; const email = one(flags, 'email');
+      const workspace = one(flags, 'workspace');
+      if (sub === 'disable' && email) {
+        await disableLogin(root, email);
+        printJson({ disabled: true });
+      } else {
+        await withSystem(root, async db => {
+          if (sub === 'list' && workspace) printJson(await listLogins(db, workspace));
+          else if (sub === 'promote' && email) { await promoteAdmin(db, email); printJson({ promoted: true }); }
+          else if ((sub === 'invite' && email && workspace) || (sub === 'reset-link' && email)) {
+            const token = sub === 'invite' ? await inviteUser(db, workspace!, email!) : await resetLink(db, email!);
+            printJson({ link: new URL(`/setup/${token}`, config.publicBaseUrl).href, expiresIn: '24 hours' });
+          } else throw new Error('users requires invite --workspace W --email E, reset-link --email E, list --workspace W, promote --email E, or disable --email E');
+        });
+      }
     } finally { await pool.end(); }
     return;
   }
