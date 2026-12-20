@@ -90,10 +90,11 @@ export interface LoadOptions {
  * window, grouped as the build groups them (M8), so a post about any member counts for the whole story.
  */
 export async function loadSignalStories(db: Kysely<Database>, workspaceId: string, day: string, timezone: string,
-  grouping: Omit<GroupDayOptions, 'settings'> & { settings?: GroupingSettings; embeddingModel?: string } = { record: false }): Promise<SignalStory[]> {
+  grouping: Omit<GroupDayOptions, 'settings'> & { settings?: GroupingSettings; embeddingModel?: string } = { record: false },
+  quotasOn = false): Promise<SignalStory[]> {
   const listingId = await loadListingId(db, day);
   const hn = listingId ? await loadStories(db, listingId, workspaceId) : [];
-  const window = await loadWindowItems(db, workspaceId, day, timezone);
+  const window = await loadWindowItems(db, workspaceId, day, timezone, { quotasOn });
   const rows: Array<StoryRow & { source_platform?: string }> = [...hn, ...window.map(i => ({ ...i, section: '', is_hn: false, is_reddit: i.source_platform === 'reddit', rank: 0 }))];
   if (!rows.length) return [];
   const byItem = await loadEnrichments(db, rows.map(r => r.id), grouping.embeddingModel);

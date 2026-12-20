@@ -90,7 +90,10 @@ export function validatePlanLimits(value: unknown): { ok: true; value: QuotaLimi
 
 function parseLimits(raw: unknown): QuotaLimits {
   const checked = validatePlanLimits(raw ?? {});
-  if (!checked.ok) throw new Error(`The plan's limits are invalid: ${checked.error}`);
+  if (!checked.ok) {
+    console.error('quotas: ignoring invalid plan limits');
+    return {};
+  }
   return checked.value;
 }
 
@@ -100,6 +103,11 @@ export function validatePlanName(name: string): string {
     throw new Error('Plan name must be 1 to 50 lowercase letters, digits, hyphens or underscores, starting with a letter or digit.');
   }
   return trimmed;
+}
+
+/** Serialize a count-then-insert quota check for one workspace inside the current transaction. */
+export async function lockQuota(db: Kysely<Database>, scope: 'feeds' | 'social', workspaceId: string): Promise<void> {
+  await sql`select pg_advisory_xact_lock(hashtextextended(${`quota:${scope}:${workspaceId}`}, 0))`.execute(db);
 }
 
 /** Whether quotas are on for this instance (saved setting or environment override), same rules as features.ts. */
@@ -192,6 +200,7 @@ export async function workspaceUsage(db: Kysely<Database>, workspaceId: string, 
         where i.owner_workspace_id = ${workspaceId} and s.kind = 'capture'
           and s.owner_workspace_id = ${workspaceId} and i.source_platform <> 'email'
           and coalesce(i.raw->'social', 'null'::jsonb) = 'null'::jsonb
+          and not (i.source_platform = 'reddit' and coalesce(i.raw->'capture'->>'kind', '') = 'comment')
           and i.created_at >= ${bounds.start} and i.created_at < ${bounds.end}) as captures_per_day,
       (select coalesce(sum(u.input_tokens + u.output_tokens), 0)::text from llm_usage u
         where u.workspace_id = ${workspaceId}
@@ -237,9 +246,12 @@ async function modelTokensToday(db: Kysely<Database>, workspaceId: string, quota
  * the endpoint after the call, so a call may overshoot by itself; the next call is checked again.
  * Shared work passes no workspace and is never checked or charged.
  */
-export async function checkModelBudget(db: Kysely<Database>, workspaceId: string | null | undefined, estimatedTokens: number, now: Date = new Date()): Promise<void> {
+export async function checkModelBudget(db: Kysely<Database>, workspaceId: string | null | undefined, estimatedTokens: number,
+  opts: { now?: Date; quotasOn?: boolean } = {}): Promise<void> {
   if (!workspaceId) return;
-  if (!await quotasEnabled(db)) return;
+  if (opts.quotasOn === false) return;
+  if (opts.quotasOn === undefined && !await quotasEnabled(db)) return;
+  const now = opts.now ?? new Date();
   const quota = await workspaceQuota(db, workspaceId);
   if (quota.limits.model_tokens_per_day === undefined) return;
   const { used, limit, bounds } = await modelTokensToday(db, workspaceId, quota, now);
@@ -325,22 +337,30 @@ export async function checkManualBuildAllowed(db: Kysely<Database>, workspaceId:
 
 export type QuotaExclusionReason = 'newsletters' | 'captures' | 'model_tokens';
 
-/** Marks a stored personal item as held back over a daily limit. The first reason wins. Returns true if newly marked. */
+/** Marks a stored personal item as held back over a daily limit. A later day or reason updates the hold. Returns true if newly marked or changed. */
 export async function markQuotaExclusion(
   db: Kysely<Database>, workspaceId: string, itemId: string, day: string, reason: QuotaExclusionReason,
 ): Promise<boolean> {
   const result = await sql<{ item_id: string }>`insert into quota_exclusion(workspace_id, item_id, day, reason)
     values (${workspaceId}, ${itemId}, ${day}::date, ${reason})
-    on conflict (item_id) do nothing returning item_id`.execute(db);
+    on conflict (item_id) do update set day = excluded.day, reason = excluded.reason, created_at = now()
+    where quota_exclusion.day <> excluded.day or quota_exclusion.reason <> excluded.reason
+    returning item_id`.execute(db);
   return result.rows.length > 0;
 }
 
+/** Holds live only for the day they belong to: newsletter/capture holds for the edition day,
+ * model-token holds for the edition day while the workspace's local day is still the one that made them. */
 export async function loadQuotaExclusions(
   db: Kysely<Database>, workspaceId: string, itemIds: readonly string[],
+  opts: { day: string; currentDay: string; timezone: string },
 ): Promise<Map<string, QuotaExclusionReason>> {
   if (!itemIds.length) return new Map();
   const rows = (await sql<{ item_id: string; reason: QuotaExclusionReason }>`select item_id, reason from quota_exclusion
-    where workspace_id = ${workspaceId} and item_id = any(${itemIds}::uuid[])`.execute(db)).rows;
+    where workspace_id = ${workspaceId} and item_id = any(${itemIds}::uuid[])
+      and ((reason in ('newsletters', 'captures') and day = ${opts.day}::date)
+        or (reason = 'model_tokens' and day = ${opts.day}::date
+          and (created_at at time zone ${opts.timezone})::date = ${opts.currentDay}::date))`.execute(db)).rows;
   return new Map(rows.map(row => [row.item_id, row.reason]));
 }
 

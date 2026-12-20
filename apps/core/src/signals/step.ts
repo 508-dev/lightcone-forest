@@ -11,6 +11,7 @@ import { signalModel, type SignalModel } from './model.ts';
 import type { DigestFeed, SocialDigest } from './types.ts';
 import { unit } from './vectors.ts';
 import { sameStoryMessages, sameStorySchema } from '../edition/group-store.ts';
+import { quotasEnabled } from '../quotas.ts';
 
 export interface SignalsOptions {
   enrich: EnrichConfig;
@@ -84,10 +85,11 @@ export async function runSignals(db: Kysely<Database>, workspaceId: string, day:
   if (!posts.length) return save('skipped', 'No Bluesky or Mastodon posts for this day.', null);
   const model = opts.model ?? signalModel(db, workspaceId, opts.enrich.articleSummary, { record: !opts.dryRun, signal: opts.signal });
   // The build's groups (M8): uncertain pairs asked here are cached, so the build asks nothing new.
+  const quotasOn = await quotasEnabled(db);
   const stories = await loadSignalStories(db, workspaceId, day, settings.timezone, { settings: settings.grouping, record: !opts.dryRun,
     embeddingModel: opts.enrich.embedding.model,
     check: opts.check, signal: opts.signal, model: opts.enrich.articleSummary.model,
-    judge: async (a, b) => (await model.json('story_group', sameStoryMessages(a, b), sameStorySchema, 20)).answer === 'yes' });
+    judge: async (a, b) => (await model.json('story_group', sameStoryMessages(a, b), sameStorySchema, 20)).answer === 'yes' }, quotasOn);
   const previous = (await sql<{ digest: SocialDigest }>`select digest from social_digest where workspace_id=${workspaceId} and day=${day}`.execute(db)).rows[0]?.digest;
   const digest = await computeDigest({
     day, timezone: settings.timezone, settings: social, style: settings.style, stories, posts,

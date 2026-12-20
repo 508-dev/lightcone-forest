@@ -10,6 +10,7 @@ import { getOrCreateCaptureSource } from './admin.ts';
 import { formatZodError } from './zod.ts';
 import { splitDigest, digestChildren } from './newsletters/digest.ts';
 import { localDayBounds, markQuotaExclusion, quotasEnabled, workspaceQuota, type QuotaLimits } from './quotas.ts';
+import { wallClock } from './local-time.ts';
 
 export interface IngestError {
   /** Item index in the batch, or -1 for listing-level errors. */
@@ -27,6 +28,8 @@ export interface IngestOutcome {
   /** Personal items stored over a daily limit; they are kept but left out of today's edition. */
   overLimit?: number;
   notice?: string;
+  /** When the workspace's current local day ends (over-limit notice reset). */
+  overLimitResetAt?: string;
 }
 
 interface ResolvedItem {
@@ -159,6 +162,7 @@ export async function ingestPersonal(args: PersonalIngestArgs): Promise<IngestOu
       const captures = Number((await sql<{n:number}>`select count(*)::int as n from item i join source s on s.id=i.source_id
         where i.owner_workspace_id=${args.workspaceId} and s.kind='capture' and s.owner_workspace_id=${args.workspaceId}
           and i.source_platform<>'email' and coalesce(i.raw->'social','null'::jsonb)='null'::jsonb
+          and not (i.source_platform='reddit' and coalesce(i.raw->'capture'->>'kind','')='comment')
           and i.created_at>=${bounds.start} and i.created_at<${bounds.end}`.execute(db)).rows[0]?.n ?? 0);
       quota = { limits: q.limits, timezone: q.timezone, day: bounds.day, start: bounds.start, end: bounds.end,
         newsletters, captures, newsletterOver: 0, captureOver: 0 };
@@ -167,6 +171,12 @@ export async function ingestPersonal(args: PersonalIngestArgs): Promise<IngestOu
       const row = (await sql<{id:string}>`select id from item where source_id=${sourceId} and source_item_id=${sourceItemId}`.execute(db)).rows[0];
       if (!row) throw new Error('stored item not found');
       return row.id;
+    };
+    const effectiveDayOf = async (itemId: string, timezone: string): Promise<string> => {
+      const row = (await sql<{day:string}>`select ((case when source_platform='reddit' then created_at
+        else coalesce(published_at,fetched_at,created_at) end) at time zone ${timezone})::date::text as day
+        from item where id=${itemId}`.execute(db)).rows[0];
+      return row?.day ?? wallClock(new Date(), timezone).date;
     };
 
     const bound = args.sourceId ? (await sql<{id:string;platform:string}>`
@@ -233,32 +243,45 @@ export async function ingestPersonal(args: PersonalIngestArgs): Promise<IngestOu
         const entries = v.item.contentHtml ? splitDigest(v.item.contentHtml) : null;
         const { contentHtml: _html, ...issue } = v.item;
         const { contentHtml: _rawHtml, ...raw } = (v.raw ?? {}) as Record<string, unknown>;
-        const existing = (await sql<{id:string;held:boolean}>`select i.id, exists(select 1 from quota_exclusion q
+        const existing = quota ? (await sql<{id:string;held:boolean}>`select i.id, exists(select 1 from quota_exclusion q
           where q.item_id=i.id and q.workspace_id=${args.workspaceId} and q.reason='newsletters') as held
-          from item i where i.source_id=${v.sourceId} and i.source_item_id=${issue.sourceId}`.execute(db)).rows[0];
+          from item i where i.source_id=${v.sourceId} and i.source_item_id=${issue.sourceId}`.execute(db)).rows[0] : undefined;
         const inserted = await upsertItem(db, v.sourceId, args.workspaceId, issue as IngestItem,
           entries ? { ...raw, digest: { split: true, entries: entries.length } } : raw, args.source, args.deviceName);
         if (inserted) outcome.accepted++;
         else outcome.updated++;
-        let over = false;
-        if (inserted && quota) {
-          const limit = quota.limits.newsletters_per_day;
-          over = limit !== undefined && quota.newsletters >= limit;
-          quota.newsletters++;
-          if (over) quota.newsletterOver++;
+        let held = Boolean(existing?.held);
+        let rootId = existing?.id ?? null;
+        let rootDay = quota?.day ?? '';
+        if (quota) {
+          if (inserted) {
+            const limit = quota.limits.newsletters_per_day;
+            const over = limit !== undefined && quota.newsletters >= limit;
+            quota.newsletters++;
+            if (over) {
+              quota.newsletterOver++;
+              held = true;
+              rootId = await itemIdOf(v.sourceId, issue.sourceId);
+            }
+          }
+          if (held) {
+            if (!rootId) rootId = await itemIdOf(v.sourceId, issue.sourceId);
+            rootDay = await effectiveDayOf(rootId, quota.timezone);
+            await markQuotaExclusion(db, args.workspaceId, rootId, rootDay, 'newsletters');
+          }
         }
-        const held = over || Boolean(existing?.held);
-        const rootId = existing?.id ?? (inserted ? await itemIdOf(v.sourceId, issue.sourceId) : null);
-        if (quota && held && rootId) await markQuotaExclusion(db, args.workspaceId, rootId, quota.day, 'newsletters');
         // Entries are counted apart: a bridge expects one accepted or updated item per message.
         for (const child of entries ? digestChildren(issue as IngestItem, entries) : []) {
-          const childExisting = (await sql<{id:string;held:boolean}>`select i.id, exists(select 1 from quota_exclusion q
+          const childExisting = quota ? (await sql<{id:string;held:boolean}>`select i.id, exists(select 1 from quota_exclusion q
             where q.item_id=i.id and q.workspace_id=${args.workspaceId} and q.reason='newsletters') as held
-            from item i where i.source_id=${v.sourceId} and i.source_item_id=${child.sourceId}`.execute(db)).rows[0];
+            from item i where i.source_id=${v.sourceId} and i.source_item_id=${child.sourceId}`.execute(db)).rows[0] : undefined;
           const childInserted = await upsertItem(db, v.sourceId, args.workspaceId, child, child.raw, args.source, args.deviceName);
           if (quota && (held || childExisting?.held)) {
             const childId = childExisting?.id ?? (childInserted ? await itemIdOf(v.sourceId, child.sourceId) : null);
-            if (childId) await markQuotaExclusion(db, args.workspaceId, childId, quota.day, 'newsletters');
+            if (childId) {
+              const day = held && rootDay ? rootDay : await effectiveDayOf(childId, quota.timezone);
+              await markQuotaExclusion(db, args.workspaceId, childId, day, 'newsletters');
+            }
           }
           outcome.digestEntries = (outcome.digestEntries ?? 0) + 1;
         }
@@ -267,7 +290,10 @@ export async function ingestPersonal(args: PersonalIngestArgs): Promise<IngestOu
       const inserted = await upsertItem(db, v.sourceId, args.workspaceId, v.item, v.raw, args.source, args.deviceName);
       if (inserted) outcome.accepted++;
       else outcome.updated++;
-      if (inserted && quota) {
+      // Reddit comments are part of a post's capture and do not consume the daily capture count on their own.
+      const redditComment = v.item.sourcePlatform === 'reddit'
+        && (v.item as { capture?: { kind?: string } }).capture?.kind === 'comment';
+      if (inserted && quota && !redditComment) {
         const limit = quota.limits.captures_per_day;
         const over = limit !== undefined && quota.captures >= limit;
         quota.captures++;
@@ -284,6 +310,7 @@ export async function ingestPersonal(args: PersonalIngestArgs): Promise<IngestOu
         : quota.captureOver > 0 ? 'capture' : 'newsletter';
       outcome.overLimit = total;
       outcome.notice = `${total} item${total === 1 ? ' was' : 's were'} saved over today's ${kind} limit, so ${total === 1 ? 'it is' : 'they are'} not included in today's edition.`;
+      outcome.overLimitResetAt = quota.end.toISOString();
     }
     return outcome;
   });

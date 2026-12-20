@@ -151,6 +151,7 @@ export interface LlmUsage {
   input_tokens: number;
   output_tokens: number;
   cost_usd: string | null;
+  estimated: boolean;
   created_at: Date;
 }
 

@@ -236,6 +236,13 @@ test('over-limit captures are saved but reported at once', () => {
   assert.equal(state.overLimit, 2);
   assert.match(state.lastResult, /2 saved over today's limit/);
   assert.match(state.lastResult, /not in today's edition/);
+  // The count resets when the server's workspace-local day ends, not at UTC midnight.
+  const resetAt = '2026-12-10T13:00:00.000Z';
+  queue.success(state, [], 0, day + 2000, 1, resetAt);
+  assert.equal(queue.overLimitCount(state, day + 3000), 3);
+  assert.equal(queue.overLimitCount(state, Date.parse(resetAt)), 0);
+  queue.enqueue(state, item('t3_c'), Date.parse(resetAt) + 1000);
+  assert.equal(state.overLimit, 0);
 });
 
 test('failures back off exponentially up to five minutes and reset on success', () => {

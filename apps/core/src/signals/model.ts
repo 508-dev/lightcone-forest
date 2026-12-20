@@ -29,6 +29,7 @@ export function signalModel(db: Kysely<Database>, workspaceId: string, cfg: LlmF
       const start = Date.now();
       try {
         return await completeJson(db, `social_${feature}`, cfg, messages, schema, { workspaceId, record: opts.record, maxTokens, signal: opts.signal,
+          enforceBudget: false,
           onUsage: u => { usage.calls++; usage.inputTokens += u.inputTokens; usage.outputTokens += u.outputTokens;
             usage.byFeature[feature] = (usage.byFeature[feature] ?? 0) + 1; } });
       } finally { opts.onCall?.(feature, Date.now() - start); }
