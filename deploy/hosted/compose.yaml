@@ -1,0 +1,77 @@
+# Production stack for the hosted Lightcone Forest service.
+#
+# Secrets and settings come from an env file outside the repository. Set LF_ENV_FILE to that file
+# (and pass the same file to docker compose with --env-file); deploy/hosted/env.example lists every
+# variable with placeholders. The scripts in this directory use LF_ENV_FILE, LF_IMAGE and the backup
+# variables. See docs/operations.md for the runbook.
+name: lightcone-forest
+
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${LF_DB_NAME:-lightcone}
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${LF_ADMIN_PASSWORD:?Set LF_ADMIN_PASSWORD in LF_ENV_FILE}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ${LF_DB_NAME:-lightcone}"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  core:
+    # Published image pinned by tag; override LF_IMAGE (for example to roll back) in LF_ENV_FILE.
+    image: ${LF_IMAGE:-ghcr.io/508-dev/lightcone-forest:0.1.0}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - path: ${LF_ENV_FILE:?Set LF_ENV_FILE to an env file outside the repository}
+        required: true
+    environment:
+      # Fixed inside the container; everything else comes from LF_ENV_FILE.
+      LF_DB_HOST: db
+      LF_DB_PORT: "5432"
+      LF_HOST: 0.0.0.0
+      LF_PORT: "47801"
+      LF_ALLOW_NON_LOOPBACK: "1"
+      LF_CONTAINER: "1"
+      LF_PUBLIC_BASE_URL: ${LF_PUBLIC_BASE_URL:?Set LF_PUBLIC_BASE_URL in LF_ENV_FILE}
+      # The backup script writes last-good beside the bind-mounted backups directory.
+      LF_BACKUP_STAMP_FILE: var/backups/last-good
+    volumes:
+      - state:/app/var
+      - ${LF_BACKUP_DIR:-./backups}:/app/var/backups
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:47801/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 10
+
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    depends_on:
+      core:
+        condition: service_healthy
+    environment:
+      LF_DOMAIN: ${LF_DOMAIN:?Set LF_DOMAIN in LF_ENV_FILE}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pgdata:
+  state:
+  caddy_data:
+  caddy_config:
