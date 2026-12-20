@@ -2,6 +2,7 @@
 // action log, and the no-content guarantee. Invented data only.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { sql } from 'kysely';
 import { JSDOM } from 'jsdom';
 import { setupTestDb, teardownTestDb, createWorkspaceUser, type TestDb } from './helpers.ts';
@@ -48,6 +49,22 @@ function emailsInTable(body: string): string[] {
   } finally { dom.window.close(); }
 }
 
+test('console queries module stays within its content-free table allowlist', async () => {
+  const source = (await readFile(new URL('../src/console/queries.ts', import.meta.url), 'utf8'))
+    .replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  const tables = [...source.matchAll(/\b(?:from|join)\s+([a-z_][a-z0-9_.]*)/gi)]
+    .map(match => match[1]!.toLowerCase());
+  const allowed = new Set([
+    'app_user', 'login_identity', 'workspace', 'edition', 'membership', 'user_session',
+    'pipeline_run', 'pipeline_step', 'graphile_worker._private_jobs', 'graphile_worker._private_tasks',
+    'source', 'subscription', 'enrichment', 'admin_action',
+  ]);
+  assert.ok(tables.length > 0);
+  assert.deepEqual([...new Set(tables)].filter(table => !allowed.has(table)).sort(), [],
+    'console queries reference a table outside the allowlist');
+  assert.doesNotMatch(source, /\b(content_text|content_html|theme_text|provenance|appearance_key|secret)\b/i);
+});
+
 test('only admins can reach console routes; non-admins and suspended admins get 403', { timeout: 30000 }, async () => {
   const admin = await freshAdmin('Console routes admin');
   const otherAdmin = await account('Console routes second admin', { admin: true });
@@ -57,33 +74,42 @@ test('only admins can reach console routes; non-admins and suspended admins get 
   assert.match(await admin.browser.get('/settings/instance'), /href="\/admin"/);
   assert.doesNotMatch(await reader.browser.get('/settings/edition'), /href="\/admin"/);
 
-  const pages = ['/admin', '/admin/accounts', `/admin/accounts/${reader.userId}`, '/admin/accounts.csv', `/admin/accounts.csv?q=${encodeURIComponent(reader.email)}`];
+  const pages = ['/admin', '/admin/accounts', `/admin/accounts/${reader.userId}`];
   for (const path of pages) {
     const response = await reader.browser.request(path);
     assert.equal(response.status, 403, `non-admin GET ${path}`);
     assert.match(await response.text(), /Not allowed/i);
   }
   const readerCsrf = field(await reader.browser.get('/account'), 'csrf');
+  assert.equal((await reader.browser.post('/admin/accounts.csv', { q: 'x' }, readerCsrf)).status, 403);
   for (const path of [`/admin/accounts/${admin.userId}/suspend`, `/admin/accounts/${admin.userId}/unsuspend`, `/admin/accounts/${admin.userId}/plan`]) {
     const response = await reader.browser.post(path, { note: 'synthetic', plan: 'default' }, readerCsrf);
     assert.equal(response.status, 403, `non-admin POST ${path}`);
   }
   assert.equal((await sql<{ disabled_at: Date | null }>`select disabled_at from login_identity where user_id=${admin.userId}`.execute(t.systemDb)).rows[0]!.disabled_at, null);
 
-  for (const path of pages) {
+  for (const path of [...pages, `/admin/accounts/${admin.userId}`]) {
     const response = await admin.browser.request(path);
     assert.equal(response.status, 200, `admin GET ${path}`);
   }
   assert.match(await admin.browser.get('/admin'), /Operator console/);
+  const adminCsrf = field(await admin.browser.get('/admin/accounts'), 'csrf');
+  const csv = await admin.browser.post('/admin/accounts.csv', { sort: 'email', dir: 'asc' }, adminCsrf);
+  assert.equal(csv.status, 200);
+  assert.match(csv.headers.get('content-type')!, /text\/csv/);
+  const missing = await admin.browser.request('/admin/accounts/00000000-0000-0000-0000-000000000000');
+  assert.equal(missing.status, 404);
+  assert.match(await missing.text(), /This account is not available/);
 
   // A second admin suspends the first through the console; the old admin cookie gets 403 on every console route.
   const csrf = field(await otherAdmin.browser.get(`/admin/accounts/${admin.userId}`), 'csrf');
   const suspend = await otherAdmin.browser.post(`/admin/accounts/${admin.userId}/suspend`, { note: 'Synthetic admin suspension' }, csrf);
   assert.equal(suspend.status, 303);
-  for (const path of ['/admin', '/admin/accounts', `/admin/accounts/${reader.userId}`, '/admin/accounts.csv']) {
+  for (const path of pages) {
     const response = await admin.browser.request(path);
     assert.equal(response.status, 403, `suspended admin GET ${path}`);
   }
+  assert.equal((await admin.browser.post('/admin/accounts.csv', { sort: 'email', dir: 'asc' }, adminCsrf)).status, 403);
   const suspendedPost = await admin.browser.post(`/admin/accounts/${reader.userId}/suspend`, { note: 'x' }, field(await reader.browser.get('/account'), 'csrf'));
   assert.equal(suspendedPost.status, 403);
   assert.equal((await admin.browser.request('/today')).status, 303, 'the suspended admin is signed out of ordinary pages');
@@ -99,7 +125,8 @@ test('suspend and unsuspend through the console refuse sign-in with a plain mess
   let detail = await admin.browser.get(`/admin/accounts/${reader.userId}`);
   assert.match(detail, /Account suspended\./);
   assert.match(detail, /Suspended since/);
-  assert.match(detail, /Synthetic operator note|Operator console/);
+  assert.match(detail, /This account is suspended/);
+  assert.doesNotMatch(detail, /Synthetic operator note/);
 
   const anon = new Browser(reader.app, readConfig().publicBaseUrl);
   const loginForm = await anon.get('/login');
@@ -126,6 +153,13 @@ test('suspend and unsuspend through the console refuse sign-in with a plain mess
   assert.equal(loginAgain.status, 303);
   assert.equal(loginAgain.headers.get('location'), '/today');
 
+  // An over-long note is a plain validation message, not a 500.
+  const longNote = await admin.browser.post(`/admin/accounts/${reader.userId}/suspend`, { note: 'x'.repeat(1001) }, field(await admin.browser.get(`/admin/accounts/${reader.userId}`), 'csrf'));
+  assert.equal(longNote.status, 303);
+  const afterLongNote = await admin.browser.get(`/admin/accounts/${reader.userId}`);
+  assert.match(afterLongNote, /The note must be 1000 characters or fewer\./);
+  assert.match(afterLongNote, /Active/);
+
   // Plan assignment uses #26's plan, shows the same usage, and logs the action.
   await createPlan(t.systemDb, 'console-ui-plan', { active_feeds: 11, model_tokens_per_day: 1234 });
   const planCsrf = field(await admin.browser.get(`/admin/accounts/${reader.userId}`), 'csrf');
@@ -140,8 +174,9 @@ test('suspend and unsuspend through the console refuse sign-in with a plain mess
   assert.equal((await sql<{ plan: string }>`select plan from workspace where id=${reader.workspaceId}`.execute(t.systemDb)).rows[0]!.plan, 'console-ui-plan');
   assert.match(await admin.browser.get('/admin'), /Assigned plan/);
 
-  // CSV export logs the export.
-  const csv = await admin.browser.request('/admin/accounts.csv?q=console-suspend-reader');
+  // CSV export is a CSRF-protected form POST, and logs that a search was used without storing its text.
+  const csvCsrf = field(await admin.browser.get('/admin/accounts'), 'csrf');
+  const csv = await admin.browser.post('/admin/accounts.csv', { q: 'console-suspend-reader', sort: 'email', dir: 'asc' }, csvCsrf);
   assert.equal(csv.status, 200);
   assert.match(csv.headers.get('content-type')!, /text\/csv/);
   assert.match(csv.headers.get('content-disposition')!, /attachment; filename="accounts\.csv"/);
@@ -163,7 +198,9 @@ test('suspend and unsuspend through the console refuse sign-in with a plain mess
   const exported = rows.find(r => r.action === 'export' && r.actor_user_id === admin.userId)!;
   assert.ok(exported);
   assert.equal(exported.target_user_id, null);
-  assert.equal(exported.detail.search, 'console-suspend-reader');
+  assert.equal(exported.detail.searched, true);
+  assert.equal('search' in exported.detail, false, 'the search text is never stored');
+  assert.ok(!JSON.stringify(exported.detail).includes('console-suspend-reader'));
 
   // The last active admin cannot be suspended from the console.
   await sql`update app_user set is_admin=false`.execute(t.systemDb);
@@ -224,8 +261,14 @@ test('paging, search, sorting and CSV columns', { timeout: 30000 }, async () => 
 
   const missing = await admin.browser.get('/admin/accounts?q=no-such-account-anywhere');
   assert.match(missing, /No accounts match that search/);
+  const hugeResponse = await admin.browser.request('/admin/accounts?page=999999999999999999999999999999');
+  assert.equal(hugeResponse.status, 200);
+  const huge = await hugeResponse.text();
+  assert.match(huge, /Page must be a whole number from 1 to 1000000\./);
+  assert.equal(emailsInTable(huge).length, 25, 'falls back to the first page');
 
-  const csv = await (await admin.browser.request('/admin/accounts.csv?sort=email&dir=asc')).text();
+  const csvCsrf = field(await admin.browser.get('/admin/accounts'), 'csrf');
+  const csv = await (await admin.browser.post('/admin/accounts.csv', { sort: 'email', dir: 'asc' }, csvCsrf)).text();
   const lines = csv.trimEnd().split(/\r?\n/);
   const accountCount = Number((await sql<{ n: number }>`select count(*)::int as n from login_identity`.execute(t.systemDb)).rows[0]!.n);
   assert.equal(lines.length, accountCount + 1, 'header plus one line per account');
@@ -237,13 +280,35 @@ test('paging, search, sorting and CSV columns', { timeout: 30000 }, async () => 
   assert.equal(cells[5], '2', 'two workspaces');
   assert.equal(cells[6], 'yes', 'suspended');
   assert.equal(cells[7], '', 'no recorded sign-in');
-  const filtered = await (await admin.browser.request('/admin/accounts.csv?q=page-reader-05')).text();
+  const filtered = await (await admin.browser.post('/admin/accounts.csv', { q: 'page-reader-05', sort: 'email', dir: 'asc' }, csvCsrf)).text();
   assert.equal(filtered.trimEnd().split(/\r?\n/).length, 2);
+});
+
+test('CSV export prefixes spreadsheet formula characters in hostile emails', { timeout: 30000 }, async () => {
+  const admin = await freshAdmin('Console hostile csv admin');
+  const hostile = [
+    '+1+1@example.test', '=HYPERLINK("x")@example.test', '-minus@example.test',
+    '@at@example.test', '\tTab@example.test', '\rCR@example.test',
+  ];
+  for (const [i, email] of hostile.entries()) {
+    const userId = (await sql<{ id: string }>`insert into app_user(workspace_id,handle) values (${admin.workspaceId},${`hostile-${i}`}) returning id`.execute(t.systemDb)).rows[0]!.id;
+    await sql`insert into login_identity(user_id,email,normalized_email) values (${userId},${email},${email.toLowerCase()})`.execute(t.systemDb);
+    await sql`insert into membership(workspace_id,user_id,role) values (${admin.workspaceId},${userId},'member')`.execute(t.systemDb);
+  }
+  const csrf = field(await admin.browser.get('/admin/accounts'), 'csrf');
+  const csv = await (await admin.browser.post('/admin/accounts.csv', { sort: 'email', dir: 'asc' }, csrf)).text();
+  assert.ok(csv.includes("'+1+1@example.test,"), 'plus-prefixed cell is neutralised');
+  assert.ok(csv.includes("\"'=HYPERLINK(\"\"x\"\")@example.test\""), 'equals-prefixed quoted cell is neutralised');
+  assert.ok(csv.includes("'-minus@example.test,"), 'minus-prefixed cell is neutralised');
+  assert.ok(csv.includes("'@at@example.test,"), 'at-prefixed cell is neutralised');
+  assert.ok(csv.includes("\"'\tTab@example.test\""), 'tab-prefixed cell is neutralised');
+  assert.ok(csv.includes("\"'\rCR@example.test\""), 'carriage-return-prefixed cell is neutralised');
 });
 
 test('instance health shows queue, runs, feeds, model errors, blocked hosts and storage', { timeout: 30000 }, async () => {
   const admin = await freshAdmin('Console health admin');
   const job = (await sql<{ id: string }>`select id from graphile_worker.add_job('pipeline_build','{}'::json, queue_name := 'console-health-queue')`.execute(t.systemDb)).rows[0]!.id;
+  const delayed = (await sql<{ id: string }>`select id from graphile_worker.add_job('pipeline_build','{}'::json, queue_name := 'console-health-queue', run_at := now() + interval '1 day')`.execute(t.systemDb)).rows[0]!.id;
   try {
     await sql`insert into pipeline_run(workspace_id,user_id,day,requested_steps,origin,status,created_at)
       values (${admin.workspaceId},${admin.userId},'2026-12-01',array['build'],'manual','done',now())`.execute(t.systemDb);
@@ -256,9 +321,9 @@ test('instance health shows queue, runs, feeds, model errors, blocked hosts and 
       (${item},'article_summary','health-2','v1','synthetic-model','failed','model-http-429',now()-interval '2 days'),
       (${item},'article_summary','health-3','v1','synthetic-model','failed','model-timeout',now())`.execute(t.systemDb);
     const now = Date.now();
-    noteHostRefusal('console-blocked.example', '/a', 'access was denied', now, 'source-one');
-    noteHostRefusal('console-blocked.example', '/b', 'access was denied', now, 'source-two');
-    noteHostRefusal('console-blocked.example', '/c', 'access was denied', now, 'source-one');
+    noteHostRefusal('console-blocked.example', '/a', 'access was denied', now, 'hn-item:one', 'hn');
+    noteHostRefusal('console-blocked.example', '/b', 'access was denied', now, 'hn-item:two', 'hn');
+    noteHostRefusal('console-blocked.example', '/c', 'access was denied', now, 'hn-item:one', 'hn');
 
     const body = await admin.browser.get('/admin');
     assert.match(body, /Waiting jobs by task/);
@@ -277,10 +342,58 @@ test('instance health shows queue, runs, feeds, model errors, blocked hosts and 
       const rows = Array.from(dom.window.document.querySelectorAll('#health-models tbody tr')).map(tr => Array.from(tr.querySelectorAll('th,td')).map(c => c.textContent?.trim()));
       assert.ok(rows.some(row => row[0] === 'model-http-429' && row[1] === '1'));
       assert.ok(rows.some(row => row[0] === 'model-timeout' && row[1] === '1'));
+      const queueRows = Array.from(dom.window.document.querySelectorAll('#health-queue tbody tr')).map(tr => Array.from(tr.querySelectorAll('th,td')).map(c => c.textContent?.trim()));
+      assert.deepEqual(queueRows, [['pipeline_build', '1', queueRows[0]![2]]], 'a delayed job is not counted as waiting');
     } finally { dom.window.close(); }
   } finally {
-    await sql`delete from graphile_worker._private_jobs where id=${job}`.execute(t.systemDb);
+    await sql`delete from graphile_worker._private_jobs where id in (${job}, ${delayed})`.execute(t.systemDb);
   }
+});
+
+test('feed and blocked host names obey the 3-workspace k-anonymity threshold', { timeout: 30000 }, async () => {
+  const admin = await freshAdmin('Console threshold admin');
+  const workspaces = [admin.workspaceId];
+  for (let i = 1; i <= 3; i++) {
+    const ws = await createWorkspaceUser(t.systemDb, `Console threshold workspace ${i}`, `threshold-${i}`);
+    workspaces.push(ws.workspaceId);
+  }
+  async function sharedSource(key: string, host: string, subscribers: number) {
+    const source = (await sql<{ id: string }>`insert into source(kind,platform,key,scope,config)
+      values ('rss','rss',${key},'shared',${JSON.stringify({ url: `https://${host}/feed.xml`, title: 'Synthetic feed' })}::jsonb)
+      returning id`.execute(t.systemDb)).rows[0]!.id;
+    for (const ws of workspaces.slice(0, subscribers)) {
+      await sql`insert into subscription(workspace_id,source_id) values (${ws},${source})`.execute(t.systemDb);
+    }
+  }
+  await sharedSource('threshold:many-feed', 'many-feed.example.test', 3);
+  await sharedSource('threshold:few-feed', 'few-feed.example.test', 1);
+  await sharedSource('threshold:many-blocked', 'many-blocked.example.test', 3);
+  await sharedSource('threshold:few-blocked', 'few-blocked.example.test', 1);
+  const now = Date.now();
+  for (const [host, scope] of [
+    ['many-blocked.example.test', 'shared'], ['few-blocked.example.test', 'shared'],
+    ['hn-public.example.test', 'hn'], ['personal-blocked.example.test', 'personal'],
+  ] as const) {
+    noteHostRefusal(host, '/a', 'access was denied', now, 'source-one', scope);
+    noteHostRefusal(host, '/b', 'access was denied', now, 'source-two', scope);
+    noteHostRefusal(host, '/c', 'access was denied', now, 'source-one', scope);
+  }
+  const body = await admin.browser.get('/admin');
+  assert.match(body, /many-feed\.example\.test/, '3 workspaces name the feed host');
+  assert.match(body, /many-blocked\.example\.test/, '3 workspaces name the blocked shared host');
+  assert.match(body, /hn-public\.example\.test/, 'Hacker News evidence is public and names the host');
+  assert.doesNotMatch(body, /few-feed\.example\.test/, '1 workspace hides the feed host');
+  assert.doesNotMatch(body, /few-blocked\.example\.test/, '1 workspace hides the blocked shared host');
+  assert.doesNotMatch(body, /personal-blocked\.example\.test/, 'personal evidence never names a blocked host');
+  const dom = new JSDOM(body);
+  try {
+    const feeds = dom.window.document.querySelector('#health-feeds')?.textContent ?? '';
+    const blockedSection = dom.window.document.querySelector('#health-blocked')?.textContent ?? '';
+    assert.match(feeds, /2 other hosts\./, 'two hidden feed hosts are counted, not named');
+    assert.doesNotMatch(feeds, /few-feed|few-blocked/);
+    assert.match(blockedSection, /2 other hosts\./, 'two hidden blocked hosts are counted, not named');
+    assert.doesNotMatch(blockedSection, /few-blocked|personal-blocked/);
+  } finally { dom.window.close(); }
 });
 
 test('no console page or CSV ever shows reader content markers', { timeout: 60000 }, async () => {
@@ -294,6 +407,17 @@ test('no console page or CSV ever shows reader content markers', { timeout: 6000
     values ('rss','rss',${marker('shared-key')},'shared',${JSON.stringify({ url: `https://shared.example.test/${marker('shared-path')}?token=${marker('shared-token')}`, title: marker('shared-title') })}::jsonb)
     returning id`.execute(t.systemDb)).rows[0]!.id;
   await sql`insert into subscription(workspace_id,source_id,folder) values (${ws},${sharedSource},${marker('folder')})`.execute(t.systemDb);
+  // Two more workspaces follow this shared host: it crosses the 3-workspace naming threshold.
+  for (const i of [1, 2]) {
+    const extra = (await sql<{ id: string }>`insert into workspace(name,slug) values (${`Marker extra workspace ${i}`}, ${`marker-extra-${i}`})
+      on conflict (slug) do update set name=excluded.name returning id`.execute(t.systemDb)).rows[0]!.id;
+    await sql`insert into subscription(workspace_id,source_id,folder) values (${extra},${sharedSource},'Extra')`.execute(t.systemDb);
+  }
+  // A shared host followed by only one workspace stays hidden and is counted only.
+  const hiddenSharedSource = (await sql<{ id: string }>`insert into source(kind,platform,key,scope,config)
+    values ('rss','rss',${marker('hidden-shared-key')},'shared',${JSON.stringify({ url: `https://shared-hidden.example.test/${marker('hidden-path')}`, title: marker('hidden-title') })}::jsonb)
+    returning id`.execute(t.systemDb)).rows[0]!.id;
+  await sql`insert into subscription(workspace_id,source_id,folder) values (${ws},${hiddenSharedSource},'Hidden')`.execute(t.systemDb);
   const personalSource = (await sql<{ id: string }>`insert into source(kind,platform,key,scope,owner_workspace_id,config)
     values ('rss','rss',${marker('personal-key')},'personal',${ws},${JSON.stringify({
       url: `https://privmark-personal.example.test/${marker('personal-path')}`, title: marker('personal-title'),
@@ -301,7 +425,7 @@ test('no console page or CSV ever shows reader content markers', { timeout: 6000
     })}::jsonb) returning id`.execute(t.systemDb)).rows[0]!.id;
   await sql`insert into subscription(workspace_id,source_id,folder) values (${ws},${personalSource},${marker('personal-folder')})`.execute(t.systemDb);
   const item = (await sql<{ id: string }>`insert into item(source_id,source_platform,source_item_id,type,url,title,content_text,content_html,actor,provenance,raw,owner_workspace_id)
-    values (${personalSource},'rss',${marker('source-item')},'article',${`https://item.example.test/${marker('item-url')}`},
+    values (${personalSource},'rss',${marker('source-item')},'article',${`https://privmark-personal.example.test/${marker('item-url')}`},
       ${marker('item-title')},${marker('item-text')},${`<p>${marker('item-html')}</p>`},${JSON.stringify({ name: marker('actor') })}::jsonb,
       ${JSON.stringify({ device: marker('device') })}::jsonb,${JSON.stringify({ marker: marker('raw') })}::jsonb,${ws}) returning id`.execute(t.systemDb)).rows[0]!.id;
   const item2 = (await sql<{ id: string }>`insert into item(source_id,source_platform,source_item_id,type,title,owner_workspace_id)
@@ -310,6 +434,8 @@ test('no console page or CSV ever shows reader content markers', { timeout: 6000
   await sql`insert into listing_entry(listing_id,item_id,rank) values (${listing},${item},0)`.execute(t.systemDb);
   await sql`insert into enrichment(item_id,kind,input_hash,prompt_version,model,status,output,error)
     values (${item},'article_summary',${marker('enrich-hash')},'v1',${marker('enrich-model')},'done',${JSON.stringify({ summary: marker('enrich-summary') })}::jsonb,null)`.execute(t.systemDb);
+  await sql`insert into enrichment(item_id,kind,input_hash,prompt_version,model,status,output,error)
+    values (${item},'article_summary',${marker('leak-hash')},'v1',${marker('leak-model')},'failed',null,${`model-${marker('leak-code')}`})`.execute(t.systemDb);
   await sql`insert into edition(workspace_id,kind,period,title,html,trace)
     values (${ws},'daily','2026-12-18',${marker('edition-title')},${`<p>${marker('edition-html')}</p>`},${JSON.stringify({ marker: marker('trace') })}::jsonb)`.execute(t.systemDb);
   await sql`insert into edition_topic(id,workspace_id,day,title,centroid)
@@ -352,6 +478,8 @@ test('no console page or CSV ever shows reader content markers', { timeout: 6000
     values (${ws},${user},${marker('run-day')},array['hn','build'],'manual','failed') returning id`.execute(t.systemDb)).rows[0]!.id;
   await sql`insert into pipeline_step(run_id,workspace_id,name,position,status,message,counts)
     values (${run},${ws},'build',0,'failed',${marker('step-message')},${JSON.stringify({ marker: marker('step-counts') })}::jsonb)`.execute(t.systemDb);
+  await sql`insert into pipeline_step(run_id,workspace_id,name,position,status,message,counts)
+    values (${run},${ws},${marker('step-name')},1,'done','Done.', '{}'::jsonb)`.execute(t.systemDb);
   await sql`insert into hn_fetch_claim(day) values (${marker('claim-day')})`.execute(t.systemDb);
   await sql`insert into embedding_job(status,model,counts,message,requested_by)
     values ('done',${marker('embed-model')},${JSON.stringify({ marker: marker('embed-counts') })}::jsonb,${marker('embed-message')},${user})`.execute(t.systemDb);
@@ -363,11 +491,15 @@ test('no console page or CSV ever shows reader content markers', { timeout: 6000
   await sql`insert into quota_exclusion(item_id,workspace_id,day,reason)
     values (${item},${ws},'2026-12-18','captures')`.execute(t.systemDb);
   await sql`update user_session set flash=${JSON.stringify({ message: marker('flash') })}::jsonb where user_id=${user}`.execute(t.systemDb);
+  // A personal item's host goes through the limiter too; politeness blocks it, but the console never names it.
+  const blockedAt = Date.now();
+  noteHostRefusal('privmark-personal.example.test', '/a', 'access was denied', blockedAt, 'source:privmark-one', 'personal');
+  noteHostRefusal('privmark-personal.example.test', '/b', 'access was denied', blockedAt, 'source:privmark-two', 'personal');
+  noteHostRefusal('privmark-personal.example.test', '/c', 'access was denied', blockedAt, 'source:privmark-one', 'personal');
   // Keep a marker-free workspace name for the admin's own workspace; the target account remains searchable by email.
   const paths = [
     '/admin', '/admin/accounts', `/admin/accounts?q=${encodeURIComponent(target.email)}`,
     `/admin/accounts/${admin.userId}`, `/admin/accounts/${target.userId}`,
-    '/admin/accounts.csv', `/admin/accounts.csv?q=${encodeURIComponent(target.email)}`,
   ];
   const bodies: Array<[string, string]> = [];
   for (const path of paths) {
@@ -375,14 +507,24 @@ test('no console page or CSV ever shows reader content markers', { timeout: 6000
     assert.equal(response.status, 200, path);
     bodies.push([path, await response.text()]);
   }
+  const csvCsrf = field(await admin.browser.get('/admin/accounts'), 'csrf');
+  for (const [label, q] of [['csv all', ''], ['csv search', target.email]] as const) {
+    const response = await admin.browser.post('/admin/accounts.csv', { q, sort: 'email', dir: 'asc' }, csvCsrf);
+    assert.equal(response.status, 200, label);
+    bodies.push([label, await response.text()]);
+  }
   for (const [path, body] of bodies) {
     assert.ok(!body.toLowerCase().includes(PREFIX.toLowerCase()), `marker leaked on ${path}`);
   }
   const health = bodies.find(([path]) => path === '/admin')![1];
-  assert.match(health, /shared\.example\.test/, 'shared feed host is shown');
-  assert.doesNotMatch(health, /privmark-personal\.example\.test/i, 'personal feed host is never shown');
+  assert.match(health, /shared\.example\.test/, '3-workspace shared feed host is shown');
+  assert.doesNotMatch(health, /shared-hidden\.example\.test/i, 'single-workspace shared host is hidden');
+  assert.match(health, /other host/, 'hidden hosts are counted');
+  assert.doesNotMatch(health, /privmark-personal\.example\.test/i, 'personal feed/blocked host is never shown');
   assert.ok(!health.toLowerCase().includes('shared-path'), 'shared feed path is not shown');
-  const targetCsv = bodies.find(([path]) => path.includes('accounts.csv?q='))![1];
+  assert.doesNotMatch(health, /PRIVMARK_leak-code/i, 'model error codes are allowlisted');
+  assert.doesNotMatch(health, /PRIVMARK_step-name/i, 'run step names are allowlisted');
+  const targetCsv = bodies.find(([path]) => path === 'csv search')![1];
   assert.match(targetCsv, new RegExp(target.email.replace(/[.]/g, '\\.')));
   assert.ok(targetCsv.includes(',2026-'), 'last edition date is shown');
 });

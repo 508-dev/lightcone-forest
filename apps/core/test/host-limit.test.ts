@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchGuardedRaw } from '../src/enrich/ssrf.ts';
-import { acquireSharedHost, HostDeferredError, hostRefusal, noteHostRefusal, noteHostResponse, noteHostTimeout, setHostCrawlDelay } from '../src/enrich/host-limit.ts';
+import { acquireSharedHost, blockedHosts, HostDeferredError, hostRefusal, noteHostRefusal, noteHostResponse, noteHostTimeout, setHostCrawlDelay } from '../src/enrich/host-limit.ts';
 
 const resolveFn = async () => [{ address: '8.8.8.8', family: 4 }];
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -223,6 +223,28 @@ test('refusals require distinct paths, independent sources, and a ten-minute win
   assert.equal(hostRefusal('window.example'), null);
   noteHostRefusal('window.example', '/d', 'denied', now, 'two');
   assert.ok(hostRefusal('window.example'));
+});
+
+test('blockedHosts records shared and Hacker News evidence separately from personal evidence', () => {
+  const now = Date.now();
+  const block = (host: string, scope: 'shared' | 'personal' | 'hn') => {
+    noteHostRefusal(host, '/a', 'denied', now, 'one', scope);
+    noteHostRefusal(host, '/b', 'denied', now, 'two', scope);
+    noteHostRefusal(host, '/a', 'denied', now, 'one', scope);
+  };
+  block('blocked-personal.example', 'personal');
+  block('blocked-shared.example', 'shared');
+  block('blocked-hn.example', 'hn');
+  // Mixed evidence blocks politeness, but shared evidence alone does not cross the threshold.
+  noteHostRefusal('blocked-mixed.example', '/a', 'denied', now, 'one', 'personal');
+  noteHostRefusal('blocked-mixed.example', '/b', 'denied', now, 'two', 'personal');
+  noteHostRefusal('blocked-mixed.example', '/c', 'denied', now, 'one', 'shared');
+  const list = blockedHosts(now);
+  const find = (host: string) => list.find(row => row.host === host)!;
+  assert.deepEqual([find('blocked-personal.example').shared, find('blocked-personal.example').hn], [false, false]);
+  assert.deepEqual([find('blocked-mixed.example').shared, find('blocked-mixed.example').hn], [false, false]);
+  assert.deepEqual([find('blocked-shared.example').shared, find('blocked-shared.example').hn], [true, false]);
+  assert.deepEqual([find('blocked-hn.example').shared, find('blocked-hn.example').hn], [true, true]);
 });
 
 test('robots requests never contribute refusal evidence', async () => {

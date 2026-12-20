@@ -49,7 +49,12 @@ import { deleteAccount as deleteAccountInDb, isLastInstanceAdmin } from '../../a
 import { exportAccount } from '../../account/export.ts';
 import { importAccountExport } from '../../account/import.ts';
 
-export class UiNotFound extends Error {}
+export class UiNotFound extends Error {
+  constructor(message = 'This source is not available.') {
+    super(message);
+    this.name = 'UiNotFound';
+  }
+}
 /** The signed-in reader isn't the instance admin. */
 export class UiForbidden extends Error {}
 export async function authorizeWorkspace(db: Kysely<Database>, session: Session): Promise<void> {

@@ -97,6 +97,8 @@ export async function deleteAccount(
     }
 
     await cancelBilling(trx, workspaceIds);
+    // Notes on actions targeting this account may contain its email or other personal details.
+    await sql`update admin_action set note = null where target_user_id = ${userId}`.execute(trx);
 
     for (const workspaceId of sole) {
       await sql`delete from workspace where id = ${workspaceId}`.execute(trx);

@@ -16,6 +16,8 @@ import { suspendAccount, unsuspendAccount, assignAccountPlan } from '../src/cons
 import { deleteAccount } from '../src/account/delete.ts';
 import { createPlan } from '../src/quotas.ts';
 import { saveSchedule, tick } from '../src/schedule.ts';
+import { requestRun } from '../src/pipeline/runs.ts';
+import { createLinkToken } from '../src/links.ts';
 
 let t: TestDb;
 const PASSWORD = 'a synthetic console core password';
@@ -57,23 +59,41 @@ test('suspending signs out, refuses sign-in/tokens/ingest and pauses a sole work
   assert.equal((await ingest(device.token, 'one')).status, 200);
 
   await saveSchedule(t.systemDb, reader.workspaceId, { enabled: true, time: '06:00' }, admin.userId, at('2026-06-10T00:00:00Z'));
+  // A running run in the sole workspace is cancelled on suspension.
+  const soleRun = await requestRun(t.systemDb, reader.workspaceId, reader.userId, '2026-12-09', ['build']);
+  await sql`update pipeline_run set status='running', started_at=now() where id=${soleRun.id}`.execute(t.systemDb);
   const suspended = await suspendAccount(t.systemDb, reader.userId, { actorUserId: admin.userId, source: 'console', note: 'Synthetic suspension note' });
   assert.deepEqual(suspended, { ok: true, changed: true });
 
   assert.equal(await reader.auth.resolve(reader.sessionToken), null, 'old session is revoked and refused');
+  assert.equal((await sql<{ revoked_at: Date | null }>`select revoked_at from user_session where id=${reader.session.id}`.execute(t.systemDb)).rows[0]!.revoked_at !== null, true, 'the session row is revoked');
   const attempt = await reader.auth.loginAttempt(reader.email, PASSWORD);
   assert.deepEqual(attempt, { ok: false, reason: 'suspended' });
   assert.match(SUSPENDED_ERROR, /suspended/);
   assert.equal(await reader.auth.login(reader.email, PASSWORD), null);
   assert.equal(await resolveToken(t.systemDb, device.token), null);
   assert.equal((await ingest(device.token, 'two')).status, 401);
+  assert.equal((await sql<{ status: string }>`select status from pipeline_run where id=${soleRun.id}`.execute(t.systemDb)).rows[0]!.status, 'cancelling', 'the sole workspace run is cancelled');
 
+  // Feedback links for the suspended account are refused too.
+  const link = createLinkToken(readConfig().linkSecret, {
+    workspace: reader.workspaceId, user: reader.userId, action: 'like_theme', target: 'Synthetic theme',
+    edition: '2026-12-09', exp: Math.floor(Date.now() / 1000) + 3600,
+  });
+  assert.equal((await app.request(`/f/${link}`)).status, 403);
+  const feedbackPost = await app.request(`/f/${link}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: '' });
+  assert.equal(feedbackPost.status, 403);
+  assert.equal((await sql<{ n: number }>`select count(*)::int as n from preference_event where user_id=${reader.userId}`.execute(t.systemDb)).rows[0]!.n, 0);
+
+  // Simulate the cancelled run finishing so the scheduler can run the paused slot.
+  await sql`update pipeline_run set status='cancelled', finished_at=now() where id=${soleRun.id}`.execute(t.systemDb);
   const paused = (await tick(t.systemDb, at('2026-06-10T06:00:00Z'))).filter(o => o.workspaceId === reader.workspaceId);
   assert.deepEqual(paused.map(o => o.outcome), ['suspended']);
-  assert.equal((await sql<{ n: number }>`select count(*)::int as n from pipeline_run where workspace_id=${reader.workspaceId}`.execute(t.systemDb)).rows[0]!.n, 0);
+  assert.equal((await sql<{ n: number }>`select count(*)::int as n from pipeline_run where workspace_id=${reader.workspaceId} and status in ('queued','running','cancelling')`.execute(t.systemDb)).rows[0]!.n, 0);
 
   const restored = await unsuspendAccount(t.systemDb, reader.userId, { actorUserId: admin.userId, source: 'console', note: 'Restored' });
   assert.deepEqual(restored, { ok: true, changed: true });
+  assert.equal(await reader.auth.resolve(reader.sessionToken), null, 'old session stays dead after unsuspending');
   const signedIn = await reader.auth.loginAttempt(reader.email, PASSWORD);
   assert.equal(signedIn.ok, true);
   assert.ok(await resolveToken(t.systemDb, device.token), 'the token works again, nothing was deleted');
@@ -99,10 +119,16 @@ test('a shared workspace keeps working for its other active member; a suspended 
   await sql`update membership set role='member' where workspace_id=${other.workspaceId} and user_id=${other.userId}`.execute(t.systemDb);
   const token = await makeToken(t.systemDb, { workspaceSlug: other.slug, userHandle: other.handle, name: 'Other device', scopes: ['ingest'] });
   await saveSchedule(t.systemDb, other.workspaceId, { enabled: true, time: '06:00' }, other.userId, at('2026-06-10T00:00:00Z'));
+  const sharedRun = await requestRun(t.systemDb, other.workspaceId, owner.userId, '2026-06-09', ['build']);
+  const soleRun = await requestRun(t.systemDb, owner.workspaceId, owner.userId, '2026-06-09', ['build']);
 
   const suspended = await suspendAccount(t.systemDb, owner.userId, { actorUserId: other.userId, source: 'console' });
   assert.equal(suspended.ok, true);
-  // The suspended owner of its own workspace pauses that workspace.
+  // The owner's sole workspace run is cancelled; the shared workspace keeps its run for the other member.
+  assert.equal((await sql<{ status: string }>`select status from pipeline_run where id=${soleRun.id}`.execute(t.systemDb)).rows[0]!.status, 'cancelling');
+  assert.equal((await sql<{ status: string }>`select status from pipeline_run where id=${sharedRun.id}`.execute(t.systemDb)).rows[0]!.status, 'queued');
+  await sql`update pipeline_run set status='done', finished_at=now() where id=${sharedRun.id}`.execute(t.systemDb);
+  // The suspended owner of its own workspace pauses that workspace, while the shared workspace runs as the active member.
   await saveSchedule(t.systemDb, owner.workspaceId, { enabled: true, time: '06:00' }, owner.userId, at('2026-06-10T00:00:00Z'));
   const outcomes = await tick(t.systemDb, at('2026-06-10T06:00:00Z'));
   assert.deepEqual(outcomes.filter(o => o.workspaceId === owner.workspaceId).map(o => o.outcome), ['suspended']);
@@ -111,8 +137,9 @@ test('a shared workspace keeps working for its other active member; a suspended 
   // The other member's session, token and ingest still work.
   assert.ok(await other.auth.resolve(other.sessionToken));
   assert.ok(await resolveToken(t.systemDb, token.token));
-  const rows = (await sql<{ user_id: string }>`select user_id from pipeline_run where workspace_id=${other.workspaceId}`.execute(t.systemDb)).rows;
-  assert.deepEqual(rows.map(r => r.user_id), [other.userId], 'the active member ran the shared workspace');
+  const queuedRun = (await sql<{ user_id: string }>`select user_id from pipeline_run where workspace_id=${other.workspaceId}
+    and status='queued'`.execute(t.systemDb)).rows[0]!;
+  assert.equal(queuedRun.user_id, other.userId, 'the active member ran the shared workspace');
 });
 
 test('the last active admin cannot be suspended; a second admin makes suspension possible; users disable shares the mechanism', { timeout: 30000 }, async () => {
@@ -150,27 +177,47 @@ test('plan assignment logs the action and uses the home workspace plan', { timeo
   assert.deepEqual(row.detail, { plan: 'console-trial', previous: 'default' });
 });
 
-test('account deletion anonymises the operator and target links in the action log', { timeout: 30000 }, async () => {
+test('account deletion anonymises links and clears notes on actions targeting the deleted account', { timeout: 30000 }, async () => {
   await sql`update app_user set is_admin=false`.execute(t.systemDb);
   const actor = await account('Action log actor', { admin: true });
   const second = await account('Action log second admin', { admin: true });
   const target = await account('Action log target');
-  const suspended = await suspendAccount(t.systemDb, target.userId, { actorUserId: actor.userId, source: 'console', note: 'Kept after deletion' });
+  const note = `Synthetic note about ${target.email}`;
+  const suspended = await suspendAccount(t.systemDb, target.userId, { actorUserId: actor.userId, source: 'console', note });
   assert.equal(suspended.ok, true);
   const removedTarget = await deleteAccount(t.systemDb, target.userId);
   assert.equal(removedTarget.ok, true);
   let row = (await sql<{ actor_user_id: string | null; target_user_id: string | null; action: string; note: string | null }>`
-    select actor_user_id, target_user_id, action, note from admin_action where note='Kept after deletion'`.execute(t.systemDb)).rows[0]!;
+    select actor_user_id, target_user_id, action, note from admin_action where actor_user_id=${actor.userId} and action='suspend'`.execute(t.systemDb)).rows[0]!;
   assert.equal(row.actor_user_id, actor.userId);
   assert.equal(row.target_user_id, null, 'the deleted target is anonymised');
   assert.equal(row.action, 'suspend');
+  assert.equal(row.note, null, 'the free-text note that targeted the account is cleared');
+  const all = JSON.stringify((await sql`select * from admin_action`.execute(t.systemDb)).rows);
+  assert.ok(!all.includes(target.email), 'the deleted account email appears nowhere in the action log');
   const removedActor = await deleteAccount(t.systemDb, actor.userId);
   assert.equal(removedActor.ok, true, 'the second admin remains');
   row = (await sql<{ actor_user_id: string | null; target_user_id: string | null; action: string; note: string | null }>`
-    select actor_user_id, target_user_id, action, note from admin_action where note='Kept after deletion'`.execute(t.systemDb)).rows[0]!;
-  assert.equal(row.actor_user_id, null, 'the deleted operator is anonymised');
-  assert.equal(row.action, 'suspend', 'the action and time stay');
+    select actor_user_id, target_user_id, action, note from admin_action where action='suspend' and target_user_id is null and actor_user_id is null`.execute(t.systemDb)).rows[0]!;
+  assert.ok(row, 'the anonymised action row stays');
+  assert.equal(row.note, null);
   assert.ok(second.userId);
+});
+
+test('a suspended sole workspace past the catch-up window records suspended, not a missed core', { timeout: 30000 }, async () => {
+  await sql`update app_user set is_admin=false`.execute(t.systemDb);
+  const reader = await account('Suspended past window');
+  await saveSchedule(t.systemDb, reader.workspaceId, { enabled: true, time: '06:00' }, reader.userId, at('2026-06-10T00:00:00Z'));
+  assert.equal((await suspendAccount(t.systemDb, reader.userId, { source: 'console' })).ok, true);
+  const logs: string[] = [];
+  const outcomes = (await tick(t.systemDb, at('2026-06-10T19:00:00Z'), message => logs.push(message))).filter(o => o.workspaceId === reader.workspaceId);
+  assert.deepEqual(outcomes.map(o => o.outcome), ['suspended']);
+  const schedule = (await sql<{ last_outcome: string; last_message: string }>`select last_outcome, last_message from edition_schedule where workspace_id=${reader.workspaceId}`.execute(t.systemDb)).rows[0]!;
+  assert.equal(schedule.last_outcome, 'suspended');
+  assert.match(schedule.last_message, /suspended/i);
+  assert.doesNotMatch(schedule.last_message, /core was not running/i);
+  assert.equal(logs.some(line => /core was not running/i.test(line)), false);
+  assert.equal((await sql<{ n: number }>`select count(*)::int as n from pipeline_run where workspace_id=${reader.workspaceId}`.execute(t.systemDb)).rows[0]!.n, 0);
 });
 
 test('CLI accounts list, show, suspend and unsuspend; plans assign logs as a CLI action', { timeout: 30000 }, async () => {
@@ -203,6 +250,8 @@ test('CLI accounts list, show, suspend and unsuspend; plans assign logs as a CLI
   const unsuspended = JSON.parse((await run('accounts', 'unsuspend', reader.email, '--note', 'Back')).stdout);
   assert.equal(unsuspended.suspended, false);
   await assert.rejects(run('accounts', 'suspend', admin.email), /last active instance admin/);
+  await assert.rejects(run('accounts', 'list', '--page', '999999999999999999999999999999'), /Use --page from 1 to 1000000/);
+  await assert.rejects(run('accounts', 'suspend', reader.email, '--note', 'x'.repeat(1001)), /note must be 1000/i);
 
   await createPlan(t.systemDb, 'cli-plan', { active_feeds: 3 });
   const assigned = JSON.parse((await run('plans', 'assign', '--workspace', reader.slug, '--plan', 'cli-plan')).stdout);

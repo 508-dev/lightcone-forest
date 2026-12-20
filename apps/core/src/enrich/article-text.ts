@@ -219,7 +219,8 @@ export async function runArticleText(
           throw new UnsupportedContentError('IP-literal outbound link refused for a Reddit capture');
         }
         const evidenceSource = item.source_platform === 'hacker-news' ? `hn-item:${item.id}` : `source:${item.source_id}`;
-        const { html, wayback, fetchReason } = await fetchArticleHtml(articleUrl, isShared, waybackFallback, reddit, { ...deps, articleSourceId: evidenceSource });
+        const articleSourceScope = item.source_platform === 'hacker-news' ? 'hn' : isShared ? 'shared' : 'personal';
+        const { html, wayback, fetchReason } = await fetchArticleHtml(articleUrl, isShared, waybackFallback, reddit, { ...deps, articleSourceId: evidenceSource, articleSourceScope });
         const article = extractArticle(html);
         const output = {
           text: article.text.slice(0, MAX_TEXT_CHARS),
