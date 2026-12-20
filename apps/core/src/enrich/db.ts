@@ -94,8 +94,15 @@ export async function insertLlmUsage(
   usage: { feature: string; model: string; inputTokens: number; outputTokens: number; workspaceId?:string|null },
 ): Promise<void> {
   await sql`
-    insert into llm_usage (workspace_id, feature, model, input_tokens, output_tokens)
-    values (${usage.workspaceId??null}, ${usage.feature}, ${usage.model}, ${usage.inputTokens}, ${usage.outputTokens})
+    insert into llm_usage (workspace_id, feature, model, input_tokens, output_tokens, cost_usd)
+    select ${usage.workspaceId??null}, ${usage.feature}, ${usage.model}, ${usage.inputTokens}, ${usage.outputTokens},
+      case when p->>'priceModel' = ${usage.model} and p->>'inputPrice' is not null
+        and (${usage.feature} = 'embedding' or p->>'outputPrice' is not null)
+      then (${usage.inputTokens}::numeric * (p->>'inputPrice')::numeric +
+        ${usage.outputTokens}::numeric * coalesce((p->>'outputPrice')::numeric, 0)) / 1000000
+      else null end
+    from (select (select value from instance_setting where key='models')->
+      (case when ${usage.feature} = 'embedding' then 'embedding' else 'chat' end) as p) prices
   `.execute(db);
 }
 

@@ -28,6 +28,7 @@ import { discoverFeeds } from '../../feeds/discover.ts';
 import type { SsrfDeps } from '../../enrich/ssrf.ts';
 import { buildEditionForWorkspace } from '../../edition/build.ts';
 import { describeModels, dismissNotice, ModelSettingsError, modelNotice, resetEndpoint, resolveEnrichConfig, saveEndpoint, validBaseUrl, type Endpoint, type EndpointInput } from '../../models/settings.ts';
+import { priceHistory, usageTotals } from '../../models/usage.ts';
 import { checkChat, checkEmbedding } from '../../models/check.ts';
 import { catchUpHours, listSchedules, nextSlot, saveSchedule as saveWorkspaceSchedule, setCatchUpHours } from '../../schedule.ts';
 import { createFirstAdmin, firstRunState, hasAccounts, type FirstRunInput } from '../../first-run.ts';
@@ -204,7 +205,8 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       await requireAdmin(session);
       const config=await models();
       return {...await describeModels(systemDb,imapDeps.enrich),job:await latestEmbeddingJob(systemDb),
-        stale:config.embedding.model?await staleRecentCount(systemDb,config.embedding.model):0};
+        stale:config.embedding.model?await staleRecentCount(systemDb,config.embedding.model):0,
+        usage:await usageTotals(systemDb), priceHistory:await priceHistory(systemDb)};
     },
     async saveModels(session:Session,endpoint:Endpoint,input:EndpointInput) {
       await requireAdmin(session);
