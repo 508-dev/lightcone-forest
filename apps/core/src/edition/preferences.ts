@@ -94,12 +94,12 @@ export async function loadPreferenceVectors(
   let storyQuery = new Map<string, number[]>();
   let themeQuery = new Map<string, number[]>();
   try {
-    storyQuery = await ensureStoryQueryEmbeddings(db, storyIds, config, cacheOnly);
+    storyQuery = await ensureStoryQueryEmbeddings(db, storyIds, config, cacheOnly, workspaceId);
   } catch {
     storyQuery = new Map();
   }
   try {
-    themeQuery = await ensureThemeQueryEmbeddings(db, themeList, config, cacheOnly);
+    themeQuery = await ensureThemeQueryEmbeddings(db, themeList, config, cacheOnly, workspaceId);
   } catch {
     themeQuery = new Map();
   }
