@@ -99,7 +99,9 @@ async function fetchArticleHtml(
     const block = hostRefusal(lastHost);
     if (block?.backedOff && (error instanceof HttpStatusError || feedErrorWords(null, error) === 'timed out')) {
       directFailure = new HostDeferredError(block.until, 'blocked');
-    } else if (error instanceof RobotsDeniedError || error instanceof RobotsUnavailableError ||
+    } else if (error instanceof RobotsUnavailableError) {
+      throw error;
+    } else if (error instanceof RobotsDeniedError ||
         error instanceof HostDeferredError && error.kind === 'blocked' ||
         (error instanceof HttpStatusError && WAYBACK_STATUSES.has(error.status))) {
       directFailure = error;
@@ -116,8 +118,7 @@ async function fetchArticleHtml(
   const result = await recoverViaWayback(url, deps);
   if (result.recovered) {
     return { html: result.html, wayback: { url: result.snapshotUrl, timestamp: result.timestamp },
-      ...(directFailure instanceof RobotsDeniedError ? { fetchReason: 'blocked by robots.txt; used archived copy' } : {}),
-      ...(directFailure instanceof RobotsUnavailableError ? { fetchReason: 'robots.txt temporarily unavailable; used archived copy' } : {}) };
+      ...(directFailure instanceof RobotsDeniedError ? { fetchReason: 'blocked by robots.txt; used archived copy' } : {}) };
   }
   throw directFailure;
 }
@@ -204,7 +205,9 @@ export async function runArticleText(
   const isShared = scope === 'shared';
   const check = async (): Promise<{ value: EnrichStatus } | null> => {
     const stored = await getEnrichment(db, itemId, ARTICLE_TEXT_KIND, hash, PROMPT_VERSION);
-    const adopted = stored?.status === 'unsupported' && ['site opted out', 'blocked by robots.txt'].includes(stored.error ?? '')
+    const staleRobotsFallback = stored?.status === 'done' && typeof stored.output?.fetchReason === 'string' &&
+      stored.output.fetchReason.startsWith('robots.txt temporarily unavailable;');
+    const adopted = staleRobotsFallback || stored?.status === 'unsupported' && ['site opted out', 'blocked by robots.txt'].includes(stored.error ?? '')
       ? null : adoptStoredStatus(stored, { claims: isShared && claimsActive(), negativeCache: true });
     return adopted ? { value: adopted } : null;
   };
@@ -217,7 +220,7 @@ export async function runArticleText(
         if (reddit && isIpLiteralHost(new URL(articleUrl).hostname)) {
           throw new UnsupportedContentError('IP-literal outbound link refused for a Reddit capture');
         }
-        const { html, wayback, fetchReason } = await fetchArticleHtml(articleUrl, isShared, waybackFallback, reddit, deps);
+        const { html, wayback, fetchReason } = await fetchArticleHtml(articleUrl, isShared, waybackFallback, reddit, { ...deps, articleSourceId: item.source_id });
         const article = extractArticle(html);
         const output = {
           text: article.text.slice(0, MAX_TEXT_CHARS),
@@ -242,15 +245,14 @@ export async function runArticleText(
       } catch (error) {
         if (opts.signal?.aborted) throw error;
         if (!(await info.stillOwns())) leaseLost();
-        if ((error instanceof RobotsDeniedError || error instanceof RobotsUnavailableError) && item.content_text?.trim()) {
+        if (error instanceof RobotsDeniedError && item.content_text?.trim()) {
           const text = item.content_text.trim();
           await insertEnrichment(db, { itemId, kind: ARTICLE_TEXT_KIND, inputHash: hash, promptVersion: PROMPT_VERSION,
             model: READABILITY_MODEL, status: 'done', output: { text, title: item.title ?? null,
-              byline: null, excerpt: text.slice(0, 500), fetchReason: error instanceof RobotsUnavailableError
-                ? 'robots.txt temporarily unavailable; used feed content' : 'blocked by robots.txt; used feed content' }, error: null });
+              byline: null, excerpt: text.slice(0, 500), fetchReason: 'blocked by robots.txt; used feed content' }, error: null });
           return 'done';
         }
-        if (error instanceof HostDeferredError || error instanceof RobotsUnavailableError) {
+        if (error instanceof HostDeferredError || error instanceof RobotsUnavailableError || error instanceof RobotsDeniedError) {
           await insertEnrichment(db, { itemId, kind: ARTICLE_TEXT_KIND, inputHash: hash, promptVersion: PROMPT_VERSION,
             model: READABILITY_MODEL, status: 'failed', output: null, error: error.message });
           return 'failed';

@@ -55,7 +55,8 @@ export function feedHealth(config: FeedConfig, timezone: string): Html {
   const success = config.lastSuccessAt ? when(config.lastSuccessAt) : html`not recorded yet`;
   let hostStatus: ReturnType<typeof hostRefusal> = null;
   try { hostStatus = hostRefusal(new URL(config.url).hostname); } catch { /* malformed saved URL */ }
-  const state = config.dead ? html`<strong>Dead</strong>: no longer fetched automatically after ${config.lastError?.startsWith('gone') ? 'the server said the feed is gone' : 'too many failures in a row'}. Try again now to check it.`
+  const state = config.deferredReason && config.nextPollAt ? html`<strong>Deferred</strong>: ${config.deferredReason}. Next try ${when(config.nextPollAt)}.`
+    : config.dead ? html`<strong>Dead</strong>: no longer fetched automatically after ${config.lastError?.startsWith('gone') ? 'the server said the feed is gone' : 'too many failures in a row'}. Try again now to check it.`
     : failures ? html`<strong>Failing</strong>: ${failures} ${failures === 1 ? 'failure' : 'failures in a row'}.${config.nextPollAt ? html` Next retry ${when(config.nextPollAt)}.` : html``}`
     : config.lastPollAt ? html`<strong>Working</strong>.` : html`Not fetched yet.`;
   return html`<p>${state}</p><p>Last fetched: ${when(config.lastPollAt)} · Last success: ${success}${config.lastStatus ? html` · Status: ${config.lastStatus}` : html``}</p>

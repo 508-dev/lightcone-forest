@@ -22,6 +22,7 @@ export interface FeedConfig {
   lastStatus?: number | null;
   consecutiveErrors: number;
   nextPollAt?: string;
+  deferredReason?: string;
   dead?: boolean;
   /** A plain-words reason from feedErrorWords(), never exception text or a response body. */
   lastError?: string;
