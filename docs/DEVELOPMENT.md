@@ -544,6 +544,13 @@ Each integration test file creates its own throwaway database (`lf_test_*`),
 bootstraps roles/schemas, runs migrations, and drops the database afterwards, so
 tests do not touch your own database's data.
 
+`pnpm loadtest` is a separate load test for many workspaces at once: it creates
+a scratch database, loopback fake feed and model servers, and runs the real
+pipeline at `--concurrency 1,4,16` (200 workspaces by default). It reports the
+time until every edition is ready, model calls per item and kind, peak
+concurrent model requests and peak database connections, then drops the scratch
+database. It is not part of `pnpm test`.
+
 **The tests share the cluster's roles.** Postgres roles belong to the whole
 server, not to one database, so the test databases are owned by and granted to
 the same `lf_owner`, `lf_app` and `lf_system` roles as any Lightcone Forest
