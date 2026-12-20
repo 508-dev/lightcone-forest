@@ -115,7 +115,11 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <p>Last 7 and 30 days. A group with any unpriced calls says no price set.</p>
         ${join([7,30].map(days => html`<h3>Last ${days} days</h3>
           <table><thead><tr><th scope="col">Workspace</th><th scope="col">Feature</th><th scope="col">Model</th><th scope="col">Calls</th><th scope="col">Input tokens</th><th scope="col">Output tokens</th><th scope="col">Cost</th></tr></thead>
-          <tbody>${join(view.usage.filter(row => row.days === days).map(row => html`<tr><td>${row.workspace}</td><td>${row.feature}</td><td>${row.model}</td><td>${row.calls}</td><td>${row.input_tokens}</td><td>${row.output_tokens}</td><td>${row.cost === null ? 'no price set' : /^0(?:\.0+)?$/.test(row.cost) ? '$0' : `$${row.cost}`}</td></tr>`))}</tbody></table>`))}
+          <tbody>${join(view.usage.filter(row => row.days === days).map(row => {
+            const estimated = row.estimated ? ' (estimated)' : '';
+            const cost = row.cost === null ? 'no price set' : /^0(?:\.0+)?$/.test(row.cost) ? '$0' : `$${row.cost}`;
+            return html`<tr><td>${row.workspace}</td><td>${row.feature}</td><td>${row.model}</td><td>${row.calls}</td><td>${row.input_tokens}${estimated}</td><td>${row.output_tokens}${estimated}</td><td>${cost}${row.cost === null ? '' : estimated}</td></tr>`;
+          }))}</tbody></table>`))}
       </section>
       <section><h2>Recent price changes</h2><ul>${join(view.priceHistory.map(change => html`<li>${localTime(new Date(change.created_at), tz)} (UTC): ${change.key}: ${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}</li>`))}</ul></section>
       <section aria-labelledby="reembed" id="reembed-section" tabindex="-1" ${active ? html`data-poll="/settings/models"` : html``}>

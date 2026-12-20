@@ -9,7 +9,7 @@ export { modelErrorCode } from '../enrich/errors.ts';
 export interface ModelUsage { calls: number; inputTokens: number; outputTokens: number; byFeature: Record<string, number> }
 /** The only way signals code reaches a model: JSON in a zod shape, through llm.ts's mutex, metered. */
 export interface SignalModel {
-  json<T>(feature: string, messages: ChatMessage[], schema: ZodType<T>, maxTokens?: number): Promise<T>;
+  json<T>(feature: string, messages: ChatMessage[], schema: ZodType<T>, maxTokens?: number, opts?: { enforceBudget?: boolean }): Promise<T>;
   usage: ModelUsage;
 }
 
@@ -24,12 +24,12 @@ export function signalModel(db: Kysely<Database>, workspaceId: string, cfg: LlmF
   const usage: ModelUsage = { calls: 0, inputTokens: 0, outputTokens: 0, byFeature: {} };
   return {
     usage,
-    async json(feature, messages, schema, maxTokens = 600) {
+    async json(feature, messages, schema, maxTokens = 600, callOpts: { enforceBudget?: boolean } = {}) {
       if (opts.maxCalls !== undefined && usage.calls >= opts.maxCalls) throw new ModelBudgetExceeded();
       const start = Date.now();
       try {
         return await completeJson(db, `social_${feature}`, cfg, messages, schema, { workspaceId, record: opts.record, maxTokens, signal: opts.signal,
-          enforceBudget: false,
+          enforceBudget: callOpts.enforceBudget !== false,
           onUsage: u => { usage.calls++; usage.inputTokens += u.inputTokens; usage.outputTokens += u.outputTokens;
             usage.byFeature[feature] = (usage.byFeature[feature] ?? 0) + 1; } });
       } finally { opts.onCall?.(feature, Date.now() - start); }

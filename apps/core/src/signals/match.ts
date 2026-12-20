@@ -32,6 +32,8 @@ export interface MatchOptions {
   /** Answers from an earlier run, keyed `${post}|${story}`. */
   cache?: Record<string, boolean>;
   judge?: (post: string, story: string) => Promise<boolean>;
+  /** Called when a judge call fails; the post is left unmatched and later checks continue. */
+  onJudgeError?: (error: unknown) => void;
   /** Called before each model check; may throw to stop. */
   check?: () => Promise<void>;
 }
@@ -100,8 +102,8 @@ export async function matchPosts(posts: MatchPost[], stories: MatchStory[], opts
     if (answer === undefined) {
       if (!opts.judge) continue;
       await opts.check?.();
-      answer = await opts.judge(post.id, b.story).catch(() => undefined);
-      if (answer === undefined) continue;
+      try { answer = await opts.judge(post.id, b.story); }
+      catch (error) { opts.onJudgeError?.(error); continue; }
       cached = false;
     }
     judged.push({ post: post.id, story: b.story, score: b.score, answer, cached });

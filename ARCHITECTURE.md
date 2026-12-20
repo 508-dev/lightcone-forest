@@ -389,21 +389,27 @@ version 1).
   workspace's local day in its time zone, resetting at local midnight; unset limits are unlimited.
   Enforcement lives where the action happens: adding or resubscribing a feed and connecting an
   account under a per-workspace advisory lock, ingesting personal items, personal-item enrichment
-  model calls, and requesting a manual build. Newsletters and captures over the daily limit are
+  model calls, and requesting a manual build. The model-token limit blocks workspace-personal chat
+  work: personal-item enrichment (article and discussion summaries, item embeddings), the signals
+  step's model calls judging/summarising social posts, and interest-proposal wording; skipped
+  signals calls are noted in the step message and skipped wording is a visible proposal flag.
+  Counted but never blocked are ranking/theme query embeddings and story-grouping questions the
+  build asks. Newsletters and captures over the daily limit are
   still stored, but marked in `quota_exclusion`; holds apply only for their local day and only while
   quotas are on, and enrich and edition windows leave active holds out while the build records them
-  in the trace for "What was left out", titled and attributed only. Model token holds apply only on
-  the workspace's current local day. **Shared work is never charged to a workspace:** shared-item
+  in the trace for "What was left out", titled and attributed only. Model token holds apply only to
+  their edition day while the workspace's local day is still the one that created them. **Shared
+  work is never charged to a workspace:** shared-item
   enrichments, shared theme caches and shared pair answers are recorded with no workspace (or not
-  checked), and anything with no workspace in `llm_usage` is ignored by the quota. Small ranking
-  embeddings (preference and theme queries) are counted but never blocked; re-embedding is operator
-  maintenance recorded with no workspace and never blocked by a workspace limit. The call guard
-  estimates tokens from prompt length before each personal-item enrichment call; endpoints that
-  omit usage are recorded from prompt and response-length estimates with `llm_usage.estimated`, and
-  because calls can overshoot and concurrent model work exists, a limit can be exceeded by about
-  one call. Personal item summaries and discussions record their workspace in `llm_usage`, while
-  shared-pair answers are recorded with no workspace, even with quotas off, so accounting stays
-  right. Usage is shown at Settings → Usage and near-limit notices on
+  checked), and anything with no workspace in `llm_usage` is ignored by the quota. Re-embedding is
+  operator maintenance recorded with no workspace and never blocked by a workspace limit. The call guard estimates tokens from prompt length before each blocked personal call;
+  endpoints that omit usage are recorded from prompt and response-length estimates with
+  `llm_usage.estimated` (marked as estimated in Settings → Models usage), and because calls can
+  overshoot and concurrent model work exists, a limit can be exceeded by about one call. Personal
+  item summaries and discussions record their workspace in `llm_usage`, while shared-pair answers
+  are recorded with no workspace, even with quotas off, so accounting stays right. Those metering
+  changes, the no-workspace re-embedding attribution and the regrouped OPML results page are
+  deliberate differences that apply with quotas off as well. Usage is shown at Settings → Usage and near-limit notices on
   Today; plans are listed read-only at Settings → Instance; operators manage plans and assignments
   with `lf plans`.
 - The core connects to Postgres as three roles:

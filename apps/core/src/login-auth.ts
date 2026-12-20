@@ -7,6 +7,7 @@ import { sql, type Kysely } from 'kysely';
 import type { Database } from './db/types.ts';
 import { hashToken } from './tokens.ts';
 import { DUMMY_HASH, hashPassword, needsRehash, normalizeEmail, passwordError, verifyPassword } from './passwords.ts';
+import { quotasFeatureValue } from './quotas.ts';
 
 export const LOGIN_ERROR = 'Email or password is incorrect.';
 export interface Session {
@@ -107,11 +108,7 @@ export function createLoginAuth(systemDb: Kysely<Database>, verify = verifyPassw
           and exists(select 1 from membership m where m.user_id=s.user_id and m.workspace_id=s.workspace_id)
         returning s.id,s.user_id,s.workspace_id,s.csrf_secret,u.is_admin,qs.value as quotas_setting`.execute(systemDb)).rows[0];
       if (!row) return null;
-      const rawQuota = process.env.LF_QUOTAS;
-      const quotaEnv = rawQuota === undefined ? undefined
-        : rawQuota === 'on' || rawQuota === 'true' || rawQuota === '1' ? true
-        : rawQuota === 'off' || rawQuota === 'false' || rawQuota === '0' ? false : undefined;
-      const quotas = quotaEnv !== undefined ? quotaEnv : row.quotas_setting === true;
+      const quotas = quotasFeatureValue(row.quotas_setting);
       return { id: row.id, userId: row.user_id, workspaceId: row.workspace_id, csrfSecret: row.csrf_secret, isAdmin: row.is_admin, quotas };
     },
     async revoke(session: Session): Promise<void> {

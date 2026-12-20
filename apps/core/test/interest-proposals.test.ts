@@ -18,6 +18,7 @@ import { ingestSource } from '../src/ingest.ts';
 import { startJobs } from '../src/pipeline/runner.ts';
 import { pipelineHandlers } from '../src/pipeline/steps.ts';
 import { readConfig } from '../src/config.ts';
+import { createPlan, assignPlan } from '../src/quotas.ts';
 
 let t:TestDb;let server:ReturnType<typeof createServer>;let url:string;let mode='grounded';const requests:string[]=[];
 before(async()=>{
@@ -186,4 +187,23 @@ test('starting the job runner marks an interrupted proposal job failed',async()=
   await jobs.stop();
   const row=(await sql<{status:string;message:string}>`select status,message from interest_job where id=${job}`.execute(t.systemDb)).rows[0]!;
   assert.equal(row.status,'failed');assert.match(row.message,/Interrupted when the core stopped\. Make proposals again\./);
+});
+test('over the token limit wording is skipped with a visible flag and no model call', async () => {
+  mode='grounded';
+  const a=await signedIn(t,'Quota wording',{enrich:enrichFor(url),jobsEnabled:false});await votes(a);
+  await createPlan(t.systemDb,'no-wording-tokens',{model_tokens_per_day:0});
+  await assignPlan(t.systemDb,a.workspaceId,'no-wording-tokens');
+  await sql`insert into instance_setting(key,value) values ('feature.quotas','true'::jsonb)
+    on conflict (key) do update set value=excluded.value`.execute(t.systemDb);
+  try {
+    const before=requests.filter(path=>path.endsWith('/chat/completions')).length;
+    assert.equal(await proposeInterests(t.systemDb,a.workspaceId,a.userId,enrichFor(url)),2);
+    const proposed=await listProposals(t.systemDb,a.workspaceId);
+    assert.equal(proposed.length,2);
+    assert.ok(proposed.every(p=>p.flags.includes("wording skipped over today's model token limit")));
+    assert.equal(requests.filter(path=>path.endsWith('/chat/completions')).length,before,'wording call is refused before the endpoint');
+  } finally {
+    await sql`delete from instance_setting where key='feature.quotas'`.execute(t.systemDb);
+    await assignPlan(t.systemDb,a.workspaceId,'default');
+  }
 });

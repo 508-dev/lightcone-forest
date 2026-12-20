@@ -89,7 +89,7 @@ export async function runSignals(db: Kysely<Database>, workspaceId: string, day:
   const stories = await loadSignalStories(db, workspaceId, day, settings.timezone, { settings: settings.grouping, record: !opts.dryRun,
     embeddingModel: opts.enrich.embedding.model,
     check: opts.check, signal: opts.signal, model: opts.enrich.articleSummary.model,
-    judge: async (a, b) => (await model.json('story_group', sameStoryMessages(a, b), sameStorySchema, 20)).answer === 'yes' }, quotasOn);
+    judge: async (a, b) => (await model.json('story_group', sameStoryMessages(a, b), sameStorySchema, 20, { enforceBudget: false })).answer === 'yes' }, quotasOn);
   const previous = (await sql<{ digest: SocialDigest }>`select digest from social_digest where workspace_id=${workspaceId} and day=${day}`.execute(db)).rows[0]?.digest;
   const digest = await computeDigest({
     day, timezone: settings.timezone, settings: social, style: settings.style, stories, posts,

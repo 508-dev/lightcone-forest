@@ -110,12 +110,18 @@ export async function lockQuota(db: Kysely<Database>, scope: 'feeds' | 'social',
   await sql`select pg_advisory_xact_lock(hashtextextended(${`quota:${scope}:${workspaceId}`}, 0))`.execute(db);
 }
 
-/** Whether quotas are on for this instance (saved setting or environment override), same rules as features.ts. */
-export async function quotasEnabled(db: Kysely<Database>, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+/** One rule for the saved quota feature and LF_QUOTAS overrides; any invalid environment value fails closed. */
+export function quotasFeatureValue(saved: unknown, env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = env.LF_QUOTAS;
   if (raw !== undefined) return raw === 'on' || raw === 'true' || raw === '1';
+  return saved === true;
+}
+
+/** Whether quotas are on for this instance (saved setting or environment override), same rules as features.ts. */
+export async function quotasEnabled(db: Kysely<Database>, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  if (env.LF_QUOTAS !== undefined) return quotasFeatureValue(false, env);
   const value = (await sql<{ value: unknown }>`select value from instance_setting where key = 'feature.quotas'`.execute(db)).rows[0]?.value;
-  return value === true;
+  return quotasFeatureValue(value, env);
 }
 
 /** The local calendar day and its [start, end) instants in a workspace's time zone. */

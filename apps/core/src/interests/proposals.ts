@@ -39,7 +39,7 @@ export async function proposeInterests(db: Kysely<Database>,workspace:string,use
       let text=fallbackTitle(cluster.central.title),note:string|null=null;const flags:string[]=[];
       try {
         if(!config.articleSummary.model||!config.articleSummary.baseUrl)throw new Error('model unavailable');
-        const wording=await completeJson(trx,'interest_wording',config.articleSummary,wordingMessages(cluster),wordingSchema,{workspaceId:workspace,maxTokens:350,enforceBudget:false});
+        const wording=await completeJson(trx,'interest_wording',config.articleSummary,wordingMessages(cluster),wordingSchema,{workspaceId:workspace,maxTokens:350});
         const vec=(await ensureThemeQueryEmbeddings(trx,[wording.text],config,false,workspace)).get(wording.text);
         if(!vec||!grounded(vec,cluster,clusters,floor))throw new Error('wording not grounded');
         text=wording.text;note=wording.note;
