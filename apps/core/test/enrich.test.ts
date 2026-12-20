@@ -264,6 +264,37 @@ test('the timeout that marks a shared article host blocked uses the archive', { 
   assert.equal(calls.filter(url => url.startsWith('https://archive.org/')).length, 1);
 });
 
+test('a blocked redirect destination is backed off and shared articles use the archive', { timeout: 5000 }, async () => {
+  const calls: string[] = [];
+  const article = `<html><body><article><h1>Recovered</h1><p>${'An invented article with useful context. '.repeat(30)}</p></article></body></html>`;
+  const deps = {
+    resolveFn: async () => [{ address: '8.8.8.8', family: 4 }],
+    fetchFn: async (url: string) => {
+      calls.push(url);
+      if (url.endsWith('/robots.txt')) return new Response('');
+      if (url.startsWith('https://redirect-origin.example/')) return new Response(null, {
+        status: 302, headers: { location: 'https://redirect-blocked.example/story' },
+      });
+      if (url.startsWith('https://redirect-blocked.example/')) return new Response('', { status: 403 });
+      if (url.startsWith('https://archive.org/')) return new Response(JSON.stringify({ archived_snapshots: { closest: {
+        available: true, url: 'https://redirect-snapshot.example.test/article', timestamp: '20260101000000',
+      } } }));
+      if (url.startsWith('https://redirect-snapshot.example.test/')) return new Response(article);
+      throw new Error('unexpected fixture URL');
+    },
+  };
+  const cfg = makeConfig(1); cfg.waybackFallback = true;
+  for (const key of ['redirect-blocked-one', 'redirect-blocked-two']) {
+    await ingestShared({ systemDb: t.systemDb, sourceId, sourcePlatform: 'hacker-news', items: [{
+      sourcePlatform: 'hacker-news', sourceId: key, type: 'article', title: 'Story',
+      url: `https://redirect-origin.example/${key}`, engagement: { points: 1, comments: 0, asOf: AS_OF },
+    }] });
+    assert.equal(await runArticleText(t.systemDb, await itemIdBySourceItemId(t.systemDb, key), cfg, deps), 'done');
+  }
+  assert.equal(calls.filter(url => url === 'https://redirect-blocked.example/story').length, 1);
+  assert.equal(calls.filter(url => url.startsWith('https://archive.org/')).length, 2);
+});
+
 test('article_summary summarizes article text and records llm_usage', async () => {
   await ingestShared({
     systemDb: t.systemDb,

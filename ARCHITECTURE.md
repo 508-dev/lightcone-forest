@@ -203,8 +203,8 @@ Enrichers add derived data to an item. They never edit the item itself.
   unreachable robots files allow fetching. Disallowed articles use a shared archive copy when
   available, or the item's supplied text. Feeds do not check robots.txt.
   Recent access denials, rate limits, challenge pages and repeated timeouts are tracked per host
-  in process memory. Blocked hosts are backed off, shown in feed health, and can use the shared
-  archive fallback for article text.
+  in process memory. Blocked hosts, including redirect destinations, are backed off, shown in feed
+  health, and can use the shared archive fallback for article text.
 - **Article summary:** a one-paragraph summary, key points and a one-line gist, as structured
   JSON.
 - **Discussion summary:** for Hacker News and Reddit threads: a short narrative, themes,
