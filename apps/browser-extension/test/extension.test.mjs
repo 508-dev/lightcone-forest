@@ -225,6 +225,19 @@ test('batches of up to 100, due after ~10 s or at once with 50 waiting', () => {
   assert.match(state.lastResult, /rejected 2 of 100/);
 });
 
+test('over-limit captures are saved but reported at once', () => {
+  const state = queue.initial();
+  const day = Date.parse('2026-12-10T12:00:00.000Z');
+  queue.enqueue(state, item('t3_a'), day);
+  queue.enqueue(state, item('t3_b'), day);
+  const sent = queue.batch(state);
+  queue.success(state, sent, 0, day + 1000, 2);
+  assert.equal(state.queue.length, 0);
+  assert.equal(state.overLimit, 2);
+  assert.match(state.lastResult, /2 saved over today's limit/);
+  assert.match(state.lastResult, /not in today's edition/);
+});
+
 test('failures back off exponentially up to five minutes and reset on success', () => {
   const state = queue.initial();
   queue.enqueue(state, item('t3_a'), 0);

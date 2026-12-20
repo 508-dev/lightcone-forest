@@ -378,6 +378,25 @@ version 1).
   through the shell. Signup is closed.
 - `apps/core/src/instance/features.ts` resolves instance features from saved settings and environment
   overrides. They default to closed or off.
+- **Quotas and plans.** With the `quotas` feature on, a workspace's work is capped by its plan
+  (`quota_plan`, named by `workspace.plan`, `default` unless assigned). Limits cover active RSS
+  feeds and new feeds per day (from `subscription.added_at`, counting shared and personal together);
+  active connected social accounts; newsletter messages and captured items per day; model tokens
+  per day; and manual edition builds per day (`pipeline_run.origin = 'manual'` with a `build` step;
+  scheduled runs have origin `schedule` and do not count). A day is the workspace's local day in
+  its time zone, resetting at local midnight; unset limits are unlimited. Enforcement lives where
+  the action happens: adding or resubscribing a feed, connecting an account, ingesting personal
+  items, every model call, and requesting a manual build. Newsletters and captures over the daily
+  limit are still stored, but marked in `quota_exclusion`; enrich and edition windows leave them out
+  and the build records them in the trace for "What was left out", titled and attributed only.
+  Model usage is counted from `llm_usage` rows whose `workspace_id` is set; the call guard
+  estimates tokens from prompt length before each call, so at most one call overshoots the limit.
+  Personal item summaries and discussions now record their workspace in `llm_usage`. **Shared work
+  is never charged to a workspace:** shared-item enrichments, shared theme caches and shared pair
+  answers are recorded with no workspace (or not checked), and anything with no workspace in
+  `llm_usage` is ignored by the quota. Usage is shown at Settings → Usage and near-limit notices on
+  Today; plans are listed read-only at Settings → Instance; operators manage plans and assignments
+  with `lf plans`.
 - The core connects to Postgres as three roles:
 
 | Role | Used by | Row-level security |
@@ -477,11 +496,13 @@ The schema lives in `apps/core/src/db/migrations/`. At a high level:
 - **Editions:** `edition` (workspace, day, HTML, trace).
 - **The reader's taste:** `preference_event` (votes, with origin and undo), `interest`,
   `interest_proposal`, `text_mute`.
-- **Settings:** `workspace_setting`, `setting_change` (history), `instance_setting` (models),
-  `edition_schedule`.
-- **Running:** `pipeline_run`, `pipeline_step`, `hn_fetch_claim`, `work_claim` (shared-work
-  leases), `embedding_job`, `interest_job`, and graphile-worker's own schema.
-- **Metering:** `llm_usage` (workspace, feature, model, tokens).
+- **Settings:** `workspace_setting`, `setting_change` (history), `instance_setting` (models and
+  features), `edition_schedule`.
+- **Running:** `pipeline_run` (with `origin`: manual or schedule), `pipeline_step`, `hn_fetch_claim`,
+  `work_claim` (shared-work leases), `embedding_job`, `interest_job`, and graphile-worker's own
+  schema.
+- **Metering and quotas:** `llm_usage` (workspace or shared/null, feature, model, tokens, cost),
+  `quota_plan` (named limits), `quota_exclusion` (personal items held over a daily limit).
 
 Vector caches are keyed by the embedding model, and query caches by the query template too.
 Changing the embedding model never mixes vectors from two models.
