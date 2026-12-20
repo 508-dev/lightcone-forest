@@ -117,9 +117,11 @@ test('a realistic pipeline, sign-in and failing paths write no marker to any log
   });
   await new Promise<void>(resolve => badModel.listen(0, '127.0.0.1', resolve));
   const badModelUrl = `http://127.0.0.1:${(badModel.address() as { port: number }).port}/v1`;
+  const previousPrefetch = process.env.LF_SHARED_PREFETCH;
+  process.env.LF_SHARED_PREFETCH = 'on';
   const jobs = await startJobs(
     t.systemPool, t.systemDb,
-    pipelineHandlers(t.systemDb, config, { enrich }), true, undefined,
+    pipelineHandlers(t.systemDb, config, { enrich }), true, enrich,
     { extraTasks: { boom_test: async () => { throw new Error(`${MARK}_JOB_ERROR`); } } },
   );
   try {
@@ -158,8 +160,8 @@ test('a realistic pipeline, sign-in and failing paths write no marker to any log
       // A failing feed fetch whose URL and body contain markers.
       const feedUrl = `https://feed.example.test/rss?token=${MARK}_FEED_URL`;
       const sourceId = await withSystem(t.systemDb, async db => (await sql<{ id: string }>`
-        insert into source(kind, platform, key, scope, config)
-        values ('rss', 'rss', ${`feed:${MARK}_FEED`}, 'shared', ${JSON.stringify({ url: feedUrl })}::jsonb)
+        insert into source(kind, platform, key, scope, owner_workspace_id, config)
+        values ('rss', 'rss', ${`feed:${MARK}_FEED`}, 'personal', ${ws.workspaceId}, ${JSON.stringify({ url: feedUrl })}::jsonb)
         returning id`.execute(db)).rows[0]!.id);
       const polled = await pollSource(t.systemDb, { id: sourceId, config: { url: feedUrl, title: '', consecutiveErrors: 0 } },
         { resolveFn: async () => [{ address: '93.184.216.34', family: 4 }], fetchFn: async () => new Response(`${MARK}_FEED_BODY`, { status: 500 }) });
@@ -193,6 +195,8 @@ test('a realistic pipeline, sign-in and failing paths write no marker to any log
     await jobs.stop();
     await models.close();
     await new Promise<void>(resolve => badModel.close(() => resolve()));
+    if (previousPrefetch === undefined) delete process.env.LF_SHARED_PREFETCH;
+    else process.env.LF_SHARED_PREFETCH = previousPrefetch;
   }
 });
 
