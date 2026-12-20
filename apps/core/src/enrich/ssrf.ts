@@ -16,7 +16,11 @@ import { REDDIT_DOMAINS, USER_AGENT, isIpLiteralHost } from '@lightcone-forest/s
  *     (TOCTOU) gap between check and connect.
  */
 
-export class UnsupportedContentError extends Error {}
+export type UnsupportedReason = 'blocked: not a public address' | 'too large' | 'too many redirects' | 'unsupported content type' | 'no article text found' | 'unsupported address';
+export class UnsupportedContentError extends Error {
+  readonly reason?: UnsupportedReason;
+  constructor(message: string, reason?: UnsupportedReason) { super(message); this.reason = reason; }
+}
 
 /** A non-200 HTTP response from a guarded fetch (the status is preserved so the
  * caller can decide whether to fall back, e.g. to the Internet Archive). */
@@ -80,11 +84,11 @@ export async function assertPublicHostname(
   resolve: ResolveFn = defaultResolve,
 ): Promise<void> {
   if (isBlockedHostname(hostname)) {
-    throw new UnsupportedContentError(`blocked hostname ${hostname}`);
+    throw new UnsupportedContentError(`blocked hostname ${hostname}`, 'blocked: not a public address');
   }
   if (isIP(hostname)) {
     if (isBlockedIp(hostname)) {
-      throw new UnsupportedContentError(`blocked address ${hostname}`);
+      throw new UnsupportedContentError(`blocked address ${hostname}`, 'blocked: not a public address');
     }
     return;
   }
@@ -94,7 +98,7 @@ export async function assertPublicHostname(
   }
   for (const record of records) {
     if (isBlockedIp(record.address)) {
-      throw new UnsupportedContentError(`blocked address ${hostname} → ${record.address}`);
+      throw new UnsupportedContentError(`blocked address ${hostname} → ${record.address}`, 'blocked: not a public address');
     }
   }
 }
@@ -118,7 +122,7 @@ export function makePinnedLookup(
       .then((records) => {
         const allowed = records.filter((record) => !isBlockedIp(record.address));
         if (allowed.length === 0) {
-          callback(new UnsupportedContentError(`blocked address ${hostname}`));
+          callback(new UnsupportedContentError(`blocked address ${hostname}`, 'blocked: not a public address'));
           return;
         }
         if (options.all) {
@@ -177,7 +181,7 @@ async function readCapped(res: Response, maxBytes = MAX_BYTES): Promise<string> 
     total += value.byteLength;
     if (total > maxBytes) {
       await reader.cancel().catch(() => {});
-      throw new UnsupportedContentError(`body exceeds ${maxBytes} bytes`);
+      throw new UnsupportedContentError(`body exceeds ${maxBytes} bytes`, 'too large');
     }
     chunks.push(decoder.decode(value, { stream: true }));
   }
@@ -221,10 +225,10 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
   for (let redirects = 0; ; redirects++) {
     const parsed = new URL(current);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      throw new UnsupportedContentError(`unsupported protocol ${parsed.protocol}`);
+      throw new UnsupportedContentError(`unsupported protocol ${parsed.protocol}`, 'unsupported address');
     }
     if (deps.refuseIpLiterals && isIpLiteralHost(parsed.hostname)) {
-      throw new UnsupportedContentError(`blocked IP-literal host ${parsed.hostname}`);
+      throw new UnsupportedContentError(`blocked IP-literal host ${parsed.hostname}`, 'blocked: not a public address');
     }
     const release = await deps.acquireHost?.(parsed.hostname, signal);
     try {
@@ -255,7 +259,7 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
       if (deps.refuseRedirects || deps.method === 'POST') throw new UnsupportedContentError('API redirect refused');
       const location = res.headers.get('location');
       if (!location) throw new UnsupportedContentError('redirect without Location header');
-      if (redirects >= MAX_REDIRECTS) throw new UnsupportedContentError('too many redirects');
+      if (redirects >= MAX_REDIRECTS) throw new UnsupportedContentError('too many redirects', 'too many redirects');
       current = new URL(location, current).toString();
       continue;
     }
@@ -284,7 +288,7 @@ export async function fetchGuarded(url: string, deps: SsrfDeps = {}): Promise<Gu
 export async function fetchArticleGuarded(url: string, deps: SsrfDeps = {}): Promise<FetchedArticle> {
   const result = await fetchGuarded(url, deps);
   if (!/text\/html|application\/xhtml\+xml/i.test(result.contentType)) {
-    throw new UnsupportedContentError(`unsupported content type ${result.contentType || '(none)'}`);
+    throw new UnsupportedContentError(`unsupported content type ${result.contentType || '(none)'}`, 'unsupported content type');
   }
   return { html: result.body, contentType: result.contentType, finalUrl: result.finalUrl };
 }

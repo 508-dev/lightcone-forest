@@ -9,6 +9,9 @@ import { ingestShared } from '../src/ingest.ts';
 import { extractArticle, runArticleText } from '../src/enrich/article-text.ts';
 import { runArticleSummary } from '../src/enrich/article-summary.ts';
 import { runDiscussionSummary } from '../src/enrich/discussion-summary.ts';
+import { runStoryEmbeddings } from '../src/enrich/embedding.ts';
+import { BatchMismatch, modelErrorCode } from '../src/enrich/errors.ts';
+import { ModelNotSetError } from '../src/enrich/llm.ts';
 import { insertEnrichment } from '../src/enrich/db.ts';
 import type { EnrichConfig } from '../src/enrich/config.ts';
 
@@ -80,9 +83,21 @@ test('extractArticle pulls text out of HTML via Readability', () => {
   assert.ok(article.title);
 });
 
+test('fixed model errors retain their useful codes', () => {
+  assert.equal(modelErrorCode(new ModelNotSetError('embedding')), 'model-not-set');
+  assert.equal(modelErrorCode(new BatchMismatch('1 vectors for 2 inputs')), 'model-bad-vectors');
+});
+
 test('remote error bodies do not reach any stored row', async () => {
   const marker = 'PRIVATE_ERROR_BODY_MARKER';
-  const server = createServer((req, res) => { req.resume(); res.writeHead(400); res.end(marker); });
+  let mode: 'http' | 'invalid' | 'content-type' | 'empty' | 'mismatch' = 'http';
+  const server = createServer((req, res) => {
+    req.resume();
+    if (mode === 'invalid') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ choices: [{ message: { content: marker } }] })); }
+    else if (mode === 'content-type') { res.writeHead(200, { 'content-type': `application/${marker}` }); res.end('not html'); }
+    else if (mode === 'empty' || mode === 'mismatch') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ data: mode === 'empty' ? [{ embedding: [] }] : [] })); }
+    else { res.writeHead(400); res.end(marker); }
+  });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert.ok(address && typeof address === 'object');
@@ -90,22 +105,66 @@ test('remote error bodies do not reach any stored row', async () => {
     await ingestShared({ systemDb: t.systemDb, sourceId, sourcePlatform: 'hacker-news', items: [{
       sourcePlatform: 'hacker-news', sourceId: 'error-body-story', type: 'article', title: 'Story',
       url: 'https://article.example.test/story', engagement: { points: 1, comments: 0, asOf: AS_OF },
-    }] });
+    }, { sourcePlatform: 'hacker-news', sourceId: 'error-comment', type: 'note', content: 'A substantive fictional comment.',
+      thread: { root: 'error-body-story', parent: 'error-body-story' }, engagement: { siblingRank: 1, asOf: AS_OF } }] });
     const id = await itemIdBySourceItemId(t.systemDb, 'error-body-story');
     const cfg = makeConfig(address.port);
     assert.equal(await runArticleText(t.systemDb, id, cfg, {
       resolveFn: async () => [{ address: '8.8.8.8', family: 4 }],
       fetchFn: async () => fetch(`http://127.0.0.1:${address.port}/article`),
     }), 'unsupported');
+    mode = 'content-type';
+    assert.equal(await runArticleText(t.systemDb, id, cfg, {
+      resolveFn: async () => [{ address: '8.8.8.8', family: 4 }],
+      fetchFn: async () => fetch(`http://127.0.0.1:${address.port}/article`),
+    }), 'unsupported');
+    const articleError = (await sql<{error:string}>`select error from enrichment where item_id=${id} and kind='article_text' and status='unsupported'`.execute(t.systemDb)).rows[0];
+    assert.equal(articleError?.error, 'unsupported content type');
     await insertEnrichment(t.systemDb, { itemId: id, kind: 'article_text', inputHash: 'safe', promptVersion: 'v1',
       model: 'readability', status: 'done', output: { text: 'A fictional article.' }, error: null });
+    mode = 'http';
     assert.equal(await runArticleSummary(t.systemDb, id, cfg), 'failed');
+    assert.equal(await runDiscussionSummary(t.systemDb, id, cfg), 'failed');
+    assert.deepEqual(await runStoryEmbeddings(t.systemDb, [id], cfg), ['failed']);
+    const httpErrors = await sql<{error:string}>`select error from enrichment where item_id=${id} and kind in ('article_summary','discussion_summary','embedding')`.execute(t.systemDb);
+    assert.deepEqual(httpErrors.rows.map(r => r.error).sort(), ['model-http-400','model-http-400','model-http-400']);
+    mode = 'invalid';
+    assert.equal(await runArticleSummary(t.systemDb, id, cfg), 'failed');
+    assert.equal(await runDiscussionSummary(t.systemDb, id, cfg), 'failed');
+    const invalidErrors = await sql<{error:string}>`select error from enrichment where item_id=${id} and kind in ('article_summary','discussion_summary')`.execute(t.systemDb);
+    assert.deepEqual(invalidErrors.rows.map(r => r.error).sort(), ['model-invalid-json','model-invalid-json']);
+    for (const [next, expected] of [['empty', 'model-no-vector'], ['mismatch', 'model-bad-vectors']] as const) {
+      mode = next;
+      assert.deepEqual(await runStoryEmbeddings(t.systemDb, [id], cfg), ['failed']);
+      const result = (await sql<{error:string}>`select error from enrichment where item_id=${id} and kind='embedding'`.execute(t.systemDb)).rows[0];
+      assert.equal(result?.error, expected);
+    }
     const tables = await sql<{ tablename: string }>`select tablename from pg_tables where schemaname = 'lf'`.execute(t.systemDb);
     for (const { tablename } of tables.rows) {
       const rows = await sql<{ row: unknown }>`select row_to_json(t) as row from ${sql.table(tablename)} t`.execute(t.systemDb);
       assert.ok(!JSON.stringify(rows.rows).includes(marker), `marker persisted in ${tablename}`);
     }
   } finally { await close(server); }
+});
+
+test('article failures keep the live reason if archive recovery fails', async () => {
+  for (const [key, response, expected] of [
+    ['blocked-article', new Response('private', { status: 403 }), 'access denied (403)'],
+    ['empty-article', new Response('<html><body></body></html>', { headers: { 'content-type': 'text/html' } }), 'no article text found'],
+  ] as const) {
+    await ingestShared({ systemDb: t.systemDb, sourceId, sourcePlatform: 'hacker-news', items: [{
+      sourcePlatform: 'hacker-news', sourceId: key, type: 'article', title: 'Story', url: `https://article.example.test/${key}`,
+      engagement: { points: 1, comments: 0, asOf: AS_OF },
+    }] });
+    const id = await itemIdBySourceItemId(t.systemDb, key);
+    const cfg = makeConfig(1); cfg.waybackFallback = true;
+    assert.equal(await runArticleText(t.systemDb, id, cfg, {
+      resolveFn: async () => [{ address: '93.184.216.34', family: 4 }],
+      fetchFn: async url => url.includes('archive.org') ? new Response('error', { status: 500 }) : response,
+    }), 'unsupported');
+    const row = (await sql<{error:string}>`select error from enrichment where item_id=${id} and kind='article_text'`.execute(t.systemDb)).rows[0];
+    assert.equal(row?.error, expected);
+  }
 });
 
 test('article_text marks an item with no URL as unsupported', async () => {
