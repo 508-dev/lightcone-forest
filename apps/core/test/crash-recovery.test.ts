@@ -40,6 +40,16 @@ test('a runner killed mid-step leaves no queue lock for the next runner', { time
     await new Promise<void>(resolve => child!.once('exit', () => resolve()));
     child = undefined;
 
+    // Postgres releases the dead runner's lease once it notices the closed connection, which
+    // can take a moment on a busy machine. A restarted core does the same by exiting and being
+    // started again by its supervisor; here the test waits for the lease instead of racing it.
+    await waitFor(
+      async () => (await sql<{ held: number }>`select count(*)::int as held from pg_locks
+        where locktype = 'advisory' and classid = 5151 and objid = 1 and objsubid = 2
+          and database = (select oid from pg_database where datname = current_database())`.execute(t.systemDb)).rows[0]!.held,
+      held => held === 0,
+      10_000,
+    );
     jobs = await startJobs(t.systemPool, t.systemDb, { feeds: async () => ({ message: 'Polled.' }) });
     assert.equal((await sql`select * from graphile_worker._private_job_queues where locked_by is not null`.execute(t.systemDb)).rows.length, 0,
       'start-up released every stale worker lock');
