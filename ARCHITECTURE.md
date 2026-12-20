@@ -175,7 +175,9 @@ hn → feeds → social → newsletters → enrich → signals → build
 - **Host slots.** Guarded feed, article, social and manual requests share process-wide slots per
   host, including redirect destinations. `LF_FETCH_HOST_CONCURRENCY` defaults to 1 and
   `LF_FETCH_HOST_GAP_MS` defaults to 0. A 429 or 503 pauses that host for `Retry-After`, or one
-  minute without it. The request deadline includes time waiting for a slot or a paused host.
+  minute without it; pauses are capped at one hour. A paused host is deferred immediately, and a
+  gap longer than the remaining deadline is deferred rather than counted as a network timeout.
+  An allowed gap is not deducted from the network request's own timeout.
   Guarded requests identify the core with a configurable information URL and check the instance
   opt-out domains (including subdomains) on every hop. Admins can manage the list in Settings →
   Instance or the CLI. Core Hacker News requests also check it; the standalone bridge has no
@@ -199,12 +201,15 @@ Enrichers add derived data to an item. They never edit the item itself.
 - **Article text:** the article is fetched through the SSRF guard and extracted with Mozilla
   Readability. If the fetch is refused (401, 403, 429) or extraction finds nothing, the enricher
   can fall back to the Internet Archive's closest snapshot (shared sources only).
-  Article requests also check a 24-hour, size-limited robots.txt cache on every redirect host;
-  unreachable robots files allow fetching. Disallowed articles use a shared archive copy when
-  available, or the item's supplied text. Feeds do not check robots.txt.
-  Recent access denials, rate limits, challenge pages and repeated timeouts are tracked per host
-  in process memory. Blocked hosts, including redirect destinations, are backed off, shown in feed
-  health, and can use the shared archive fallback for article text.
+  Article requests also check a bounded LRU robots.txt cache on every redirect host. The first
+  512 KiB are parsed, and the most specific agent group applies. A 4xx allows access; a 5xx or
+  network failure temporarily disallows it for one hour. Disallowed articles use a shared archive
+  copy when available, or the item's supplied text. Feeds do not check robots.txt; crawl delay is
+  capped at one minute and also spaces other guarded requests to the host.
+  Three recent article refusals across at least two paths mark a host blocked for five minutes;
+  a successful request clears the evidence. Refusals, timeouts and narrowly identified challenge
+  pages count. Blocked hosts are deferred, shown in feed health, and can use the shared archive
+  fallback for article text. Host state is process-local.
 - **Article summary:** a one-paragraph summary, key points and a one-line gist, as structured
   JSON.
 - **Discussion summary:** for Hacker News and Reddit threads: a short narrative, themes,

@@ -305,7 +305,8 @@ function storyOf(
     storyVec: embeddingOf(kinds?.get('embedding')),
     themeVecs: themeVecByItem.get(story.id) ?? [],
     wayback: articleText?.wayback ?? null,
-    fetchReason: articleText?.fetchReason === 'blocked by robots.txt; used feed content' || articleText?.fetchReason === 'blocked by robots.txt; used archived copy' ? articleText.fetchReason : null,
+    fetchReason: ['blocked by robots.txt; used feed content', 'blocked by robots.txt; used archived copy',
+      'robots.txt temporarily unavailable; used feed content', 'robots.txt temporarily unavailable; used archived copy'].includes(articleText?.fetchReason ?? '') ? articleText!.fetchReason! : null,
   };
 }
 

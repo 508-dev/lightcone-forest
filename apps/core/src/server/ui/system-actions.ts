@@ -212,12 +212,12 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
     },
     async instanceFetchPolicy(session:Session) {
       await requireAdmin(session);
-      return { ...(await fetchPolicy(systemDb)), environment: process.env.LF_FETCH_INFO_URL !== undefined };
+      return { ...(await fetchPolicy(systemDb)), environment: !!process.env.LF_FETCH_INFO_URL?.trim() };
     },
     async saveInstanceFetchPolicy(session:Session, input:FetchPolicy) {
       await requireAdmin(session);
       const current = await fetchPolicy(systemDb);
-      await saveFetchPolicy(systemDb, { ...input, infoUrl: process.env.LF_FETCH_INFO_URL === undefined ? input.infoUrl : current.infoUrl }, session.userId);
+      await saveFetchPolicy(systemDb, { ...input, infoUrl: !process.env.LF_FETCH_INFO_URL?.trim() ? input.infoUrl : current.infoUrl }, session.userId);
     },
     async accountDeletionStatus(session:Session) {
       await scoped(session,db=>authorizeWorkspace(db,session));

@@ -1,18 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkRobots, RobotsDeniedError } from '../src/enrich/robots.ts';
+import { checkRobots, RobotsDeniedError, RobotsUnavailableError } from '../src/enrich/robots.ts';
 import { fetchArticleGuarded } from '../src/enrich/ssrf.ts';
 
 const resolveFn = async () => [{ address: '8.8.8.8', family: 4 }];
 
-test('robots disallow and allow apply to the product token and wildcard and are cached', { timeout: 3000 }, async () => {
+test('the product group overrides the wildcard group and is cached', { timeout: 3000 }, async () => {
   let calls = 0;
   const fetchFn = async () => {
     calls++;
     return new Response('User-agent: *\nDisallow: /private\nAllow: /private/public\nUser-agent: LightconeForest\nDisallow: /secret\n');
   };
   const deps = { resolveFn, fetchFn };
-  await assert.rejects(checkRobots(new URL('https://rules.example/private/page'), deps), RobotsDeniedError);
+  await checkRobots(new URL('https://rules.example/private/page'), deps);
   await checkRobots(new URL('https://rules.example/private/public'), deps);
   await assert.rejects(checkRobots(new URL('https://rules.example/secret'), deps), RobotsDeniedError);
   assert.equal(calls, 1);
@@ -31,13 +31,53 @@ test('robots crawl-delay spaces requests to the host', { timeout: 3000 }, async 
   assert.ok(starts[1]! - starts[0]! >= 65);
 });
 
-test('unreachable and oversized robots files allow the article', { timeout: 3000 }, async () => {
-  await checkRobots(new URL('https://unreachable-robots.example/article'), {
+test('unreachable robots temporarily disallows; oversized files enforce their prefix', { timeout: 3000 }, async () => {
+  await assert.rejects(checkRobots(new URL('https://unreachable-robots.example/article'), {
     resolveFn, fetchFn: async () => { throw new Error('fixture unavailable'); },
+  }), RobotsUnavailableError);
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new TextEncoder().encode('User-agent: *\nDisallow: /\n' + '# padding\n'.repeat(60000))); },
+    cancel() { cancelled = true; },
   });
-  await checkRobots(new URL('https://large-robots.example/article'), {
-    resolveFn, fetchFn: async () => new Response('x'.repeat(512 * 1024 + 1)),
-  });
+  await assert.rejects(checkRobots(new URL('https://large-robots.example/article'), {
+    resolveFn, fetchFn: async () => new Response(stream),
+  }), RobotsDeniedError);
+  assert.ok(cancelled, 'oversized response is capped and cancelled');
+});
+
+test('wildcards, end anchors, and allow ties match the selected group', { timeout: 3000 }, async () => {
+  const deps = { resolveFn, fetchFn: async () => new Response('User-agent: *\nDisallow: /private/*/secret$\nDisallow: /same\nAllow: /same\n') };
+  await assert.rejects(checkRobots(new URL('https://patterns.example/private/a/secret'), deps), RobotsDeniedError);
+  await checkRobots(new URL('https://patterns.example/private/a/secret/extra'), deps);
+  await checkRobots(new URL('https://patterns.example/same'), deps);
+});
+
+test('robots 403 allows without marking the host blocked; 5xx temporarily disallows', { timeout: 3000 }, async () => {
+  const { hostRefusal } = await import('../src/enrich/host-limit.ts');
+  await checkRobots(new URL('https://robots-403.example/a'), { resolveFn, fetchFn: async () => new Response('', {status: 403}) });
+  assert.equal(hostRefusal('robots-403.example'), null);
+  let calls = 0;
+  const deps = { resolveFn, fetchFn: async () => { calls++; return new Response('', {status: 503}); } };
+  await assert.rejects(checkRobots(new URL('https://robots-503.example/a'), deps), RobotsUnavailableError);
+  await assert.rejects(checkRobots(new URL('https://robots-503.example/b'), deps), RobotsUnavailableError);
+  assert.equal(calls, 1);
+});
+
+test('robots cache evicts least-recently-used origins', { timeout: 15000 }, async () => {
+  const calls = new Map<string, number>();
+  const deps = { resolveFn, fetchFn: async (url:string) => {
+    const host = new URL(url).hostname;
+    calls.set(host, (calls.get(host) ?? 0) + 1);
+    return new Response('User-agent: *\nDisallow: /blocked');
+  } };
+  for (let i=0; i<2000; i++) await checkRobots(new URL(`https://lru-${i}.example/ok`), deps);
+  await checkRobots(new URL('https://lru-0.example/ok'), deps);
+  await checkRobots(new URL('https://lru-extra.example/ok'), deps);
+  await checkRobots(new URL('https://lru-0.example/ok'), deps);
+  await checkRobots(new URL('https://lru-1.example/ok'), deps);
+  assert.equal(calls.get('lru-0.example'), 1);
+  assert.equal(calls.get('lru-1.example'), 2);
 });
 
 test('robots policy is checked for article redirect destinations', { timeout: 3000 }, async () => {

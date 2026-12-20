@@ -2,10 +2,11 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
 import { sql } from 'kysely';
-import { itemIdBySourceItemId, setupTestDb, teardownTestDb, type TestDb } from './helpers.ts';
+import { createWorkspaceUser, itemIdBySourceItemId, setupTestDb, teardownTestDb, type TestDb } from './helpers.ts';
 import { withSystem } from '../src/db/scope.ts';
 import * as admin from '../src/admin.ts';
-import { ingestShared } from '../src/ingest.ts';
+import { ingestShared, ingestSource } from '../src/ingest.ts';
+import { addFeed } from '../src/feeds/admin.ts';
 import { extractArticle, runArticleText } from '../src/enrich/article-text.ts';
 import { runArticleSummary } from '../src/enrich/article-summary.ts';
 import { runDiscussionSummary } from '../src/enrich/discussion-summary.ts';
@@ -205,6 +206,79 @@ test('robots refusal uses the item content without fetching the article', { time
   assert.match(row.output.fetchReason, /robots\.txt/);
 });
 
+test('a shared robots refusal uses the archive; redirect robots rules use production wiring', { timeout: 5000 }, async () => {
+  const calls: string[] = [];
+  const html = `<html><body><article><h1>Recovered</h1><p>${'Invented article text for the reader. '.repeat(30)}</p></article></body></html>`;
+  const deps = { resolveFn: async () => [{ address: '8.8.8.8', family: 4 }], fetchFn: async (url: string) => {
+    calls.push(url);
+    if (url === 'https://robots-origin.example/robots.txt') return new Response('');
+    if (url === 'https://robots-origin.example/story') return new Response(null, {status:302,headers:{location:'https://robots-target.example/secret'}});
+    if (url === 'https://robots-target.example/robots.txt') return new Response('User-agent: *\nDisallow: /secret');
+    if (url.startsWith('https://archive.org/')) return new Response(JSON.stringify({archived_snapshots:{closest:{available:true,url:'https://robots-snapshot.example/article',timestamp:'20260101000000'}}}));
+    if (url === 'https://robots-snapshot.example/article') return new Response(html);
+    throw new Error('unexpected fixture request');
+  } };
+  await ingestShared({ systemDb:t.systemDb, sourceId, sourcePlatform:'hacker-news', items:[{
+    sourcePlatform:'hacker-news', sourceId:'robots-redirect', type:'article', title:'Story', url:'https://robots-origin.example/story',
+    engagement:{points:1,comments:0,asOf:AS_OF},
+  }] });
+  const cfg=makeConfig(1); cfg.waybackFallback=true;
+  assert.equal(await runArticleText(t.systemDb, await itemIdBySourceItemId(t.systemDb,'robots-redirect'), cfg, deps), 'done');
+  assert.ok(calls.includes('https://robots-target.example/robots.txt'));
+  assert.ok(!calls.includes('https://robots-target.example/secret'));
+  assert.ok(calls.some(url => url.startsWith('https://archive.org/')));
+});
+
+test('personal robots refusals and blocked hosts never disclose URLs to the archive', { timeout: 10000 }, async () => {
+  const ws = await createWorkspaceUser(t.systemDb, 'Archive privacy', 'reader');
+  const feed = await addFeed(t.systemDb, ws.workspaceId, 'https://personal-feed.example/rss', {personal:true});
+  const { noteHostRefusal } = await import('../src/enrich/host-limit.ts');
+  noteHostRefusal('personal-block.example', '/a', 'access was denied');
+  noteHostRefusal('personal-block.example', '/a', 'access was denied');
+  noteHostRefusal('personal-block.example', '/b', 'access was denied');
+  const cfg=makeConfig(1); cfg.waybackFallback=true;
+  const calls: string[] = [];
+  const deps = { resolveFn: async () => [{address:'8.8.8.8',family:4}], fetchFn: async (url:string) => {
+    calls.push(url);
+    if (url === 'https://personal-robots.example/robots.txt') return new Response('User-agent: *\nDisallow: /');
+    throw new Error('personal URL must not leave its publisher');
+  } };
+  await ingestSource(t.systemDb, feed, [
+    {sourcePlatform:'rss',sourceId:'personal-robots',type:'article',title:'Story',url:'https://personal-robots.example/story'},
+    {sourcePlatform:'rss',sourceId:'personal-block',type:'article',title:'Story',url:'https://personal-block.example/story'},
+  ]);
+  assert.equal(await runArticleText(t.systemDb, await itemIdBySourceItemId(t.systemDb,'personal-robots'), cfg, deps), 'unsupported');
+  assert.equal(await runArticleText(t.systemDb, await itemIdBySourceItemId(t.systemDb,'personal-block'), cfg, deps), 'failed');
+  assert.deepEqual(calls, ['https://personal-robots.example/robots.txt']);
+});
+
+test('a paused article is retryable with shared-work claims enabled', { timeout: 10000 }, async () => {
+  const { noteHostResponse } = await import('../src/enrich/host-limit.ts');
+  const { configureJobConcurrency } = await import('../src/enrich/claim.ts');
+  await ingestShared({systemDb:t.systemDb,sourceId,sourcePlatform:'hacker-news',items:[{
+    sourcePlatform:'hacker-news',sourceId:'paused-article',type:'article',title:'Story',url:'https://paused-article.example/story',
+    engagement:{points:1,comments:0,asOf:AS_OF},
+  }]});
+  const id=await itemIdBySourceItemId(t.systemDb,'paused-article');
+  const html=`<html><body><article><h1>Recovered</h1><p>${'An invented readable article. '.repeat(30)}</p></article></body></html>`;
+  let calls=0;
+  const deps={resolveFn:async()=>[{address:'8.8.8.8',family:4}],fetchFn:async(url:string)=>{
+    calls++;
+    return url.endsWith('/robots.txt') ? new Response('') : new Response(html,{headers:{'content-type':'text/html'}});
+  }};
+  configureJobConcurrency(2);
+  try {
+    noteHostResponse('paused-article.example',429,'1');
+    const start=Date.now();
+    assert.equal(await runArticleText(t.systemDb,id,makeConfig(1),deps),'failed');
+    assert.equal(calls,0);
+    assert.ok(Date.now()-start<800);
+    await new Promise<void>(resolve=>setTimeout(resolve,1050));
+    assert.equal(await runArticleText(t.systemDb,id,makeConfig(1),deps),'done');
+    assert.equal(calls,2);
+  } finally { configureJobConcurrency(1); }
+});
+
 test('blocked article hosts use the archive and appear in feed health', { timeout: 5000 }, async () => {
   const { feedHealth } = await import('../src/server/ui/sources.ts');
   const calls: string[] = [];
@@ -223,16 +297,16 @@ test('blocked article hosts use the archive and appear in feed health', { timeou
     },
   };
   const cfg = makeConfig(1); cfg.waybackFallback = true;
-  for (const key of ['blocked-fallback-one', 'blocked-fallback-two']) {
+  for (const key of ['blocked-fallback-one', 'blocked-fallback-two', 'blocked-fallback-three', 'blocked-fallback-four']) {
     await ingestShared({ systemDb: t.systemDb, sourceId, sourcePlatform: 'hacker-news', items: [{
       sourcePlatform: 'hacker-news', sourceId: key, type: 'article', title: 'Story',
-      url: 'https://blocked-article.example/story', engagement: { points: 1, comments: 0, asOf: AS_OF },
+      url: `https://blocked-article.example/${key}`, engagement: { points: 1, comments: 0, asOf: AS_OF },
     }] });
     const id = await itemIdBySourceItemId(t.systemDb, key);
     assert.equal(await runArticleText(t.systemDb, id, cfg, deps), 'done');
   }
-  assert.equal(calls.filter(url => url === 'https://blocked-article.example/story').length, 1);
-  assert.equal(calls.filter(url => url.startsWith('https://archive.org/')).length, 2);
+  assert.equal(calls.filter(url => url.startsWith('https://blocked-article.example/') && !url.endsWith('/robots.txt')).length, 3);
+  assert.equal(calls.filter(url => url.startsWith('https://archive.org/')).length, 4);
   assert.match(feedHealth({url:'https://blocked-article.example/feed',title:'Blocked',consecutiveErrors:0}, 'UTC').value, /may be blocking/);
 });
 
@@ -253,13 +327,13 @@ test('the timeout that marks a shared article host blocked uses the archive', { 
     },
   };
   const cfg = makeConfig(1); cfg.waybackFallback = true;
-  for (const [index, key] of ['timeout-one', 'timeout-two'].entries()) {
+  for (const [index, key] of ['timeout-one', 'timeout-two', 'timeout-three'].entries()) {
     await ingestShared({ systemDb: t.systemDb, sourceId, sourcePlatform: 'hacker-news', items: [{
       sourcePlatform: 'hacker-news', sourceId: key, type: 'article', title: 'Story',
       url: `https://timeout-article.example/${key}`, engagement: { points: 1, comments: 0, asOf: AS_OF },
     }] });
     const id = await itemIdBySourceItemId(t.systemDb, key);
-    assert.equal(await runArticleText(t.systemDb, id, cfg, deps), index === 0 ? 'failed' : 'done');
+    assert.equal(await runArticleText(t.systemDb, id, cfg, deps), index < 2 ? 'failed' : 'done');
   }
   assert.equal(calls.filter(url => url.startsWith('https://archive.org/')).length, 1);
 });
@@ -273,7 +347,7 @@ test('a blocked redirect destination is backed off and shared articles use the a
       calls.push(url);
       if (url.endsWith('/robots.txt')) return new Response('');
       if (url.startsWith('https://redirect-origin.example/')) return new Response(null, {
-        status: 302, headers: { location: 'https://redirect-blocked.example/story' },
+        status: 302, headers: { location: `https://redirect-blocked.example${new URL(url).pathname}` },
       });
       if (url.startsWith('https://redirect-blocked.example/')) return new Response('', { status: 403 });
       if (url.startsWith('https://archive.org/')) return new Response(JSON.stringify({ archived_snapshots: { closest: {
@@ -284,15 +358,15 @@ test('a blocked redirect destination is backed off and shared articles use the a
     },
   };
   const cfg = makeConfig(1); cfg.waybackFallback = true;
-  for (const key of ['redirect-blocked-one', 'redirect-blocked-two']) {
+  for (const key of ['redirect-blocked-one', 'redirect-blocked-two', 'redirect-blocked-three', 'redirect-blocked-four']) {
     await ingestShared({ systemDb: t.systemDb, sourceId, sourcePlatform: 'hacker-news', items: [{
       sourcePlatform: 'hacker-news', sourceId: key, type: 'article', title: 'Story',
       url: `https://redirect-origin.example/${key}`, engagement: { points: 1, comments: 0, asOf: AS_OF },
     }] });
     assert.equal(await runArticleText(t.systemDb, await itemIdBySourceItemId(t.systemDb, key), cfg, deps), 'done');
   }
-  assert.equal(calls.filter(url => url === 'https://redirect-blocked.example/story').length, 1);
-  assert.equal(calls.filter(url => url.startsWith('https://archive.org/')).length, 2);
+  assert.equal(calls.filter(url => url.startsWith('https://redirect-blocked.example/') && !url.endsWith('/robots.txt')).length, 3);
+  assert.equal(calls.filter(url => url.startsWith('https://archive.org/')).length, 4);
 });
 
 test('article_summary summarizes article text and records llm_usage', async () => {
