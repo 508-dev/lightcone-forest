@@ -1,5 +1,5 @@
 import { fetchGuardedRaw, type SsrfDeps } from '../enrich/ssrf.ts';
-import { hostSlots, retryAfter } from '../feeds/poll.ts';
+import { retryAfter } from '../feeds/poll.ts';
 
 export interface SocialDeps extends SsrfDeps {
   /** Dependency injection for local fixtures; never read from request input. */
@@ -20,7 +20,6 @@ export class SocialError extends Error {
 /** The reader's input (a feed link, list link or hashtag) is malformed. Nothing was sent, and
  * the account is fine, so callers must not record this as the account's last error. */
 export class SocialInputError extends SocialError {}
-const slots = hostSlots();
 export function serverUrl(input: string): string {
   const url = new URL(input);
   if (url.username || url.password || url.search || url.hash || url.pathname !== '/') throw new SocialError();
@@ -44,7 +43,7 @@ export class SocialHttp {
     await this.deps.check?.();
     if (this.nextAllowed && this.nextAllowed.getTime()>Date.now()) throw new SocialError(429,this.nextAllowed);
     try {
-      const res = await fetchGuardedRaw(url, {...this.deps, acquireHost: this.deps.acquireHost ?? slots,
+      const res = await fetchGuardedRaw(url, {...this.deps,
         refuseRedirects:true, readErrorBody:true, maxBytes:2*1024*1024, timeoutMs:20_000,
         method:body === undefined ? 'GET' : 'POST', body:body === undefined ? undefined : JSON.stringify(body),
         headers:{Accept:'application/json',...(token?{Authorization:`Bearer ${token}`} : {}),

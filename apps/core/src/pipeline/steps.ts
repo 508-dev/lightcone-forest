@@ -6,7 +6,7 @@ import { endpointSet, type EnrichConfig } from '../enrich/config.ts';
 import { resolveEnrichConfig } from '../models/settings.ts';
 import { fetchHnFrontPage, type HnDeps } from '../../../../bridges/hn/src/front-page.ts';
 import { ingestShared } from '../ingest.ts';
-import { pollSource, hostSlots } from '../feeds/poll.ts';
+import { pollSource } from '../feeds/poll.ts';
 import type { FeedConfig } from '../feeds/detect.ts';
 import { fetchSocial } from '../social/poll.ts';
 import type { SocialDeps } from '../social/http.ts';
@@ -85,7 +85,7 @@ export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:Pipeli
           and not coalesce((config->>'dead')::boolean,false)
           and (config->>'nextPollAt' is null or (config->>'nextPollAt')::timestamptz<=now()) returning id,config`.execute(db)).rows[0];
         if (!claimed)continue;
-        const result=await pollSource(db,claimed,{...deps.network,acquireHost:hostSlots()});polled++;
+        const result=await pollSource(db,claimed,deps.network);polled++;
         counts.fetched+=result.fetched;counts.new+=result.accepted;counts.failed+=result.error?1:0;
         await ctx.progress(counts,'Polling subscribed feeds.');
       }

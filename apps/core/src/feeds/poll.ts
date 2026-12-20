@@ -143,7 +143,7 @@ export async function pollFeeds(db: Kysely<Database>, options: { workspaceId?: s
   }
   const groups = [...queues.values()];
   const results: PollResult[] = [];
-  const guardedDeps = { ...deps, acquireHost: hostSlots() };
+  const guardedDeps = deps;
   await Promise.all(Array.from({ length: Math.min(4, groups.length) }, async () => {
     while (groups.length) {
       const group = groups.shift()!;
