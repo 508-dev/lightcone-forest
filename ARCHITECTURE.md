@@ -599,6 +599,10 @@ first.
   too many runs failed in the last hour, the model error rate is too high, disk is low, or the
   newest backup is too old or missing. Thresholds come from `LF_CHECK_*` and
   `LF_BACKUP_STAMP_FILE`; see `.env.example`.
+- **Hosted backups.** The hosted deploy kit (`deploy/hosted/`, see `docs/operations.md`) takes
+  encrypted `pg_dump` backups, mirrors them off-site, and keeps 14 daily and 4 weekly backups, so a
+  deleted account survives in backups for at most 28 days. The backup stamp is what `lf check`
+  reads.
 
 ### The network
 

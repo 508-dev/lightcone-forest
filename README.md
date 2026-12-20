@@ -43,7 +43,9 @@ connecting a model and your sources and making your first edition. The core list
 ## Documentation
 
 - [Self-hosting](docs/self-hosting.md): requirements, compose, exposing it safely, backups,
-  upgrades, the daily schedule, logs.
+  upgrades, the daily schedule, logs, health, metrics and checks.
+- [Operations runbook](docs/operations.md): hosted deploy, rollback, encrypted backups and restore,
+  secret rotation and incident handling.
 - [Models](docs/models.md): hosted and local set-ups, the embedding prefix, changing models, what
   each feature costs.
 - [Sources](docs/sources.md): feeds and OPML, Hacker News, newsletters, Bluesky, Mastodon, the
