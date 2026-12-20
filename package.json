@@ -10,6 +10,7 @@
     "hn-bridge": "node bridges/hn/src/index.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --test --test-concurrency=1 'apps/core/test/*.test.ts' 'packages/schema/src/*.test.ts' 'bridges/hn/test/*.test.ts' 'apps/browser-extension/test/*.test.mjs'",
+    "loadtest": "node apps/core/scripts/loadtest.ts",
     "bridge:imap": "python3 bridges/imap/bridge.py",
     "test:browser": "node apps/browser-extension/test/browser-smoke.mjs",
     "demo:signals": "node apps/core/scripts/signals-demo.ts",
