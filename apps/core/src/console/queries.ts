@@ -171,7 +171,7 @@ export interface QueueRow { task: string; waiting: number; oldest_at: Date | nul
 /** Waiting graphile-worker jobs by task, and the oldest waiting job overall. */
 export async function queueDepth(db: Kysely<Database>): Promise<{ rows: QueueRow[]; oldest: { task: string; at: Date } | null }> {
   const rows = (await sql<QueueRow>`
-    select t.identifier as task, count(*)::int as waiting, min(j.created_at) as oldest_at
+    select t.identifier as task, count(*)::int as waiting, min(j.run_at) as oldest_at
     from graphile_worker._private_jobs j
     join graphile_worker._private_tasks t on t.id = j.task_id
     where j.locked_at is null and j.attempts < j.max_attempts and j.run_at <= now()
@@ -262,7 +262,7 @@ export interface ErrorSummaryRow { code: string; count: number; last_at: Date }
 export async function errorSummary24h(db: Kysely<Database>, now: Date = new Date()): Promise<ErrorSummaryRow[]> {
   const since = new Date(now.getTime() - 24 * 3600_000);
   return (await sql<ErrorSummaryRow>`
-    select code, count(*)::int as count, max(created_at) as last_at
+    select code, sum(count)::int as count, max(last_seen_at) as last_at
     from error_event
     where created_at >= ${since} and created_at <= ${now}
     group by code

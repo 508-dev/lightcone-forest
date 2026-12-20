@@ -20,12 +20,21 @@ export interface CreateAppOptions {
   expectsJobs?: boolean;
 }
 
-function metricsAccessAllowed(c: Context): boolean {
-  if (isLoopbackAddress(clientAddress(c))) return true;
+function hasForwardedHeaders(c: Context): boolean {
+  return c.req.header('x-forwarded-for') !== undefined
+    || c.req.header('forwarded') !== undefined
+    || c.req.header('x-real-ip') !== undefined;
+}
+
+function metricsAccessAllowed(c: Context, publicBaseUrl: string): boolean {
   const token = process.env.LF_METRICS_TOKEN?.trim() ?? '';
-  if (!token) return false;
   const header = c.req.header('authorization') ?? '';
-  return header.startsWith('Bearer ') && equal(header.slice('Bearer '.length).trim(), token);
+  const tokenOk = token !== '' && header.startsWith('Bearer ') && equal(header.slice('Bearer '.length).trim(), token);
+  // With HTTPS the public URL means a TLS proxy is in front: always require the token.
+  if (publicBaseUrl.startsWith('https://')) return tokenOk;
+  // Any forwarded header makes a loopback socket untrusted (same-host proxy).
+  if (!hasForwardedHeaders(c) && isLoopbackAddress(clientAddress(c))) return true;
+  return tokenOk;
 }
 
 export function createApp(ctx: AppContext, uiFeedDeps: SocialDeps = {}, imapDeps: UiOptions = {}, options: CreateAppOptions = {}): Hono {
@@ -39,11 +48,11 @@ export function createApp(ctx: AppContext, uiFeedDeps: SocialDeps = {}, imapDeps
   });
   app.get('/metrics', async (c) => {
     if (process.env.LF_METRICS !== 'on' && process.env.LF_METRICS !== '1' && process.env.LF_METRICS !== 'true') return c.notFound();
-    if (!metricsAccessAllowed(c)) return c.text('Not found', 404);
+    if (!metricsAccessAllowed(c, ctx.config.publicBaseUrl)) return c.text('Not found', 404);
     return c.text(await renderMetrics(ctx.systemDb), 200, { 'content-type': 'text/plain; version=0.0.4; charset=utf-8' });
   });
-  app.onError(async (error, c) => {
-    await recordErrorSafely(ctx.systemDb, { place: routePlace(c, 'api'), code: 'http-500', error });
+  app.onError((error, c) => {
+    void recordErrorSafely(ctx.systemDb, { place: routePlace(c, 'api'), code: 'http-500', error });
     return c.json({ error: 'internal error' }, 500);
   });
   app.post('/api/v1/ingest', (c) => ingestHandler(c, ctx));

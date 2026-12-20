@@ -29,16 +29,21 @@ export async function checkReadiness(
   options: { expectsJobs: boolean },
 ): Promise<ReadinessResult> {
   try {
-    await sql`select 1`.execute(db);
-  } catch {
-    return { ok: false, reason: 'database' };
-  }
-  if (options.expectsJobs) {
-    try {
-      if (!(await jobRunnerHoldsLease(db))) return { ok: false, reason: 'job-runner' };
-    } catch {
-      return { ok: false, reason: 'database' };
-    }
+    // A short statement timeout keeps /readyz from waiting behind a busy pool or a slow check.
+    await db.transaction().execute(async trx => {
+      await sql`set local statement_timeout = '2s'`.execute(trx);
+      await sql`select 1`.execute(trx);
+      if (options.expectsJobs && !(await jobRunnerHoldsLease(trx))) {
+        throw new ReadinessError('job-runner');
+      }
+    });
+  } catch (error) {
+    return { ok: false, reason: error instanceof ReadinessError ? error.reason : 'database' };
   }
   return { ok: true };
+}
+
+class ReadinessError extends Error {
+  readonly reason: ReadinessReason;
+  constructor(reason: ReadinessReason) { super(reason); this.reason = reason; }
 }

@@ -12,22 +12,53 @@ waits for `/readyz` before it reports success.
 ## What to prepare before the first deploy
 
 - **Env file outside the repository**, for example `/etc/lightcone-forest/env`, mode `0600`. Copy
-  `deploy/hosted/env.example` and replace every placeholder. Export `LF_ENV_FILE` to its path.
+  `deploy/hosted/env.example` and replace every placeholder. Export `LF_ENV_FILE` to its path. The
+  scripts read only the keys they need from it, line by line; they never execute it as shell.
 - **Domain records.** DNS points `LF_DOMAIN` at the server (ports 80 and 443 open). Caddy gets a
   certificate automatically.
 - **Image registry access.** The core runs `LF_IMAGE`, default
   `ghcr.io/508-dev/lightcone-forest:0.1.0`. The operator must be able to pull it.
 - **Off-site backup target.** An SSH account on another machine and a directory for encrypted
-  backups, set as `LF_BACKUP_OFFSITE` (`user@host:/path`).
-- **Backup encryption key.** Generate a GPG key pair offline. Put only the public key on the
-  server keyring and set its recipient as `LF_BACKUP_GPG_RECIPIENT`; keep the private key offline
-  with the passphrase, never on the server. Without the private key backups cannot be restored.
+  backups, set as `LF_BACKUP_OFFSITE` (`user@host:/path`). SSH runs with `BatchMode=yes`, so install
+  a key on the server with no prompt. Run `deploy/hosted/prune-offsite.sh <path>` on that backup
+  target from its own timer; the server never deletes off-site history.
+- **Backup encryption key.** Generate a GPG key pair offline. Copy only the public key file to the
+  server and import it once, then put its full fingerprint in `LF_BACKUP_GPG_RECIPIENT`:
+  ```sh
+  gpg --import public-key.asc
+  gpg --list-keys --with-colons   # the fpr line under the key is the fingerprint
+  ```
+  Encryption uses that fingerprint with `--no-auto-key-locate` (no network key lookup) and
+  `--trust-model always` (fine for a key you imported yourself). Keep the private key and
+  passphrase offline; without them backups cannot be restored.
 - **Alert delivery.** `lf check` prints one plain line per problem; send its output from a timer
   wherever you like. Built-in alert delivery by email comes with #18.
-- **Metrics scraper token.** If Prometheus scrapes from another host, set `LF_METRICS=on` and
-  `LF_METRICS_TOKEN`, and send `Authorization: Bearer <token>`.
+- **Metrics scraper token.** If Prometheus scrapes from another host, or from any HTTPS deployment,
+  set `LF_METRICS=on` and `LF_METRICS_TOKEN`, and send `Authorization: Bearer <token>`.
 - **Stripe keys later.** Billing (#34) is not built yet. Keep any Stripe keys in the same env file
   outside the repository when it arrives.
+
+## First deploy
+
+```sh
+export LF_ENV_FILE=/etc/lightcone-forest/env
+deploy/hosted/deploy.sh
+```
+
+On a first deploy there is no `db` container yet: `deploy.sh` prints a notice and skips the pre-deploy
+backup, then pulls and starts the stack. The core entrypoint bootstraps the database roles, runs
+migrations and starts the core. On later deploys `deploy.sh` always backs up first.
+
+On an empty database the core prints a one-time setup link to its log:
+
+```sh
+docker compose --env-file "$LF_ENV_FILE" -f deploy/hosted/compose.yaml logs core
+```
+
+Open it within 24 hours, create the workspace and the instance admin, then set the model endpoints
+under **Settings → Models**. The setup link is a bearer token printed on starts until the first
+account exists; retrieve it, then finish setup (or rotate/clear the container logs). Docker's local
+log driver caps size, not age, so do not leave setup logs around.
 
 ## Deploy
 
@@ -38,50 +69,37 @@ deploy/hosted/deploy.sh
 
 `deploy.sh`:
 
-1. takes and ships an encrypted backup with `backup.sh` (it stops if that fails);
+1. takes and ships an encrypted, timestamped backup with `backup.sh` (it stops if that fails);
 2. records the newest applied migration name before the deploy;
 3. runs `docker compose pull` and `docker compose up -d --remove-orphans`; the core entrypoint
    bootstraps the database roles, runs migrations and starts the core;
-4. waits until `/readyz` answers for up to three minutes;
+4. waits until `/readyz` answers, for `LF_DEPLOY_READY_TIMEOUT_SECONDS` (default 180; raise it for a
+   long migration);
 5. prints the schema version before and after, and says plainly when a migration ran.
 
 Afterwards, open `https://<LF_DOMAIN>/admin` and check the operator console: accounts, queue, runs,
 feeds, errors, storage.
 
-### First deploy and the first account
-
-On an empty database the core prints a one-time setup link to its log:
-
-```sh
-docker compose --env-file "$LF_ENV_FILE" -f deploy/hosted/compose.yaml logs core
-```
-
-Open it within 24 hours, create the workspace and the instance admin, then set the model endpoints
-under **Settings → Models**.
-
 ## Roll back
 
 **If no migration ran** (the deploy script prints the same schema version before and after):
-change `LF_IMAGE` in the env file to the previous tag, then run the deploy (it backs up again) or
-just recreate the core:
+change `LF_IMAGE` in the env file to the previous tag, then recreate the core and wait for
+`/readyz`:
 
 ```sh
 docker compose --env-file "$LF_ENV_FILE" -f deploy/hosted/compose.yaml up -d --no-deps core
-# then wait for /readyz
 docker compose --env-file "$LF_ENV_FILE" -f deploy/hosted/compose.yaml exec -T core \
   node -e "fetch('http://127.0.0.1:47801/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
 ```
 
-**If a migration ran**, the schema is newer than the old image. Only roll the image back if the
-release's `CHANGELOG.md` and migration notes say the previous version still runs on the new
-schema; migrations in this project are forward-only, so a migration that rewrites or drops a shape
-the old code reads will break it. When in doubt, trust only the "backward compatible" note for
-that release. Otherwise restore the backup taken by `deploy.sh` just before the deploy
-(`restore.sh`, below). That loses everything written between the backup and the rollback, so
-mention that in any reader notice.
+**If a migration ran**, the previous image will not start on the new schema: the migrator refuses an
+older image that lacks an applied migration (`corrupted migrations: previously executed migration …
+is missing`) and the entrypoint exits. There is no skip-migrate switch. Restore the backup taken by
+`deploy.sh` just before the deploy with `restore.sh` (below). That loses everything written between
+the backup and the rollback, so mention that in any reader notice.
 
-How to know whether a migration ran: the deploy output prints `Schema before: …; after: …`.
-A changed value means at least one migration ran. You can also read the newest row in
+How to know whether a migration ran: the deploy output prints `Schema before: …; after: …`. A
+changed value means at least one migration ran. You can also read the newest row in
 `lf.kysely_migration`.
 
 ## Back up
@@ -91,22 +109,38 @@ export LF_ENV_FILE=/etc/lightcone-forest/env
 deploy/hosted/backup.sh
 ```
 
-The script runs `pg_dump -Fc` inside the `db` container, encrypts the dump with the public GPG key
-(`LF_BACKUP_GPG_RECIPIENT`), writes it under `LF_BACKUP_DIR`:
+The script streams `pg_dump -Fc` straight into `gpg` public-key encryption (no plaintext dump touches
+disk), and writes ciphertext under the **absolute** `LF_BACKUP_DIR` (the scripts refuse a relative
+path; the example uses `/var/lib/lightcone-forest/backups`):
 
-- `daily/lf-YYYY-MM-DD.dump.gpg`: kept for 14 days;
+- `daily/lf-YYYY-MM-DDTHHMMSSZ-PID.dump.gpg`: timestamped, so a later deploy never overwrites the
+  pre-deploy backup; kept for 14 days;
 - `weekly/lf-YYYY-Www.dump.gpg`: the latest backup of each ISO week, kept for 4 weeks (28 days).
 
-It prunes older files locally, mirrors both directories to `LF_BACKUP_OFFSITE` over SSH with
-`rsync --delete`, and only then writes the time of the last good backup to `last-good` (inside
-`LF_BACKUP_DIR`, mounted as `/app/var/backups/last-good` in the core). `lf check` reads that stamp.
+Encrypted files are `0600`. The script prunes local files by age, removes `.tmp` files older than a
+day (its own partial files are cleaned by a trap on exit), then copies daily and weekly directories
+off-site with `rsync` **without `--delete`**. It only then writes the time of the last good backup to
+`last-good` (mode `0644` in a `0755` directory, mounted read-only into the core as
+`/app/var/backups/last-good`). `lf check` reads that stamp.
+
+**Pruning off-site.** Because the server does not delete off-site files, run the prune script on the
+backup target from its own timer, for example daily:
+
+```cron
+15 4 * * * /usr/local/bin/prune-offsite.sh /srv/lightcone-backups
+```
+
+Copy `deploy/hosted/prune-offsite.sh` to the target (it needs only bash and `find`). It keeps 14
+daily and 4 weekly files, and removes temp files older than a day.
 
 **Retention and deleted accounts.** The 30-day deletion promise (#28) allows a deleted account to
 survive only until backups expire. Daily backups are kept 14 days and weekly backups 28 days, so a
-deleted account can survive in backups for at most **28 days**. Encrypted off-site backups are
-deleted by the same mirror. Rotate or expire backups sooner if the privacy policy says so.
+deleted account can survive in backups for at most **28 days**, provided the backup job keeps
+succeeding and `prune-offsite.sh` keeps running on the target. When backups fail, old files are not
+pruned; `lf check` warns after 26 hours without a good backup. Deleted accounts are also re-applied
+from the deletion ledger on restore (below), so they stay deleted even if a backup contains them.
 
-Run it from a host timer, for example a daily root crontab entry at 03:15:
+Run the backup from a host timer, for example a daily root crontab entry at 03:15:
 
 ```cron
 15 3 * * * LF_ENV_FILE=/etc/lightcone-forest/env /opt/lightcone-forest/deploy/hosted/backup.sh >>/var/log/lightcone-backup.log 2>&1
@@ -117,30 +151,63 @@ dump, but keep a separate offline copy of the env file secrets: without `LF_SECR
 mailbox and social credentials and model API keys cannot be read; without `LF_LINK_SECRET`, old
 feedback links stop working.
 
+To read the last-good stamp by hand:
+
+```sh
+cat /var/lib/lightcone-forest/backups/last-good
+docker compose --env-file "$LF_ENV_FILE" -f deploy/hosted/compose.yaml exec -T core \
+  cat /app/var/backups/last-good
+```
+
 To check a backup decrypts (on the machine that holds the offline private key):
 
 ```sh
-GNUPGHOME=/path/to/offline-key gpg --decrypt lf-YYYY-MM-DD.dump.gpg | head -c 16 | xxd
+GNUPGHOME=/path/to/offline-key gpg --decrypt lf-YYYY-MM-DDTHHMMSSZ-PID.dump.gpg | head -c 16 | xxd
 ```
+
+**When `lf check` says `backup old`:** check the backup timer's last output and exit code; check the
+server has free disk and the off-site target is reachable with the cron user's SSH key; check the
+public key for `LF_BACKUP_GPG_RECIPIENT` is still in the server keyring (fingerprint unchanged);
+then run `backup.sh` by hand and read its error. Existing backups are untouched by a failure. If the
+stamp file is missing or unreadable, check its path and permissions (`0644` in a `0755` directory).
 
 ## Restore
 
-Restoring replaces the live database. Expect a short outage and data loss back to the backup's
-time; tell readers afterwards. The private GPG key must be available to `gpg` through `GNUPGHOME`.
+Restoring replaces the live database as of the backup. Expect a short outage and loss of data
+written after the backup; tell readers afterwards.
+
+The private key on the server is a temporary exception **during a restore only**. Copy the key file
+to the server, `chmod 600` it, and point `LF_RESTORE_PRIVATE_KEY_FILE` at it. `restore.sh` creates a
+tmpfs `GNUPGHOME` under `/dev/shm` when present, imports the key there, runs `gpgconf --kill
+gpg-agent` and deletes the tmpfs home on exit. Delete the key file from the server after the
+restore. For a passphrase-protected key, export `GPG_TTY=$(tty)`; decryption uses loopback pinentry
+and asks for the passphrase on the terminal.
 
 ```sh
 export LF_ENV_FILE=/etc/lightcone-forest/env
-export GNUPGHOME=/path/to/offline-key
-deploy/hosted/restore.sh --yes /path/to/backups/daily/lf-YYYY-MM-DD.dump.gpg
+export LF_RESTORE_PRIVATE_KEY_FILE=/root/lightcone-restore-key.asc   # chmod 600, remove afterwards
+deploy/hosted/restore.sh --yes /var/lib/lightcone-forest/backups/daily/lf-YYYY-MM-DDTHHMMSSZ-PID.dump.gpg
+rm -f "$LF_RESTORE_PRIVATE_KEY_FILE"
 ```
 
-`restore.sh` ensures the database roles exist (`lf bootstrap`), stops the core, drops and recreates
-the database, restores the dump, starts the stack and waits for `/readyz`. The core then runs any
-migrations that are newer than the backup. Check `/admin` and make an edition if needed. Without
-`--yes` the script asks for confirmation.
+The script streams the decrypted dump straight into `pg_restore` (no plaintext file), restoring into
+a new database `${LF_DB_NAME}_restore_<time>`. Only after that restore succeeds does it stop the
+core, swap the new database into place (keeping the old one as `${LF_DB_NAME}_old_<time>`), start
+the stack and wait for `/readyz` within `LF_RESTORE_READY_TIMEOUT_SECONDS` (default 180). A failed
+restore leaves the old database in place; if the wait after a swap fails, the old database is named
+in the error. The core then runs any migrations newer than the backup. Check `/admin` and make an
+edition if needed. Without `--yes` the script asks for confirmation.
 
-The restore round trip is tested in the normal test suite with local `pg_dump`, `pg_restore` and a
-throwaway GPG key; Docker is not needed for that test.
+**Deleted accounts stay deleted.** Account deletion appends a line with the UTC time and account id
+(no email or other data) to the deletion ledger, `LF_DELETION_LEDGER_FILE` (default
+`var/deletions.log` in the state volume). Before the swap, `restore.sh` re-applies ledger entries at
+or after the backup's time (from its filename or mtime) with `lf account reapply-deletions`, and
+prunes ledger entries older than 28 days. A deleted account therefore stays deleted even when the
+restored backup contains it. Keep the state volume with backups.
+
+The restore round trip, encryption, retention cut-offs, failed-upload stamp behaviour and deletion
+re-application are tested in the normal test suite with local tools and a throwaway GPG key; Docker
+is not needed for those tests.
 
 ## Staging
 
@@ -154,23 +221,30 @@ docker compose --env-file "$LF_ENV_FILE" \
   -f deploy/hosted/compose.yaml -f deploy/hosted/compose.staging.yaml up -d
 ```
 
-Use a staging-only domain and `LF_PUBLIC_BASE_URL`, and keep staging's off-site backup target
-separate. To point staging at a cheap hosted endpoint instead, override `LF_LLM_BASE_URL`,
-`LF_LLM_MODEL`, `LF_EMBEDDING_BASE_URL` and `LF_EMBEDDING_MODEL` in the staging env file and omit
-the override.
+Run staging on a **separate host** from production (or give it its own ports and backup directory):
+both use the fixed compose subnet `172.28.0.0/24`, ports 80/443 and `LF_BACKUP_DIR`. Use a
+staging-only domain and `LF_PUBLIC_BASE_URL`, and keep staging's off-site backup target separate.
+To point staging at a cheap hosted endpoint instead, override `LF_LLM_BASE_URL`, `LF_LLM_MODEL`,
+`LF_EMBEDDING_BASE_URL` and `LF_EMBEDDING_MODEL` in the staging env file and omit the override.
 
 ## Monitoring and checks
 
 - `GET /healthz` is liveness (`{"ok":true}`).
-- `GET /readyz` is readiness. It returns 503 with `reason: database` when the database is
-  unreachable, or `reason: job-runner` when this instance should run jobs and no core holds the
-  runner lease. It reveals nothing else.
-- `GET /metrics` is Prometheus text format. It is off unless `LF_METRICS=on`; when on it answers
-  only from loopback or with `Authorization: Bearer $LF_METRICS_TOKEN`. It shows counts and ages
-  only (queue, runs, due editions, model requests/errors by code, feed polls, database size, disk),
-  never content or workspace names.
-- `lf check` exits non-zero with one line per problem: stuck queue, too many failed runs in the
-  last hour, high model error rate, low disk, or a stale or missing backup stamp. Thresholds are
+- `GET /readyz` is readiness with a short statement timeout. It returns 503 with `reason: database`
+  when the database is unreachable, or `reason: job-runner` when this instance should run jobs and
+  no core holds the runner lease. It reveals nothing else.
+- `GET /metrics` is Prometheus text format. It is off unless `LF_METRICS=on`. When on, it answers
+  from loopback only when no `X-Forwarded-For`, `Forwarded` or `X-Real-IP` header is present; with
+  an `https://` `LF_PUBLIC_BASE_URL`, or from any other address, it requires
+  `Authorization: Bearer $LF_METRICS_TOKEN`. It shows counts and ages only (queue depth and oldest
+  wait measured from `run_at`, runs in 24 hours, due editions excluding paused/suspended
+  schedules, model requests/errors by code, feed polls, database size, disk free), never content
+  or workspace names. Disk figures are for `/` inside the core container; if your Postgres volume
+  is on another filesystem, watch that filesystem separately.
+- `lf check` exits non-zero with one line per problem: stuck queue (oldest waiting `run_at`), too
+  many failed runs in the last hour, high model error rate, low disk, or a stale or missing backup
+  stamp. Rate checks need at least `LF_CHECK_MIN_SAMPLE` finished runs / model calls (default 5).
+  Set `LF_CHECK_BACKUP_MAX_AGE_HOURS=0` or `off` to disable the backup check. Thresholds are
   `LF_CHECK_*` in the env file. Run it every five minutes from a timer and forward its output:
 
   ```sh
@@ -178,14 +252,23 @@ the override.
     lf-entrypoint lf check
   ```
 
-- `lf errors` prints the last 24 hours of unexpected errors grouped by sanitised code as JSON.
+- `lf errors` prints the last 24 hours of recorded errors grouped by sanitised code as JSON.
 - `/admin` shows the last 24 hours grouped by code, plus accounts, plans, queue, runs, feeds, model
   errors, blocked hosts and storage.
 
-**What is kept.** Logs never contain reader content, personal URLs, email addresses, credentials
-or model text. Client IP addresses are not stored or logged; the core uses the socket address only
-for a short in-memory rate limit. Unexpected errors are stored in `error_event` for 14 days as a
-time, a route or task, a sanitised code and stack frames without message text.
+**What is logged and kept.** The core logs no IP addresses: socket addresses stay in process memory
+for short rate limits and are never stored or logged. `LF_TRUSTED_PROXIES` (empty by default; set
+by the hosted compose to its fixed `172.28.0.0/24` subnet) allows the `X-Forwarded-For` rightmost
+untrusted hop to be used for that in-memory rate limiting only; forwarded headers from any other
+peer are ignored. Logs never contain reader content, personal URLs, email addresses, credentials or
+model text (the one-time setup link is printed until the first account exists, as noted above).
+Caddy's default logger is filtered to delete `request>remote_ip`, `request>client_ip`,
+`request>uri` and `request>headers`, and no access log is enabled. Every hosted service uses
+Docker's `local` log driver capped at 10 MB × 5 files per service: logs rotate by size, not by age,
+so no exact retention days are promised; use a log shipper or rotate/clear logs if you need a time
+limit. Unexpected errors are stored in `error_event` for 14 days, grouped per minute by place, code
+and stack hash with a count, with no message text. Account deletion records only the time and
+account id in the deletion ledger (28 days).
 
 ## Rotate secrets
 
@@ -215,8 +298,8 @@ Change one secret at a time, restart, and check `/readyz` and `/admin`.
   need a reload.
 - **Secrets key (`LF_SECRETS_KEY`).** This encrypts saved model API keys, mailbox passwords and
   social credentials. There is no re-encryption command yet; do not replace it while readers depend
-  on connected accounts, because the old ciphertext becomes unreadable. Keep a secure offline
-  copy. When a re-encryption tool exists, rotate with it; until then, treat it as long-lived.
+  on connected accounts, because the old ciphertext becomes unreadable. Keep a secure offline copy.
+  When a re-encryption tool exists, rotate with it; until then, treat it as long-lived.
 - **Model API keys.** Saved keys are changed under **Settings → Models** (encrypted with
   `LF_SECRETS_KEY`); environment keys are rotated in the env file and a core restart. Revoke the
   old key at the provider, then use **Test** under Settings → Models.
@@ -251,7 +334,9 @@ Change one secret at a time, restart, and check `/readyz` and `/admin`.
    hand.
 5. **Data loss or bad deploy.** Stop the core with `LF_JOBS=off` or `docker compose stop core`,
    restore the newest good backup with `restore.sh`, then start again. Record the backup's time: any
-   editions, accounts or settings created after it are gone.
+   editions, accounts or settings created after it are gone, and deleted accounts are kept deleted
+   from the ledger. If the restore fails before the swap, the old database is untouched; if the
+   wait after a swap fails, the old database is named in the error.
 6. **Tell readers.** Say plainly what happened, whether the service is read-only or unavailable,
    what data is affected (including any editions lost back to a restore point), and what they need
    to do, if anything (for example reconnect a mailbox if `LF_SECRETS_KEY` was lost). Do not claim

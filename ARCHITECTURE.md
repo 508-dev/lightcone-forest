@@ -576,33 +576,47 @@ first.
 - **IP addresses.** The core reads the connecting socket's address only to rate-limit actions in
   memory: `AddressLimiter` keeps at most 10 requests a minute per address for sign-in, setup,
   password change, feed discovery/fetch, social and newsletter actions, and drops entries when
-  their 60-second window ends or the process restarts. Forwarded headers are untrusted and
-  ignored. Sessions, sign-in backoff (kept per account, not per address), ingest, feedback and
-  logs store no IP address, and no other table does. Because none is stored, there is no IP
-  record to purge; anything added later must keep addresses no longer than 14 days with a
-  scheduled purge.
+  their 60-second window ends or the process restarts. Forwarded headers are ignored unless the
+  socket peer is in `LF_TRUSTED_PROXIES` (a comma-separated list of CIDRs, empty by default); then
+  the rightmost untrusted `X-Forwarded-For` hop is used, still only in memory. Sessions, sign-in
+  backoff (kept per account, not per address), ingest, feedback, error records and logs store no IP
+  address, and no table does. Because none is stored, there is no IP record to purge; anything
+  added later must keep addresses no longer than 14 days with a scheduled purge. The hosted stack
+  filters Caddy's default logger (no request address, URI or headers) and enables no access log;
+  Docker's `local` log driver caps each service's logs by size (10 MB × 5), not by age.
 - **Health.** `GET /healthz` is liveness and only answers `ok`. `GET /readyz` checks the database
-  and, on an instance that should run jobs (`LF_JOBS` not `off`), that a core holds the job
-  runner lease; it returns `{ok:true}` or `{ok:false, reason}` with `database` or `job-runner`.
-- **Metrics.** `GET /metrics` is Prometheus text format, off unless `LF_METRICS=on`, and then
-  reachable only from loopback or with `LF_METRICS_TOKEN` as a bearer token. It exposes counts
-  and ages only: waiting jobs by task and oldest wait, runs finished in 24 hours by status,
-  editions due but not built, model requests and errors by kind and sanitised code, feed polls
-  and failures, database size, disk free and total. Never content or workspace names.
+  with a short statement timeout and, on an instance that should run jobs (`LF_JOBS` not `off`),
+  that a core holds the job runner lease; it returns `{ok:true}` or `{ok:false, reason}` with
+  `database` or `job-runner`.
+- **Metrics.** `GET /metrics` is Prometheus text format, off unless `LF_METRICS=on`. When on, it
+  answers from loopback only without `X-Forwarded-For`, `Forwarded` or `X-Real-IP` headers and
+  with no HTTPS `LF_PUBLIC_BASE_URL`; otherwise it requires `LF_METRICS_TOKEN` as a bearer token. It
+  exposes counts and ages only: waiting jobs by task and oldest wait measured from `run_at`, runs
+  finished in 24 hours by status, editions due but not built (excluding paused/suspended schedules),
+  model requests and errors by kind and sanitised code, feed polls and failures, database size,
+  disk free and total. Never content or workspace names. Disk is measured on `/` in the core.
 - **Error records.** `error_event` (instance data, `lf_system` only) stores unexpected errors:
   uncaught exceptions, unhandled rejections, failed jobs, 500 responses and failed model calls.
-  Each row has a time, a place (route pattern or task name), a sanitised code and stack frames
-  with the message line removed; message text and reader data are never stored. Rows are kept
-  for 14 days and purged by hourly housekeeping in the core. The operator console shows the last
-  24 hours grouped by code, and `lf errors` prints the same grouping as JSON.
-- **Checks.** `lf check` exits non-zero with one plain line per problem when the queue is stuck,
-  too many runs failed in the last hour, the model error rate is too high, disk is low, or the
-  newest backup is too old or missing. Thresholds come from `LF_CHECK_*` and
-  `LF_BACKUP_STAMP_FILE`; see `.env.example`.
-- **Hosted backups.** The hosted deploy kit (`deploy/hosted/`, see `docs/operations.md`) takes
-  encrypted `pg_dump` backups, mirrors them off-site, and keeps 14 daily and 4 weekly backups, so a
-  deleted account survives in backups for at most 28 days. The backup stamp is what `lf check`
-  reads.
+  Rows are grouped per minute by place (route pattern or task name), sanitised code and stack hash
+  with a count and last-seen time; the stack keeps only strict trailing frames after cutting the
+  exact `name: message` header by length, so message text and reader data are never stored. Rows
+  are kept for 14 days and purged by hourly housekeeping in the core. The operator console shows
+  the last 24 hours grouped by code, and `lf errors` prints the same grouping as JSON. The 500
+  handlers record in the background; a crash exits within 3 seconds even if recording hangs.
+- **Checks.** `lf check` exits non-zero with one plain line per problem when the queue is stuck
+  (oldest `run_at`), too many runs failed in the last hour, the model error rate is too high, disk
+  is low, or the newest backup is too old or missing. Rate checks need
+  `LF_CHECK_MIN_SAMPLE` (default 5); `LF_CHECK_BACKUP_MAX_AGE_HOURS=0` or `off` disables the backup
+  check. Thresholds come from `LF_CHECK_*` and `LF_BACKUP_STAMP_FILE`; see `.env.example`.
+- **Deletion ledger.** Account deletion appends only a UTC time and account id (no email or other
+  data) to `LF_DELETION_LEDGER_FILE` (default `var/deletions.log` in the state volume). A restore
+  re-applies entries newer than the backup with `lf account reapply-deletions`, so deleted
+  accounts stay deleted even if the backup contains them; entries older than 28 days are pruned.
+- **Hosted backups.** The hosted deploy kit (`deploy/hosted/`, see `docs/operations.md`) streams
+  `pg_dump` into GPG public-key encryption using a key fingerprint, writes timestamped backups, and
+  keeps 14 daily and 4 weekly backups. A deleted account survives in backups for at most 28 days,
+  provided the backup job and the off-site prune timer keep succeeding; `lf check` alerts after 26
+  hours without a good backup. The backup stamp is what `lf check` reads.
 
 ### The network
 

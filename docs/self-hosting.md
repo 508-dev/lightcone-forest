@@ -103,14 +103,18 @@ links in old editions stop working.
 
 For scripted, encrypted backups with a tested restore, use `deploy/hosted/backup.sh` and
 `deploy/hosted/restore.sh` with `LF_ENV_FILE=.env`, `LF_COMPOSE_FILE=compose.yaml`,
-`LF_BACKUP_GPG_RECIPIENT`, an off-site `LF_BACKUP_OFFSITE` target and a writeable `LF_BACKUP_DIR`.
-They keep 14 daily and 4 weekly (28-day) encrypted backups and write the last-good stamp `lf check`
-reads. See [operations.md](operations.md) for the variables and restore steps.
+`LF_BACKUP_GPG_RECIPIENT` (a key fingerprint), an off-site `LF_BACKUP_OFFSITE` target and an
+**absolute** `LF_BACKUP_DIR`. They keep 14 daily and 4 weekly (28-day) encrypted backups and write
+the last-good stamp `lf check` reads; retention holds while the backup job and the off-site prune
+script (`prune-offsite.sh`, run on the backup target) keep succeeding, and `lf check` alerts after
+26 hours without a good backup. See [operations.md](operations.md) for the variables and restore
+steps.
 
 Account deletion removes rows from the live database at once, but older backups still hold them until
 those backups are replaced or expired. Keep a backup retention period of at most 30 days if you make
 the 30-day deletion promise in the privacy policy; the hosted scripts keep at most 28 days of
-backups. Deleting a row does not rewrite existing dumps.
+backups while the backup job and off-site prune timer keep succeeding. Deleting a row does not
+rewrite existing dumps; the hosted restore re-applies deletions from the deletion ledger.
 
 To restore, with the same `.env` as the backup:
 
@@ -302,10 +306,15 @@ scheduled runs and missed ones, and job runner activity. It never logs passwords
 than the one-time setup link, email addresses, item content, titles, personal feed URLs, or model
 prompts and responses. A run's progress and errors are on Today, in plain words.
 
-The core does not store readers' IP addresses. The socket address is used only for a short
+The core logs no IP addresses and does not store them. The socket address is used only for a short
 in-memory rate limit (about 10 requests a minute per address), never logged or written to the
-database. Unexpected errors are stored as sanitised codes and stack frames without message text
-for 14 days, shown on `/admin` and with `lf errors`.
+database. If a reverse proxy runs on the same machine, list its CIDR in `LF_TRUSTED_PROXIES` so
+the core can use the rightmost untrusted `X-Forwarded-For` hop for that in-memory limit only;
+forwarded headers from any other peer are ignored. Also configure your proxy so it does not log
+request addresses, URIs or headers. Unexpected errors are stored in `error_event` for 14 days,
+grouped per minute by place, code and stack hash with a count, with no message text, shown on
+`/admin` and with `lf errors`. Account deletion records only the time and account id in
+`LF_DELETION_LEDGER_FILE` (default `var/deletions.log`) so a restore keeps deleted accounts deleted.
 
 ## Health, metrics and checks
 
@@ -314,12 +323,17 @@ for 14 days, shown on `/admin` and with `lf errors`.
   database is unreachable or, on an instance that runs jobs, no job runner holds the lease. Use it
   in a load balancer or deploy script instead of `/healthz`.
 - `/metrics` is a Prometheus text endpoint, off by default. Set `LF_METRICS=on` to enable it; it
-  then answers only on loopback or with `Authorization: Bearer $LF_METRICS_TOKEN`. It exposes
-  counts and ages only: queue depth and oldest wait, runs in 24 hours, editions due but not built,
-  model requests and errors by code, feed polls and failures, database size and disk free.
+  then answers only on loopback with no forwarded headers, or with
+  `Authorization: Bearer $LF_METRICS_TOKEN`. An `https://` `LF_PUBLIC_BASE_URL` always requires the
+  token, because a TLS proxy is in front. Set a token whenever a proxy runs on the same host. It
+  exposes counts and ages only: queue depth and oldest wait (from `run_at`), runs in 24 hours,
+  editions due but not built, model requests and errors by code, feed polls and failures, database
+  size and disk free. Disk figures are for `/` inside the core container.
 - `lf check` exits non-zero with one plain line per problem when the queue is stuck, too many runs
   failed in the last hour, the model error rate is high, disk is low, or the newest backup is too
-  old. Thresholds are `LF_CHECK_*` variables in `.env.example`. Run it from a timer.
+  old. Rate checks need `LF_CHECK_MIN_SAMPLE` (default 5) finished runs or calls;
+  `LF_CHECK_BACKUP_MAX_AGE_HOURS=0` or `off` disables the backup check for installs without backups.
+  Thresholds are `LF_CHECK_*` variables in `.env.example`. Run it from a timer.
 - `lf errors` prints the last 24 hours of recorded errors grouped by code as JSON.
 - The scripts in `deploy/hosted/` (backup and restore) work for self-hosters too; set
   `LF_ENV_FILE=.env` and `LF_COMPOSE_FILE=compose.yaml`, and see `docs/operations.md` for their

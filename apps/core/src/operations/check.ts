@@ -14,6 +14,7 @@ export const CHECK_DEFAULTS = {
   queueStuckSeconds: 900,
   runFailureRate: 0.5,
   modelErrorRate: 0.25,
+  minSample: 5,
   minDiskGb: 10,
   backupMaxAgeHours: 26,
   backupStampFile: 'var/backups/last-good',
@@ -43,8 +44,11 @@ export async function runChecks(db: Kysely<Database>, options: CheckOptions = {}
   const queueStuck = numberEnv(env, 'LF_CHECK_QUEUE_STUCK_SECONDS', CHECK_DEFAULTS.queueStuckSeconds);
   const failureRate = numberEnv(env, 'LF_CHECK_RUN_FAILURE_RATE', CHECK_DEFAULTS.runFailureRate);
   const modelRate = numberEnv(env, 'LF_CHECK_MODEL_ERROR_RATE', CHECK_DEFAULTS.modelErrorRate);
+  const minSample = Math.max(1, Math.floor(numberEnv(env, 'LF_CHECK_MIN_SAMPLE', CHECK_DEFAULTS.minSample)));
   const minDisk = numberEnv(env, 'LF_CHECK_MIN_DISK_GB', CHECK_DEFAULTS.minDiskGb);
-  const backupMaxHours = numberEnv(env, 'LF_CHECK_BACKUP_MAX_AGE_HOURS', CHECK_DEFAULTS.backupMaxAgeHours);
+  const rawBackupHours = env.LF_CHECK_BACKUP_MAX_AGE_HOURS?.trim().toLowerCase();
+  const backupDisabled = rawBackupHours === 'off' || rawBackupHours === '0';
+  const backupMaxHours = backupDisabled ? 0 : numberEnv(env, 'LF_CHECK_BACKUP_MAX_AGE_HOURS', CHECK_DEFAULTS.backupMaxAgeHours);
   const stampFile = env.LF_BACKUP_STAMP_FILE?.trim() || CHECK_DEFAULTS.backupStampFile;
 
   try {
@@ -61,18 +65,18 @@ export async function runChecks(db: Kysely<Database>, options: CheckOptions = {}
       select count(*) filter (where status = 'failed')::int as failed, count(*)::int as total
       from pipeline_run where finished_at >= ${hourAgo} and finished_at <= ${now}
     `.execute(db)).rows[0];
-    if (runRow && runRow.total > 0 && runRow.failed / runRow.total > failureRate) {
+    if (runRow && runRow.total >= minSample && runRow.failed / runRow.total > failureRate) {
       problems.push(`runs failing: ${runRow.failed} of ${runRow.total} finished runs failed in the last hour`);
     }
 
     // 3. Model error rate is too high.
-    const modelErrors = (await sql<{ n: number }>`select count(*)::int as n from error_event
+    const modelErrors = (await sql<{ n: number }>`select coalesce(sum(count), 0)::int as n from error_event
       where place in ('model:chat', 'model:embedding') and created_at >= ${hourAgo} and created_at <= ${now}`
       .execute(db)).rows[0]!.n;
     const modelRequests = (await sql<{ n: number }>`select count(*)::int as n from llm_usage
       where created_at >= ${hourAgo} and created_at <= ${now}`.execute(db)).rows[0]!.n;
     const modelTotal = modelErrors + modelRequests;
-    if (modelTotal > 0 && modelErrors / modelTotal > modelRate) {
+    if (modelTotal >= minSample && modelErrors / modelTotal > modelRate) {
       problems.push(`model errors: ${modelErrors} of ${modelTotal} model calls failed in the last hour`);
     }
   } catch {
@@ -91,24 +95,26 @@ export async function runChecks(db: Kysely<Database>, options: CheckOptions = {}
     problems.push('disk low: free space could not be read');
   }
 
-  // 5. The newest backup is too old (or missing).
-  try {
-    const text = options.readStamp
-      ? await options.readStamp(stampFile)
-      : await readFile(stampFile, 'utf8').then(value => value.trim()).catch(() => null);
-    if (text === null || text.trim() === '') {
-      problems.push('backup old: no successful backup is recorded');
-    } else {
-      const at = Date.parse(text.trim());
-      if (!Number.isFinite(at)) {
-        problems.push('backup old: the backup timestamp could not be read');
-      } else if (now.getTime() - at > backupMaxHours * 3600_000) {
-        const hours = ((now.getTime() - at) / 3600_000).toFixed(1);
-        problems.push(`backup old: the newest backup is ${hours} hours old, over ${backupMaxHours} hours`);
+  // 5. The newest backup is too old (or missing); 0 or off disables this check.
+  if (!backupDisabled) {
+    try {
+      const text = options.readStamp
+        ? await options.readStamp(stampFile)
+        : await readFile(stampFile, 'utf8').then(value => value.trim()).catch(() => null);
+      if (text === null || text.trim() === '') {
+        problems.push('backup old: no successful backup is recorded');
+      } else {
+        const at = Date.parse(text.trim());
+        if (!Number.isFinite(at)) {
+          problems.push('backup old: the backup timestamp could not be read');
+        } else if (now.getTime() - at > backupMaxHours * 3600_000) {
+          const hours = ((now.getTime() - at) / 3600_000).toFixed(1);
+          problems.push(`backup old: the newest backup is ${hours} hours old, over ${backupMaxHours} hours`);
+        }
       }
+    } catch {
+      problems.push('backup old: no successful backup is recorded');
     }
-  } catch {
-    problems.push('backup old: no successful backup is recorded');
   }
 
   return problems;

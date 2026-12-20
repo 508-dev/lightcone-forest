@@ -3,13 +3,16 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { createHash } from 'node:crypto';
+import { inspect, promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Hono } from 'hono';
 import { sql } from 'kysely';
+import { z } from 'zod';
 import { setupTestDb, teardownTestDb, createWorkspaceUser, makeToken, type TestDb } from './helpers.ts';
 import { createApp } from '../src/server/app.ts';
 import { readConfig } from '../src/config.ts';
@@ -19,12 +22,16 @@ import { withSystem } from '../src/db/scope.ts';
 import { requestRun } from '../src/pipeline/runs.ts';
 import { startJobs } from '../src/pipeline/runner.ts';
 import { pipelineHandlers } from '../src/pipeline/steps.ts';
+import { pollSource } from '../src/feeds/poll.ts';
 import { saveSchedule, tick } from '../src/schedule.ts';
 import { readEnrichConfig } from '../src/enrich/config.ts';
-import { recordError, purgeExpiredErrors, sanitizeStack } from '../src/operations/errors.ts';
+import { completeJson } from '../src/enrich/complete.ts';
+import { ModelHttpError } from '../src/enrich/llm.ts';
+import { recordError, sanitizeStack } from '../src/operations/errors.ts';
 import { runMaintenance } from '../src/operations/maintenance.ts';
 import { renderMetrics, resetMetricsCounters, recordFeedPoll, metricsCounters } from '../src/operations/metrics.ts';
 import { runChecks } from '../src/operations/check.ts';
+import { clientAddress } from '../src/server/ui/protection.ts';
 import { Browser, field } from './ui-helpers.ts';
 import { fakeModels, PASSWORD } from './run-fixtures.ts';
 
@@ -45,19 +52,43 @@ async function account(name: string, opts: { admin?: boolean } = {}) {
   return { ...ws, email, auth, session: result.session, sessionToken: result.token };
 }
 
+function formatLogValue(value: unknown, seen = new Set<unknown>()): string {
+  if (value instanceof Error) {
+    if (seen.has(value)) return '[circular error]';
+    seen.add(value);
+    const parts = [value.stack ?? '', inspect(value, { depth: 6 })];
+    const cause = (value as { cause?: unknown }).cause;
+    if (cause !== undefined) parts.push('cause:', formatLogValue(cause, seen));
+    return parts.join(' ');
+  }
+  return inspect(value, { depth: 6 });
+}
+
 async function captureLogs<T>(fn: () => Promise<T>): Promise<{ value: T; lines: string[] }> {
   const lines: string[] = [];
   const original = { log: console.log, warn: console.warn, error: console.error, info: console.info };
   for (const name of ['log', 'warn', 'error', 'info'] as const) {
-    console[name] = (...args: unknown[]) => { lines.push(args.map(value => value instanceof Error ? `${value.name}: ${value.message}` : String(value)).join(' ')); };
+    console[name] = (...args: unknown[]) => { lines.push(args.map(value => formatLogValue(value)).join(' ')); };
   }
   try { return { value: await fn(), lines }; }
   finally { Object.assign(console, original); }
 }
 
-const iso = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
+const emptyStackHash = createHash('sha256').update('').digest('hex');
 
-test('a realistic pipeline and sign-in with marker content and secrets writes no marker to a log', { timeout: 45_000 }, async () => {
+async function waitForError(code: string, ms = 3000): Promise<{ place: string; code: string; stack: string; stack_hash: string }> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const row = (await sql<{ place: string; code: string; stack: string; stack_hash: string }>`
+      select place, code, stack, stack_hash from error_event where code = ${code} limit 1
+    `.execute(t.systemDb)).rows[0];
+    if (row) return row;
+    if (Date.now() > deadline) throw new Error(`error ${code} was not recorded`);
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+}
+
+test('a realistic pipeline, sign-in and failing paths write no marker to any log', { timeout: 60_000 }, async () => {
   const models = await fakeModels();
   const password = `${MARK}_PASSWORD_123456`;
   const email = `${MARK}_EMAIL@example.test`;
@@ -75,9 +106,20 @@ test('a realistic pipeline and sign-in with marker content and secrets writes no
     LF_WAYBACK_FALLBACK: 'false',
   };
   const enrich = readEnrichConfig(env);
-  const jobs = await startJobs(t.systemPool, t.systemDb, pipelineHandlers(t.systemDb, config, { enrich }));
+  const badModel = createServer(async (req, res) => {
+    for await (const _ of req) { /* drain */ }
+    res.statusCode = 400;
+    res.setHeader('content-type', 'application/json');
+    res.end(`${MARK}_MODEL_BODY`);
+  });
+  await new Promise<void>(resolve => badModel.listen(0, '127.0.0.1', resolve));
+  const badModelUrl = `http://127.0.0.1:${(badModel.address() as { port: number }).port}/v1`;
+  const jobs = await startJobs(
+    t.systemPool, t.systemDb,
+    pipelineHandlers(t.systemDb, config, { enrich }), true, undefined,
+    { extraTasks: { boom_test: async () => { throw new Error(`${MARK}_JOB_ERROR`); } } },
+  );
   try {
-    const loginBrowser = new Browser(app, config.publicBaseUrl);
     await saveSchedule(t.systemDb, ws.workspaceId, { enabled: true, time: '06:00' }, ws.userId, new Date('2026-01-01T00:00:00Z'));
     const body = `${MARK}_BODY ${'Synthetic article text for the log privacy test. '.repeat(80)}`;
     const { lines } = await captureLogs(async () => {
@@ -106,20 +148,48 @@ test('a realistic pipeline and sign-in with marker content and secrets writes no
         if (Date.now() > deadline) throw new Error('pipeline did not finish');
         await new Promise(resolve => setTimeout(resolve, 50));
       }
+      // A model call that answers 400 with a marker body: stored as a sanitised code, never logged.
+      const badCfg = readEnrichConfig({ LF_LLM_BASE_URL: badModelUrl, LF_LLM_MODEL: 'bad-chat' }).articleSummary;
+      await completeJson(t.systemDb, 'article_summary', badCfg, [{ role: 'user', content: `${MARK}_PROMPT` }],
+        z.object({ ok: z.boolean() })).catch(() => {});
+      // A failing feed fetch whose URL and body contain markers.
+      const feedUrl = `https://feed.example.test/rss?token=${MARK}_FEED_URL`;
+      const sourceId = await withSystem(t.systemDb, async db => (await sql<{ id: string }>`
+        insert into source(kind, platform, key, scope, config)
+        values ('rss', 'rss', ${`feed:${MARK}_FEED`}, 'shared', ${JSON.stringify({ url: feedUrl })}::jsonb)
+        returning id`.execute(db)).rows[0]!.id);
+      const polled = await pollSource(t.systemDb, { id: sourceId, config: { url: feedUrl, title: '', consecutiveErrors: 0 } },
+        { resolveFn: async () => [{ address: '93.184.216.34', family: 4 }], fetchFn: async () => new Response(`${MARK}_FEED_BODY`, { status: 500 }) });
+      assert.equal(polled.error, 'server error (500)');
+      // A task that throws outside the pipeline wrapper goes through graphile-worker's logger.
+      const job = (await sql<{ id: string }>`select id from graphile_worker.add_job('boom_test', '{}'::json, max_attempts := 1)`.execute(t.systemDb)).rows[0]!;
+      const jobDeadline = Date.now() + 5000;
+      for (;;) {
+        const row = (await sql<{ attempts: number }>`select j.attempts from graphile_worker._private_jobs j
+          join graphile_worker._private_tasks t on t.id = j.task_id where j.id = ${job.id}`.execute(t.systemDb)).rows[0];
+        if (!row || row.attempts >= 1) break;
+        if (Date.now() > jobDeadline) throw new Error('failing task did not run');
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
       // A scheduler log line (it carries no workspace name or content).
       await saveSchedule(t.systemDb, ws.workspaceId, { enabled: true, time: '00:00' }, ws.userId, new Date('2026-01-01T00:00:00Z'));
       await tick(t.systemDb, new Date(Date.now() + 2 * 86_400_000), console.log);
-      void loginBrowser;
+      await new Promise(resolve => setTimeout(resolve, 100));
     });
-    assert.ok(lines.length >= 1, 'the schedule produced at least one log line');
+    assert.ok(lines.some(line => line.includes('Schedule:')), 'the schedule produced a log line');
+    assert.ok(lines.some(line => line.includes('Job runner: error')), 'the failed task went through the safe worker logger');
     const markers = [`${MARK}_EMAIL`, `${MARK}_PASSWORD`, `${MARK}_WRONG_PASSWORD`, `${MARK}_TITLE`, `${MARK}_BODY`,
-      `${MARK}_URL`, `${MARK}_API_KEY`, `${MARK}_DEVICE`, device.token];
+      `${MARK}_URL`, `${MARK}_API_KEY`, `${MARK}_DEVICE`, `${MARK}_MODEL_BODY`, `${MARK}_PROMPT`,
+      `${MARK}_FEED_URL`, `${MARK}_FEED_BODY`, `${MARK}_JOB_ERROR`, device.token];
     for (const line of lines) {
       for (const marker of markers) assert.equal(line.includes(marker), false, `log leaked ${marker}: ${line}`);
     }
+    const modelRow = await waitForError('model-http-400');
+    assert.equal(JSON.stringify(modelRow).includes(`${MARK}_MODEL_BODY`), false);
   } finally {
     await jobs.stop();
     await models.close();
+    await new Promise<void>(resolve => badModel.close(() => resolve()));
   }
 });
 
@@ -154,6 +224,31 @@ test('client IP addresses are not stored or logged, and operational records purg
   const rows = (await sql<{ created_at: Date }>`select created_at from error_event where place='task:test'`.execute(t.systemDb)).rows;
   assert.equal(rows.length, 1, 'only the recent error remains');
   assert.ok(now.getTime() - rows[0]!.created_at.getTime() < 14 * 86_400_000);
+});
+
+test('trusted proxies use the rightmost untrusted hop in memory; spoofing from untrusted peers is ignored', async () => {
+  const previous = process.env.LF_TRUSTED_PROXIES;
+  try {
+    const who = new Hono();
+    who.get('/who', c => c.text(clientAddress(c)));
+    const ask = async (peer: string, headers: Record<string, string> = {}) => {
+      const response = await who.request('http://localhost/who', { headers }, { incoming: { socket: { remoteAddress: peer } } });
+      return response.text();
+    };
+
+    process.env.LF_TRUSTED_PROXIES = '10.0.0.0/8,fd00::/8';
+    assert.equal(await ask('203.0.113.5', { 'x-forwarded-for': '198.51.100.9' }), '203.0.113.5', 'untrusted peer cannot spoof');
+    assert.equal(await ask('10.0.0.5', { 'x-forwarded-for': '198.51.100.9' }), '198.51.100.9');
+    assert.equal(await ask('10.0.0.5', { 'x-forwarded-for': '198.51.100.9, 10.0.0.7' }), '198.51.100.9', 'rightmost untrusted hop');
+    assert.equal(await ask('10.0.0.5', { 'x-forwarded-for': '198.51.100.9, 203.0.113.8' }), '203.0.113.8', 'rightmost hop wins');
+    assert.equal(await ask('10.0.0.5'), '10.0.0.5', 'no header uses the peer');
+    assert.equal(await ask('fd00::5', { 'x-forwarded-for': '2001:db8::1' }), '2001:db8::1');
+    assert.equal(await ask('10.0.0.5', { 'x-forwarded-for': 'not-an-ip, 198.51.100.2' }), '198.51.100.2');
+    process.env.LF_TRUSTED_PROXIES = '';
+    assert.equal(await ask('127.0.0.1', { 'x-forwarded-for': '198.51.100.9' }), '127.0.0.1', 'empty list ignores forwarded headers');
+  } finally {
+    if (previous === undefined) delete process.env.LF_TRUSTED_PROXIES; else process.env.LF_TRUSTED_PROXIES = previous;
+  }
 });
 
 test('readiness fails when the database is unreachable or jobs are expected without a runner lease; healthz stays liveness', async () => {
@@ -218,7 +313,8 @@ test('metrics are off by default, gated by loopback or a bearer token, and conta
       values (${ws.workspaceId},${ws.userId},'2026-01-01',array['build'],'done',${now})`.execute(db);
     await sql`insert into llm_usage(workspace_id,feature,model,input_tokens,output_tokens,created_at)
       values (${ws.workspaceId},'article_summary',${`${MARK}_MODEL`},10,5,${now})`.execute(db);
-    await sql`insert into error_event(created_at,place,code,stack) values (${now},'model:chat','model-http-503','')`.execute(db);
+    await sql`insert into error_event(created_at,last_seen_at,place,code,stack_hash,stack,count)
+      values (${now},${now},'model:chat','model-http-503',${emptyStackHash},'',3)`.execute(db);
   });
   await saveSchedule(t.systemDb, ws.workspaceId, { enabled: true, time: '00:00' }, ws.userId, new Date('2025-12-01T00:00:00Z'));
   void yesterday;
@@ -249,17 +345,34 @@ test('metrics are off by default, gated by loopback or a bearer token, and conta
     assert.match(text, /lf_runs_finished_24h\{status="done"\} \d+/);
     assert.match(text, /lf_editions_due_not_built [1-9]\d*/);
     assert.match(text, /lf_model_requests_24h\{kind="chat"\} \d+/);
-    assert.match(text, /lf_model_errors_24h\{kind="chat",code="model-http-503"\} \d+/);
+    assert.match(text, /lf_model_errors_24h\{kind="chat",code="model-http-503"\} 3/);
     assert.match(text, /lf_feed_polls_total\{result="ok"\} 1/);
     assert.match(text, /lf_feed_polls_total\{result="failed"\} 1/);
     assert.match(text, /lf_database_size_bytes \d+/);
     assert.match(text, /lf_disk_free_bytes \d+/);
+
+    // Forwarded headers make a loopback request non-loopback for /metrics.
+    for (const header of ['x-forwarded-for', 'forwarded', 'x-real-ip']) {
+      assert.equal((await loop.request('/metrics', { headers: { [header]: '203.0.113.50' } })).status, 404, header);
+    }
 
     process.env.LF_METRICS_TOKEN = `${MARK}_TOKEN`;
     assert.equal((await remote.request('/metrics')).status, 404);
     assert.equal((await remote.request('/metrics', { headers: { authorization: 'Bearer wrong' } })).status, 404);
     assert.equal((await remote.request('/metrics', { headers: { authorization: `Bearer ${MARK}_TOKEN` } })).status, 200);
     assert.equal((await loop.request('/metrics')).status, 200, 'loopback still allowed');
+    assert.equal((await loop.request('/metrics', { headers: { 'x-forwarded-for': '203.0.113.50', authorization: `Bearer ${MARK}_TOKEN` } })).status, 200);
+
+    // With an https public base URL (a proxy in front) the token is always required.
+    const httpsConfig = { ...config, publicBaseUrl: 'https://forest.example.test' };
+    const httpsApp = createApp({ config: httpsConfig, appDb: t.appDb, systemDb: t.systemDb }, {}, {}, { expectsJobs: false });
+    const httpsLoop = new Browser(httpsApp, httpsConfig.publicBaseUrl);
+    httpsLoop.address = '127.0.0.1';
+    delete process.env.LF_METRICS_TOKEN;
+    assert.equal((await httpsLoop.request('/metrics')).status, 404, 'https without a token is refused, even from loopback');
+    process.env.LF_METRICS_TOKEN = `${MARK}_TOKEN`;
+    assert.equal((await httpsLoop.request('/metrics')).status, 404);
+    assert.equal((await httpsLoop.request('/metrics', { headers: { authorization: `Bearer ${MARK}_TOKEN` } })).status, 200);
 
     // renderMetrics works on any DB without environment access.
     const rendered = await renderMetrics(t.systemDb, now);
@@ -276,12 +389,27 @@ test('planted errors are stored without message content, shown in the console an
   const error = new Error(`${marker} with private content`);
   error.stack = `Error: ${marker} with private content\n    at pipelineStep (/app/apps/core/src/pipeline/runner.ts:42:9)\n    at run (/app/apps/core/src/index.ts:10:3)`;
   assert.equal(sanitizeStack(error).includes(marker), false);
-  await recordError(t.systemDb, { place: 'task:pipeline_build', code: 'job-failed', error });
-  const row = (await sql<{ place: string; code: string; stack: string }>`select place, code, stack from error_event
+
+  // A real ModelHttpError carries up to 500 chars of response body; its multi-line message can
+  // include lines that look like frames ("at 5pm ...") and must never be stored.
+  const multi = `invalid request:\nDear reader,\nat 5pm the ${marker} secret meeting moves to the north door\nthanks`;
+  const modelError = new ModelHttpError('LLM', 400, multi);
+  assert.equal(sanitizeStack(modelError).includes(marker), false);
+  assert.equal(sanitizeStack(modelError).includes('at 5pm'), false);
+  const fixedNow = new Date();
+  await recordError(t.systemDb, { place: 'task:pipeline_build', code: 'job-failed', error, now: fixedNow });
+  await recordError(t.systemDb, { place: 'task:pipeline_build', code: 'job-failed', error, now: fixedNow });
+  await recordError(t.systemDb, { place: 'model:chat', code: 'model-http-400', error: modelError, now: fixedNow });
+  const row = (await sql<{ place: string; code: string; stack: string; count: number }>`select place, code, stack, count from error_event
     where place='task:pipeline_build' order by created_at desc limit 1`.execute(t.systemDb)).rows[0]!;
   assert.equal(row.code, 'job-failed');
+  assert.equal(row.count, 2, 'same place, code and stack in one minute are grouped');
   assert.match(row.stack, /at pipelineStep/);
   assert.equal(JSON.stringify(row).includes(marker), false, 'no message text is stored');
+  const modelRow = (await sql<{ stack: string }>`select stack from error_event where code='model-http-400' limit 1`.execute(t.systemDb)).rows[0]!;
+  assert.equal(JSON.stringify(modelRow).includes(marker), false);
+  assert.equal(modelRow.stack.includes('at 5pm'), false);
+  assert.match(modelRow.stack, /at .*:\d+:\d+/);
 
   // A 500 response records its route and code, without the error message. Point appDb at a dead
   // port so ingest fails after authentication, while systemDb still records the error.
@@ -304,8 +432,7 @@ test('planted errors are stored without message content, shown in the console an
   } finally {
     await deadAppPool.end();
   }
-  const httpRow = (await sql<{ place: string; code: string; stack: string }>`select place, code, stack from error_event
-    where code='http-500' order by created_at desc limit 1`.execute(t.systemDb)).rows[0]!;
+  const httpRow = await waitForError('http-500');
   assert.ok(httpRow, 'the 500 was recorded');
   assert.equal(JSON.stringify(httpRow).includes(marker), false);
 
@@ -339,6 +466,7 @@ test('lf check reports each planted problem and exits non-zero', { timeout: 30_0
     LF_CHECK_QUEUE_STUCK_SECONDS: '600',
     LF_CHECK_RUN_FAILURE_RATE: '0.5',
     LF_CHECK_MODEL_ERROR_RATE: '0.25',
+    LF_CHECK_MIN_SAMPLE: '1',
     LF_CHECK_MIN_DISK_GB: '10',
     LF_CHECK_BACKUP_MAX_AGE_HOURS: '26',
   };
@@ -347,22 +475,28 @@ test('lf check reports each planted problem and exits non-zero', { timeout: 30_0
   };
   assert.deepEqual(await runChecks(t.systemDb, healthy), []);
 
-  // Queue stuck.
-  await sql`select graphile_worker.add_job('reembed', '{}'::json)`.execute(t.systemDb);
-  await sql`update graphile_worker._private_jobs set created_at=${new Date(now.getTime() - 3600_000)}, run_at=${new Date(now.getTime() - 3600_000)}`.execute(t.systemDb);
+  // Queue stuck is measured from run_at, not created_at.
+  const job = (await sql<{ id: string }>`select id from graphile_worker.add_job('reembed', '{}'::json)`.execute(t.systemDb)).rows[0]!;
+  await sql`update graphile_worker._private_jobs set created_at=${new Date(now.getTime() - 3600_000)} where id=${job.id}`.execute(t.systemDb);
+  assert.deepEqual(await runChecks(t.systemDb, healthy), [], 'an old created_at with a fresh run_at is not stuck');
+  await sql`update graphile_worker._private_jobs set run_at=${new Date(now.getTime() - 3600_000)} where id=${job.id}`.execute(t.systemDb);
   let problems = await runChecks(t.systemDb, healthy);
   assert.ok(problems.some(line => /^queue stuck:/.test(line)), problems.join('\n'));
   await sql`delete from graphile_worker._private_jobs`.execute(t.systemDb);
 
-  // Runs failing in the last hour.
+  // Runs failing in the last hour; default minimum sample is 5.
   const run = await requestRun(t.systemDb, ws.workspaceId, ws.userId, '2026-01-02', ['build']);
   await sql`update pipeline_run set status='failed', finished_at=${now} where id=${run.id}`.execute(t.systemDb);
+  const defaultSampleEnv = { ...baseEnv };
+  delete defaultSampleEnv.LF_CHECK_MIN_SAMPLE;
+  assert.deepEqual(await runChecks(t.systemDb, { ...healthy, env: defaultSampleEnv }), [], 'one failed run is below the default sample of 5');
   problems = await runChecks(t.systemDb, healthy);
   assert.ok(problems.some(line => /^runs failing:/.test(line)), problems.join('\n'));
   await sql`delete from pipeline_run where workspace_id=${ws.workspaceId}`.execute(t.systemDb);
 
-  // Model errors over the threshold.
-  await sql`insert into error_event(created_at,place,code,stack) values (${now},'model:chat','model-http-503','')`.execute(t.systemDb);
+  // Model errors over the threshold; grouped rows sum their counts.
+  await recordError(t.systemDb, { place: 'model:chat', code: 'model-http-503', now });
+  assert.deepEqual(await runChecks(t.systemDb, { ...healthy, env: defaultSampleEnv }), [], 'one model error is below the default sample of 5');
   problems = await runChecks(t.systemDb, healthy);
   assert.ok(problems.some(line => /^model errors:/.test(line)), problems.join('\n'));
   await sql`delete from error_event`.execute(t.systemDb);
@@ -371,11 +505,17 @@ test('lf check reports each planted problem and exits non-zero', { timeout: 30_0
   problems = await runChecks(t.systemDb, { ...healthy, diskFreeBytes: async () => 1024 ** 3 });
   assert.ok(problems.some(line => /^disk low:/.test(line)), problems.join('\n'));
 
-  // Backup too old and missing.
+  // Backup too old and missing, and disabled with 0 or off.
   problems = await runChecks(t.systemDb, { ...healthy, readStamp: async () => new Date(now.getTime() - 50 * 3600_000).toISOString() });
   assert.ok(problems.some(line => /^backup old:/.test(line)), problems.join('\n'));
   problems = await runChecks(t.systemDb, { ...healthy, readStamp: async () => null });
   assert.ok(problems.some(line => /^backup old:/.test(line)), problems.join('\n'));
+  for (const disabled of ['0', 'off']) {
+    assert.deepEqual(await runChecks(t.systemDb, {
+      ...healthy, readStamp: async () => null,
+      env: { ...baseEnv, LF_CHECK_BACKUP_MAX_AGE_HOURS: disabled },
+    }), [], `backup check disabled with ${disabled}`);
+  }
 
   // The CLI exits non-zero with one plain line per problem.
   const dir = await mkdtemp(join(tmpdir(), 'lf-check-'));

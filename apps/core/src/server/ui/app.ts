@@ -148,10 +148,10 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
   editionsRoutes(app,ctx);
   todayRoutes(app,ctx);
   accountDataRoutes(app,ctx,limiter);
-  app.onError(async (error, c) => {
+  app.onError((error, c) => {
     if (error instanceof UiForbidden) return c.html(page('Not allowed',html`<p>Only the instance admin can open this page.</p><p><a href="/today">Today</a></p>`,c.get('session')),403);
     if (error instanceof UiNotFound) return c.html(page('Not found',html`<p>${error.message || 'This source is not available.'}</p>`),404);
-    await recordErrorSafely(ctx.systemDb, { place: routePlace(c, 'ui'), code: 'http-500', error });
+    void recordErrorSafely(ctx.systemDb, { place: routePlace(c, 'ui'), code: 'http-500', error });
     return c.html(page('Unable to complete request', html`<p>Please try again. No private details are included in this error.</p>`), 500);
   });
   app.notFound(c => c.html(page('Not found', html`<p>This page is not available.</p>`), 404));
