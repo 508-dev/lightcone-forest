@@ -72,8 +72,9 @@ chmod 0755 "$BACKUP_DIR"
 find "$BACKUP_DIR/daily" "$BACKUP_DIR/weekly" "$BACKUP_DIR/ledger" -type f -name '*.tmp' -mtime +0 -delete
 
 STAMP_TS=$(date -u +%Y-%m-%dT%H%M%SZ)
+WEEK=$(date -u +%G-W%V)
 DAILY="lf-${STAMP_TS}-$$.dump.gpg"
-WEEKLY="lf-$(date -u +%G-W%V)-${STAMP_TS}-$$.dump.gpg"
+WEEKLY="lf-${WEEK}-${STAMP_TS}-$$.dump.gpg"
 DAILY_TMP="$BACKUP_DIR/daily/$DAILY.tmp"
 WEEKLY_TMP="$BACKUP_DIR/weekly/$WEEKLY.tmp"
 TMP_FILES+=("$DAILY_TMP" "$WEEKLY_TMP")
@@ -98,6 +99,8 @@ dump_database | gpg --batch --yes --quiet --trust-model always --no-auto-key-loc
 mv "$DAILY_TMP" "$BACKUP_DIR/daily/$DAILY"
 chmod 0600 "$BACKUP_DIR/daily/$DAILY"
 cp "$BACKUP_DIR/daily/$DAILY" "$WEEKLY_TMP"
+# Keep one weekly backup per ISO week: the newest replaces any earlier copies from this week.
+rm -f "$BACKUP_DIR/weekly/lf-${WEEK}.dump.gpg" "$BACKUP_DIR/weekly/lf-${WEEK}-"*.dump.gpg
 mv "$WEEKLY_TMP" "$BACKUP_DIR/weekly/$WEEKLY"
 chmod 0600 "$BACKUP_DIR/weekly/$WEEKLY"
 

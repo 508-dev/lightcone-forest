@@ -17,7 +17,6 @@ import { createPool, createKysely } from '../src/db/pool.ts';
 import { withSystem } from '../src/db/scope.ts';
 import { migrationsPending } from '../src/db/migrate.ts';
 import { deleteAccount } from '../src/account/delete.ts';
-import { pruneDeletionLedger } from '../src/account/deletions.ts';
 
 const missingTools = ['pg_dump', 'pg_restore', 'gpg', 'rsync', 'bash'].filter(tool => {
   const result = spawnSync(tool, ['--version'], { stdio: 'ignore' });
@@ -204,10 +203,13 @@ test('backup, encrypt, retention and restore round trip; stamp mode and relative
     const at = new Date(now - ageDays * 86_400_000);
     await utimes(path, at, at);
   };
+  const week = (await exec('date', ['-u', '+%G-W%V'], process.env)).stdout.trim();
   await plant(join(retentionDir, 'daily', 'lf-keep13.dump.gpg'), 13);
   await plant(join(retentionDir, 'daily', 'lf-drop14.dump.gpg'), 14);
   await plant(join(retentionDir, 'weekly', 'lf-keep27.dump.gpg'), 27);
   await plant(join(retentionDir, 'weekly', 'lf-drop28.dump.gpg'), 28);
+  await plant(join(retentionDir, 'weekly', `lf-${week}-old1.dump.gpg`), 1 / 24);
+  await plant(join(retentionDir, 'weekly', `lf-${week}-old2.dump.gpg`), 1 / 12);
   await plant(join(retentionDir, 'daily', 'lf-old.tmp'), 2);
   await plant(join(retentionDir, 'daily', 'lf-fresh.tmp'), 1 / 24);
   const retentionOffsite = join(dir, 'retention-offsite');
@@ -220,11 +222,16 @@ test('backup, encrypt, retention and restore round trip; stamp mode and relative
   assert.ok(!remainingDaily.includes('lf-drop14.dump.gpg'), '14-day daily backup pruned');
   assert.ok(remainingWeekly.includes('lf-keep27.dump.gpg'), '27-day weekly backup kept');
   assert.ok(!remainingWeekly.includes('lf-drop28.dump.gpg'), '28-day weekly backup pruned');
+  assert.ok(!remainingWeekly.includes(`lf-${week}-old1.dump.gpg`), 'older same-week weekly pruned');
+  assert.ok(!remainingWeekly.includes(`lf-${week}-old2.dump.gpg`), 'older same-week weekly pruned');
+  assert.equal(remainingWeekly.filter(name => name.startsWith(`lf-${week}-`)).length, 1,
+    'one newest weekly backup per ISO week');
   assert.ok(!remainingDaily.includes('lf-old.tmp'), 'old temp file pruned');
   assert.ok(remainingDaily.includes('lf-fresh.tmp'), 'recent temp file kept');
   assert.ok((await readdir(join(retentionOffsite, 'daily'))).includes('lf-target-history.dump.gpg'),
     'rsync does not delete off-site history from the server');
-  // The matching prune script on the backup target applies the same cut-offs.
+  // The matching prune script on the backup target applies the same cut-offs and keeps the newest
+  // weekly file per week.
   const targetTree = join(dir, 'offsite-prune');
   await mkdir(join(targetTree, 'daily'), { recursive: true });
   await mkdir(join(targetTree, 'weekly'), { recursive: true });
@@ -232,11 +239,15 @@ test('backup, encrypt, retention and restore round trip; stamp mode and relative
   await plant(join(targetTree, 'daily', 'lf-drop14.dump.gpg'), 14);
   await plant(join(targetTree, 'weekly', 'lf-keep27.dump.gpg'), 27);
   await plant(join(targetTree, 'weekly', 'lf-drop28.dump.gpg'), 28);
+  await plant(join(targetTree, 'weekly', `lf-${week}-old1.dump.gpg`), 2 / 24);
+  await plant(join(targetTree, 'weekly', `lf-${week}-old2.dump.gpg`), 1 / 24);
   await exec('bash', [pruneScript, targetTree], process.env);
   assert.ok((await readdir(join(targetTree, 'daily'))).includes('lf-keep13.dump.gpg'));
   assert.ok(!(await readdir(join(targetTree, 'daily'))).includes('lf-drop14.dump.gpg'));
   assert.ok((await readdir(join(targetTree, 'weekly'))).includes('lf-keep27.dump.gpg'));
   assert.ok(!(await readdir(join(targetTree, 'weekly'))).includes('lf-drop28.dump.gpg'));
+  const prunedWeekFiles = (await readdir(join(targetTree, 'weekly'))).filter(name => name.startsWith(`lf-${week}-`));
+  assert.deepEqual(prunedWeekFiles, [`lf-${week}-old2.dump.gpg`], 'only the newest same-week off-site file kept');
 
   // A failed off-site copy exits non-zero, leaves the old stamp alone and leaves no temp files.
   const failDir = join(dir, 'failed-upload');
@@ -312,13 +323,6 @@ test('restore re-applies deletions from the encrypted off-site ledger and prunes
   const backupDir = join(dir, 'ledger-backup');
   const offsiteDir = join(dir, 'ledger-offsite');
   const env = localBackupEnv(backupDir, offsiteDir, { LF_DELETION_LEDGER_FILE: ledgerPath });
-  const backedUp = await exec('bash', [backupScript], env);
-  const file = /backup ok: (lf-[^\s]+)/.exec(backedUp.stdout)![1]!;
-  const stampMatch = /^lf-(\d{4})-(\d{2})-(\d{2})T(\d{2})(\d{2})(\d{2})Z/.exec(file)!;
-  const backupAt = `${stampMatch[1]}-${stampMatch[2]}-${stampMatch[3]}T${stampMatch[4]}:${stampMatch[5]}:${stampMatch[6]}Z`;
-
-  // Delete after the backup; the ledger records only time and id, no email or other data.
-  const deletedAt = new Date(Math.max(Date.now(), Date.parse(backupAt) + 2000));
   const oldId = randomUUID();
   const keepId = randomUUID();
   const recentId = randomUUID();
@@ -328,6 +332,13 @@ test('restore re-applies deletions from the encrypted off-site ledger and prunes
     `${new Date(Date.now() - 10 * 86_400_000).toISOString()} ${recentId}`,
     '',
   ].join('\n'));
+  const backedUp = await exec('bash', [backupScript], env);
+  const file = /backup ok: (lf-[^\s]+)/.exec(backedUp.stdout)![1]!;
+  const stampMatch = /^lf-(\d{4})-(\d{2})-(\d{2})T(\d{2})(\d{2})(\d{2})Z/.exec(file)!;
+  const backupAt = `${stampMatch[1]}-${stampMatch[2]}-${stampMatch[3]}T${stampMatch[4]}:${stampMatch[5]}:${stampMatch[6]}Z`;
+
+  // Delete after the first backup; the ledger records only time and id, no email or other data.
+  const deletedAt = new Date(Math.max(Date.now(), Date.parse(backupAt) + 2000));
   const removed = await deleteAccount(testDb.systemDb, victim.userId, { ledgerPath, now: deletedAt });
   assert.equal(removed.ok, true);
   const ledger = await readFile(ledgerPath, 'utf8');
@@ -336,13 +347,17 @@ test('restore re-applies deletions from the encrypted off-site ledger and prunes
   assert.equal(ledger.includes(`victim@`), false);
   assert.equal((await stat(`${ledgerPath}.lock`).catch(() => null)), null, 'the ledger lock is removed after use');
 
-  // The next backup copies the ledger off-site, encrypted to the same key.
+  // A later backup copies the updated ledger off-site encrypted; the earlier copy does not contain
+  // the victim's deletion. Restoring with the earlier copy must merge with the live ledger, not
+  // overwrite it, so the live-only deletion still applies.
+  await new Promise(resolve => setTimeout(resolve, 1100));
   await exec('bash', [backupScript], env);
   const ledgerCopies = (await readdir(join(offsiteDir, 'ledger'))).sort();
-  assert.ok(ledgerCopies.length >= 1, 'off-site ledger copy exists');
-  const encryptedLedger = join(offsiteDir, 'ledger', ledgerCopies.at(-1)!);
-  const ledgerBytes = await readFile(encryptedLedger);
-  assert.equal(ledgerBytes.includes(Buffer.from(victim.userId)), false, 'the off-site ledger is encrypted');
+  assert.ok(ledgerCopies.length >= 2, 'off-site ledger copies exist');
+  const olderLedger = join(offsiteDir, 'ledger', ledgerCopies[0]!);
+  const newerLedger = join(offsiteDir, 'ledger', ledgerCopies.at(-1)!);
+  const newerBytes = await readFile(newerLedger);
+  assert.equal(newerBytes.includes(Buffer.from(victim.userId)), false, 'the off-site ledger is encrypted');
 
   const tables = ['workspace', 'app_user', 'membership', 'source', 'subscription', 'item', 'enrichment', 'edition', 'llm_usage', 'error_event'];
   const counts = async (db: typeof testDb.systemDb) => {
@@ -357,7 +372,7 @@ test('restore re-applies deletions from the encrypted off-site ledger and prunes
   const target = await freshTarget();
   const targetAdmin = target.admin;
   try {
-    await exec('bash', [restoreScript, '--yes', '--ledger', encryptedLedger, join(backupDir, 'daily', file)], {
+    await exec('bash', [restoreScript, '--yes', '--ledger', olderLedger, join(backupDir, 'daily', file)], {
       ...env, LF_RESTORE_LOCAL_PG: '1', LF_RESTORE_DB: target.name,
     });
     const bootstrapSql = await readFile(join(root, 'apps/core/src/db/bootstrap.sql'), 'utf8');
@@ -380,13 +395,18 @@ test('restore re-applies deletions from the encrypted off-site ledger and prunes
     await dropTarget(target.name);
     targets.splice(targets.indexOf(target.name), 1);
   }
-  assert.ok(await pruneDeletionLedger(ledgerPath, new Date(), 35) >= 1);
-  const prunedLedger = await readFile(ledgerPath, 'utf8');
-  assert.equal(prunedLedger.includes(oldId), false, 'ledger entry older than 35 days is pruned');
-  assert.ok(prunedLedger.includes(keepId), '34-day ledger entry is kept');
-  assert.ok(prunedLedger.includes(recentId), 'recent ledger entry is kept');
-  assert.ok(prunedLedger.includes(victim.userId), 'new deletion entry is kept');
-  assert.equal(prunedLedger.includes('@'), false, 'ledger has no email addresses');
+  const mergedLedger = await readFile(ledgerPath, 'utf8');
+  const lines = mergedLedger.trim().split('\n');
+  assert.equal(lines.some(line => line.endsWith(oldId)), false, 'ledger entry older than 35 days is pruned');
+  assert.ok(lines.some(line => line.endsWith(keepId)), '34-day ledger entry is kept');
+  assert.ok(lines.some(line => line.endsWith(recentId)), 'recent ledger entry is kept');
+  assert.ok(lines.some(line => line.endsWith(victim.userId)), 'live-only deletion survives a --ledger merge');
+  const times = lines.map(line => Date.parse(line.split(' ')[0]!));
+  assert.deepEqual(times, [...times].sort((a, b) => a - b), 'merged ledger is sorted by time');
+  assert.equal(new Set(lines).size, lines.length, 'merged ledger is deduplicated');
+  assert.equal(mergedLedger.includes('@'), false, 'ledger has no email addresses');
+  const preRestore = await readFile(`${ledgerPath}.pre-restore`, 'utf8');
+  assert.ok(preRestore.includes(victim.userId), 'the live ledger is kept as .pre-restore before merging');
 });
 
 test('a last-admin deletion that cannot be re-applied is a warning and the restore finishes', { skip, timeout: 120_000 }, async () => {

@@ -93,6 +93,7 @@ CORE_STOPPED=0
 SWAPPED=0
 SUCCESS=0
 LEDGER_WARNINGS=""
+HOSTED_INCOMING_LEDGER=""
 
 compose() {
   if [ -n "${LF_ENV_FILE:-}" ]; then
@@ -113,9 +114,12 @@ cleanup() {
       # Undo the swap if the live name is missing: rename the old database back, restart the core.
       if [ -n "$DB_NAME" ] && ! psql_do "select 1 from pg_database where datname='$DB_NAME'" 2>/dev/null | grep -q 1; then
         if [ -n "$OLD_DB" ] && psql_do "select 1 from pg_database where datname='$OLD_DB'" 2>/dev/null | grep -q 1; then
-          psql_do "alter database \"$OLD_DB\" rename to \"$DB_NAME\"" >/dev/null 2>&1 || true
-          psql_do "alter database \"$DB_NAME\" allow_connections true" >/dev/null 2>&1 || true
-          echo "Rolled back: renamed $OLD_DB back to $DB_NAME." >&2
+          if psql_do "alter database \"$OLD_DB\" rename to \"$DB_NAME\"" >/dev/null 2>&1; then
+            psql_do "alter database \"$DB_NAME\" allow_connections true" >/dev/null 2>&1 || true
+            echo "Rolled back: renamed $OLD_DB back to $DB_NAME." >&2
+          else
+            echo "Could not rename $OLD_DB back to $DB_NAME; check the database sessions and rename it by hand." >&2
+          fi
         fi
       fi
       if [ "$SWAPPED" != "1" ] && psql_do "select 1 from pg_database where datname='$DB_NAME'" 2>/dev/null | grep -q 1; then
@@ -137,6 +141,10 @@ cleanup() {
         fi
       fi
     fi
+  fi
+  if [ -n "${HOSTED_INCOMING_LEDGER:-}" ]; then
+    compose run --rm --no-deps --entrypoint sh -T core -c \
+      'rm -f "$LF_DELETION_LEDGER_FILE.restore-incoming"' >/dev/null 2>&1 || true
   fi
   if [ "$OWN_GNUPG" = "1" ] && [ -n "$TMP_GNUPG" ]; then
     GNUPGHOME="$TMP_GNUPG" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
@@ -213,10 +221,19 @@ if [ "$LOCAL_PG" = "1" ]; then
   export PGHOST PGPORT PGUSER PGPASSWORD
   decrypt_backup | pg_restore --exit-on-error -d "$TARGET"
   if [ "$NO_LEDGER" != "1" ]; then
-    LEDGER_PATH=${LEDGER_PLAIN:-$LF_DELETION_LEDGER_FILE}
+    LEDGER_ARGS=()
+    if [ -n "$LEDGER_PLAIN" ] && [ -n "${LF_DELETION_LEDGER_FILE:-}" ]; then
+      LEDGER_PATH="$LF_DELETION_LEDGER_FILE"
+      LEDGER_ARGS=(--ledger-incoming "$LEDGER_PLAIN")
+    elif [ -n "$LEDGER_PLAIN" ]; then
+      LEDGER_PATH="$LEDGER_PLAIN"
+    else
+      LEDGER_PATH="$LF_DELETION_LEDGER_FILE"
+    fi
     if ! LF_DB_HOST="$PGHOST" LF_DB_PORT="$PGPORT" LF_DB_NAME="$TARGET" \
       LF_DELETION_LEDGER_FILE="$LEDGER_PATH" \
       node "$root/apps/core/src/cli.ts" account reapply-deletions --backup-at "$BACKUP_AT" --require-ledger \
+      ${LEDGER_ARGS[@]+"${LEDGER_ARGS[@]}"} \
       > "$WORK_TMP/reapply.json" 2> "$WORK_TMP/warnings"; then
       cat "$WORK_TMP/warnings" >&2
       echo "Restore failed while re-applying ledger deletions into $TARGET; the target database is incomplete and should be dropped." >&2
@@ -238,8 +255,9 @@ fi
 
 # Hosted mode: resolve/import the ledger before changing anything in the database.
 if [ "$NO_LEDGER" != "1" ] && [ -n "$LEDGER_PLAIN" ]; then
+  HOSTED_INCOMING_LEDGER="${LF_DELETION_LEDGER_FILE}.restore-incoming"
   compose run --rm --no-deps --entrypoint sh -T core -c \
-    'd=$(dirname "$LF_DELETION_LEDGER_FILE"); mkdir -p "$d"; cat > "$LF_DELETION_LEDGER_FILE"' < "$LEDGER_PLAIN"
+    'd=$(dirname "$LF_DELETION_LEDGER_FILE"); mkdir -p "$d"; cat > "${LF_DELETION_LEDGER_FILE}.restore-incoming"' < "$LEDGER_PLAIN"
 elif [ "$NO_LEDGER" != "1" ]; then
   if ! compose run --rm --no-deps --entrypoint sh -T core -c 'test -f "$LF_DELETION_LEDGER_FILE"' >/dev/null 2>&1; then
     echo "Deletion ledger not found in the state volume (LF_DELETION_LEDGER_FILE). Pass --ledger <file> with the off-site ledger copy, or --no-ledger." >&2
@@ -274,10 +292,17 @@ fi
 CORE_STOPPED=1
 
 if [ "$NO_LEDGER" != "1" ]; then
-  if ! compose run --rm --no-deps -T -e LF_DB_NAME="$RESTORE_DB" core lf account reapply-deletions \
-    --backup-at "$BACKUP_AT" --require-ledger > "$WORK_TMP/reapply.json" 2> "$WORK_TMP/warnings"; then
+  if ! (
+    if [ -n "$HOSTED_INCOMING_LEDGER" ]; then
+      compose run --rm --no-deps -T -e LF_DB_NAME="$RESTORE_DB" core lf account reapply-deletions \
+        --backup-at "$BACKUP_AT" --require-ledger --ledger-incoming "$HOSTED_INCOMING_LEDGER"
+    else
+      compose run --rm --no-deps -T -e LF_DB_NAME="$RESTORE_DB" core lf account reapply-deletions \
+        --backup-at "$BACKUP_AT" --require-ledger
+    fi
+  ) > "$WORK_TMP/reapply.json" 2> "$WORK_TMP/warnings"; then
     cat "$WORK_TMP/warnings" >&2
-    echo "Restore failed while re-applying ledger deletions; the core is stopped and the live database $DB_NAME is unchanged. Start it with: docker compose --env-file \"$LF_ENV_FILE\" -f \"$COMPOSE_FILE\" up -d core" >&2
+    echo "Restore failed while re-applying ledger deletions; the live database $DB_NAME is unchanged. The trap will restart the core." >&2
     exit 1
   fi
   LEDGER_WARNINGS=$(cat "$WORK_TMP/warnings")
@@ -291,7 +316,7 @@ LIVE_EXISTS=0
 if psql_do "select 1 from pg_database where datname='$DB_NAME'" | grep -q 1; then
   LIVE_EXISTS=1
   if ! psql_do "alter database \"$DB_NAME\" allow_connections false" >/dev/null; then
-    echo "Restore failed while disabling connections on $DB_NAME; the core is stopped and the live database is unchanged. Start it with: docker compose --env-file \"$LF_ENV_FILE\" -f \"$COMPOSE_FILE\" up -d core" >&2
+    echo "Restore failed while disabling connections on $DB_NAME; the live database is unchanged. The trap will re-enable connections and restart the core." >&2
     exit 1
   fi
   psql_do "select pg_terminate_backend(pid) from pg_stat_activity where datname='$DB_NAME' and pid <> pg_backend_pid()" >/dev/null || true
@@ -299,7 +324,7 @@ if psql_do "select 1 from pg_database where datname='$DB_NAME'" | grep -q 1; the
   while [ "$(psql_do "select count(*) from pg_stat_activity where datname='$DB_NAME' and pid <> pg_backend_pid()")" != "0" ]; do
     tries=$((tries + 1))
     if [ "$tries" -ge 20 ]; then
-      echo "Restore failed: sessions on $DB_NAME would not close; the core is stopped and the live database is unchanged. Start it with: docker compose --env-file \"$LF_ENV_FILE\" -f \"$COMPOSE_FILE\" up -d core" >&2
+      echo "Restore failed: sessions on $DB_NAME would not close; the live database is unchanged. The trap will re-enable connections and restart the core." >&2
       exit 1
     fi
     sleep 0.5
@@ -308,17 +333,17 @@ fi
 
 # Swap using a unique timestamped swap name, keeping the old database unless --drop-old.
 if ! psql_do "alter database \"$RESTORE_DB\" rename to \"$SWAP_DB\"" >/dev/null; then
-  echo "Restore failed renaming the restored database; the core is stopped and the live database $DB_NAME is unchanged. Start it with: docker compose --env-file \"$LF_ENV_FILE\" -f \"$COMPOSE_FILE\" up -d core" >&2
+  echo "Restore failed renaming the restored database; the live database $DB_NAME is unchanged. The trap will drop the temporary database and restart the core." >&2
   exit 1
 fi
 if [ "$LIVE_EXISTS" = "1" ]; then
   if ! psql_do "alter database \"$DB_NAME\" rename to \"$OLD_DB\"" >/dev/null; then
-    echo "Restore failed moving the live database aside; the core is stopped and the live database $DB_NAME is unchanged (still with allow_connections false). Start it with: docker compose --env-file \"$LF_ENV_FILE\" -f \"$COMPOSE_FILE\" up -d core" >&2
+    echo "Restore failed moving the live database aside; the live database $DB_NAME is unchanged. The trap will re-enable connections and restart the core." >&2
     exit 1
   fi
 fi
 if ! psql_do "alter database \"$SWAP_DB\" rename to \"$DB_NAME\"" >/dev/null; then
-  echo "Restore failed putting the restored database in place as $DB_NAME; the core is stopped and the old database is $OLD_DB. The trap will try to rename it back; if not, run: docker compose --env-file \"$LF_ENV_FILE\" -f \"$COMPOSE_FILE\" exec -T db psql -U postgres -d postgres -c 'alter database \"$OLD_DB\" rename to \"$DB_NAME\"' && docker compose --env-file \"$LF_ENV_FILE\" -f \"$COMPOSE_FILE\" up -d core" >&2
+  echo "Restore failed putting the restored database in place as $DB_NAME; the old database is $OLD_DB. The trap will rename it back and restart the core; check docker compose ps and logs if it does not." >&2
   exit 1
 fi
 SWAPPED=1
