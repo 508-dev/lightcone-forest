@@ -46,7 +46,7 @@ the exporting member's own mute events and other votes.
 | `social.json` | `{ "accounts": [...], "feeds": [...] }`: connected account metadata and configured social feeds, without secrets, session tokens or fetch cursors. |
 | `settings.json` | `{ "settings": { key: value }, "history": [...] }`: stored workspace settings and setting history without user ids. |
 | `schedules.json` | `{ "schedule": { "enabled", "localTime", ... } \| null }`: the workspace edition schedule. |
-| `sources.json` | `{ "subscriptions": [...] }`: active subscription metadata (kind, platform, source key, scope, title, sanitised URL, folder, order). |
+| `sources.json` | `{ "subscriptions": [...] }`: active subscription metadata (kind, platform, source key, scope, title, sanitised URL, folder, order). Starter-pack provenance is not included. |
 | `usage.json` | `{ "usage": [...] }`: model usage counts for the workspace, without a workspace link. |
 
 The exact shapes are the zod schemas in `apps/core/src/account/export-schema.ts`.
@@ -98,4 +98,6 @@ Import an export** restore into one workspace:
   them; import does not copy them into the new workspace yet).
 - Retired interests, proposal history and click history beyond the active filter and votes.
 - Usage counts and setting history beyond what the filter and settings restore.
+- Which subscriptions a starter pack added: imported feeds belong to the reader, so removing a pack
+  never removes them.
 - Shared workspace membership, instance settings, model API keys and other workspaces.

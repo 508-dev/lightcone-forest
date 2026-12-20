@@ -50,6 +50,29 @@ and never shown again.
 From the command line: `lf feeds add`, `lf feeds import-opml`, `lf feeds export-opml` and
 `lf feeds list`.
 
+## Starter packs
+
+**Starter packs** on Sources & feeds are curated sets of public feeds in folders, for example
+Technology, Science, Open source, AI policy, Climate, Cybersecurity and World news. A new workspace
+can add a whole pack in one click. Pack feeds are shared sources: if another workspace already
+follows one, it is reused rather than fetched twice.
+
+- **Adding** subscribes the workspace to every feed in the pack, in the pack's folders. A feed you
+  already follow stays as it is, including its folder. With quotas on, a pack adds what fits and
+  names the feeds a plan limit skipped.
+- **Removing** unsubscribes only the feeds the pack added that are still subscribed in the pack's
+  folder. Feeds you followed before adding the pack, moved to another folder or unsubscribed by
+  hand are left alone.
+- Packs are on by default. An instance admin can turn them off under Settings → Instance (or with
+  `LF_PACKS=off`); see [self-hosting.md](self-hosting.md).
+
+The pack list lives in `apps/core/src/packs/packs.json`. To propose a feed or a pack, open a pull
+request against that file with the feed's URL, title, folder and a short reason, and include the
+output of `pnpm packs:check`. That command fetches every pack feed once, one at a time, and reports
+whether each feed fetched and parsed, its newest item and count, whether it carries a summary or
+full text, and anything odd such as redirects, a non-feed content type or no items in 30 days. It
+exits non-zero if any feed fails. Tests and CI do not use the network.
+
 ## Hacker News
 
 **Subscribe** under Hacker News. Each edition then includes that day's front page (a UTC day),

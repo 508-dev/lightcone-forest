@@ -60,6 +60,7 @@ export interface Subscription {
   folder_order: number;
   ended_at: Date | null;
   added_at: Date;
+  pack_id: string | null;
   created_at: Date;
 }
 

@@ -305,12 +305,13 @@ and reserved for future work. Quotas are off by default; see [Quotas and plans](
 Reader schedules are off by default. When enabled, workspace members can change their own daily
 schedule, and new workspaces start with it on at 06:00 in their time zone. Existing schedules do
 not change. The admin keeps the instance-wide view. The first run is at the next scheduled time,
-not a slot before the workspace was created.
+not a slot before the workspace was created. Starter packs are on by default; setting them to off
+hides them on Sources & feeds and Today and makes their add and remove routes refuse requests.
 
 Environment variables override the saved settings: `LF_SIGNUP` is `closed`, `waitlist`, or `open`;
-`LF_BILLING`, `LF_QUOTAS`, and `LF_READER_SCHEDULES` are `on` or `off`. Invalid values fail closed.
-The settings page identifies environment overrides. Changes to saved settings are recorded in the
-instance setting history.
+`LF_BILLING`, `LF_QUOTAS`, `LF_READER_SCHEDULES` and `LF_PACKS` are `on` or `off`. Invalid values
+fail closed. The settings page identifies environment overrides. Changes to saved settings are
+recorded in the instance setting history.
 
 ## Quotas and plans
 

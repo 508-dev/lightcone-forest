@@ -22,6 +22,7 @@ import { withUserScope, withSystem } from '../../db/scope.ts';
 import type { Session } from '../../login-auth.ts';
 import { addFeed, resubscribeFeed } from '../../feeds/admin.ts';
 import { importOpmlReport } from '../../feeds/opml.ts';
+import { addPack, removePack, packSummaries, PackNotFoundError } from '../../packs/actions.ts';
 import { isPersonalFeed, normalizeFeedUrl, type FeedConfig } from '../../feeds/detect.ts';
 import { pollSource } from '../../feeds/poll.ts';
 import { discoverFeeds } from '../../feeds/discover.ts';
@@ -139,6 +140,35 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
   const pending=async()=> { if(migrated)return false; migrated=!await migrationsPending(systemDb); return !migrated; };
   return {
     add,
+    async packsEnabled(session: Session): Promise<boolean> {
+      await scoped(session, db => authorizeWorkspace(db, session));
+      return (await features(systemDb)).values.packs;
+    },
+    async listPacks(session: Session) {
+      await scoped(session, db => authorizeWorkspace(db, session));
+      if (!(await features(systemDb)).values.packs) return [];
+      return packSummaries(systemDb, session.workspaceId);
+    },
+    async addPack(session: Session, packId: string) {
+      await scoped(session, db => authorizeWorkspace(db, session));
+      if (!(await features(systemDb)).values.packs) throw new UiNotFound('That starter pack is not available.');
+      try {
+        return await addPack(systemDb, session.workspaceId, packId);
+      } catch (error) {
+        if (error instanceof PackNotFoundError) throw new UiNotFound(error.message);
+        throw error;
+      }
+    },
+    async removePack(session: Session, packId: string) {
+      await scoped(session, db => authorizeWorkspace(db, session));
+      if (!(await features(systemDb)).values.packs) throw new UiNotFound('That starter pack is not available.');
+      try {
+        return await removePack(systemDb, session.workspaceId, packId);
+      } catch (error) {
+        if (error instanceof PackNotFoundError) throw new UiNotFound(error.message);
+        throw error;
+      }
+    },
     /** First run in the browser: anonymous, guarded by the one-time token printed to the log. */
     firstRun: {
       async state(token:string|undefined):Promise<'open'|'invalid'|'closed'|'pending'> {
