@@ -10,6 +10,7 @@ export interface FeedCheck {
   packName: string;
   url: string;
   title: string;
+  feedTitle: string;
   ok: boolean;
   status: number | null;
   contentType: string;
@@ -35,23 +36,33 @@ function hasNonEmptyXmlTag(body: string, tag: string): boolean {
   return match[1]!.replace(/<!\[CDATA\[|\]\]>/g, '').replace(/<[^>]+>/g, '').trim().length > 0;
 }
 
-function contentShape(body: string): { summary: boolean; fullText: boolean } {
+function majority(count: number, items: number): boolean {
+  return items > 0 && count * 2 >= items;
+}
+
+/** Read summary/content tags from item elements only, never the channel's own <description>. */
+function contentShape(body: string, items: ReadonlyArray<{ content?: string | null | undefined }>): { summary: boolean; fullText: boolean } {
   const trimmed = body.trimStart();
   if (trimmed.startsWith('{')) {
     try {
       const root = JSON.parse(trimmed) as { items?: Array<Record<string, unknown>> };
-      const items = Array.isArray(root.items) ? root.items : [];
+      const entries = Array.isArray(root.items) ? root.items : [];
       const text = (value: unknown) => typeof value === 'string' && value.trim().length > 0;
-      return {
-        summary: items.some(item => text(item.summary)),
-        fullText: items.some(item => text(item.content_html) || text(item.content_text)),
-      };
+      const summaryItems = entries.filter(item => text(item.summary)).length;
+      const fullItems = entries.filter(item => text(item.content_html) || text(item.content_text)).length;
+      return { summary: majority(summaryItems, entries.length), fullText: majority(fullItems, entries.length) };
     } catch { /* parsed earlier, but keep the shape check safe */ }
   }
-  return {
-    summary: hasNonEmptyXmlTag(body, 'description') || hasNonEmptyXmlTag(body, 'summary'),
-    fullText: hasNonEmptyXmlTag(body, 'content:encoded') || hasNonEmptyXmlTag(body, 'content'),
-  };
+  const blocks = [...body.matchAll(/<(item|entry)\b[^>]*>[\s\S]*?<\/\1>/gi)].map(match => match[0]);
+  if (blocks.length === 0) {
+    // No recognisable item elements: fall back to text the feed parser attached to items.
+    return { summary: items.some(item => typeof item.content === 'string' && item.content.trim().length > 0), fullText: false };
+  }
+  const summaryItems = blocks.filter(block =>
+    hasNonEmptyXmlTag(block, 'description') || hasNonEmptyXmlTag(block, 'summary')).length;
+  const fullItems = blocks.filter(block =>
+    hasNonEmptyXmlTag(block, 'content:encoded') || hasNonEmptyXmlTag(block, 'content')).length;
+  return { summary: majority(summaryItems, blocks.length), fullText: majority(fullItems, blocks.length) };
 }
 
 function shapeWords(summary: boolean, fullText: boolean): string {
@@ -71,7 +82,7 @@ export async function checkPacks(deps: SsrfDeps = {}, now = Date.now(), packs: r
   for (const [packIndex, pack] of packs.entries()) {
     for (const feed of pack.feeds) {
       const result: FeedCheck = {
-        packId: pack.id, packName: pack.name, url: feed.url, title: feed.title,
+        packId: pack.id, packName: pack.name, url: feed.url, title: feed.title, feedTitle: '',
         ok: false, status: null, contentType: '', finalUrl: feed.url,
         itemCount: null, newest: null, summary: false, fullText: false, oddities: [],
       };
@@ -89,11 +100,12 @@ export async function checkPacks(deps: SsrfDeps = {}, now = Date.now(), packs: r
         }
         const parsed = parseFeed(response.body, response.finalUrl);
         result.ok = true;
+        result.feedTitle = parsed.title;
         result.itemCount = parsed.items.length;
         const dates = parsed.items.map(item => item.published).filter((value): value is string => Boolean(value))
           .map(value => Date.parse(value)).filter(value => Number.isFinite(value));
         if (dates.length) result.newest = new Date(Math.max(...dates)).toISOString();
-        Object.assign(result, contentShape(response.body));
+        Object.assign(result, contentShape(response.body, parsed.items));
         if (result.finalUrl !== feed.url) result.oddities.push(`redirects to ${result.finalUrl}`);
         if (!/rss|atom|feed\+json|json|xml/i.test(result.contentType)) {
           result.oddities.push(`non-feed content type: ${result.contentType || '(none)'}`);
@@ -122,7 +134,7 @@ export function formatPackCheck(results: readonly PackCheck[]): string {
       if (feed.ok) {
         const newest = feed.newest ? feed.newest.slice(0, 10) : 'none';
         lines.push(`  OK   ${feed.title} — ${feed.url}`);
-        lines.push(`       ${feed.itemCount} items, newest ${newest}, ${shape}`);
+        lines.push(`       feed title: ${feed.feedTitle || '(none)'} · ${feed.itemCount} items, newest ${newest}, ${shape}`);
         for (const oddity of feed.oddities) lines.push(`       ! ${oddity}`);
       } else {
         lines.push(`  FAIL ${feed.title} — ${feed.url}`);
