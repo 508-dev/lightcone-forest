@@ -122,8 +122,10 @@ function startRenewal(db: Kysely<Database>, keys: readonly string[], holder: str
   return () => clearInterval(timer);
 }
 
-export function logLeaseLost(): void {
+export class LeaseLostError extends Error {}
+export function leaseLost(): never {
   console.warn('Shared-work lease was lost before the result was written; skipping the write.');
+  throw new LeaseLostError('Shared-work lease lost');
 }
 
 export interface ClaimWorkInfo {
@@ -162,6 +164,7 @@ export async function withWorkClaim<T>(
     const holder = `${process.pid}:${randomUUID()}`;
     if (await tryAcquireAll(db, uniqueKeys, holder, leaseMs)) {
       const stopRenewal = startRenewal(db, uniqueKeys, holder, leaseMs);
+      let lostLease = false;
       try {
         const adoptedAfter = await check();
         if (adoptedAfter) return adoptedAfter.value;
@@ -171,10 +174,14 @@ export async function withWorkClaim<T>(
           return rows.length === uniqueKeys.length;
         };
         return await work({ waited, stillOwns });
+      } catch (error) {
+        if (error instanceof LeaseLostError) lostLease = true;
+        else throw error;
       } finally {
         stopRenewal();
         await releaseKeys(db, uniqueKeys, holder).catch(() => {});
       }
+      if (lostLease) { waited = true; continue; }
     }
     waited = true;
     polls++;
