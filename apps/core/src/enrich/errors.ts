@@ -1,9 +1,11 @@
 import { ModelHttpError, ModelNotSetError } from './llm.ts';
+import { QuotaError } from '../quotas.ts';
 
 export class BatchMismatch extends Error {}
 
 /** Never retain model response text, which may contain private input. */
 export function modelErrorCode(error: unknown): string {
+  if (error instanceof QuotaError) return 'quota-exceeded';
   if (error instanceof ModelHttpError) return `model-http-${error.status}`;
   if (error instanceof ModelNotSetError) return 'model-not-set';
   if (error instanceof BatchMismatch) return 'model-bad-vectors';

@@ -46,7 +46,7 @@
     return {
       server: settings.server, paired: !!settings.token, paused: settings.paused, blocklist: settings.blocklist,
       posts: counted ? state.posts : 0, comments: counted ? state.comments : 0,
-      queued: state.queue.length, dropped: state.dropped, rejected: state.rejected,
+      queued: state.queue.length, dropped: state.dropped, rejected: state.rejected, overLimit: counted ? (state.overLimit ?? 0) : 0,
       lastSync: state.lastSync, lastAttempt: state.lastAttempt, lastResult: state.lastResult, rulesWarning: rulesWarning(),
     };
   }
@@ -98,7 +98,8 @@
           const reply = await response.json().catch(() => null);
           const counts = [reply?.accepted, reply?.updated, reply?.rejected];
           if (response.ok && counts.every(n => Number.isInteger(n) && n >= 0) &&
-              counts[0] + counts[1] + counts[2] === job.entries.length) outcome = { rejected: counts[2] };
+              counts[0] + counts[1] + counts[2] === job.entries.length) outcome = { rejected: counts[2],
+                overLimit: Number.isInteger(reply?.overLimit) && reply.overLimit >= 0 ? reply.overLimit : 0 };
           // A malformed batch will never succeed; count it as rejected rather than block the queue.
           else if (response.status === 400 || response.status === 413) outcome = { rejected: job.entries.length };
           else if (response.status === 401 || response.status === 403) outcome = { error: 'The server refused the device token; pair again' };
@@ -112,7 +113,7 @@
           if (controller === job.controller) controller = null;
           if (generation !== job.generation) return true;
           if (outcome.error) GFqueue.failure(state, outcome.error);
-          else GFqueue.success(state, job.entries, outcome.rejected);
+          else GFqueue.success(state, job.entries, outcome.rejected, Date.now(), outcome.overLimit ?? 0);
           await save();
           return !!outcome.error;
         });

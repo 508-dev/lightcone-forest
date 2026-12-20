@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import { encryptSecret, type Network } from './crypto.ts';
+import { checkSocialAccountAllowed } from '../quotas.ts';
 
 export interface Credential {
   id: string; workspace_id: string; user_id: string; network: Network;
@@ -14,6 +15,7 @@ export async function storeCredential(db: Kysely<Database>, input: {
   workspaceId: string; userId: string; network: Network; accountId: string;
   handle: string; server: string; secret: string; tokens?: unknown;
 }): Promise<string> {
+  await checkSocialAccountAllowed(db, input.workspaceId);
   const id = randomUUID();
   const context = { id, workspaceId: input.workspaceId, network: input.network };
   // Encrypt before the first database write; a missing key stores nothing.

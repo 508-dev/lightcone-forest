@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import { normalizeFeedUrl, isPersonalFeed, type FeedConfig } from './detect.ts';
+import { checkFeedAllowed } from '../quotas.ts';
 
 export async function workspaceId(db: Kysely<Database>, value: string): Promise<string> {
   const row = (await sql<{id:string}>`select id from workspace where slug=${value} or id::text=${value}`.execute(db)).rows[0];
@@ -13,6 +14,12 @@ export async function addFeed(db: Kysely<Database>, workspace: string, value: st
   const personal = isPersonalFeed(url,opts.personal);
   const key = `rss:${createHash('sha256').update(url).digest('hex')}`;
   const config: FeedConfig = {url,title:opts.title ?? new URL(url).hostname,siteUrl:opts.siteUrl,consecutiveErrors:0};
+  const existingSource = (await sql<{id:string}>`select id from source where key=${key}
+    and scope=${personal ? 'personal' : 'shared'} and owner_workspace_id is not distinct from ${personal ? workspace : null}::uuid`.execute(db)).rows[0];
+  const existingSubscription = existingSource ? (await sql<{ended_at:Date|null}>`select ended_at from subscription
+    where workspace_id=${workspace} and source_id=${existingSource.id}`.execute(db)).rows[0] : undefined;
+  // Re-adding a feed already subscribed is an update, not a new subscription; an ended one counts again.
+  if (!existingSubscription || existingSubscription.ended_at !== null) await checkFeedAllowed(db, workspace);
   if (personal) {
     await sql`insert into source (kind,platform,key,scope,owner_workspace_id,config)
       values ('rss','rss',${key},'personal',${workspace},${JSON.stringify(config)})
@@ -26,7 +33,8 @@ export async function addFeed(db: Kysely<Database>, workspace: string, value: st
     and scope=${personal ? 'personal' : 'shared'} and owner_workspace_id is not distinct from ${personal ? workspace : null}::uuid`.execute(db)).rows[0]!;
   await sql`insert into subscription (workspace_id,source_id,folder,folder_order)
     values (${workspace},${row.id},${opts.folder ?? null},${opts.folderOrder ?? 0})
-    on conflict (workspace_id,source_id) do update set ended_at=null,folder=excluded.folder,folder_order=excluded.folder_order`.execute(db);
+    on conflict (workspace_id,source_id) do update set ended_at=null,folder=excluded.folder,folder_order=excluded.folder_order,
+      added_at=case when subscription.ended_at is not null then now() else subscription.added_at end`.execute(db);
   return row.id;
 }
 export async function listFeeds(db: Kysely<Database>, workspace: string) {

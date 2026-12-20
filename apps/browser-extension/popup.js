@@ -12,6 +12,7 @@ async function refresh() {
   set('queued', s.queued);
   set('dropped', s.dropped);
   set('rejected', s.rejected);
+  set('overlimit', s.overLimit ?? 0);
   set('sync', s.lastSync ?? 'Never');
   set('result', s.lastResult);
   set('warning', s.rulesWarning

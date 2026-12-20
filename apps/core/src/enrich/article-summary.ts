@@ -6,6 +6,7 @@ import { inputHash } from './hash.ts';
 import { getDoneEnrichment, getEnrichment, insertEnrichment, loadItem } from './db.ts';
 import { completeJson } from './complete.ts';
 import { adoptStoredStatus, claimsActive, enrichmentClaimKey, leaseLost, withWorkClaim } from './claim.ts';
+import { QuotaError } from '../quotas.ts';
 
 export const ARTICLE_SUMMARY_KIND = 'article_summary';
 /** The "model" recorded for a summary taken verbatim from a newsletter's own blurb. */
@@ -27,7 +28,7 @@ export const articleSummarySchema = z.object({
   one_line: z.string().catch(''),
 });
 
-export type EnrichStatus = 'done' | 'skipped' | 'unsupported' | 'failed';
+export type EnrichStatus = 'done' | 'skipped' | 'unsupported' | 'failed' | 'over_limit';
 
 export async function runArticleSummary(
   db: Kysely<Database>,
@@ -101,7 +102,7 @@ export async function runArticleSummary(
             { role: 'user', content: input },
           ],
           articleSummarySchema,
-          { signal: opts.signal },
+          { signal: opts.signal, workspaceId: item?.owner_workspace_id ?? null },
         );
         if (!(await info.stillOwns())) leaseLost();
         await insertEnrichment(db, {
@@ -116,6 +117,7 @@ export async function runArticleSummary(
         });
         return 'done';
       } catch (error) {
+        if (error instanceof QuotaError) return 'over_limit';
         if (opts.signal?.aborted) throw error;
         if (!(await info.stillOwns())) leaseLost();
         await insertEnrichment(db, {
