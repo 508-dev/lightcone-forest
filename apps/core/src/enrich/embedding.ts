@@ -77,7 +77,7 @@ class BatchMismatch extends Error {}
  * their `index` when the server gives one. A single input is sent as a plain string, which servers that
  * reject arrays accept.
  */
-export async function embedOnce(cfg: LlmFeatureConfig, inputs: string[], opts: { timeoutMs?: number } = {}): Promise<number[][]> {
+export async function embedOnce(cfg: LlmFeatureConfig, inputs: string[], opts: { timeoutMs?: number } = {}): Promise<{ vectors: number[][]; inputTokens: number | undefined }> {
   if (!cfg.baseUrl || !cfg.model) throw new ModelNotSetError('embedding');
   const res = await fetch(`${cfg.baseUrl}/embeddings`, {
     method: 'POST',
@@ -95,7 +95,7 @@ export async function embedOnce(cfg: LlmFeatureConfig, inputs: string[], opts: {
   const ordered = indexed ? [...entries].sort((a, b) => (a.index as number) - (b.index as number)) : entries;
   const vectors = ordered.map((entry) => (Array.isArray(entry?.embedding) ? entry.embedding.map(Number) : []));
   if (vectors.length !== inputs.length) throw new BatchMismatch(`${vectors.length} vectors for ${inputs.length} inputs`);
-  return vectors;
+  return { vectors, inputTokens: data.usage?.prompt_tokens ?? data.usage?.total_tokens };
 }
 
 /** Endpoints and models that answer only one input at a time, learnt and remembered for the process. */
@@ -138,7 +138,7 @@ export async function embedMany(
   for (let i = 0; i < inputs.length;) {
     const size = oneAtATime.has(key) ? 1 : Math.max(1, batchSize);
     const chunk = inputs.slice(i, i + size);
-    let result: number[][];
+    let result: Awaited<ReturnType<typeof embedOnce>>;
     try {
       result = await withRetry(() => embedOnce(cfg, chunk));
     } catch (error) {
@@ -148,12 +148,12 @@ export async function embedMany(
       throw error;
     }
     i += chunk.length;
-    vectors.push(...result);
+    vectors.push(...result.vectors);
     await insertLlmUsage(db, {
       feature: EMBEDDING_KIND,
       workspaceId,
       model: cfg.model,
-      inputTokens: chunk.length,
+      inputTokens: result.inputTokens ?? 0,
       outputTokens: 0,
     });
   }
