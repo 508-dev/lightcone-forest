@@ -230,6 +230,52 @@ The instance admin also has **Settings → Instance → Import an export** to re
 their own workspace. See [export-format.md](export-format.md) for what the version 1 archive contains
 and what import restores.
 
+## Operator console and accounts
+
+The instance admin gets an **Operator console** link on Edition settings and Instance settings. It
+opens `/admin`, server-rendered like the rest of the app and usable without JavaScript.
+
+- **Accounts** lists one row per account: email, created date, plan, billing status (a placeholder
+  until billing exists), last edition date, number of workspaces, whether it is suspended and its
+  last recorded sign-in date (new sessions are already recorded; no extra sign-in tracking was
+  added). It searches by email, sorts and pages. **Export CSV** downloads the same columns and is
+  recorded in the action log.
+- **Account detail** shows the same facts, the home workspace's usage against its plan limits (the
+  same numbers as Settings → Usage), recent runs with status, date and step names only, suspend and
+  unsuspend forms with an optional note, and plan assignment. Plan assignment uses the same code as
+  `lf plans assign`.
+- **Instance health** shows waiting job counts by task and the oldest waiting job, pipeline runs in
+  the last 24 hours by status, failing and paused feed counts, the hosts of shared feeds only
+  (personal feed URLs and hosts are never shown), model error codes over 24 hours, currently
+  blocked hosts, free disk space and the database size.
+
+The console never shows what readers read: no editions, items, titles, URLs of personal sources,
+votes, interests, mutes, newsletters, captures or social handles. Its queries live in
+`apps/core/src/console/queries.ts`.
+
+Suspending an account signs it out everywhere, refuses sign-in with a plain message, refuses its
+API tokens and ingest, and pauses scheduled runs for workspaces where it is the only member.
+Nothing is deleted. Shared workspaces keep working for their other members, the last active
+instance admin cannot be suspended, and unsuspending restores access (old sessions stay signed
+out). This is the same state as `lf users disable`, not a second mechanism.
+
+Every console action (suspend, unsuspend, plan assignment, CSV export) writes an entry to the
+action log shown in the console: who acted, what they did, which account, the optional note and
+when. Account deletion clears the operator and target links, as instance settings history does,
+and keeps the anonymised action.
+
+Operators who prefer a shell can use:
+
+```sh
+docker compose exec core lf-entrypoint lf accounts list --search reader --sort email --dir asc --page 1 --page-size 25
+docker compose exec core lf-entrypoint lf accounts show reader@example.org
+docker compose exec core lf-entrypoint lf accounts suspend reader@example.org --note "Payment overdue"
+docker compose exec core lf-entrypoint lf accounts unsuspend reader@example.org --note "Paid"
+```
+
+`accounts show` prints the same account facts, plan usage and recent runs as JSON. CLI actions are
+logged with the same action log, marked as coming from the CLI.
+
 ## Logs
 
 ```sh

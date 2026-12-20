@@ -16,6 +16,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const fetching = await ctx.actions.instanceFetchPolicy(session);
     const flash = await ctx.auth.takeFlash(session);
     return c.html(page('Instance', html`${notices(flash)}
+      <p><a href="/admin">Operator console</a> · Accounts, plan usage and instance health.</p>
       <p>These settings apply to the whole instance. Signup and billing are reserved for future features.</p>
       <form method="post">${hiddenCsrf(session)}
       ${join(FEATURE_KEYS.map(key => {

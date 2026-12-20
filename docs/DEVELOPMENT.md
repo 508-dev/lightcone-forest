@@ -173,7 +173,11 @@ pnpm lf users invite     --workspace W --email E   # one-time setup link (24 hou
 pnpm lf users reset-link --email E                 # one-time reset link for a forgotten password
 pnpm lf users list       --workspace W             # handle, email, password changed at, disabled at
 pnpm lf users promote    --email E                 # makes another account the instance admin
-pnpm lf users disable    --email E                 # blocks sign-in and revokes every session
+pnpm lf users disable    --email E                 # suspends the account (same as accounts suspend)
+pnpm lf accounts list    [--search Q] [--sort FIELD] [--dir asc|desc] [--page N] [--page-size N]
+pnpm lf accounts show    <email-or-id>             # facts, plan usage and recent runs
+pnpm lf accounts suspend <email-or-id> [--note TEXT]
+pnpm lf accounts unsuspend <email-or-id> [--note TEXT]
 pnpm lf account delete   <email> [--yes]           # permanently delete an account and its personal data
 pnpm lf account export   <email> [--workspace W] > file.zip  # export a reader's workspace data
 pnpm lf account import   file.zip --email E [--workspace W]  # import into that reader's workspace

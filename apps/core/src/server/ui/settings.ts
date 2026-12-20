@@ -123,7 +123,7 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
     const preview=flash.previewDay ? await ctx.actions.preview(session,flash.previewDay) : undefined;
     const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
     const usage = await ctx.actions.usageView(session);
-    return c.html(page('Edition settings',html`${notices(flash)}<p><a href="/settings/interests">Interests</a> · Review and edit what your filter looks for.</p>
+    return c.html(page('Edition settings',html`${notices(flash)}${session.isAdmin?html`<p><a href="/admin">Operator console</a> · Accounts, plan usage and instance health.</p>`:html``}<p><a href="/settings/interests">Interests</a> · Review and edit what your filter looks for.</p>
       ${readerSchedules ? html`<p><a href="/settings/my-schedule">My schedule</a> · Choose when this workspace's edition is made.</p>` : html``}
       ${usage ? html`<p><a href="/settings/usage">Usage</a> · See your plan limits and today's usage.</p>` : html``}
       <form data-swap="#main" method="post" action="/settings/edition">${hiddenCsrf(session)}
