@@ -174,7 +174,9 @@ alone.
   and picks up the stored result, and shared theme caches and grouping answers for shared-item
   pairs are claimed the same way. Item-specific failures (invalid JSON, an empty vector) are
   remembered for about a day; configuration, network, timeout and server failures are retried.
-  Shared feeds and Hacker News days keep their existing fetch claims.
+  Shared feeds and Hacker News days keep their existing fetch claims. The optional shared-sources
+  background job (`shared_prefetch`, `LF_SHARED_PREFETCH`) uses the same claims, model caps and
+  per-endpoint request budgets; see [Shared sources in the background](#shared-sources-in-the-background).
 - `LF_FETCH_HOST_CONCURRENCY` sets the maximum simultaneous guarded requests per host (default 1);
   `LF_FETCH_HOST_GAP_MS` sets the minimum milliseconds between request starts to a host (default 0).
   These limits apply across workspaces and to redirect destinations. Set `LF_FETCH_INFO_URL` to an
@@ -311,9 +313,48 @@ Starter packs are on by default. Setting them to off hides them on Sources & fee
 makes their add and remove routes refuse requests.
 
 Environment variables override the saved settings: `LF_SIGNUP` is `closed`, `waitlist`, or `open`;
-`LF_BILLING`, `LF_QUOTAS`, `LF_READER_SCHEDULES` and `LF_PACKS` are `on` or `off`. Invalid values
-fail closed. The settings page identifies environment overrides. Changes to saved settings are
-recorded in the instance setting history.
+`LF_BILLING`, `LF_QUOTAS`, `LF_READER_SCHEDULES`, `LF_PACKS`, and `LF_SHARED_PREFETCH` are `on` or `off`. Invalid
+values fail closed. The settings page identifies environment overrides. Changes to saved settings
+are recorded in the instance setting history.
+
+## Shared sources in the background
+
+Mainly useful for larger instances. `shared_prefetch` is off by default; with it off, shared feeds
+and items are fetched and enriched inside each workspace's run as before. When on, a low-priority
+background job polls shared feeds that at least one active workspace follows on their own
+`nextPollAt` schedule and enriches new shared items (article text, summaries, discussion summaries,
+story and theme embeddings) in small batches, re-enqueueing itself. Runs then mostly do personal
+work and the build, and skip polling shared RSS feeds. Personal sources and items are never polled
+or enriched in the background, and shared background model calls are never charged to a workspace.
+
+The job yields to runs: run steps have graphile-worker priority 0 and the background job priority
+10; it may use only a share of the model slots and stops its batch when a run is waiting. The job
+handles a batch for at most about 15 seconds before it starts any new feed or item, then
+re-enqueues itself. This feature is intended for instances that set `LF_JOB_CONCURRENCY` to at
+least 2, so the background task does not occupy the only job slot during a run burst. With the
+feature on, a run's feeds step still polls personal feeds, shared feeds that are more than 15
+minutes overdue (or have no `nextPollAt` yet), or shared feeds when the background job has not run
+for 30 seconds.
+
+Settings under **Settings → Instance** set its share of model slots (default 50%, rounded down, at
+least one slot when above zero) and its requests-per-minute budgets for chat and embedding (default
+60 each; 0 pauses that kind of background request). The budgets count only background requests:
+run model calls are not counted and come on top of them. On start the rolling minute is seeded from
+recent shared (`llm_usage` rows with no workspace) requests so a restart does not immediately spend
+a full new minute's budget. A background operation that has already made one request waits up to
+5 seconds for budget or a slot before its later requests defer, so retries finish without wasting
+the first call while still respecting the batch time box. Environment variables override the settings:
+`LF_PREFETCH_MODEL_SHARE` (0–100), `LF_PREFETCH_CHAT_RPM` and `LF_PREFETCH_EMBEDDING_RPM`.
+The same page shows when the job last ran, how many recent shared items are waiting, and its recent
+request rate, with no item content. Only shared items from the last 48 hours are selected, newest
+first; older items stay for runs to enrich when an edition needs them.
+
+Hacker News keeps its settle rule: an HN item is not enriched in the background until its day's
+fetch claim is complete (the day was fetched at least two hours after it ended), so discussions
+are summarized once comments have settled. Before then the item stays waiting and is left alone.
+Because that is two hours after the UTC day ends, a morning edition in time zones ahead of UTC may
+be built before then; HN work stays in those runs, as it does today.
+
 
 ## Quotas and plans
 

@@ -1,5 +1,5 @@
 import type { LlmFeatureConfig } from './config.ts';
-import { abortableSleep, acquireModelSlot } from '../models/concurrency.ts';
+import { abortableSleep, acquireModelSlot, BackgroundDeferredError, type BackgroundOperation } from '../models/concurrency.ts';
 import { estimateChatTokens } from '../quotas.ts';
 
 export interface ChatMessage {
@@ -61,60 +61,79 @@ export function messageText(message: { content?: unknown } | undefined): string 
   return text.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^[\s\S]*?<\/think>/i, '').trim();
 }
 
-export interface ChatRequestOptions { maxTokens: number; timeoutMs?: number; signal?: AbortSignal; interactive?: boolean }
+export interface ChatRequestOptions { maxTokens: number; timeoutMs?: number; signal?: AbortSignal; interactive?: boolean; backgroundOperation?: BackgroundOperation }
+
+async function chatAttempt(cfg: LlmFeatureConfig, messages: ChatMessage[], opts: ChatRequestOptions, key: string): Promise<LlmResult | null> {
+  const quirks = chatQuirks.get(key) ?? {};
+  const body: Record<string, unknown> = { model: cfg.model, messages };
+  body[quirks.maxCompletionTokens ? 'max_completion_tokens' : 'max_tokens'] = opts.maxTokens;
+  if (!quirks.noTemperature) body.temperature = 0;
+  const timeout = AbortSignal.timeout(opts.timeoutMs ?? TIMEOUT_MS);
+  const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      ...(cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey}` } : {}),
+    },
+    body: JSON.stringify(body),
+    signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    const rejected = res.status === 400 || res.status === 422 ? rejectedParameter(text, quirks) : null;
+    if (rejected) { chatQuirks.set(key, { ...quirks, [rejected]: true }); return null; }
+    throw new ModelHttpError('LLM', res.status, text);
+  }
+  const data = (await res.json()) as {
+    choices?: Array<{ message?: { content?: unknown; reasoning_content?: unknown } }>;
+    usage?: { prompt_tokens?: number; completion_tokens?: number };
+  };
+  const content = messageText(data.choices?.[0]?.message);
+  const prompt = data.usage?.prompt_tokens;
+  const completion = data.usage?.completion_tokens;
+  const estimated = typeof prompt !== 'number' || typeof completion !== 'number';
+  return {
+    content,
+    inputTokens: typeof prompt === 'number' ? prompt : estimateChatTokens(messages),
+    outputTokens: typeof completion === 'number' ? completion : Math.max(0, Math.ceil(content.length / 4)),
+    ...(estimated ? { estimated: true } : {}),
+  };
+}
 
 /**
  * One chat completion. A 400 that names `temperature` or `max_tokens` is retried once without that
- * parameter (or with `max_completion_tokens`), and the endpoint and model remember it.
+ * parameter (or with `max_completion_tokens`), and the endpoint and model remember it. Non-background
+ * callers keep their slot across that parameter retry; background callers re-acquire per request.
  */
 export async function chatOnce(cfg: LlmFeatureConfig, messages: ChatMessage[], opts: ChatRequestOptions): Promise<LlmResult> {
   if (!cfg.baseUrl || !cfg.model) throw new ModelNotSetError('language');
-  const release = await acquireModelSlot('chat', opts.signal, opts.interactive);
-  try {
-    const key = quirkKey(cfg);
-    for (;;) {
-      const quirks = chatQuirks.get(key) ?? {};
-      const body: Record<string, unknown> = { model: cfg.model, messages };
-      body[quirks.maxCompletionTokens ? 'max_completion_tokens' : 'max_tokens'] = opts.maxTokens;
-      if (!quirks.noTemperature) body.temperature = 0;
-      const timeout = AbortSignal.timeout(opts.timeoutMs ?? TIMEOUT_MS);
-      const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          ...(cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey}` } : {}),
-        },
-        body: JSON.stringify(body),
-        signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
-      });
-      if (!res.ok) {
-        const text = await res.text();
-        const rejected = res.status === 400 || res.status === 422 ? rejectedParameter(text, quirks) : null;
-        if (rejected) { chatQuirks.set(key, { ...quirks, [rejected]: true }); continue; }
-        throw new ModelHttpError('LLM', res.status, text);
+  const key = quirkKey(cfg);
+  if (!cfg.background) {
+    const release = await acquireModelSlot('chat', opts.signal, { interactive: opts.interactive });
+    try {
+      for (;;) {
+        const result = await chatAttempt(cfg, messages, opts, key);
+        if (result) return result;
       }
-      const data = (await res.json()) as {
-        choices?: Array<{ message?: { content?: unknown; reasoning_content?: unknown } }>;
-        usage?: { prompt_tokens?: number; completion_tokens?: number };
-      };
-      const content = messageText(data.choices?.[0]?.message);
-      const prompt = data.usage?.prompt_tokens;
-      const completion = data.usage?.completion_tokens;
-      const estimated = typeof prompt !== 'number' || typeof completion !== 'number';
-      return {
-        content,
-        inputTokens: typeof prompt === 'number' ? prompt : estimateChatTokens(messages),
-        outputTokens: typeof completion === 'number' ? completion : Math.max(0, Math.ceil(content.length / 4)),
-        ...(estimated ? { estimated: true } : {}),
-      };
+    } finally {
+      release();
     }
-  } finally {
-    release();
+  }
+  for (;;) {
+    const release = await acquireModelSlot('chat', opts.signal,
+      { interactive: opts.interactive, background: true, operation: opts.backgroundOperation });
+    try {
+      const result = await chatAttempt(cfg, messages, opts, key);
+      if (result) return result;
+    } finally {
+      release();
+    }
   }
 }
 
 /** Errors worth retrying: no answer, or a server error. A 4xx won't change by waiting. */
 export function retryable(error: unknown): boolean {
+  if (error instanceof BackgroundDeferredError) return false;
   if (error instanceof ModelNotSetError) return false;
   if (error instanceof ModelHttpError) return error.status >= 500 || error.status === 429 || error.status === 408;
   return true;
@@ -143,7 +162,9 @@ async function withWakingRetry<T>(fn: () => Promise<T>, retries = 3, signal?: Ab
 export async function chatLlm(
   cfg: LlmFeatureConfig,
   messages: ChatMessage[],
-  opts: { maxTokens?: number; signal?: AbortSignal } = {},
+  opts: { maxTokens?: number; signal?: AbortSignal; backgroundOperation?: BackgroundOperation } = {},
 ): Promise<LlmResult> {
-  return withWakingRetry(() => chatOnce(cfg, messages, { maxTokens: opts.maxTokens ?? 2048, signal: opts.signal }), 3, opts.signal);
+  return withWakingRetry(() => chatOnce(cfg, messages, {
+    maxTokens: opts.maxTokens ?? 2048, signal: opts.signal, backgroundOperation: opts.backgroundOperation,
+  }), 3, opts.signal);
 }
