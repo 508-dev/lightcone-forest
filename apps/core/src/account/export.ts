@@ -354,9 +354,10 @@ async function* exportEntries(db: Kysely<Database>, workspaceId: string, userId:
   };
 
   const usage = (await sql<{
-    feature: string; model: string; input_tokens: number; output_tokens: number; cost_usd: string | null; created_at: Date;
+    feature: string; model: string; input_tokens: number; output_tokens: number; cost_usd: string | null;
+    estimated: boolean; created_at: Date;
   }>`
-    select feature, model, input_tokens, output_tokens, cost_usd, created_at
+    select feature, model, input_tokens, output_tokens, cost_usd, estimated, created_at
     from llm_usage where workspace_id = ${workspaceId} order by created_at, id
   `.execute(db)).rows;
   yield {
@@ -364,7 +365,7 @@ async function* exportEntries(db: Kysely<Database>, workspaceId: string, userId:
     data: jsonFile({
       usage: usage.map(row => ({
         feature: row.feature, model: row.model, inputTokens: row.input_tokens, outputTokens: row.output_tokens,
-        costUsd: row.cost_usd === null ? null : Number(row.cost_usd), createdAt: iso(row.created_at),
+        costUsd: row.cost_usd === null ? null : Number(row.cost_usd), estimated: row.estimated, createdAt: iso(row.created_at),
       })),
     }),
   };

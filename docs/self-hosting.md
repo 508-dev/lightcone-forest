@@ -262,11 +262,11 @@ The `default` plan starts with:
 
 | Limit | Default |
 |---|---|
-| Active feeds (shared and personal RSS together) | 200 |
+| Active feeds (shared and personal RSS together; social list and hashtag feeds are part of a social account and are not counted here) | 200 |
 | New feeds added per day | 50 |
 | Connected social accounts | 5 |
 | Newsletter messages per day | 50 |
-| Captured items per day | 100 |
+| Captured items per day (a Reddit post counts once; its comments are part of that capture and do not each count) | 100 |
 | Model tokens per day (the workspace's own personal work only) | 200,000 |
 | Manual edition builds per day | 3 |
 
@@ -283,11 +283,22 @@ How limits behave when they apply:
 - **Newsletters and captures:** items over the daily limit are still accepted and stored, but are
   not enriched or included in that day's edition. The edition's **What was left out** lists them
   by title and sender with the reason. The browser extension's capture response and pop-up say
-  when a capture is over the limit.
-- **Model tokens:** before a model call for a personal item, the workspace's usage for the day is
+  when a capture is over the limit. A newsletter or capture hold applies only to its own local
+  day; a later day's edition does not carry it forward. Holds are not cleared when a plan's limit
+  is raised during the same day.
+- **Model tokens:** before a personal-item enrichment call, the workspace's usage for the day is
   checked against a token estimate. When the limit is reached the item is left out with the reason
-  in **What was left out** and the run carries on; shared work still proceeds. A call can overshoot
-  the limit, but the next call is checked again, so at most one call overshoots.
+  in **What was left out** and the run carries on; shared work still proceeds. Small ranking
+  embeddings (preference and theme queries) are counted but never blocked, and re-embedding is
+  operator maintenance that is never charged or blocked by a workspace limit. A token hold applies
+  only on the workspace's current local day, so a later day, or a rebuild after the reset, can
+  enrich the item again. A call can overshoot the limit and UI model work can run alongside a
+  workspace's run, so the limit can be exceeded by about one call; the next call is checked again.
+  When a model endpoint omits usage, the prompt and response estimates are recorded with
+  `llm_usage.estimated` set.
+- **Holds and quotas off:** while quotas are off, stored holds are ignored and their items appear
+  normally; **What was left out** stops listing them as over-limit. Turning quotas off does not
+  delete the rows, so turning them back on on the same day can make same-day holds apply again.
 - **Manual builds:** **Make edition** / **Make another edition** beyond the daily limit are
   refused with a message saying when the daily limit resets.
 
@@ -295,7 +306,8 @@ Every limit that bites leaves a visible trace: a message at the moment it happen
 edition's **What was left out**, and a note in the run's step messages.
 
 Readers see each plan limit, today's usage and when it resets under **Settings → Usage**, and
-Today shows a short notice when a limit is at 80% or more. Under **Settings → Instance** the
+Today shows a short notice when a limit is at 80% or more, saying "reached" once usage is at or
+over the limit. Under **Settings → Instance** the
 instance admin sees plans read-only with a count of workspaces on each plan, never reader content.
 
 The operator manages plans and assignments from the command line:

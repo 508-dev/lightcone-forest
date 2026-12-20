@@ -120,7 +120,8 @@ export function leftOutRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const sectionOrder = Array.isArray(trace.sectionOrder) ? trace.sectionOrder.filter(name => typeof name === 'string') : [];
     for (const name of sectionOrder) if (entries.some(e => e.section === name)) sections.set(name, []);
     for (const e of entries) sections.set(e.section, [...(sections.get(e.section) ?? []), e]);
-    for (const list of sections.values()) list.sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity) || (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
+    for (const list of sections.values()) list.sort((a, b) => Number(b.held ?? false) - Number(a.held ?? false)
+      || (b.score ?? -Infinity) - (a.score ?? -Infinity) || (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
     const muted = Array.isArray(trace.social?.muted) ? trace.social.muted.filter(m => !!m && typeof m === 'object') : [];
     // Unmute names a mute event; mutes are listed by title, as in Edition settings.
     const muteIds = muted.length ? new Map((await scoped(session, db => sql<{ id: string; title: string }>`select distinct on (theme_text) id::text as id, theme_text as title
@@ -130,9 +131,15 @@ export function leftOutRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <br>${e.why}${e.held ? html`` : html`<span class="votes"><a class="vote" href="${vote('like_story', e.itemId)}">Like</a><span class="sep"> · </span><a class="vote" href="${vote('less_story', e.itemId)}">Less like this</a></span>`}</li>`;
     const body = html`${notices(flash)}<p>Everything <a href="/editions/${row.id}">this edition</a> considered and didn't show, by section, highest score first.
       Like or Less like this teaches the filter what it missed; it counts the same as a vote in the edition.</p>
-      ${entries.length ? html`<div id="left-out" data-votes>${join([...sections].map(([name, list]) => html`<details ${list.length <= OPEN_UP_TO ? html`open` : html``}>
-        <summary>${name} (${list.length})</summary><ul>${join(list.slice(0, LEFT_OUT_PER_SECTION).map(item))}</ul>
-        ${list.length > LEFT_OUT_PER_SECTION ? html`<p>and ${list.length - LEFT_OUT_PER_SECTION} more with lower scores, not listed here.</p>` : html``}</details>`))}</div>`
+      ${entries.length ? html`<div id="left-out" data-votes>${join([...sections].map(([name, list]) => {
+        const held = list.filter(e => e.held);
+        const rest = list.filter(e => !e.held);
+        const shown = [...held, ...rest.slice(0, LEFT_OUT_PER_SECTION)];
+        const remaining = rest.length - Math.min(rest.length, LEFT_OUT_PER_SECTION);
+        return html`<details ${list.length <= OPEN_UP_TO ? html`open` : html``}>
+        <summary>${name} (${list.length})</summary><ul>${join(shown.map(item))}</ul>
+        ${remaining > 0 ? html`<p>and ${remaining} more with lower scores, not listed here.</p>` : html``}</details>`;
+      }))}</div>`
         : html`<p>${trace.stories || trace.heldBack?.length ? 'Nothing was left out of this edition.' : 'This edition has no record of what it considered.'}</p>`}
       ${muted.length ? html`<section id="muted-topics-left-out"><h2>Muted social topics (${muted.length})</h2><ul>${join(muted.map(m => html`<li>${m.title}: hidden by your mute “${m.mute}” (closeness ${num(m.similarity)})
         ${muteIds.get(m.mute) ? html`<form data-swap="#main" method="post" action="/settings/edition/mutes/${muteIds.get(m.mute)!}/unmute">${hiddenCsrf(session)}

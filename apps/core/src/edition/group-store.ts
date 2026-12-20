@@ -62,7 +62,7 @@ export function sameStoryMessages(a: DayCandidate, b: DayCandidate): ChatMessage
 export function modelJudge(db: Kysely<Database>, workspaceId: string, cfg: LlmFeatureConfig, record = true, signal?: AbortSignal) {
   return async (a: DayCandidate, b: DayCandidate) =>
     (await completeJson(db, 'story_group', cfg, sameStoryMessages(a, b), sameStorySchema, {
-      workspaceId: a.shared && b.shared ? null : workspaceId, record, maxTokens: 20, signal,
+      workspaceId: a.shared && b.shared ? null : workspaceId, record, maxTokens: 20, signal, enforceBudget: false,
     })).answer === 'yes';
 }
 

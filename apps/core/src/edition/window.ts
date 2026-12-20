@@ -1,5 +1,6 @@
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
+import { wallClock } from '../local-time.ts';
 export function validTimezone(value: string): boolean {
   try { new Intl.DateTimeFormat('en',{timeZone:value}).format(); return true; } catch { return false; }
 }
@@ -13,12 +14,14 @@ export interface WindowItem {
   /** M8: one source for coverage. A newsletter is its sender, not the shared mailbox. */
   source_key: string; source_name: string;
 }
-/** Explicit workspace predicate is required even on the worker's system handle. By default items held
- * over a daily quota are left out; the edition build asks for them so it can list them in "What was left out". */
+/** Explicit workspace predicate is required even on the worker's system handle. With quotas on, active
+ * daily holds are left out; the edition build asks for them so it can list them in "What was left out". */
 export async function loadWindowItems(db: Kysely<Database>, workspaceId: string, day: string, timezone: string,
-  opts: { includeHeld?: boolean } = {}): Promise<WindowItem[]> {
+  opts: { includeHeld?: boolean; quotasOn?: boolean; currentDay?: string } = {}): Promise<WindowItem[]> {
   validateDay(day);
   if (!validTimezone(timezone)) throw new Error('invalid timezone');
+  const hideHeld = opts.quotasOn === true && opts.includeHeld !== true;
+  const currentDay = opts.currentDay ?? wallClock(new Date(), timezone).date;
   return (await sql<WindowItem>`select i.id,i.source_id,i.source_item_id,i.source_platform,i.title,case when i.source_platform='reddit' then coalesce(i.raw->'capture'->>'outboundUrl',i.url) else i.url end as url,i.url as permalink,i.type,
     coalesce((i.engagement->>'score')::int,0) as points,coalesce((i.engagement->>'comments')::int,0) as comments,
     (case when i.source_platform='reddit' then i.created_at else coalesce(i.published_at,i.fetched_at,i.created_at) end) as published_at,
@@ -33,8 +36,10 @@ export async function loadWindowItems(db: Kysely<Database>, workspaceId: string,
       -- A newsletter issue split into its entries (M7) is represented by them, not by itself.
       and not (i.source_platform='email' and coalesce(i.raw->'digest'->>'split','false')='true')
       and i.source_platform not in ('bluesky','mastodon')
-      ${opts.includeHeld ? sql`` : sql`and not exists (select 1 from quota_exclusion q
-        where q.item_id=i.id and q.workspace_id=${workspaceId})`}
+      ${hideHeld ? sql`and not exists (select 1 from quota_exclusion q where q.item_id=i.id and q.workspace_id=${workspaceId}
+        and ((q.reason in ('newsletters','captures') and q.day=${day}::date)
+          or (q.reason='model_tokens' and q.day=${day}::date
+            and (q.created_at at time zone ${timezone})::date=${currentDay}::date)))` : sql``}
       and ((s.kind='rss' and sub.id is not null and sub.ended_at is null
         and (s.scope='shared' or s.owner_workspace_id=${workspaceId}))
         or (s.kind='capture' and s.platform='reddit' and s.scope='personal' and s.owner_workspace_id=${workspaceId}

@@ -34,7 +34,7 @@ export async function runArticleSummary(
   db: Kysely<Database>,
   itemId: string,
   config: EnrichConfig,
-  opts: { signal?: AbortSignal } = {},
+  opts: { signal?: AbortSignal; quotasOn?: boolean } = {},
 ): Promise<EnrichStatus> {
   const model = config.articleSummary.model;
 
@@ -102,7 +102,7 @@ export async function runArticleSummary(
             { role: 'user', content: input },
           ],
           articleSummarySchema,
-          { signal: opts.signal, workspaceId: item?.owner_workspace_id ?? null },
+          { signal: opts.signal, workspaceId: item?.owner_workspace_id ?? null, quotasOn: opts.quotasOn },
         );
         if (!(await info.stillOwns())) leaseLost();
         await insertEnrichment(db, {

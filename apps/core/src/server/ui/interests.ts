@@ -13,6 +13,7 @@ import { UiNotFound } from './system-actions.ts';
 import { labels } from './settings.ts';
 import { exportFilter, filterFileName, importMode, type FilterPreview } from '../../filter/file.ts';
 import { FilterError, MAX_FILTER_BYTES, parseFilter } from '../../filter/schema.ts';
+import { QuotaError } from '../../quotas.ts';
 
 export function interestFields(i?: Pick<Interest,'text'|'direction'|'weight'|'note'>) {
   return html`<label>Interest <input name="text" maxlength="120" required value="${i?.text??''}"></label>
@@ -93,7 +94,10 @@ export function interestsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <h2>Briefs moving more than three places</h2><ul>${join(preview.moved.map(s=>html`<li>${s.title}: ${s.before} → ${s.after}</li>`))}</ul>
         <p>Uses cached stories and social signals. New interest text may be embedded and cached; no other models are called.</p>
         <p><a href="/settings/interests">Back to review</a></p>`,session));
-    } catch(error) {if(!(error instanceof ReviewError))throw error;await ctx.auth.flash(session,{errors:{interest:error.message}});return c.redirect('/settings/interests',303);}
+    } catch(error) {
+      if(!(error instanceof ReviewError)&&!(error instanceof QuotaError))throw error;
+      await ctx.auth.flash(session,{errors:{interest:error.message}});return c.redirect('/settings/interests',303);
+    }
   });
   app.get('/settings/interests/export',async c=>{
     const session=c.get('session');const includePrivate=c.req.query('private')==='1';

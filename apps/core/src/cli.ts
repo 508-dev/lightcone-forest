@@ -215,7 +215,7 @@ async function runAdmin(
 }
 
 const LIMIT_FLAGS: Record<string, LimitKey> = {
-  'active-feeds': 'active_feeds', 'active-feeds-per-day': 'active_feeds',
+  'active-feeds': 'active_feeds',
   'new-feeds': 'new_feeds_per_day', 'new-feeds-per-day': 'new_feeds_per_day',
   'social-accounts': 'social_accounts',
   'newsletters': 'newsletters_per_day', 'newsletters-per-day': 'newsletters_per_day',
@@ -231,7 +231,7 @@ function parsePlanLimitFlags(flags: Map<string, string[]>): Partial<Record<Limit
     if (!key) throw new Error(`Unknown plan limit option: --${flag}`);
     if (values.length !== 1) throw new Error(`Pass --${flag} once.`);
     const raw = values[0]!.trim().toLowerCase();
-    if (raw === '' || raw === 'true' || ['unlimited', 'none', 'null', 'off'].includes(raw)) {
+    if (raw === 'unlimited') {
       changes[key] = null;
       continue;
     }

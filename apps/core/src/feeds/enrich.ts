@@ -10,13 +10,15 @@ import { runArticleText } from '../enrich/article-text.ts';
 import { runArticleSummary } from '../enrich/article-summary.ts';
 import { runStoryEmbeddings } from '../enrich/embedding.ts';
 import type { EnrichConfig } from '../enrich/config.ts';
-import { loadQuotaExclusions, markQuotaExclusion, type QuotaExclusionReason } from '../quotas.ts';
+import { loadQuotaExclusions, localDayBounds, markQuotaExclusion, quotasEnabled, type QuotaExclusionReason } from '../quotas.ts';
 
 export async function enrichWindow(db: Kysely<Database>, workspaceId: string, day: string, config: EnrichConfig, hooks: {
   articleDeps?: SsrfDeps; check?: () => Promise<void>; progress?: (done: number, total: number, failed: number) => Promise<void>;
   signal?: AbortSignal; onQuota?: (info: { held: Record<QuotaExclusionReason, number>; newlyHeld: number }) => void;
 } = {}) {
   const timezone = String(await getSetting(db, workspaceId, 'edition.timezone'));
+  const quotasOn = await quotasEnabled(db);
+  const currentDay = localDayBounds(timezone).day;
   const allItems = await loadWindowItems(db, workspaceId, day, timezone, { includeHeld: true });
   // The edition deliberately uses the selected UTC HN listing, regardless of the feed timezone.
   const allHn = (await sql<{id:string;source_id:string;source_platform:string;scope?:string}>`select i.id,i.source_id,i.source_platform
@@ -25,7 +27,9 @@ export async function enrichWindow(db: Kysely<Database>, workspaceId: string, da
     where s.scope='shared' and s.key='hn:front' and l.key=${`hn:front:${day}`}
     and sub.workspace_id=${workspaceId} and sub.ended_at is null order by le.rank`.execute(db)).rows;
   const social = await loadSocialWindow(db, workspaceId, day, timezone);
-  const exclusions = await loadQuotaExclusions(db, workspaceId, [...allHn, ...allItems].map(item => item.id));
+  const exclusions = quotasOn
+    ? await loadQuotaExclusions(db, workspaceId, [...allHn, ...allItems].map(item => item.id), { day, currentDay, timezone })
+    : new Map<string, QuotaExclusionReason>();
   const held: Record<QuotaExclusionReason, number> = { newsletters: 0, captures: 0, model_tokens: 0 };
   for (const reason of exclusions.values()) held[reason]++;
   const hn = allHn.filter(item => !exclusions.has(item.id));
@@ -47,7 +51,7 @@ export async function enrichWindow(db: Kysely<Database>, workspaceId: string, da
     const start = Date.now();
     const articleText = await runArticleText(db, item.id, config, hooks.articleDeps, { signal: hooks.signal });
     if (['reddit', 'hacker-news'].includes(item.source_platform)) {
-      const discussion = await runDiscussionSummary(db, item.id, config, { signal: hooks.signal });
+      const discussion = await runDiscussionSummary(db, item.id, config, { signal: hooks.signal, quotasOn });
       if (discussion === 'over_limit') {
         await markOver(item.id);
         results.push({ id: item.id, sourceId: item.source_id, articleText, summary: 'over_limit', embedding: 'skipped', elapsedMs: Date.now() - start });
@@ -55,7 +59,7 @@ export async function enrichWindow(db: Kysely<Database>, workspaceId: string, da
       }
     }
     await hooks.check?.();
-    const summary = await runArticleSummary(db, item.id, config, { signal: hooks.signal });
+    const summary = await runArticleSummary(db, item.id, config, { signal: hooks.signal, quotasOn });
     if (summary === 'over_limit') {
       await markOver(item.id);
       results.push({ id: item.id, sourceId: item.source_id, articleText, summary: 'over_limit', embedding: 'skipped', elapsedMs: Date.now() - start });
@@ -78,6 +82,7 @@ export async function enrichWindow(db: Kysely<Database>, workspaceId: string, da
   await runStoryEmbeddings(db, eligible.map(i => results[i]!.id), config, {
     check: hooks.check,
     signal: hooks.signal,
+    quotasOn,
     progress: async (_id, status) => {
       const result = results[eligible[next++]!]!;
       result.embedding = status;
