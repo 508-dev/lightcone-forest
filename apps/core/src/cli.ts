@@ -4,6 +4,7 @@ import { applyFilter, exportFilter, importMode, previewFilterReadOnly } from './
 import { parseFilter } from './filter/schema.ts';
 import { inviteUser, resetLink, disableLogin, listLogins, promoteAdmin } from './login-auth.ts';
 import { deleteAccount } from './account/delete.ts';
+import { reapplyDeletions } from './account/deletions.ts';
 import { exportAccount } from './account/export.ts';
 import { importAccountExport, MAX_IMPORT_ZIP_BYTES } from './account/import.ts';
 import { normalizeEmail } from './passwords.ts';
@@ -68,6 +69,8 @@ const USAGE = `Lightcone Forest CLI (lf)
                                     export a reader's workspace data as a zip (version 1)
   lf account import                  <zip> --email <email> [--workspace W]
                                     import an export into that reader's workspace
+  lf account reapply-deletions       --backup-at <ISO time>
+                                    restore helper: re-apply ledger deletions newer than a backup
   lf schedule status                 each workspace's daily edition schedule and next run
   lf check                           exit 1 with one line per operational problem
   lf errors                          unexpected errors from the last 24 hours, grouped by code
@@ -651,6 +654,16 @@ export async function main(): Promise<void> {
       const zip = readFileSync(path);
       const summary = await importAccountExport(db, row.workspace_id, row.user_id, zip, await resolveEnrichConfig(db));
       printJson(summary);
+    } finally { await pool.end(); }
+    return;
+  }
+
+  if (command === 'account' && positional[1] === 'reapply-deletions') {
+    const raw = one(flags, 'backup-at');
+    if (!raw || !Number.isFinite(Date.parse(raw))) throw new Error('account reapply-deletions requires --backup-at <ISO time>');
+    const pool = createPool(config.db, config.db.system);
+    try {
+      printJson(await reapplyDeletions(createKysely(pool), new Date(raw), { now: new Date() }));
     } finally { await pool.end(); }
     return;
   }

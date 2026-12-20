@@ -2,10 +2,11 @@
  * Self-hosted error tracking (#30), built on #44's sanitised codes.
  *
  * Records unexpected errors (uncaught exceptions, failed jobs, 500 responses, model call failures)
- * in `error_event` with a time, a place (route pattern or task name), a sanitised code and a stack
- * trace. Message text is never stored: stacks are reduced to their `at ...` frames and any line
- * containing the error's message is dropped. Rows are kept for 14 days.
+ * in `error_event`, grouped per minute by place, code and stack hash with a count. Message text is
+ * never stored: the exact `name: message` header is cut by length and only the trailing block of
+ * strict stack-frame lines is kept. Rows are kept for 14 days.
  */
+import { createHash } from 'node:crypto';
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import { modelErrorCode } from '../enrich/errors.ts';
@@ -37,26 +38,44 @@ export function unexpectedErrorCode(error: unknown, fallback = 'unexpected-error
   return safeCode(fallback);
 }
 
+// A strict V8 stack frame: "    at fn (file:///x.ts:1:2)", "    at async file:...", bare paths.
+const FRAME = /^\s{4}at (?:async )?(?:(?:new )?[^(\n]+ \((?:(?:file|node|\/)[^\n)]*):\d+:\d+\)|(?:(?:file|node|\/)[^\n)]*):\d+:\d+)$/;
+
 /**
- * Keep only stack frames, never the message line. The first line of an Error's stack repeats the
- * error's message, and messages can contain reader data, so it is always dropped.
+ * Keep only a trailing contiguous block of strict stack frames. The exact `name: message` header
+ * is removed by length first (V8 repeats multi-line messages in it); if the header cannot be
+ * matched, nothing above the trailing frame block is trusted either.
  */
-export function sanitizeStack(error: unknown, now: Date = new Date()): string {
+export function sanitizeStack(error: unknown): string {
   if (!(error instanceof Error) || typeof error.stack !== 'string') return '';
+  const name = error.name || 'Error';
   const message = error.message ?? '';
-  const lines = error.stack.split(/\r?\n/);
+  const stack = error.stack;
+  let body: string;
+  const header = message === '' ? name : `${name}: ${message}`;
+  if (stack === header) return '';
+  if (stack.startsWith(header)) {
+    body = stack.slice(header.length);
+    if (body.startsWith('\r\n')) body = body.slice(2);
+    else if (body.startsWith('\n')) body = body.slice(1);
+  } else if (message === '' && (stack.startsWith(`${name}\n`) || stack.startsWith(`${name}\r\n`))) {
+    body = stack.slice(name.length).replace(/^\r?\n/, '');
+  } else {
+    // Unexpected format: only the trailing contiguous frame block is accepted.
+    body = `\n${stack}`;
+  }
+  const lines = body.split(/\r?\n/);
+  let end = lines.length - 1;
+  while (end >= 0 && lines[end]!.trim() === '') end--;
   const frames: string[] = [];
-  for (let i = 0; i < lines.length; i++) {
+  for (let i = end; i >= 0; i--) {
     const line = lines[i]!;
-    if (i === 0 && !/^\s+at\s/.test(line)) continue;
-    if (!/^\s*at\s/.test(line)) continue;
-    if (message && line.includes(message)) continue;
-    // A frame contains identifiers and file positions only; cap its length defensively.
+    if (!FRAME.test(line)) break;
     frames.push(line.trim().slice(0, 300));
     if (frames.length >= 40) break;
   }
-  const text = frames.join('\n');
-  return text.slice(0, 7500);
+  frames.reverse();
+  return frames.join('\n').slice(0, 7500);
 }
 
 export interface ErrorRecordInput {
@@ -67,13 +86,23 @@ export interface ErrorRecordInput {
   now?: Date;
 }
 
-/** Insert one sanitised error event. Never stores an error message or any data text. */
+/**
+ * Upsert one sanitised error event into its minute bucket. Never stores an error message or any
+ * data text. The same place, code and stack hash within a minute increments the count.
+ */
 export async function recordError(db: Kysely<Database>, input: ErrorRecordInput): Promise<void> {
+  const now = input.now ?? new Date();
+  const bucket = new Date(Math.floor(now.getTime() / 60_000) * 60_000);
   const place = safePlace(input.place);
   const code = safeCode(input.code);
   const stack = (input.stack !== undefined ? input.stack : sanitizeStack(input.error)).slice(0, 7500);
-  await sql`insert into error_event (created_at, place, code, stack)
-    values (${input.now ?? new Date()}, ${place}, ${code}, ${stack})`.execute(db);
+  const stackHash = createHash('sha256').update(stack).digest('hex');
+  await sql`insert into error_event (created_at, last_seen_at, place, code, stack_hash, stack, count)
+    values (${bucket}, ${now}, ${place}, ${code}, ${stackHash}, ${stack}, 1)
+    on conflict (created_at, place, code, stack_hash) do update set
+      count = error_event.count + 1,
+      last_seen_at = greatest(error_event.last_seen_at, excluded.last_seen_at)
+  `.execute(db);
 }
 
 /** Most errors should not mask the response or the job result they describe. */
@@ -83,7 +112,7 @@ export function recordErrorSafely(db: Kysely<Database>, input: ErrorRecordInput)
 
 export { errorSummary24h, type ErrorSummaryRow } from '../console/queries.ts';
 
-/** Delete error events older than 14 days. Returns the number removed. */
+/** Delete error events older than 14 days. Returns the number of grouped rows removed. */
 export async function purgeExpiredErrors(db: Kysely<Database>, now: Date = new Date()): Promise<number> {
   const cutoff = new Date(now.getTime() - ERROR_RETENTION_DAYS * 24 * 3600_000);
   const result = await sql<{ id: string }>`delete from error_event where created_at < ${cutoff} returning id`.execute(db);

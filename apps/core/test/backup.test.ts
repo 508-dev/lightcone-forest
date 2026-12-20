@@ -1,12 +1,13 @@
-// Backup, encrypt and restore round trip (#30). No Docker: local pg_dump/pg_restore and a
-// throwaway GPG home with a throwaway key. Skips with a clear message when those tools are absent.
+// Backup, encrypt, retention, deletion-ledger re-application and restore round trip (#30).
+// No Docker: local pg_dump/pg_restore, bash scripts and a throwaway GPG home with a throwaway key.
+// Skips with a clear message when those tools are absent.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from 'pg';
@@ -15,8 +16,9 @@ import { setupTestDb, teardownTestDb, createWorkspaceUser, type TestDb } from '.
 import { createPool, createKysely } from '../src/db/pool.ts';
 import { withSystem } from '../src/db/scope.ts';
 import { migrationsPending } from '../src/db/migrate.ts';
+import { deleteAccount } from '../src/account/delete.ts';
 
-const missingTools = ['pg_dump', 'pg_restore', 'gpg', 'rsync'].filter(tool => {
+const missingTools = ['pg_dump', 'pg_restore', 'gpg', 'rsync', 'bash'].filter(tool => {
   const result = spawnSync(tool, ['--version'], { stdio: 'ignore' });
   return result.error !== undefined || result.status !== 0;
 });
@@ -25,13 +27,15 @@ const skip = missingTools.length ? `missing tools: ${missingTools.join(', ')}` :
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const backupScript = join(root, 'deploy/hosted/backup.sh');
 const restoreScript = join(root, 'deploy/hosted/restore.sh');
+const pruneScript = join(root, 'deploy/hosted/prune-offsite.sh');
 const run = promisify(execFile);
 const exec = (cmd: string, args: string[], env: NodeJS.ProcessEnv) => run(cmd, args, { env, maxBuffer: 8 * 1024 * 1024 });
 
 let t: TestDb | undefined;
 let dir = '';
-let targetName = '';
 let gpgHome = '';
+let recipient = '';
+const targets: string[] = [];
 
 before(async () => {
   if (skip) return;
@@ -42,21 +46,72 @@ before(async () => {
   await chmod(gpgHome, 0o700);
   await exec('gpg', ['--homedir', gpgHome, '--batch', '--pinentry-mode', 'loopback', '--passphrase', '',
     '--quick-generate-key', 'Backup Test <backup@example.test>', 'default', 'default', 'never'], process.env);
+  const listed = await exec('gpg', ['--homedir', gpgHome, '--with-colons', '--list-keys'], process.env);
+  recipient = listed.stdout.split('\n').find(line => line.startsWith('fpr:'))!.split(':')[9]!;
+  assert.match(recipient, /^[0-9A-F]{40}$/);
 });
 
 after(async () => {
   if (skip) return;
-  if (t && targetName) {
+  if (t) {
     const admin = new Client({ host: t.config.host, port: t.config.port, user: t.config.admin.user, password: t.config.admin.password, database: 'postgres' });
     await admin.connect();
-    await admin.query(`drop database if exists "${targetName}" with (force)`).catch(() => {});
+    for (const target of targets) await admin.query(`drop database if exists "${target}" with (force)`).catch(() => {});
     await admin.end();
   }
   if (t) await teardownTestDb(t);
   if (dir) await rm(dir, { recursive: true, force: true });
 });
 
-test('backup, encrypt and restore round trip keeps rows and leaves migrations up to date', { skip, timeout: 120_000 }, async () => {
+function localBackupEnv(backupDir: string, offsite: string, overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  assert.ok(t);
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    GNUPGHOME: gpgHome,
+    LF_BACKUP_LOCAL_PG: '1',
+    PGHOST: t.config.host,
+    PGPORT: String(t.config.port),
+    PGUSER: t.config.admin.user,
+    PGPASSWORD: t.config.admin.password,
+    LF_DB_NAME: t.name,
+    LF_BACKUP_DIR: backupDir,
+    LF_BACKUP_STAMP_FILE: join(backupDir, 'last-good'),
+    LF_BACKUP_GPG_RECIPIENT: recipient,
+    LF_BACKUP_OFFSITE: offsite,
+    LF_OWNER_PASSWORD: t.config.owner.password,
+    LF_APP_PASSWORD: t.config.app.password,
+    LF_SYSTEM_PASSWORD: t.config.system.password,
+    LF_ADMIN_PASSWORD: t.config.admin.password,
+    ...overrides,
+  };
+  delete env.LF_ENV_FILE;
+  delete env.LF_COMPOSE_FILE;
+  delete env.LF_TRUSTED_PROXIES;
+  delete env.LF_DELETION_LEDGER_FILE;
+  return env;
+}
+
+async function dropTarget(name: string): Promise<void> {
+  assert.ok(t);
+  const admin = new Client({ host: t.config.host, port: t.config.port, user: t.config.admin.user, password: t.config.admin.password, database: 'postgres' });
+  await admin.connect();
+  try { await admin.query(`drop database if exists "${name}" with (force)`); }
+  finally { await admin.end(); }
+}
+
+async function freshTarget(): Promise<{ name: string; admin: Client }> {
+  assert.ok(t);
+  const name = `lf_restore_${process.pid}_${randomBytes(4).toString('hex')}`;
+  const admin = new Client({ host: t.config.host, port: t.config.port, user: t.config.admin.user, password: t.config.admin.password, database: 'postgres' });
+  await admin.connect();
+  await admin.query(`create database "${name}"`);
+  targets.push(name);
+  return { name, admin };
+}
+
+
+
+test('backup, encrypt, retention and restore round trip; stamp mode and relative-dir refusal', { skip, timeout: 120_000 }, async () => {
   const testDb = t!;
   const ws = await createWorkspaceUser(testDb.systemDb, 'Backup round trip workspace', 'reader');
   const marker = 'BACKUP_ROUNDTRIP_MARKER';
@@ -74,7 +129,7 @@ test('backup, encrypt and restore round trip keeps rows and leaves migrations up
       values (${ws.workspaceId},'daily','2026-12-01',${`${marker} edition`},'<p>synthetic</p>')`.execute(db);
     await sql`insert into llm_usage(workspace_id,feature,model,input_tokens,output_tokens,cost_usd)
       values (${ws.workspaceId},'article_summary','synthetic-model',100,50,0.001)`.execute(db);
-    await sql`insert into error_event(place,code,stack) values ('task:pipeline_build','job-failed','')`.execute(db);
+    await sql`insert into error_event(place,code,stack_hash,stack) values ('task:pipeline_build','job-failed',repeat('a',64),'')`.execute(db);
   });
   const tables = ['workspace', 'app_user', 'membership', 'source', 'subscription', 'item', 'enrichment', 'edition', 'llm_usage', 'error_event'];
   const counts = async (db: typeof testDb.systemDb) => {
@@ -88,70 +143,205 @@ test('backup, encrypt and restore round trip keeps rows and leaves migrations up
   const before = await counts(testDb.systemDb);
   assert.ok(before.item! >= 1 && before.edition! >= 1);
 
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    GNUPGHOME: gpgHome,
-    LF_BACKUP_LOCAL_PG: '1',
-    PGHOST: testDb.config.host,
-    PGPORT: String(testDb.config.port),
-    PGUSER: testDb.config.admin.user,
-    PGPASSWORD: testDb.config.admin.password,
-    LF_DB_NAME: testDb.name,
-    LF_BACKUP_DIR: join(dir, 'backups'),
-    LF_BACKUP_STAMP_FILE: join(dir, 'last-good'),
-    LF_BACKUP_GPG_RECIPIENT: 'backup@example.test',
-    LF_BACKUP_OFFSITE: join(dir, 'offsite'),
-  };
-  delete env.LF_ENV_FILE;
-  delete env.LF_COMPOSE_FILE;
-
-  const backedUp = await exec('sh', [backupScript], env);
-  assert.match(backedUp.stdout, /backup ok: lf-\d{4}-\d{2}-\d{2}\.dump\.gpg/);
-  const dailyDir = join(dir, 'backups', 'daily');
-  const weeklyDir = join(dir, 'backups', 'weekly');
+  const backupDir = join(dir, 'backups');
+  const offsite = join(dir, 'offsite');
+  const env = localBackupEnv(backupDir, offsite);
+  const backedUp = await exec('bash', [backupScript], env);
+  assert.match(backedUp.stdout, /backup ok: lf-\d{4}-\d{2}-\d{2}T\d{6}Z-\d+\.dump\.gpg/);
+  const dailyDir = join(backupDir, 'daily');
+  const weeklyDir = join(backupDir, 'weekly');
   const dailyFiles = await readdir(dailyDir);
   const weeklyFiles = await readdir(weeklyDir);
   assert.equal(dailyFiles.length, 1);
   assert.equal(weeklyFiles.length, 1);
-  assert.match(dailyFiles[0]!, /^lf-\d{4}-\d{2}-\d{2}\.dump\.gpg$/);
+  assert.match(dailyFiles[0]!, /^lf-\d{4}-\d{2}-\d{2}T\d{6}Z-\d+\.dump\.gpg$/);
   assert.match(weeklyFiles[0]!, /^lf-\d{4}-W\d{2}\.dump\.gpg$/);
-  assert.deepEqual(await readdir(join(dir, 'offsite', 'daily')), dailyFiles, 'off-site copy matches daily');
-  assert.deepEqual(await readdir(join(dir, 'offsite', 'weekly')), weeklyFiles, 'off-site copy matches weekly');
-  const stamp = (await readFile(join(dir, 'last-good'), 'utf8')).trim();
+  assert.deepEqual(await readdir(join(offsite, 'daily')), dailyFiles, 'off-site copy matches daily');
+  assert.deepEqual(await readdir(join(offsite, 'weekly')), weeklyFiles, 'off-site copy matches weekly');
+  assert.equal((await stat(join(backupDir, 'last-good'))).mode & 0o777, 0o644, 'stamp is world-readable');
+  assert.equal((await stat(backupDir)).mode & 0o777, 0o755, 'backup directory is traversable');
+  assert.equal((await stat(join(dailyDir, dailyFiles[0]!))).mode & 0o777, 0o600, 'encrypted backup is private');
+  const stamp = (await readFile(join(backupDir, 'last-good'), 'utf8')).trim();
   assert.ok(Number.isFinite(Date.parse(stamp)), 'last-good stamp is a timestamp');
 
-  // The stored file is ciphertext, not a plain dump.
   const encrypted = await readFile(join(dailyDir, dailyFiles[0]!));
   assert.equal(encrypted.includes(Buffer.from(marker)), false);
   assert.ok((await stat(join(dailyDir, dailyFiles[0]!))).size > 100);
 
+  // A relative backup directory is refused before any dump.
+  await assert.rejects(exec('bash', [backupScript], localBackupEnv('relative/backups', join(dir, 'offsite-relative'))),
+    /LF_BACKUP_DIR must be an absolute path/);
+
+  // Scripts read only needed keys from the env file and never execute it as shell.
+  const envDir = join(dir, 'env-file-backup');
+  const envOffsite = join(dir, 'env-file-offsite');
+  const pwned = join(dir, 'pwned');
+  const envFile = join(dir, 'hosted.env');
+  await writeFile(envFile, [
+    `LF_DB_NAME=${testDb.name}`,
+    `LF_BACKUP_DIR=${envDir}`,
+    `LF_BACKUP_GPG_RECIPIENT=${recipient}`,
+    `LF_BACKUP_OFFSITE=${envOffsite}`,
+    `EVIL=$(touch "${pwned}")`,
+    `LF_EMBEDDING_QUERY_TEMPLATE=Instruct: x; touch "${pwned}.2"`,
+    '',
+  ].join('\n'));
+  const envFromFile = localBackupEnv(envDir, envOffsite);
+  delete envFromFile.LF_DB_NAME; delete envFromFile.LF_BACKUP_DIR; delete envFromFile.LF_BACKUP_STAMP_FILE;
+  delete envFromFile.LF_BACKUP_GPG_RECIPIENT; delete envFromFile.LF_BACKUP_OFFSITE;
+  envFromFile.LF_ENV_FILE = envFile;
+  await exec('bash', [backupScript], envFromFile);
+  await assert.rejects(stat(pwned), /ENOENT/);
+  await assert.rejects(stat(`${pwned}.2`), /ENOENT/);
+
+  // Retention cut-offs: 14 daily (0-13 days), 4 weekly (0-27 days), tmp older than a day.
+  const retentionDir = join(dir, 'retention');
+  await mkdir(join(retentionDir, 'daily'), { recursive: true });
+  await mkdir(join(retentionDir, 'weekly'), { recursive: true });
+  const now = Date.now();
+  const plant = async (path: string, ageDays: number) => {
+    await writeFile(path, 'ciphertext');
+    const at = new Date(now - ageDays * 86_400_000);
+    await utimes(path, at, at);
+  };
+  await plant(join(retentionDir, 'daily', 'lf-keep13.dump.gpg'), 13);
+  await plant(join(retentionDir, 'daily', 'lf-drop14.dump.gpg'), 14);
+  await plant(join(retentionDir, 'weekly', 'lf-keep27.dump.gpg'), 27);
+  await plant(join(retentionDir, 'weekly', 'lf-drop28.dump.gpg'), 28);
+  await plant(join(retentionDir, 'daily', 'lf-old.tmp'), 2);
+  await plant(join(retentionDir, 'daily', 'lf-fresh.tmp'), 1 / 24);
+  const retentionOffsite = join(dir, 'retention-offsite');
+  await mkdir(join(retentionOffsite, 'daily'), { recursive: true });
+  await writeFile(join(retentionOffsite, 'daily', 'lf-target-history.dump.gpg'), 'ciphertext');
+  await exec('bash', [backupScript], localBackupEnv(retentionDir, retentionOffsite));
+  const remainingDaily = await readdir(join(retentionDir, 'daily'));
+  const remainingWeekly = await readdir(join(retentionDir, 'weekly'));
+  assert.ok(remainingDaily.includes('lf-keep13.dump.gpg'), '13-day daily backup kept');
+  assert.ok(!remainingDaily.includes('lf-drop14.dump.gpg'), '14-day daily backup pruned');
+  assert.ok(remainingWeekly.includes('lf-keep27.dump.gpg'), '27-day weekly backup kept');
+  assert.ok(!remainingWeekly.includes('lf-drop28.dump.gpg'), '28-day weekly backup pruned');
+  assert.ok(!remainingDaily.includes('lf-old.tmp'), 'old temp file pruned');
+  assert.ok(remainingDaily.includes('lf-fresh.tmp'), 'recent temp file kept');
+  assert.ok((await readdir(join(retentionOffsite, 'daily'))).includes('lf-target-history.dump.gpg'),
+    'rsync does not delete off-site history from the server');
+  // The matching prune script on the backup target applies the same cut-offs.
+  const targetTree = join(dir, 'offsite-prune');
+  await mkdir(join(targetTree, 'daily'), { recursive: true });
+  await mkdir(join(targetTree, 'weekly'), { recursive: true });
+  await plant(join(targetTree, 'daily', 'lf-keep13.dump.gpg'), 13);
+  await plant(join(targetTree, 'daily', 'lf-drop14.dump.gpg'), 14);
+  await plant(join(targetTree, 'weekly', 'lf-keep27.dump.gpg'), 27);
+  await plant(join(targetTree, 'weekly', 'lf-drop28.dump.gpg'), 28);
+  await exec('bash', [pruneScript, targetTree], process.env);
+  assert.ok((await readdir(join(targetTree, 'daily'))).includes('lf-keep13.dump.gpg'));
+  assert.ok(!(await readdir(join(targetTree, 'daily'))).includes('lf-drop14.dump.gpg'));
+  assert.ok((await readdir(join(targetTree, 'weekly'))).includes('lf-keep27.dump.gpg'));
+  assert.ok(!(await readdir(join(targetTree, 'weekly'))).includes('lf-drop28.dump.gpg'));
+
+  // A failed off-site copy exits non-zero, leaves the old stamp alone and leaves no temp files.
+  const failDir = join(dir, 'failed-upload');
+  await mkdir(failDir, { recursive: true });
+  const oldStamp = '2000-01-01T00:00:00Z\n';
+  await writeFile(join(failDir, 'last-good'), oldStamp);
+  const notADir = join(dir, 'not-a-dir');
+  await writeFile(notADir, 'file');
+  await assert.rejects(exec('bash', [backupScript], localBackupEnv(failDir, notADir)));
+  assert.equal(await readFile(join(failDir, 'last-good'), 'utf8'), oldStamp, 'stamp unchanged after failed upload');
+  const failDaily = await readdir(join(failDir, 'daily')).catch(() => []);
+  const failWeekly = await readdir(join(failDir, 'weekly')).catch(() => []);
+  assert.ok([...failDaily, ...failWeekly].every(name => !name.endsWith('.tmp')), 'no temp files left');
+
   // Restore the encrypted backup into a fresh empty scratch database.
-  targetName = `lf_restore_${process.pid}_${randomBytes(4).toString('hex')}`;
-  const admin = new Client({ host: testDb.config.host, port: testDb.config.port, user: testDb.config.admin.user, password: testDb.config.admin.password, database: 'postgres' });
-  await admin.connect();
+  const target = await freshTarget();
   try {
-    await admin.query(`create database "${targetName}"`);
-    await exec('sh', [restoreScript, '--yes', join(dailyDir, dailyFiles[0]!)], {
-      ...env, LF_RESTORE_LOCAL_PG: '1', LF_RESTORE_DB: targetName,
+    await exec('bash', [restoreScript, '--yes', join(dailyDir, dailyFiles[0]!)], {
+      ...env, LF_RESTORE_LOCAL_PG: '1', LF_RESTORE_DB: target.name,
     });
-    // A fresh core start runs bootstrap (idempotent) before migrations; check both.
     const bootstrapSql = await readFile(join(root, 'apps/core/src/db/bootstrap.sql'), 'utf8');
-    await admin.query(bootstrapSql);
+    await target.admin.query(bootstrapSql);
+    const targetConfig = { ...testDb.config, database: target.name };
+    const systemPool = createPool(targetConfig, targetConfig.system, { max: 2 });
+    const appPool = createPool(targetConfig, targetConfig.app, { max: 2 });
+    try {
+      const systemDb = createKysely(systemPool);
+      assert.equal(await migrationsPending(systemDb), false, 'the restored database reports migrations up to date');
+      assert.deepEqual(await counts(systemDb), before, 'row counts match after restore');
+      const restored = (await sql<{ title: string }>`select title from item where owner_workspace_id=${ws.workspaceId}`.execute(systemDb)).rows[0]!;
+      assert.equal(restored.title, `${marker} title`);
+      assert.ok(appPool, 'app role can connect to the restored database');
+    } finally {
+      await appPool.end();
+      await systemPool.end();
+    }
   } finally {
-    await admin.end();
+    await target.admin.end();
+    await dropTarget(target.name);
+    targets.splice(targets.indexOf(target.name), 1);
   }
-  const targetConfig = { ...testDb.config, database: targetName };
-  const systemPool = createPool(targetConfig, targetConfig.system, { max: 2 });
-  const appPool = createPool(targetConfig, targetConfig.app, { max: 2 });
+});
+
+test('restore re-applies deletions newer than the backup and prunes ledger entries older than 28 days', { skip, timeout: 120_000 }, async () => {
+  const testDb = t!;
+  const victim = await createWorkspaceUser(testDb.systemDb, 'Deleted before restore', 'victim');
+  const ledgerPath = join(dir, 'deletions.log');
+  const backupDir = join(dir, 'ledger-backup');
+  const env = localBackupEnv(backupDir, join(dir, 'ledger-offsite'), { LF_DELETION_LEDGER_FILE: ledgerPath });
+  const backedUp = await exec('bash', [backupScript], env);
+  const file = /backup ok: (lf-[^\s]+)/.exec(backedUp.stdout)![1]!;
+  const stampMatch = /^lf-(\d{4})-(\d{2})-(\d{2})T(\d{2})(\d{2})(\d{2})Z/.exec(file)!;
+  const backupAt = `${stampMatch[1]}-${stampMatch[2]}-${stampMatch[3]}T${stampMatch[4]}:${stampMatch[5]}:${stampMatch[6]}Z`;
+
+  // Delete after the backup; the ledger records only time and id, no email or other data.
+  const deletedAt = new Date(Math.max(Date.now(), Date.parse(backupAt) + 2000));
+  const oldId = randomUUID();
+  const recentId = randomUUID();
+  await writeFile(ledgerPath, `${new Date(Date.now() - 40 * 86_400_000).toISOString()} ${oldId}\n${new Date(Date.now() - 10 * 86_400_000).toISOString()} ${recentId}\n`);
+  const removed = await deleteAccount(testDb.systemDb, victim.userId, { ledgerPath, now: deletedAt });
+  assert.equal(removed.ok, true);
+  const ledger = await readFile(ledgerPath, 'utf8');
+  assert.match(ledger, new RegExp(`${deletedAt.toISOString()} ${victim.userId}`));
+  assert.equal(ledger.toLowerCase().includes('deleted before restore'), false, 'no workspace name or email in the ledger');
+  assert.equal(ledger.includes(`victim@`), false);
+
+  const tables = ['workspace', 'app_user', 'membership', 'source', 'subscription', 'item', 'enrichment', 'edition', 'llm_usage', 'error_event'];
+  const counts = async (db: typeof testDb.systemDb) => {
+    const result: Record<string, number> = {};
+    for (const table of tables) {
+      result[table] = (await sql<{ n: number }>`select count(*)::int as n from ${sql.id('lf', table)}`.execute(db)).rows[0]!.n;
+    }
+    return result;
+  };
+  const liveCounts = await counts(testDb.systemDb);
+
+  const target = await freshTarget();
+  const targetAdmin = target.admin;
   try {
-    const systemDb = createKysely(systemPool);
-    assert.equal(await migrationsPending(systemDb), false, 'the restored database reports migrations up to date');
-    assert.deepEqual(await counts(systemDb), before, 'row counts match after restore');
-    const restored = (await sql<{ title: string }>`select title from item where owner_workspace_id=${ws.workspaceId}`.execute(systemDb)).rows[0]!;
-    assert.equal(restored.title, `${marker} title`);
-    assert.ok(appPool, 'app role can connect to the restored database');
+    await exec('bash', [restoreScript, '--yes', join(backupDir, 'daily', file)], {
+      ...env, LF_RESTORE_LOCAL_PG: '1', LF_RESTORE_DB: target.name, LF_DELETION_LEDGER_FILE: ledgerPath,
+    });
+    const bootstrapSql = await readFile(join(root, 'apps/core/src/db/bootstrap.sql'), 'utf8');
+    await targetAdmin.query(bootstrapSql);
+    const targetConfig = { ...testDb.config, database: target.name };
+    const systemPool = createPool(targetConfig, targetConfig.system, { max: 2 });
+    try {
+      const systemDb = createKysely(systemPool);
+      assert.equal(await migrationsPending(systemDb), false);
+      const gone = (await sql<{ n: number }>`select count(*)::int as n from app_user where id=${victim.userId}`.execute(systemDb)).rows[0]!.n;
+      assert.equal(gone, 0, 'the deleted account stayed deleted after restore');
+      const goneWorkspace = (await sql<{ n: number }>`select count(*)::int as n from workspace where id=${victim.workspaceId}`.execute(systemDb)).rows[0]!.n;
+      assert.equal(goneWorkspace, 0, 'the deleted sole workspace did not come back');
+      assert.deepEqual(await counts(systemDb), liveCounts, 'row counts match the live database after re-applying deletions');
+    } finally {
+      await systemPool.end();
+    }
+    const prunedLedger = await readFile(ledgerPath, 'utf8');
+    assert.equal(prunedLedger.includes(oldId), false, 'ledger entry older than 28 days is pruned');
+    assert.ok(prunedLedger.includes(recentId), 'recent ledger entry is kept');
+    assert.ok(prunedLedger.includes(victim.userId), 'new deletion entry is kept');
+    assert.equal(prunedLedger.includes('@'), false, 'ledger has no email addresses');
   } finally {
-    await appPool.end();
-    await systemPool.end();
+    await targetAdmin.end();
+    await dropTarget(target.name);
+    targets.splice(targets.indexOf(target.name), 1);
   }
 });

@@ -1,6 +1,7 @@
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import { DUMMY_HASH, verifyPassword } from '../passwords.ts';
+import { appendDeletion } from './deletions.ts';
 
 export type DeleteAccountError = 'not-found' | 'invalid-password' | 'last-admin';
 
@@ -44,9 +45,9 @@ export async function isLastInstanceAdmin(db: Kysely<Database>, userId: string):
 export async function deleteAccount(
   db: Kysely<Database>,
   userId: string,
-  opts: { password?: string } = {},
+  opts: { password?: string; recordDeletion?: boolean; now?: Date; ledgerPath?: string } = {},
 ): Promise<DeleteAccountOutcome> {
-  return db.transaction().execute(async trx => {
+  const outcome: DeleteAccountOutcome = await db.transaction().execute(async trx => {
     const user = (await sql<{ id: string; workspace_id: string; is_admin: boolean }>`
       select id, workspace_id, is_admin from app_user where id = ${userId} for update
     `.execute(trx)).rows[0];
@@ -108,4 +109,8 @@ export async function deleteAccount(
 
     return { ok: true, deletedWorkspaces: sole.length, leftWorkspaces: shared.length };
   });
+  if (outcome.ok) {
+    await appendDeletion(userId, { at: opts.now, path: opts.ledgerPath, enabled: opts.recordDeletion });
+  }
+  return outcome;
 }

@@ -1,29 +1,38 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Deploy (or roll forward) the hosted stack.
 #
 #   LF_ENV_FILE=/etc/lightcone-forest/env deploy/hosted/deploy.sh
 #
-# Takes and ships an encrypted backup first, pulls and starts the pinned image (the core entrypoint
-# runs bootstrap and migrations), waits for /readyz and reports the schema version before and after
-# so the operator can see whether a migration ran. See docs/operations.md for rollback.
-set -eu
+# On an existing deployment it takes and ships an encrypted backup first (a first deploy with no db
+# container skips that with a notice), pulls and starts the pinned image (the core entrypoint runs
+# bootstrap and migrations), waits for /readyz within LF_DEPLOY_READY_TIMEOUT_SECONDS (default 180)
+# and reports the schema version before and after. If a migration ran, the previous image will not
+# start on the new schema: roll back by restoring the pre-deploy backup. See docs/operations.md.
+set -euo pipefail
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=lib.sh
+. "$here/lib.sh"
+
 : "${LF_ENV_FILE:?Set LF_ENV_FILE to the env file outside the repository}"
 if [ ! -r "$LF_ENV_FILE" ]; then echo "Cannot read LF_ENV_FILE: $LF_ENV_FILE" >&2; exit 1; fi
-set -a
-# shellcheck disable=SC1090
-. "$LF_ENV_FILE"
-set +a
+load_env_keys "$LF_ENV_FILE" LF_DB_NAME LF_COMPOSE_FILE LF_DEPLOY_READY_TIMEOUT_SECONDS
 
 DB_NAME=${LF_DB_NAME:-lightcone}
 COMPOSE_FILE=${LF_COMPOSE_FILE:-$here/compose.yaml}
+WAIT_SECONDS=${LF_DEPLOY_READY_TIMEOUT_SECONDS:-180}
+case "$WAIT_SECONDS" in (*[!0-9]*|'') WAIT_SECONDS=180 ;; esac
+
 compose() {
   docker compose --env-file "$LF_ENV_FILE" -f "$COMPOSE_FILE" "$@"
 }
 
-# Back up before anything changes; deploy stops if the backup or off-site copy fails.
-LF_ENV_FILE=$LF_ENV_FILE LF_COMPOSE_FILE=$COMPOSE_FILE "$here/backup.sh"
+# Back up before anything changes, except on a first deploy with no db container yet.
+if [ -z "$(compose ps -a -q db 2>/dev/null || true)" ]; then
+  echo "No db container yet (first deploy); skipping the pre-deploy backup."
+else
+  LF_ENV_FILE="$LF_ENV_FILE" LF_COMPOSE_FILE="$COMPOSE_FILE" "$here/backup.sh"
+fi
 
 schema_version() {
   compose exec -T db psql -U postgres -d "$DB_NAME" -tAc \
@@ -38,8 +47,8 @@ compose up -d --remove-orphans
 tries=0
 until compose exec -T core node -e "fetch('http://127.0.0.1:47801/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))" >/dev/null 2>&1; do
   tries=$((tries + 1))
-  if [ "$tries" -ge 90 ]; then
-    echo "Deploy failed: the core did not become ready within 3 minutes. Run: docker compose --env-file \"$LF_ENV_FILE\" -f \"$COMPOSE_FILE\" logs core" >&2
+  if [ "$tries" -ge $(( (WAIT_SECONDS + 1) / 2 )) ]; then
+    echo "Deploy failed: the core did not become ready within ${WAIT_SECONDS}s. Run: docker compose --env-file \"$LF_ENV_FILE\" -f \"$COMPOSE_FILE\" logs core" >&2
     exit 1
   fi
   sleep 2
@@ -49,5 +58,5 @@ AFTER=$(schema_version)
 [ -n "$AFTER" ] || AFTER=unknown
 echo "Deploy complete. Schema before: $BEFORE; after: $AFTER."
 if [ "$BEFORE" != "$AFTER" ]; then
-  echo "A migration ran. Roll back the image only if its release notes say it runs on this schema; otherwise restore the backup taken before this deploy."
+  echo "A migration ran. The migrator refuses an older image on this schema; roll back by restoring the backup taken before this deploy (see docs/operations.md)."
 fi
