@@ -977,6 +977,40 @@ vary between runs are the scrypt password salts, the `exp` timestamps signed
 into feedback links (60 days from the build time), and the setup token's expiry
 timestamp (30 days from seed time).
 
+## Screenshot harness
+
+`pnpm screenshots` captures full-page screenshots of every UI page and state
+using headless Firefox over WebDriver BiDi (reusing
+`apps/browser-extension/test/firefox.mjs`, with non-loopback network requests
+blocked through its dead proxy).
+
+By default it creates a throwaway scratch database, seeds the demo data, starts
+a core on a spare loopback port (`47811`–`47819`), captures every page at
+widths `360`, `768` and `1280` in `light` and `dark` (switched with Firefox's
+`layout.css.prefers-color-scheme.content-override` preference), runs a
+JavaScript-off pass on the edition, Today and the feedback confirmation page,
+and drops the scratch database afterwards.
+
+```sh
+pnpm screenshots                                           # full run into var/screenshots/<timestamp>/
+pnpm screenshots --only edition,today                      # quick subset
+pnpm screenshots --widths 360,1280 --schemes light         # specific widths or schemes
+pnpm screenshots --base-url http://127.0.0.1:47811         # reuse a running demo core
+LF_DB_NAME=lf_demo pnpm screenshots                        # reuse a seeded demo database
+FIREFOX_BIN=/path/to/firefox pnpm screenshots              # override /usr/bin/firefox
+```
+
+Each run writes into `var/screenshots/<run>/` (never committed):
+
+- PNGs named `page--state--width--scheme.png` (JavaScript-off shots append
+  `-nojs` to the state);
+- `manifest.json` with timing, dimensions, overflow flags and routes;
+- `index.html`, a self-contained contact sheet grouped by page with jump links.
+
+`apps/core/test/screenshots-coverage.test.ts` inspects every `GET` route on the
+Hono app and fails if a route is neither in `SCREENSHOT_TARGETS` nor listed in
+`EXCLUDED_ROUTES` with a reason (`apps/core/src/screenshots/plan.ts`).
+
 ## Environment
 
 | Variable               | Default       |
