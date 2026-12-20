@@ -69,7 +69,7 @@ const USAGE = `Lightcone Forest CLI (lf)
                                     export a reader's workspace data as a zip (version 1)
   lf account import                  <zip> --email <email> [--workspace W]
                                     import an export into that reader's workspace
-  lf account reapply-deletions       --backup-at <ISO time>
+  lf account reapply-deletions       --backup-at <ISO time> [--require-ledger]
                                     restore helper: re-apply ledger deletions newer than a backup
   lf schedule status                 each workspace's daily edition schedule and next run
   lf check                           exit 1 with one line per operational problem
@@ -663,7 +663,13 @@ export async function main(): Promise<void> {
     if (!raw || !Number.isFinite(Date.parse(raw))) throw new Error('account reapply-deletions requires --backup-at <ISO time>');
     const pool = createPool(config.db, config.db.system);
     try {
-      printJson(await reapplyDeletions(createKysely(pool), new Date(raw), { now: new Date() }));
+      const result = await reapplyDeletions(createKysely(pool), new Date(raw), {
+        now: new Date(), requireLedger: flags.has('require-ledger'),
+      });
+      printJson(result);
+      for (const id of result.lastAdmin) {
+        console.error(`warning: could not re-apply deletion ${id} because it is the last active instance admin`);
+      }
     } finally { await pool.end(); }
     return;
   }

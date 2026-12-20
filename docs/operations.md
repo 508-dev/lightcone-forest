@@ -113,14 +113,17 @@ The script streams `pg_dump -Fc` straight into `gpg` public-key encryption (no p
 disk), and writes ciphertext under the **absolute** `LF_BACKUP_DIR` (the scripts refuse a relative
 path; the example uses `/var/lib/lightcone-forest/backups`):
 
-- `daily/lf-YYYY-MM-DDTHHMMSSZ-PID.dump.gpg`: timestamped, so a later deploy never overwrites the
-  pre-deploy backup; kept for 14 days;
-- `weekly/lf-YYYY-Www.dump.gpg`: the latest backup of each ISO week, kept for 4 weeks (28 days).
+- `daily/lf-YYYY-MM-DDTHHMMSSZ-PID.dump.gpg`: timestamped with the dump start time, so a later
+  deploy never overwrites the pre-deploy backup; kept for 14 days;
+- `weekly/lf-YYYY-Www-YYYY-MM-DDTHHMMSSZ-PID.dump.gpg`: the latest backup of each ISO week, with
+  the dump start time in its name, kept for 4 weeks (28 days);
+- `ledger/lf-YYYY-MM-DDTHHMMSSZ-PID.log.gpg`: the deletion ledger (account ids only) encrypted to
+  the same public key on every run when the ledger is enabled; kept for 35 days.
 
 Encrypted files are `0600`. The script prunes local files by age, removes `.tmp` files older than a
-day (its own partial files are cleaned by a trap on exit), then copies daily and weekly directories
-off-site with `rsync` **without `--delete`**. It only then writes the time of the last good backup to
-`last-good` (mode `0644` in a `0755` directory, mounted read-only into the core as
+day (its own partial files are cleaned by a trap on exit), then copies daily, weekly and ledger
+directories off-site with `rsync` **without `--delete`**. It only then writes the time of the last
+good backup to `last-good` (mode `0644` in a `0755` directory, mounted read-only into the core as
 `/app/var/backups/last-good`). `lf check` reads that stamp.
 
 **Pruning off-site.** Because the server does not delete off-site files, run the prune script on the
@@ -131,14 +134,22 @@ backup target from its own timer, for example daily:
 ```
 
 Copy `deploy/hosted/prune-offsite.sh` to the target (it needs only bash and `find`). It keeps 14
-daily and 4 weekly files, and removes temp files older than a day.
+daily files, 4 weekly files, 35 days of ledger copies, and removes temp files older than a day.
 
 **Retention and deleted accounts.** The 30-day deletion promise (#28) allows a deleted account to
 survive only until backups expire. Daily backups are kept 14 days and weekly backups 28 days, so a
 deleted account can survive in backups for at most **28 days**, provided the backup job keeps
 succeeding and `prune-offsite.sh` keeps running on the target. When backups fail, old files are not
-pruned; `lf check` warns after 26 hours without a good backup. Deleted accounts are also re-applied
-from the deletion ledger on restore (below), so they stay deleted even if a backup contains them.
+pruned; `lf check` warns after 26 hours without a good backup.
+
+The hosted compose turns on the deletion ledger with `LF_DELETION_LEDGER_FILE=var/deletions.log`
+in the state volume; it is **off by default** for self-hosters (opt in by setting
+`LF_DELETION_LEDGER_FILE`). It holds only UTC times and account ids, no emails. Ledger entries are
+kept for **35 days**, longer than the 28-day backup retention, so a retained backup cannot outlive
+the record of a deletion made after it. Backup copies of the ledger live under `ledger/` locally
+and off-site, encrypted with the same public key. If a ledger write fails, the deletion still
+succeeds for the reader; the core records `deletion-ledger-write-failed` and `lf check` reports it
+for 7 days, since a restore could bring that account back.
 
 Run the backup from a host timer, for example a daily root crontab entry at 03:15:
 
@@ -186,28 +197,47 @@ and asks for the passphrase on the terminal.
 ```sh
 export LF_ENV_FILE=/etc/lightcone-forest/env
 export LF_RESTORE_PRIVATE_KEY_FILE=/root/lightcone-restore-key.asc   # chmod 600, remove afterwards
-deploy/hosted/restore.sh --yes /var/lib/lightcone-forest/backups/daily/lf-YYYY-MM-DDTHHMMSSZ-PID.dump.gpg
+deploy/hosted/restore.sh --yes \
+  --ledger /path/to/offsite/ledger/lf-YYYY-MM-DDTHHMMSSZ-PID.log.gpg \
+  /var/lib/lightcone-forest/backups/daily/lf-YYYY-MM-DDTHHMMSSZ-PID.dump.gpg
 rm -f "$LF_RESTORE_PRIVATE_KEY_FILE"
 ```
 
+**The deletion ledger is required.** `restore.sh` fails unless it finds a ledger; pass
+`--ledger <file>` with the encrypted off-site ledger copy (or a plain ledger file; it is decrypted
+with the same key and imported into the state volume), or leave both flags off to use the ledger in
+the state volume. `--no-ledger` overrides the check for an operator who knows the risk (deleted
+accounts in the backup will return). If the ledger is missing, fetch the newest
+`ledger/lf-…log.gpg` from the off-site backups, or accept the risk explicitly with `--no-ledger`.
+The backup's time must be in its filename (`daily/…dump.gpg` or `weekly/lf-YYYY-Www-…dump.gpg`);
+restore refuses names without a dump timestamp rather than guessing from mtime.
+
 The script streams the decrypted dump straight into `pg_restore` (no plaintext file), restoring into
-a new database `${LF_DB_NAME}_restore_<time>`. Only after that restore succeeds does it stop the
-core, swap the new database into place (keeping the old one as `${LF_DB_NAME}_old_<time>`), start
-the stack and wait for `/readyz` within `LF_RESTORE_READY_TIMEOUT_SECONDS` (default 180). A failed
-restore leaves the old database in place; if the wait after a swap fails, the old database is named
-in the error. The core then runs any migrations newer than the backup. Check `/admin` and make an
-edition if needed. Without `--yes` the script asks for confirmation.
+a new database `${LF_DB_NAME}_restore_<time>_<pid>`. It then stops the core, re-applies the ledger
+deletions (with the core stopped, so no deletion can be missed), disables new connections on the
+live database and terminates its other sessions, and swaps using a unique timestamped
+`${LF_DB_NAME}_swap_<time>_<pid>` name. The old database is kept as `${LF_DB_NAME}_old_<time>_<pid>`
+after a successful restore unless `--drop-old` is passed; the script prints its size and the exact
+`dropdb` command to remove it when satisfied. If a swap step fails, the trap renames the old
+database back when the live name is missing, restarts the core and says so; each failure message
+lists the database state and the command to run. After the swap the stack starts and waits for
+`/readyz` within `LF_RESTORE_READY_TIMEOUT_SECONDS` (default 180). The core then runs any
+migrations newer than the backup. Check `/admin` and make an edition if needed. Without `--yes`
+the script asks for confirmation.
 
-**Deleted accounts stay deleted.** Account deletion appends a line with the UTC time and account id
-(no email or other data) to the deletion ledger, `LF_DELETION_LEDGER_FILE` (default
-`var/deletions.log` in the state volume). Before the swap, `restore.sh` re-applies ledger entries at
-or after the backup's time (from its filename or mtime) with `lf account reapply-deletions`, and
-prunes ledger entries older than 28 days. A deleted account therefore stays deleted even when the
-restored backup contains it. Keep the state volume with backups.
+**Deleted accounts stay deleted.** With the ledger enabled, account deletion appends a line with
+the UTC time and account id (no email or other data) to `LF_DELETION_LEDGER_FILE`. Before the swap,
+`restore.sh` re-applies ledger entries at or after the backup's time with
+`lf account reapply-deletions`, and prunes ledger entries older than 35 days. If a ledger deletion
+cannot be re-applied because the account is now the last active instance admin, that becomes a
+printed warning listing the account ids; the restore finishes and its final summary repeats the
+warning. A deleted account therefore stays deleted even when the restored backup contains it.
+Keep the state volume (and off-site ledger copies) with backups.
 
-The restore round trip, encryption, retention cut-offs, failed-upload stamp behaviour and deletion
-re-application are tested in the normal test suite with local tools and a throwaway GPG key; Docker
-is not needed for those tests.
+The restore round trip, encryption, retention cut-offs, failed-upload stamp behaviour, ledger copy,
+missing-ledger refusal and deletion re-application are tested in the normal test suite with local
+tools and a throwaway GPG key; Docker is not needed for those tests. The hosted swap branch needs
+staging verification with Docker.
 
 ## Staging
 
@@ -242,17 +272,21 @@ To point staging at a cheap hosted endpoint instead, override `LF_LLM_BASE_URL`,
   or workspace names. Disk figures are for `/` inside the core container; if your Postgres volume
   is on another filesystem, watch that filesystem separately.
 - `lf check` exits non-zero with one line per problem: stuck queue (oldest waiting `run_at`), too
-  many failed runs in the last hour, high model error rate, low disk, or a stale or missing backup
-  stamp. Rate checks need at least `LF_CHECK_MIN_SAMPLE` finished runs / model calls (default 5).
-  Set `LF_CHECK_BACKUP_MAX_AGE_HOURS=0` or `off` to disable the backup check. Thresholds are
-  `LF_CHECK_*` in the env file. Run it every five minutes from a timer and forward its output:
+  many failed runs in the last hour, high model error rate, low disk, a stale or missing backup
+  stamp, or any `deletion-ledger-write-failed` error in the last 7 days (a restore could bring that
+  deleted account back). Rate checks need at least `LF_CHECK_MIN_SAMPLE` finished runs / model
+  calls (default 5). Set `LF_CHECK_BACKUP_MAX_AGE_HOURS=0` or `off` to disable the backup check.
+  Thresholds are `LF_CHECK_*` in the env file. Run it every five minutes from a timer and forward
+  its output:
 
   ```sh
   docker compose --env-file "$LF_ENV_FILE" -f deploy/hosted/compose.yaml exec -T core \
     lf-entrypoint lf check
   ```
 
-- `lf errors` prints the last 24 hours of recorded errors grouped by sanitised code as JSON.
+- `lf errors` prints the last 24 hours of recorded errors grouped by sanitised code as JSON. The job
+  runner logs only `error`/`warning` lines with the failed task name and points here; debug/info
+  lines and all error messages are suppressed.
 - `/admin` shows the last 24 hours grouped by code, plus accounts, plans, queue, runs, feeds, model
   errors, blocked hosts and storage.
 
@@ -262,13 +296,16 @@ by the hosted compose to its fixed `172.28.0.0/24` subnet) allows the `X-Forward
 untrusted hop to be used for that in-memory rate limiting only; forwarded headers from any other
 peer are ignored. Logs never contain reader content, personal URLs, email addresses, credentials or
 model text (the one-time setup link is printed until the first account exists, as noted above).
-Caddy's default logger is filtered to delete `request>remote_ip`, `request>client_ip`,
-`request>uri` and `request>headers`, and no access log is enabled. Every hosted service uses
-Docker's `local` log driver capped at 10 MB × 5 files per service: logs rotate by size, not by age,
-so no exact retention days are promised; use a log shipper or rotate/clear logs if you need a time
-limit. Unexpected errors are stored in `error_event` for 14 days, grouped per minute by place, code
-and stack hash with a count, with no message text. Account deletion records only the time and
-account id in the deletion ledger (28 days).
+Caddy's default logger removes request fields (`request>remote_ip`, `request>client_ip`,
+`request>uri`, `request>headers`), masks IPv4 and IPv6 literals inside message text with a `regexp`
+filter as well as such a filter can, and has no access log enabled. Run
+`caddy validate --config deploy/hosted/Caddyfile --adapter caddyfile` (with `LF_DOMAIN` set) in
+staging before relying on it. Every hosted service uses Docker's `local` log driver capped at
+10 MB × 5 files per service: logs rotate by size, not by age, so no exact retention days are
+promised; use a log shipper or rotate/clear logs if you need a time limit. Unexpected errors are
+stored in `error_event` for 14 days, grouped per minute by place, code and stack hash with a count,
+with no message text. With the ledger enabled, account deletion records only the time and account
+id, kept for 35 days (backups keep account data for at most 28 days while the backup job succeeds).
 
 ## Rotate secrets
 
@@ -330,13 +367,18 @@ Change one secret at a time, restart, and check `/readyz` and `/admin`.
    `/admin`, and rotate the key if it was refused. The core retries transient failures and builds
    without social signals when that step fails.
 4. **Disk nearly full.** Check `lf check` and `/admin` storage. Enlarge the disk or volume; do not
-   delete the database or backups to make room. Vacuuming (`VACUUM`) is safe; never drop tables by
-   hand.
+   delete the database or backups to make room (a kept `<db>_old_<time>` from a restore can be
+   dropped with the printed `dropdb` command once you are satisfied). Vacuuming (`VACUUM`) is safe;
+   never drop tables by hand.
 5. **Data loss or bad deploy.** Stop the core with `LF_JOBS=off` or `docker compose stop core`,
    restore the newest good backup with `restore.sh`, then start again. Record the backup's time: any
    editions, accounts or settings created after it are gone, and deleted accounts are kept deleted
-   from the ledger. If the restore fails before the swap, the old database is untouched; if the
-   wait after a swap fails, the old database is named in the error.
+   from the ledger (the restore fails if the ledger is missing unless you pass `--ledger <file>` or
+   explicitly `--no-ledger`). If the restore fails before the swap, the old database is untouched;
+   if the swap fails, the trap renames the old database back when the live name is missing and
+   restarts the core. After a successful restore the old database is kept as `<db>_old_<time>`; the
+   script prints its size and the `dropdb` command (or pass `--drop-old`). If the wait after a swap
+   fails, the old database is named in the error.
 6. **Tell readers.** Say plainly what happened, whether the service is read-only or unavailable,
    what data is affected (including any editions lost back to a restore point), and what they need
    to do, if anything (for example reconnect a mailbox if `LF_SECRETS_KEY` was lost). Do not claim

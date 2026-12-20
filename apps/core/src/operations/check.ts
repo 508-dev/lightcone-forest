@@ -79,6 +79,15 @@ export async function runChecks(db: Kysely<Database>, options: CheckOptions = {}
     if (modelTotal >= minSample && modelErrors / modelTotal > modelRate) {
       problems.push(`model errors: ${modelErrors} of ${modelTotal} model calls failed in the last hour`);
     }
+
+    // 4. A failed deletion-ledger write can resurrect that account on restore; warn for 7 days.
+    const weekAgo = new Date(now.getTime() - 7 * 86_400_000);
+    const ledgerFailures = (await sql<{ n: number }>`select coalesce(sum(count), 0)::int as n from error_event
+      where code = 'deletion-ledger-write-failed' and created_at >= ${weekAgo} and created_at <= ${now}`
+      .execute(db)).rows[0]!.n;
+    if (ledgerFailures > 0) {
+      problems.push(`deletion ledger: ${ledgerFailures} ledger write${ledgerFailures === 1 ? '' : 's'} failed in the last 7 days; a restore could bring those accounts back`);
+    }
   } catch {
     problems.push('database: could not read operational health');
   }

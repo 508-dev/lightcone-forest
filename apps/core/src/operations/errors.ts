@@ -61,8 +61,9 @@ export function sanitizeStack(error: unknown): string {
   } else if (message === '' && (stack.startsWith(`${name}\n`) || stack.startsWith(`${name}\r\n`))) {
     body = stack.slice(name.length).replace(/^\r?\n/, '');
   } else {
-    // Unexpected format: only the trailing contiguous frame block is accepted.
-    body = `\n${stack}`;
+    // The header does not match the error's current name/message (it was changed after
+    // construction): drop the stack entirely rather than guess where message text ends.
+    return '';
   }
   const lines = body.split(/\r?\n/);
   let end = lines.length - 1;
