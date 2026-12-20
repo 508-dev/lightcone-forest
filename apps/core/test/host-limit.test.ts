@@ -109,6 +109,31 @@ test('configured concurrency and minimum start gap apply across callers', { time
   }
 });
 
+test('slow DNS cannot bunch up HTTP request starts', { timeout: 3000 }, async () => {
+  const oldConcurrency = process.env.LF_FETCH_HOST_CONCURRENCY;
+  const oldGap = process.env.LF_FETCH_HOST_GAP_MS;
+  process.env.LF_FETCH_HOST_CONCURRENCY = '2';
+  process.env.LF_FETCH_HOST_GAP_MS = '50';
+  let releaseDns!: () => void;
+  const holdDns = new Promise<void>(resolve => { releaseDns = resolve; });
+  const timer = setTimeout(releaseDns, 120);
+  const starts: number[] = [];
+  try {
+    await Promise.all([1, 2].map(i => fetchGuardedRaw(`https://slow-dns.example/${i}`, {
+      resolveFn: async () => { await holdDns; return resolveFn(); },
+      fetchFn: async () => { starts.push(Date.now()); return new Response('ok'); },
+    })));
+    assert.ok(starts[1]! - starts[0]! >= 40, `starts were ${starts[1]! - starts[0]!} ms apart`);
+  } finally {
+    clearTimeout(timer);
+    releaseDns();
+    if (oldConcurrency === undefined) delete process.env.LF_FETCH_HOST_CONCURRENCY;
+    else process.env.LF_FETCH_HOST_CONCURRENCY = oldConcurrency;
+    if (oldGap === undefined) delete process.env.LF_FETCH_HOST_GAP_MS;
+    else process.env.LF_FETCH_HOST_GAP_MS = oldGap;
+  }
+});
+
 test('challenge pages and repeated timeouts mark a host as blocked', { timeout: 3000 }, async () => {
   const response = await fetchGuardedRaw('https://challenge.example/story', {
     resolveFn, fetchFn: async () => new Response('<title>Just a moment</title>', { headers: { 'content-type': 'text/html' } }),

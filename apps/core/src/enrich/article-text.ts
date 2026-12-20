@@ -75,13 +75,19 @@ async function fetchArticleHtml(
   deps: SsrfDeps = {},
 ): Promise<FetchedWithMeta> {
   let directFailure: Error;
+  let lastHost = new URL(url).hostname;
 
   try {
     const host = new URL(url).hostname;
     if (optedOut(host, (await activeFetchPolicy()).optOut)) throw new UnsupportedContentError('site opted out', 'site opted out');
     if (hostRefusal(host)?.backedOff) throw new HttpStatusError(403);
     const { html } = await fetchArticleGuarded(url, { ...deps, refuseIpLiterals,
-      beforeHop: async target => { await deps.beforeHop?.(target); await checkRobots(target, { ...deps, refuseIpLiterals }); } });
+      beforeHop: async target => {
+        lastHost = target.hostname;
+        if (hostRefusal(lastHost)?.backedOff) throw new HttpStatusError(403);
+        await deps.beforeHop?.(target);
+        await checkRobots(target, { ...deps, refuseIpLiterals });
+      } });
     const article = extractArticle(html);
     if (article.text.trim().length > 0) {
       return { html, wayback: null };
@@ -89,7 +95,7 @@ async function fetchArticleHtml(
     directFailure = new UnsupportedContentError('readability found no article text', 'no article text found');
   } catch (error) {
     if (error instanceof RobotsDeniedError || (error instanceof HttpStatusError && WAYBACK_STATUSES.has(error.status)) ||
-        (error instanceof Error && feedErrorWords(null, error) === 'timed out' && hostRefusal(new URL(url).hostname)?.backedOff)) {
+        (error instanceof Error && feedErrorWords(null, error) === 'timed out' && hostRefusal(lastHost)?.backedOff)) {
       directFailure = error;
     } else if (error instanceof Error && /readability could not parse/i.test(error.message)) {
       directFailure = error;

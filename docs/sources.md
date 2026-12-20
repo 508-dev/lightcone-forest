@@ -29,7 +29,8 @@ and never shown again.
   text supplied with the item; personal URLs are never sent to the archive.
 - The core remembers recent access denials, rate limits, challenge pages and repeated timeouts by
   host. Feed health says when the host may be blocking it. A blocked host is given time before
-  another check; article text can use an archived copy for shared sources while it waits. This
+  another check, including at redirect destinations; article text can use an archived copy for
+  shared sources while it waits. This
   recent host state is held in memory and resets when the core restarts.
 - Guarded requests identify the core as `LightconeForest/<version>` and include an information
   URL. The default is the project repository. An instance admin can change the URL and list hosts
