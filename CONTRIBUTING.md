@@ -28,5 +28,11 @@ Signed-off-by: Your Name <you@example.com>
 
 ## Licence
 
-Lightcone Forest is licensed under the [AGPL-3.0](LICENSE). By contributing, you agree that your
-contributions are licensed under the same terms.
+Lightcone Forest is licensed under the [AGPL-3.0-or-later](LICENSE). By contributing, you agree
+that your contributions are licensed under the same terms.
+
+There is no contributor licence agreement, and there won't be one. Your sign-off is the only
+paperwork. Nobody, the maintainers included, can relicense your contribution under other terms.
+The hosted service the maintainers plan to run
+([roadmap](https://github.com/508-dev/lightcone-forest/issues/42)) uses this same code, in this
+repository, under this licence.

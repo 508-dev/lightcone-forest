@@ -17,3 +17,5 @@ Plain JavaScript with no build step:
 
 Tests: `node --test apps/browser-extension/test/*.test.mjs` (also part of
 `pnpm test`) and `pnpm test:browser` (headless Firefox against local fixtures).
+
+Licence: [AGPL-3.0-or-later](../../LICENSE), like the rest of Lightcone Forest.

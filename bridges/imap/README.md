@@ -49,3 +49,5 @@ test needs `LF_TEST_GREENMAIL=1` and `IMAP_CA_FILE`. GreenMail integration addit
 `LF_TEST_GREENMAIL=1`, `IMAP_ALLOW_PRIVATE_HOSTS=1` and `IMAP_CA_FILE` pointing to
 the test certificate, with GreenMail on loopback ports 993 and 143. Tests use
 only synthetic mail and verify TLS/STARTTLS, read flags, UIDVALIDITY and dedupe.
+
+Licence: [AGPL-3.0-or-later](../../LICENSE), like the rest of Lightcone Forest.

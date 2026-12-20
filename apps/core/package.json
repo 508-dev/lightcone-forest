@@ -2,6 +2,7 @@
   "name": "@lightcone-forest/core",
   "version": "0.0.0",
   "private": true,
+  "license": "AGPL-3.0-or-later",
   "type": "module",
   "scripts": {
     "test": "node --test --test-concurrency=1 'test/*.test.ts'"

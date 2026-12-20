@@ -480,7 +480,8 @@ They also run as a standalone program that pushes through the ingest API with a 
 
 ## 12. Decisions
 
-- **AGPL-3.0.** Anyone who runs a modified core as a service for others shares their changes.
+- **AGPL-3.0-or-later, with no CLA.** Anyone who runs a modified core as a service for others
+  shares their changes. That includes the maintainers: a hosted service runs this same code.
 - **Postgres, not SQLite.** More than one reader needs row-level security, concurrent writers and
   one database to back up. Self-hosting stays small: the core plus one Postgres container.
 - **A Postgres-backed job queue,** so there is nothing else to run.
