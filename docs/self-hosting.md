@@ -101,9 +101,16 @@ Keep `.env` with your backups, or at least `LF_SECRETS_KEY` and `LF_LINK_SECRET`
 secrets key, saved passwords and API keys can't be read, and without the link secret, feedback
 links in old editions stop working.
 
+For scripted, encrypted backups with a tested restore, use `deploy/hosted/backup.sh` and
+`deploy/hosted/restore.sh` with `LF_ENV_FILE=.env`, `LF_COMPOSE_FILE=compose.yaml`,
+`LF_BACKUP_GPG_RECIPIENT`, an off-site `LF_BACKUP_OFFSITE` target and a writeable `LF_BACKUP_DIR`.
+They keep 14 daily and 4 weekly (28-day) encrypted backups and write the last-good stamp `lf check`
+reads. See [operations.md](operations.md) for the variables and restore steps.
+
 Account deletion removes rows from the live database at once, but older backups still hold them until
 those backups are replaced or expired. Keep a backup retention period of at most 30 days if you make
-the 30-day deletion promise in the privacy policy. Deleting a row does not rewrite existing dumps.
+the 30-day deletion promise in the privacy policy; the hosted scripts keep at most 28 days of
+backups. Deleting a row does not rewrite existing dumps.
 
 To restore, with the same `.env` as the backup:
 
@@ -316,7 +323,9 @@ for 14 days, shown on `/admin` and with `lf errors`.
 - `lf errors` prints the last 24 hours of recorded errors grouped by code as JSON.
 - The scripts in `deploy/hosted/` (backup and restore) work for self-hosters too; set
   `LF_ENV_FILE=.env` and `LF_COMPOSE_FILE=compose.yaml`, and see `docs/operations.md` for their
-  variables and retention.
+  variables and retention. To run `lf check` inside the core container, mount the backup directory
+  at `/app/var/backups` (as the hosted compose file does); otherwise run `pnpm lf check` on the
+  host with `LF_BACKUP_STAMP_FILE` pointing at the stamp the backup script wrote.
 
 ```sh
 docker compose exec core lf-entrypoint lf check

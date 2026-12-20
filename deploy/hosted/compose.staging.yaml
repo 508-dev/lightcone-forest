@@ -1,0 +1,36 @@
+# Staging override: same stack with a local fake model server, so staging never calls a real model
+# endpoint. Use it with a separate LF_ENV_FILE, domain and project:
+#
+#   LF_ENV_FILE=/etc/lightcone-forest/staging.env \
+#     docker compose -f deploy/hosted/compose.yaml -f deploy/hosted/compose.staging.yaml up -d
+#
+# The fake server speaks the OpenAI-compatible /models, /chat/completions and /embeddings routes
+# and returns synthetic answers and vectors. It has no dependencies and never leaves the compose
+# network.
+name: lightcone-forest-staging
+
+services:
+  core:
+    depends_on:
+      fake-models:
+        condition: service_healthy
+    environment:
+      LF_LLM_BASE_URL: http://fake-models:8080/v1
+      LF_LLM_MODEL: fake-chat
+      LF_EMBEDDING_BASE_URL: http://fake-models:8080/v1
+      LF_EMBEDDING_MODEL: fake-embedding
+      LF_WAYBACK_FALLBACK: "false"
+
+  fake-models:
+    image: node:22-slim
+    restart: unless-stopped
+    command: ["node", "/fake-models.mjs"]
+    environment:
+      FAKE_MODELS_PORT: "8080"
+    volumes:
+      - ./fake-models.mjs:/fake-models.mjs:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/v1/models').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 10

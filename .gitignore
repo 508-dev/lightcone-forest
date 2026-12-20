@@ -22,6 +22,7 @@ coverage/
 # Runtime output (editions, logs)
 var/
 *.log
+deploy/hosted/backups/
 
 # Local research notes are kept out of the repository.
 research/
