@@ -3,7 +3,7 @@ import type { Database } from '../db/types.ts';
 import { decryptSecret, encryptSecret, secretsKey } from './crypto.ts';
 import { storeCredential, type Credential } from './credentials.ts';
 import { credential, addSocialFeed } from './store.ts';
-import { endpoint, serverUrl, SocialError, SocialInputError, SocialHttp, type SocialDeps } from './http.ts';
+import { endpoint, serverUrl, SocialDeferredError, SocialError, SocialInputError, SocialHttp, type SocialDeps } from './http.ts';
 import type { SocialActor, SocialData, SocialFeed, SocialPage, SocialPost } from './types.ts';
 import { FIRST_FETCH_LOOKBACK_MS, CUSTOM_FEED_CAP, FEED_CAP, staleCursorReset } from './paging.ts';
 import { httpUrl } from '../feeds/sanitize.ts';
@@ -233,6 +233,7 @@ export class Bluesky {
         limit:String(Math.min(100,cap-received)),cursor,
         ...(feed.kind==='custom'?{feed:feed.external_id}:feed.kind==='list'?{list:feed.external_id}:{})}); }
       catch(error) {
+        if(error instanceof SocialDeferredError) throw error;
         if(!received) {
           const reset=staleCursorReset(error,resumed!==undefined&&cursor===resumed,saved);
           if(reset) return reset;

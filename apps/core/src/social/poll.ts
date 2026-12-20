@@ -3,7 +3,7 @@ import type { Database } from '../db/types.ts';
 import { credential, storeSocialPage } from './store.ts';
 import { Bluesky } from './bluesky.ts';
 import { Mastodon } from './mastodon.ts';
-import { SocialError, type SocialDeps } from './http.ts';
+import { SocialDeferredError, SocialError, type SocialDeps } from './http.ts';
 import type { SocialFeed } from './types.ts';
 
 export interface SocialResult { feedId:string; stored:number; received:number; skipped?:boolean; error?:string }
@@ -31,6 +31,13 @@ export async function pollSocialFeed(db: Kysely<Database>, workspaceId: string, 
       next_allowed_at=${client.http.nextAllowed??null} where id=${account.id} and disconnected_at is null`.execute(db);
     await sql`update social_feed set last_error=${page.error??null},next_allowed_at=${client.http.nextAllowed??null} where id=${feed.id}`.execute(db);
   } catch(error) {
+    if (error instanceof SocialDeferredError) {
+      result.skipped=true;
+      await sql`update social_feed set next_allowed_at=${error.retryAt} where id=${feed.id}`.execute(db);
+      await sql`update source_credential set next_allowed_at=${error.retryAt}
+        where id=${feed.credential_id} and disconnected_at is null`.execute(db);
+      return result;
+    }
     const safe=error instanceof SocialError?error:new SocialError();
     result.error=safe.message;
     await sql`update social_feed set last_error=${safe.message},next_allowed_at=${safe.retryAt} where id=${feed.id}`.execute(db);

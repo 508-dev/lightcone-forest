@@ -203,13 +203,14 @@ Enrichers add derived data to an item. They never edit the item itself.
   can fall back to the Internet Archive's closest snapshot (shared sources only).
   Article requests also check a bounded LRU robots.txt cache on every redirect host. The first
   512 KiB are parsed, and the exact product-token group applies over the wildcard. A 4xx other
-  than 408 or 429 allows access; a 5xx, 408, 429 or
-  network failure temporarily disallows it for one hour, leaving article enrichment retryable.
-  Articles explicitly disallowed by robots may use a shared archive copy or the item's supplied text.
+  than 408 or 429 allows access; a 5xx, 408, 429 or network failure temporarily disallows it for
+  one hour, leaving article enrichment retryable; during that hour the item is not ready rather
+  than using feed text. Articles explicitly disallowed by robots may use a shared archive copy or
+  the item's supplied text.
   Feeds do not check robots.txt; crawl delay is
   capped at one minute and also spaces other guarded requests to the host.
-  Three recent article refusals across at least two paths and two sources mark a host blocked for five minutes;
-  a successful request clears the evidence. Refusals, timeouts and narrowly identified challenge
+  Three recent article refusals across at least two paths and two sources mark a host blocked for
+  five minutes (each Hacker News item counts as a source); a successful request clears the evidence. Refusals, timeouts and narrowly identified challenge
   pages count. Blocked hosts are deferred, shown in feed health, and can use the shared archive
   fallback for article text. Host state is process-local.
 - **Article summary:** a one-paragraph summary, key points and a one-line gist, as structured

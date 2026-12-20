@@ -265,6 +265,30 @@ test('a stale resume cursor is dropped so the next fetch starts from the top',as
     } finally {fake.staleCursor=false;}
   }
 });
+test('a paused social host skips the poll without an account error',async()=> {
+  const { noteHostResponse } = await import('../src/enrich/host-limit.ts');
+  for(const [network,server] of [['bluesky','https://paused-pds.example.test'],['mastodon','https://paused-mastodon.example.test']] as const) {
+    const a=await connect(`Paused social ${network}`,network);
+    await sql`update source_credential set server=${server} where id=${a.id}`.execute(t.systemDb);
+    const feed=(await listSocial(t.systemDb,a.workspaceId)).feeds[0]!;
+    noteHostResponse(new URL(server).hostname,429,'1800');
+    const requests=fake.requests.length;
+    const result=await pollSocialFeed(t.systemDb,a.workspaceId,feed.id,fake.deps);
+    assert.equal(result.skipped,true);
+    assert.equal(result.error,undefined);
+    assert.equal(result.stored,0);
+    assert.equal(fake.requests.length,requests);
+    const listed=await listSocial(t.systemDb,a.workspaceId);
+    assert.equal(listed.feeds[0]!.last_error,null);
+    assert.equal(listed.accounts[0]!.last_error,null);
+    assert.ok(listed.feeds[0]!.next_allowed_at!.getTime()>Date.now()+1_000_000);
+    const credentialRow=(await sql<{next_allowed_at:Date|null;last_error:string|null}>`select next_allowed_at,last_error from source_credential where id=${a.id}`.execute(t.systemDb)).rows[0]!;
+    assert.equal(credentialRow.last_error,null);
+    assert.ok(credentialRow.next_allowed_at!.getTime()>Date.now()+1_000_000);
+    const skipped=await fetchSocial(t.systemDb,a.workspaceId,{},fake.deps);
+    assert.ok(skipped.length>0&&skipped.every(r=>r.skipped&&!r.error));
+  }
+});
 test('a 429 persists social feed backoff',async()=> {
   const a=await connect('Rate limited feed');const feed=(await listSocial(t.systemDb,a.workspaceId)).feeds[0]!;
   fake.timelineStatus=429;

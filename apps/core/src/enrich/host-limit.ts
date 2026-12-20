@@ -29,8 +29,7 @@ interface HostState {
   crawlUntil: number;
   refusedUntil: number;
   refusedReason?: string;
-  timeouts: number;
-  lastTimeout: number;
+  lastEvidenceAt: number;
   refusals: Array<{ path: string; source: string; at: number }>;
   timer?: ReturnType<typeof setTimeout>;
 }
@@ -50,13 +49,13 @@ function stateFor(host: string): HostState {
   const now = Date.now();
   if (++lookups % 256 === 0) {
     for (const [name, state] of hosts) {
-      if (!state.active && !state.waiters.length && Math.max(state.blockedUntil, state.nextStart, state.crawlUntil, state.refusedUntil, state.lastTimeout + 600_000) <= now) hosts.delete(name);
+      if (!state.active && !state.waiters.length && Math.max(state.blockedUntil, state.nextStart, state.crawlUntil, state.refusedUntil, state.lastEvidenceAt + 600_000) <= now) hosts.delete(name);
     }
   }
   const name = key(host);
   let state = hosts.get(name);
   if (!state) {
-    state = { active: 0, waiters: [], blockedUntil: 0, nextStart: 0, lastStart: 0, crawlDelay: 0, crawlUntil: 0, refusedUntil: 0, timeouts: 0, lastTimeout: 0, refusals: [] };
+    state = { active: 0, waiters: [], blockedUntil: 0, nextStart: 0, lastStart: 0, crawlDelay: 0, crawlUntil: 0, refusedUntil: 0, lastEvidenceAt: 0, refusals: [] };
     hosts.set(name, state);
   }
   return state;
@@ -94,7 +93,7 @@ function pump(host: string, state: HostState): void {
       released = true;
       state.active--;
       pump(host, state);
-      if (!state.active && !state.waiters.length && Math.max(state.blockedUntil, state.nextStart, state.crawlUntil, state.refusedUntil, state.lastTimeout + 600_000) <= Date.now() && hosts.get(key(host)) === state) hosts.delete(key(host));
+      if (!state.active && !state.waiters.length && Math.max(state.blockedUntil, state.nextStart, state.crawlUntil, state.refusedUntil, state.lastEvidenceAt + 600_000) <= Date.now() && hosts.get(key(host)) === state) hosts.delete(key(host));
     });
   }
 }
@@ -119,7 +118,7 @@ export function forgetHostCrawlDelay(host: string, expiresAt: number): void {
   if (!state || state.crawlUntil !== expiresAt) return;
   state.crawlDelay = 0;
   state.crawlUntil = 0;
-  if (!state.active && !state.waiters.length && Math.max(state.blockedUntil, state.nextStart, state.refusedUntil, state.lastTimeout + 600_000) <= Date.now()) hosts.delete(key(host));
+  if (!state.active && !state.waiters.length && Math.max(state.blockedUntil, state.nextStart, state.refusedUntil, state.lastEvidenceAt + 600_000) <= Date.now()) hosts.delete(key(host));
 }
 
 function signalError(signal: AbortSignal): unknown {
@@ -150,7 +149,7 @@ export function noteHostResponse(host: string, status: number, retryAfter: strin
   if (status !== 408 && status !== 429 && status !== 503) {
     if (status === 200) {
       const state = hosts.get(key(host));
-      if (state) { state.timeouts = 0; state.refusals = []; if (state.blockedUntil <= now) { state.refusedUntil = 0; state.refusedReason = undefined; } }
+      if (state) { state.refusals = []; if (state.blockedUntil <= now) { state.refusedUntil = 0; state.refusedReason = undefined; } }
     }
     return;
   }
@@ -170,7 +169,7 @@ export function noteHostRefusal(host: string, path: string, reason: string, now 
   const id = createHash('sha256').update(path).digest('hex').slice(0, 16);
   const sourceId = createHash('sha256').update(source).digest('hex').slice(0, 16);
   state.refusals = [...state.refusals.filter(entry => now - entry.at < 600_000), { path: id, source: sourceId, at: now }].slice(-100);
-  state.lastTimeout = now;
+  state.lastEvidenceAt = now;
   if (state.refusals.length < 3 || new Set(state.refusals.map(entry => entry.path)).size < 2 || new Set(state.refusals.map(entry => entry.source)).size < 2) return;
   state.refusedReason = reason;
   state.refusedUntil = now + 300_000;
@@ -181,8 +180,6 @@ export function noteHostRefusal(host: string, path: string, reason: string, now 
 export function noteHostTimeout(host: string, path: string, now = Date.now(), source?: string): void {
   const state = stateFor(host);
   if (state.refusedUntil <= now) state.refusedReason = undefined;
-  state.timeouts = now - state.lastTimeout < 3_600_000 ? state.timeouts + 1 : 1;
-  state.lastTimeout = now;
   noteHostRefusal(host, path, 'requests repeatedly timed out', now, source);
 }
 

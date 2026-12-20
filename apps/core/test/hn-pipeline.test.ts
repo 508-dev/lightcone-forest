@@ -1,6 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createServer } from 'node:http';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
@@ -63,6 +64,40 @@ test('the core does not fetch an opted-out HN origin', {timeout:30000}, async ()
     await jobs?.stop();
     configureFetchPolicyDb(undefined);
     await saveFetchPolicy(t.systemDb, {infoUrl:'https://info.example.test/',optOut:[]}, null);
+  }
+});
+
+test('the HN redirect path checks the opt-out list before fetching the target', {timeout:30000}, async () => {
+  const workspace = await createWorkspaceUser(t.systemDb, 'HN redirect opt-out', 'reader');
+  await subscribeHn(workspace.workspaceId);
+  let targetFetches = 0, redirectFetches = 0;
+  const target = createServer((_req, res) => { targetFetches++; res.setHeader('content-type', 'text/html'); res.end('<table class="itemlist"></table>'); });
+  await new Promise<void>(resolve => target.listen(0, '127.0.0.2', resolve));
+  const targetOrigin = `http://127.0.0.2:${(target.address() as {port:number}).port}`;
+  const redirector = createServer((req, res) => { redirectFetches++; res.writeHead(302, {location: `${targetOrigin}${req.url}`}); res.end(); });
+  await new Promise<void>(resolve => redirector.listen(0, '127.0.0.1', resolve));
+  const redirectOrigin = `http://127.0.0.1:${(redirector.address() as {port:number}).port}`;
+  await saveFetchPolicy(t.systemDb, {infoUrl:'https://info.example.test/',optOut:['127.0.0.2']}, null);
+  configureFetchPolicyDb(t.systemDb);
+  let jobs: Awaited<ReturnType<typeof startJobs>> | undefined;
+  try {
+    jobs = await startJobs(t.systemPool, t.systemDb, pipelineHandlers(t.systemDb, readConfig(), {
+      hn: {frontOrigin: redirectOrigin, firebaseOrigin: redirectOrigin, algoliaOrigin: redirectOrigin},
+    }));
+    const request = await requestRun(t.systemDb, workspace.workspaceId, workspace.userId, '2026-02-20', ['hn']);
+    await run(request.id);
+    assert.equal((await step(request.id, 'hn')).status, 'failed');
+    assert.match((await step(request.id, 'hn')).message, /opted out/i);
+    assert.ok(redirectFetches >= 1);
+    assert.equal(targetFetches, 0);
+  } finally {
+    await jobs?.stop();
+    configureFetchPolicyDb(undefined);
+    await saveFetchPolicy(t.systemDb, {infoUrl:'https://info.example.test/',optOut:[]}, null);
+    await Promise.all([
+      new Promise<void>(resolve => { redirector.closeAllConnections(); redirector.close(() => resolve()); }),
+      new Promise<void>(resolve => { target.closeAllConnections(); target.close(() => resolve()); }),
+    ]);
   }
 });
 
