@@ -47,7 +47,7 @@ test('invite attaches the single existing user; setup is one-time; login, backof
   assert.notEqual(signedIn.token, created.token);
   // Disabling the last active instance admin is refused; this fixture tests ordinary account disabling.
   await sql`update app_user set is_admin=false where id=${ws.userId}`.execute(t.systemDb);
-  await withSystem(t.systemDb, db => disableLogin(db, 'reader@example.test'));
+  await disableLogin(t.systemDb, 'reader@example.test');
   assert.equal(await auth.resolve(signedIn.token), null);
   assert.equal(await auth.login('reader@example.test', password), null);
 });

@@ -195,7 +195,7 @@ export function readZip(input: Buffer, limits: ZipReadLimits, opts: { skip?: (na
       continue;
     }
     const compressed = input.subarray(dataStart, dataStart + compressedSize);
-    if (method === 8 && uncompressedSize > 1024 * 1024 && compressedSize > 0 && uncompressedSize / compressedSize > 100) {
+    if (method === 8 && uncompressedSize >= 256 * 1024 && compressedSize > 0 && uncompressedSize / compressedSize > 100) {
       throw new ZipError('This export is too large to unpack.');
     }
     let data: Buffer;
@@ -219,5 +219,8 @@ export function readZip(input: Buffer, limits: ZipReadLimits, opts: { skip?: (na
     pos += 46 + nameLength + extraLength + commentLength;
   }
   if (pos !== centralOffset + centralSize) throw new ZipError('This is not a valid export archive.');
+  if (totalUncompressed >= 1024 * 1024 && totalUncompressed > 100 * input.length) {
+    throw new ZipError('This export is too large to unpack.');
+  }
   return files;
 }
