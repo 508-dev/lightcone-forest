@@ -19,6 +19,8 @@ import { sql, type Kysely } from 'kysely';
 import type { Database } from './db/types.ts';
 import { requestRun } from './pipeline/runs.ts';
 import { HN_SETTLE_MS } from './pipeline/steps.ts';
+import { addDays, slotInstant, wallClock } from './local-time.ts';
+export { addDays, slotInstant, wallClock };
 
 export const DEFAULT_TIME = '06:00';
 export const CATCH_UP_KEY = 'schedule.catch_up_hours';
@@ -34,42 +36,7 @@ export interface ScheduleRow {
 }
 export interface WorkspaceSchedule extends ScheduleRow { name: string; slug: string; timezone: string; hn_subscribed: boolean }
 
-/** The local date and minute of the day at an instant. */
-export function wallClock(at: Date, timezone: string): { date: string; minutes: number } {
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(at);
-  const part = (type: string) => parts.find((p) => p.type === type)!.value;
-  return { date: `${part('year')}-${part('month')}-${part('day')}`, minutes: Number(part('hour')) * 60 + Number(part('minute')) };
-}
-const localMs = (at: number, timezone: string) => {
-  const wall = wallClock(new Date(at), timezone);
-  return Date.parse(`${wall.date}T00:00:00Z`) + wall.minutes * MINUTE;
-};
-export function addDays(date: string, days: number): string {
-  const d = new Date(`${date}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10);
-}
 export function validTime(value: string): boolean { return /^([01]\d|2[0-3]):[0-5]\d$/.test(value); }
-
-/**
- * The first instant on a local date whose wall clock reads `time` or later. When clocks fall back and
- * the time happens twice, that is the first; when they spring forward over it, the first minute after.
- */
-export function slotInstant(date: string, time: string, timezone: string): Date {
-  const [h, m] = time.split(':').map(Number) as [number, number];
-  const target = Date.parse(`${date}T00:00:00Z`) + (h * 60 + m) * MINUTE;
-  // The UTC offsets in force a day either side cover both sides of any clock change that day.
-  const offsets = new Set([-1, 0, 1].map((days) => { const probe = target + days * 86_400_000; return localMs(probe, timezone) - probe; }));
-  const candidates = [...offsets].map((offset) => target - offset);
-  const exact = candidates.filter((c) => localMs(c, timezone) === target);
-  if (exact.length) return new Date(Math.min(...exact));
-  // A spring-forward gap: find the first minute whose wall clock is past the target.
-  let lo = Math.min(...candidates), hi = Math.max(...candidates);
-  while (hi - lo > MINUTE) {
-    const mid = lo + Math.floor((hi - lo) / 2 / MINUTE) * MINUTE;
-    if (localMs(mid, timezone) >= target) hi = mid; else lo = mid;
-  }
-  return new Date(hi);
-}
 
 /** The local date of the latest slot at or before `now`. */
 export function latestPastSlot(now: Date, time: string, timezone: string): string {
@@ -222,7 +189,7 @@ export async function tick(db: Kysely<Database>, now: Date, log: (message: strin
       const owner = (await sql<{ user_id: string }>`select m.user_id from membership m join app_user u on u.id = m.user_id
         where m.workspace_id = ${ws.workspace_id} order by (m.role = 'owner') desc, m.created_at limit 1`.execute(db)).rows[0];
       if (!owner) { await record('no-account', 'This workspace has no account to run as.'); continue; }
-      const run = await requestRun(db, ws.workspace_id, owner.user_id, editionDay);
+      const run = await requestRun(db, ws.workspace_id, owner.user_id, editionDay, undefined, false, { origin: 'schedule' });
       if ((run as { existing?: boolean }).existing) { outcomes.push({ workspaceId: ws.workspace_id, day, outcome: 'waiting' }); break; }
       await record('queued', `Made the edition of ${editionDay}.`, run.id);
       log(`Schedule: ${ws.slug}: queued the edition of ${editionDay}.`);

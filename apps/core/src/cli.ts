@@ -35,6 +35,7 @@ import { assertNotGfDatabase, DEMO_DEFAULT_BASE_URL, DEMO_DEFAULT_TODAY, seedDem
 import { getSetting, setSetting, settingDefault, SETTING_KEYS } from './edition/settings.ts';
 import { all, one, parseArgs } from './args.ts';
 import type { Database } from './db/types.ts';
+import { assignPlan, createPlan, editPlan, LIMIT_LABELS, listPlans, validatePlanLimits, workspaceUsage, type LimitKey } from './quotas.ts';
 
 const USAGE = `Lightcone Forest CLI (lf)
 
@@ -59,6 +60,14 @@ const USAGE = `Lightcone Forest CLI (lf)
   lf account import                  <zip> --email <email> [--workspace W]
                                     import an export into that reader's workspace
   lf schedule status                 each workspace's daily edition schedule and next run
+  lf plans list                      list quota plans and how many workspaces use each
+  lf plans create <name> [--active-feeds N] [--new-feeds-per-day N] [--social-accounts N]
+                                     [--newsletters-per-day N] [--captures-per-day N]
+                                     [--model-tokens-per-day N] [--manual-builds-per-day N]
+  lf plans edit <name> [--limit N|unlimited ...]
+                                     change one or more limits; "unlimited" removes a limit
+  lf plans assign --workspace W --plan P
+  lf plans usage --workspace W       today's usage against the workspace's plan
   lf feeds poll                      [--workspace W] [--source ID]
   lf feeds import-opml               --workspace W <file> [--personal]
   lf feeds export-opml               --workspace W [--include-personal] [--out FILE]
@@ -203,6 +212,97 @@ async function runAdmin(
     default:
       throw new Error(`unknown admin command: ${sub}\n${USAGE}`);
   }
+}
+
+const LIMIT_FLAGS: Record<string, LimitKey> = {
+  'active-feeds': 'active_feeds', 'active-feeds-per-day': 'active_feeds',
+  'new-feeds': 'new_feeds_per_day', 'new-feeds-per-day': 'new_feeds_per_day',
+  'social-accounts': 'social_accounts',
+  'newsletters': 'newsletters_per_day', 'newsletters-per-day': 'newsletters_per_day',
+  'captures': 'captures_per_day', 'captures-per-day': 'captures_per_day',
+  'model-tokens': 'model_tokens_per_day', 'model-tokens-per-day': 'model_tokens_per_day',
+  'manual-builds': 'manual_builds_per_day', 'manual-builds-per-day': 'manual_builds_per_day',
+};
+
+function parsePlanLimitFlags(flags: Map<string, string[]>): Partial<Record<LimitKey, number | null>> {
+  const changes: Partial<Record<LimitKey, number | null>> = {};
+  for (const [flag, values] of flags) {
+    const key = LIMIT_FLAGS[flag];
+    if (!key) throw new Error(`Unknown plan limit option: --${flag}`);
+    if (values.length !== 1) throw new Error(`Pass --${flag} once.`);
+    const raw = values[0]!.trim().toLowerCase();
+    if (raw === '' || raw === 'true' || ['unlimited', 'none', 'null', 'off'].includes(raw)) {
+      changes[key] = null;
+      continue;
+    }
+    if (!/^\d+$/.test(raw)) throw new Error(`${LIMIT_LABELS[key]} must be a whole number of 0 or more, or "unlimited".`);
+    const value = Number(raw);
+    const checked = validatePlanLimits({ [key]: value });
+    if (!checked.ok) throw new Error(checked.error);
+    changes[key] = value;
+  }
+  return changes;
+}
+
+async function runPlans(
+  db: Kysely<Database>,
+  sub: string,
+  positional: string[],
+  flags: Map<string, string[]>,
+): Promise<void> {
+  const rejectUnknown = (allowed: string[]) => {
+    for (const flag of flags.keys()) if (!allowed.includes(flag) && !(flag in LIMIT_FLAGS) && sub !== 'assign' && sub !== 'usage') {
+      throw new Error(`Unknown plan limit option: --${flag}`);
+    }
+  };
+  if (sub === 'list') {
+    rejectUnknown([]);
+    printJson(await listPlans(db));
+    return;
+  }
+  if (sub === 'create') {
+    const name = positional[2];
+    if (!name) throw new Error('plans create requires a <name>');
+    rejectUnknown([]);
+    const limits = Object.fromEntries(Object.entries(parsePlanLimitFlags(flags)).filter(([, v]) => v !== null));
+    printJson(await createPlan(db, name, limits));
+    return;
+  }
+  if (sub === 'edit') {
+    const name = positional[2];
+    if (!name) throw new Error('plans edit requires a <name>');
+    rejectUnknown([]);
+    const changes = parsePlanLimitFlags(flags);
+    if (!Object.keys(changes).length) throw new Error('plans edit needs at least one limit option.');
+    printJson(await editPlan(db, name, changes));
+    return;
+  }
+  if (sub === 'assign') {
+    for (const flag of flags.keys()) if (!['workspace', 'plan'].includes(flag)) throw new Error(`Unknown option: --${flag}`);
+    const workspace = one(flags, 'workspace'), plan = one(flags, 'plan');
+    if (!workspace || !plan) throw new Error('plans assign requires --workspace W and --plan P');
+    printJson(await assignPlan(db, workspace, plan));
+    return;
+  }
+  if (sub === 'usage') {
+    for (const flag of flags.keys()) if (flag !== 'workspace') throw new Error(`Unknown option: --${flag}`);
+    const workspace = one(flags, 'workspace');
+    if (!workspace) throw new Error('plans usage requires --workspace W');
+    const row = (await sql<{ id: string; slug: string; name: string }>`select id, slug, name from workspace
+      where slug = ${workspace} or id::text = ${workspace}`.execute(db)).rows[0];
+    if (!row) throw new Error(`workspace not found: ${workspace}`);
+    const usage = await workspaceUsage(db, row.id);
+    printJson({
+      workspace: { id: row.id, slug: row.slug, name: row.name },
+      plan: usage.plan, timezone: usage.timezone, day: usage.day,
+      resetsAt: usage.dayEnd.toISOString(), limits: usage.limits,
+      usage: Object.fromEntries(usage.entries.map(entry => [entry.key,
+        { used: entry.used, limit: entry.limit, resetsAt: entry.resetAt?.toISOString() ?? null }])),
+      entries: usage.entries,
+    });
+    return;
+  }
+  throw new Error(`unknown plans command: ${sub ?? ''}\n${USAGE}`);
 }
 
 async function runSettings(
@@ -472,6 +572,18 @@ export async function main(): Promise<void> {
           last: s.last_day ? { day: s.last_day, outcome: s.last_outcome, message: s.last_message } : null };
       }) });
     } finally { await pool.end(); }
+    return;
+  }
+
+  if (command === 'plans') {
+    const sub = positional[1];
+    if (!sub) throw new Error(`plans requires a subcommand\n${USAGE}`);
+    const systemPool = createPool(config.db, config.db.system);
+    try {
+      await withSystem(createKysely(systemPool), db => runPlans(db, sub, positional, flags));
+    } finally {
+      await systemPool.end();
+    }
     return;
   }
 
