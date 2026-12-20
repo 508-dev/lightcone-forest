@@ -27,6 +27,8 @@ On the page, each endpoint has a base URL, a model name and an optional API key.
 - **Prices** are optional USD per million tokens: input and output for chat, input for embeddings.
   Leave an unknown price blank; zero means free. Changes are kept in the price history. Prices apply
   to the named model when each usage row is written, and changing them never changes older rows.
+  When changing the model, unchanged prices are cleared unless you confirm that they apply to the
+  new model. Prices for a different model are not shown as current.
 - **Model usage** shows calls, tokens and cost by workspace, feature and model for the last 7 and
   30 days. Shared work has its own line. If any call in a line has no known price, its cost says
   "no price set". Usage recorded before prices were introduced is unpriced.

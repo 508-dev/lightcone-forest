@@ -72,10 +72,11 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         ${key.source === 'saved' ? html`<label><input type="checkbox" name="clear_key" value="1"> Forget the saved key</label>` : html``}
         <label for="${id('input_price')}">Input price (USD per million tokens)</label>
         <input id="${id('input_price')}" name="input_price" type="number" min="0" max="1000000" step="any" value="${values[id('input_price')] ?? v.inputPrice}" ${invalid(id('input_price'), errors)}>
-        ${fieldError(id('input_price'), errors)}<small>Leave blank if the price is unknown.</small>
+        ${fieldError(id('input_price'), errors)}<small>Leave blank if the price is unknown. When changing models, unchanged prices are cleared unless confirmed below.</small>
         ${endpoint === 'chat' ? html`<label for="${id('output_price')}">Output price (USD per million tokens)</label>
         <input id="${id('output_price')}" name="output_price" type="number" min="0" max="1000000" step="any" value="${values[id('output_price')] ?? v.outputPrice}" ${invalid(id('output_price'), errors)}>
         ${fieldError(id('output_price'), errors)}` : html``}
+        <label><input type="checkbox" name="confirm_prices" value="1"> Apply unchanged prices to a different model</label>
         ${template ? html`<fieldset><legend>Query prefix</legend>
           <p>Your likes, interests and mutes are compared with stories as queries. Some embedding models expect an instruction before
             each query; most need none. Changing this re-embeds those texts as they are next used.</p>
@@ -114,7 +115,7 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <p>Last 7 and 30 days. A group with any unpriced calls says no price set.</p>
         ${join([7,30].map(days => html`<h3>Last ${days} days</h3>
           <table><thead><tr><th scope="col">Workspace</th><th scope="col">Feature</th><th scope="col">Model</th><th scope="col">Calls</th><th scope="col">Input tokens</th><th scope="col">Output tokens</th><th scope="col">Cost</th></tr></thead>
-          <tbody>${join(view.usage.filter(row => row.days === days).map(row => html`<tr><td>${row.workspace}</td><td>${row.feature}</td><td>${row.model}</td><td>${row.calls}</td><td>${row.input_tokens}</td><td>${row.output_tokens}</td><td>${row.cost === null ? 'no price set' : `$${row.cost}`}</td></tr>`))}</tbody></table>`))}
+          <tbody>${join(view.usage.filter(row => row.days === days).map(row => html`<tr><td>${row.workspace}</td><td>${row.feature}</td><td>${row.model}</td><td>${row.calls}</td><td>${row.input_tokens}</td><td>${row.output_tokens}</td><td>${row.cost === null ? 'no price set' : /^0(?:\.0+)?$/.test(row.cost) ? '$0' : `$${row.cost}`}</td></tr>`))}</tbody></table>`))}
       </section>
       <section><h2>Recent price changes</h2><ul>${join(view.priceHistory.map(change => html`<li>${localTime(new Date(change.created_at), tz)} (UTC): ${change.key}: ${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}</li>`))}</ul></section>
       <section aria-labelledby="reembed" id="reembed-section" tabindex="-1" ${active ? html`data-poll="/settings/models"` : html``}>
@@ -164,7 +165,7 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       return back;
     }
     try {
-      const result = await ctx.actions.saveModels(session, endpoint, { baseUrl, model, apiKey, clearKey: formText(form, 'clear_key') === '1', queryTemplate: template, inputPrice, outputPrice });
+      const result = await ctx.actions.saveModels(session, endpoint, { baseUrl, model, apiKey, clearKey: formText(form, 'clear_key') === '1', queryTemplate: template, inputPrice, outputPrice, confirmPrices: formText(form, 'confirm_prices') === '1' });
       await ctx.auth.flash(session, { message: `${ENDPOINT_LABEL[endpoint]} saved.${changedText(result.embeddingModelChanged)}` });
     } catch (error) {
       if (!(error instanceof ModelSettingsError)) throw error;

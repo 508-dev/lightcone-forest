@@ -127,18 +127,20 @@ export async function describeModels(db: Kysely<Database>, base: EnrichConfig = 
         : { set: false, source: 'unset' as const, unreadable };
   };
   const embeddingModel = field(saved.embedding?.model, base.embedding.model);
+  const chatModel = field(saved.chat?.model, base.articleSummary.model);
   return {
     chat: {
       baseUrl: field(saved.chat?.baseUrl, base.articleSummary.baseUrl),
-      model: field(saved.chat?.model, base.articleSummary.model),
+      model: chatModel,
       apiKey: keyView('chat', saved.chat?.apiKey, base.articleSummary.apiKey),
-      inputPrice: saved.chat?.inputPrice?.toString() ?? '', outputPrice: saved.chat?.outputPrice?.toString() ?? '',
+      inputPrice: saved.chat?.priceModel === chatModel.value ? saved.chat?.inputPrice?.toString() ?? '' : '',
+      outputPrice: saved.chat?.priceModel === chatModel.value ? saved.chat?.outputPrice?.toString() ?? '' : '',
     },
     embedding: {
       baseUrl: field(saved.embedding?.baseUrl, base.embedding.baseUrl),
       model: embeddingModel,
       apiKey: keyView('embedding', saved.embedding?.apiKey, base.embedding.apiKey),
-      inputPrice: saved.embedding?.inputPrice?.toString() ?? '', outputPrice: '',
+      inputPrice: saved.embedding?.priceModel === embeddingModel.value ? saved.embedding?.inputPrice?.toString() ?? '' : '', outputPrice: '',
       queryTemplate: field(saved.embedding?.queryTemplate, base.embedding.queryTemplate),
       suggestedTemplate: suggestsQueryTemplate(embeddingModel.value),
     },
@@ -163,6 +165,7 @@ export interface EndpointInput {
   queryTemplate?: string;
   inputPrice?: string;
   outputPrice?: string;
+  confirmPrices?: boolean;
 }
 
 export function validBaseUrl(value: string): string {
@@ -217,12 +220,17 @@ export async function saveEndpoint(db: Kysely<Database>, endpoint: Endpoint, inp
     const current = { ...saved[endpoint] };
     const env = endpoint === 'chat' ? base.articleSummary : base.embedding;
     const keep = (value: string, envValue: string | undefined) => (value === (envValue ?? '') ? undefined : value);
+    const bindPrice = (submitted: string | undefined, parsed: number | undefined, previous: number | undefined) => {
+      if (submitted === undefined) return current.priceModel === model ? previous : undefined;
+      if (current.priceModel !== model && previous !== undefined && parsed === previous && !input.confirmPrices) return undefined;
+      return parsed;
+    };
     const next: SavedEndpoint = {
       baseUrl: keep(baseUrl, env.baseUrl),
       model: keep(model, env.model),
       apiKey: newKey ? encryptSecret(newKey, secretContext(endpoint)) : input.clearKey ? undefined : current.apiKey,
-      inputPrice: input.inputPrice === undefined ? (current.priceModel === model ? current.inputPrice : undefined) : inputPrice,
-      outputPrice: endpoint === 'chat' ? (input.outputPrice === undefined ? (current.priceModel === model ? current.outputPrice : undefined) : outputPrice) : undefined,
+      inputPrice: bindPrice(input.inputPrice, inputPrice, current.inputPrice),
+      outputPrice: endpoint === 'chat' ? bindPrice(input.outputPrice, outputPrice, current.outputPrice) : undefined,
       priceModel: model,
     };
     if (endpoint === 'embedding') {
