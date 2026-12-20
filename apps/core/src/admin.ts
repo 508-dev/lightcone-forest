@@ -2,6 +2,7 @@ import { sql, type Kysely } from 'kysely';
 import { tokenScopesSchema } from '@lightcone-forest/schema';
 import type { Database } from './db/types.ts';
 import { generateToken, hashToken } from './tokens.ts';
+import { initializeSchedule } from './instance/features.ts';
 
 export function slugify(name: string): string {
   const slug = name
@@ -20,7 +21,9 @@ export async function createWorkspace(
     insert into workspace (name, slug) values (${name}, ${slug})
     returning id, slug
   `.execute(db);
-  return result.rows[0]!;
+  const workspace = result.rows[0]!;
+  await initializeSchedule(db, workspace.id);
+  return workspace;
 }
 
 export async function createUser(

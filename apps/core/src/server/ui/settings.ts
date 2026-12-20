@@ -121,7 +121,9 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
     const feedWeights=values['social.feed_weights'] as Record<string,number>;
     const day=flash.values?.day ?? flash.previewDay ?? yesterdayInZone(String(values['edition.timezone']));
     const preview=flash.previewDay ? await ctx.actions.preview(session,flash.previewDay) : undefined;
+    const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
     return c.html(page('Edition settings',html`${notices(flash)}<p><a href="/settings/interests">Interests</a> · Review and edit what your filter looks for.</p>
+      ${readerSchedules ? html`<p><a href="/settings/my-schedule">My schedule</a> · Choose when this workspace's edition is made.</p>` : html``}
       <form data-swap="#main" method="post" action="/settings/edition">${hiddenCsrf(session)}
       <fieldset><legend>Length</legend>${field('edition.word_budget')}${field('edition.min_leads')}${field('edition.max_leads')}<p>A tight budget may produce fewer leads than the minimum.</p></fieldset>
       <fieldset><legend>Style</legend>${field('edition.style')}${field('edition.show_theme_links')}</fieldset>

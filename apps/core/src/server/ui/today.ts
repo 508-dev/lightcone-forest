@@ -105,6 +105,7 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const [social, mailbox, health, models, notice, schedule] = await Promise.all([ctx.actions.socialList(session), ctx.actions.mailboxInfo(session),
       ctx.actions.modelHealth(session), ctx.actions.modelConfig(session), ctx.actions.modelNotice(session), ctx.actions.scheduleFor(session)]);
     const zone = data.settings.timezone;
+    const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
     const yesterday = yesterdayInZone(zone);
     const day = validDay(c.req.query('day')) ? c.req.query('day')! : yesterday;
     const active = !!data.run && ACTIVE_STATUSES.includes(data.run.status);
@@ -126,7 +127,7 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <label for="day">Edition day (${zone})</label><input id="day" name="day" type="date" value="${day}" required>
       <button ${disabled}>Make yesterday's edition</button>
       <p>Yesterday is filled in. Pick another day to make that day's edition instead. This fetches every source, enriches the stories and builds the edition.</p>
-      <p id="schedule-status">${nextEditionText(schedule, enabled)}${session.isAdmin ? html` <a href="/settings/schedule">Change the schedule</a>` : html``}</p>
+      <p id="schedule-status">${nextEditionText(schedule, enabled)}${session.isAdmin ? html` <a href="/settings/schedule">Change the schedule</a>` : readerSchedules ? html` <a href="/settings/my-schedule">Change the schedule</a>` : html``}</p>
       <details><summary>Advanced</summary><p>Run one step on its own for the day above.</p>
       <label for="refresh-hn"><input id="refresh-hn" type="checkbox" name="refreshHn" value="1"> Fetch Hacker News again even if that day is already complete</label>
       <ul class="actions">${join(STEPS.map(name => html`<li><button name="step" value="${name}" ${disabled}>${labels[name]}</button></li>`))}</ul></details></form></section>
@@ -136,8 +137,8 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <p>Connect a model, then the sources you want (you don't need every one), then make an edition.</p><ol>
       <li>${modelsReady ? '✓' : '○'} ${session.isAdmin ? html`<a href="/settings/models">Connect a model</a>` : html`Connect a model`}: ${modelsReady ? 'Both models answer.' :
         session.isAdmin ? 'Set a language model and an embedding model under Settings → Models.' : 'The instance admin sets them under Settings → Models.'}<ul>
-        ${modelLine('Language model', models.llm, models.llmUrl, health.llm)}
-        ${modelLine('Embedding model', models.embedding, models.embeddingUrl, health.embedding)}
+        ${session.isAdmin ? modelLine('Language model', models.llm, models.llmUrl, health.llm) : html`<li>Language model: ${health.llm ? 'answering.' : 'not answering.'}</li>`}
+        ${session.isAdmin ? modelLine('Embedding model', models.embedding, models.embeddingUrl, health.embedding) : html`<li>Embedding model: ${health.embedding ? 'answering.' : 'not answering.'}</li>`}
       </ul><p>Checked at most once a minute. Fetching works without models; enriching and building need both.</p></li>
       <li>Sources<ul>
         ${item('Feeds', data.sources.some(s => s.kind === 'rss'), '/sources', 'Add a feed or import OPML.', 'Subscribed.')}
@@ -153,7 +154,7 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       ${item('A feed reader', reader.some(t => t.last_used_at), '/feed-reader', reader.length ? 'A feed link exists but no reader has fetched it yet.' : 'Create a feed link to read editions in your feed reader.', 'Subscribed.')}
       </ol></section>
       <details><summary>How this works</summary>
-      <p>Nothing runs on its own unless the instance admin turns on this workspace's schedule (Settings → Schedule): then the edition for yesterday is made every day at a set time, with the same steps as the button. Otherwise each step runs only when you press a button here.</p>
+      <p>${readerSchedules ? html`Nothing runs on its own unless this workspace's schedule is on` : html`Nothing runs on its own unless the instance admin turns on this workspace's schedule (Settings → Schedule)`}: then the edition for yesterday is made every day at a set time, with the same steps as the button. Otherwise each step runs only when you press a button here.</p>
       <ul>
         <li><strong>${labels.hn}</strong> reads that day's Hacker News front page (a UTC day) with its comments. A day that is already complete is not fetched again.</li>
         <li><strong>${labels.feeds}</strong> checks your subscribed feeds. A feed is fetched at most every five minutes, and failing feeds back off.</li>
