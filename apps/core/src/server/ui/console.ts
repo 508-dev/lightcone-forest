@@ -22,14 +22,24 @@ const ACTION_WORDS: Record<string, string> = {
   suspend: 'Suspended account', unsuspend: 'Unsuspended account', plan_assign: 'Assigned plan', export: 'Exported accounts CSV',
 };
 
-interface ListQuery { search: string; sort: AccountSort; dir: 'asc' | 'desc'; page: number }
+const MAX_PAGE = 1_000_000;
+interface ListQuery { search: string; sort: AccountSort; dir: 'asc' | 'desc'; page: number; pageError?: string }
 
 function parseListQuery(query: Record<string, string | undefined>): ListQuery {
   const search = (query.q ?? '').trim().slice(0, 320);
   const sort = (ACCOUNT_SORTS as readonly string[]).includes(query.sort ?? '') ? query.sort as AccountSort : 'email';
   const dir = query.dir === 'desc' ? 'desc' as const : 'asc' as const;
-  const page = /^\d+$/.test(query.page ?? '') && Number(query.page) >= 1 ? Number(query.page) : 1;
-  return { search, sort, dir, page };
+  const rawPage = query.page ?? '';
+  let page = 1;
+  let pageError: string | undefined;
+  if (rawPage !== '') {
+    if (!/^\d+$/.test(rawPage) || Number(rawPage) < 1 || Number(rawPage) > MAX_PAGE) {
+      pageError = `Page must be a whole number from 1 to ${MAX_PAGE}.`;
+    } else {
+      page = Number(rawPage);
+    }
+  }
+  return { search, sort, dir, page, ...(pageError ? { pageError } : {}) };
 }
 
 function listPath(q: Pick<ListQuery, 'search' | 'sort' | 'dir'> & { page?: number }): string {
@@ -81,16 +91,25 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const session = c.get('session');
     await requireAdmin(ctx, session);
     const flash = await ctx.auth.takeFlash(session);
-    const [queue, runs, feeds, hosts, errors, dbBytes, actions, disk] = await Promise.all([
+    const [queue, runs, feeds, hostRows, errors, dbBytes, actions, disk] = await Promise.all([
       queueDepth(db), runsLast24h(db), feedHealthCounts(db), sharedFeedHosts(db),
       modelErrors24h(db), databaseSize(db), actionLog(db, { limit: 50 }), diskFree(),
     ]);
     const blocked = blockedHosts();
+    // A host is named only with shared-source evidence and either at least 3 workspaces following
+    // a shared source on it or evidence reached through Hacker News (public). Everything else is
+    // only counted. Personal-source evidence never names a host.
+    const hostWorkspaces = new Map(hostRows.map(row => [row.host, row.workspaces]));
+    const hnHosts = new Set(blocked.filter(host => host.shared && host.hn).map(host => host.host));
+    const namedHosts = hostRows.filter(row => row.workspaces >= 3 || hnHosts.has(row.host));
+    const otherHostCount = hostRows.length - namedHosts.length;
+    const namedBlocked = blocked.filter(host => host.shared && (host.hn || (hostWorkspaces.get(host.host) ?? 0) >= 3));
+    const otherBlockedCount = blocked.length - namedBlocked.length;
     const actionRows = actions.map(row => {
-      const detail = row.detail && typeof row.detail === 'object' ? row.detail as { plan?: unknown; rows?: unknown } : {};
+      const detail = row.detail && typeof row.detail === 'object' ? row.detail as { plan?: unknown; rows?: unknown; searched?: unknown } : {};
       const what = ACTION_WORDS[row.action] ?? row.action;
       const details = row.action === 'plan_assign' && typeof detail.plan === 'string' ? html` plan ${detail.plan}`
-        : row.action === 'export' && typeof detail.rows === 'number' ? html` (${detail.rows} rows)` : html``;
+        : row.action === 'export' ? html`${detail.searched === true ? ' (search used)' : ''}${typeof detail.rows === 'number' ? ` (${detail.rows} rows)` : ''}` : html``;
       const who = row.actor_email ?? (row.source === 'cli' ? 'Operator (CLI)' : 'Former account');
       const account = row.target_email ?? (row.action === 'export' ? 'All accounts' : 'Deleted account');
       return html`<tr><td>${localTime(row.created_at, 'UTC')}</td><td>${who}</td><td>${what}${details}</td><td>${account}</td><td>${row.note ?? ''}</td></tr>`;
@@ -113,8 +132,10 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       </section>
       <section id="health-feeds"><h2>Feeds</h2>
         <p>${feeds.failing} failing, ${feeds.paused} paused.</p>
-        <p>Shared feed hosts (personal feed URLs and hosts are never shown):</p>
-        ${hosts.length ? html`<ul>${join(hosts.map(host => html`<li>${host}</li>`))}</ul>` : html`<p>No shared feed hosts.</p>`}
+        <p>Shared feed hosts (personal feed URLs and hosts are never shown). A host is named only when at least 3 workspaces
+          follow a source on it, or when it was reached through Hacker News; other hosts are counted only:</p>
+        ${namedHosts.length ? html`<ul>${join(namedHosts.map(host => html`<li>${host.host}</li>`))}</ul>` : hostRows.length ? html`<p>No named shared feed hosts.</p>` : html`<p>No shared feed hosts.</p>`}
+        ${otherHostCount ? html`<p>${otherHostCount} other host${otherHostCount === 1 ? '' : 's'}.</p>` : html``}
       </section>
       <section id="health-models"><h2>Model errors in the last 24 hours</h2>
         ${errors.length ? html`<div class="table-wrap"><table><caption>Model errors by code</caption>
@@ -123,10 +144,14 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         </table></div>` : html`<p>No model errors in the last 24 hours.</p>`}
       </section>
       <section id="health-blocked"><h2>Blocked hosts</h2>
-        ${blocked.length ? html`<div class="table-wrap"><table><caption>Hosts currently blocked or refused</caption>
+        <p>Blocked hosts are remembered only by this core process; the list can be empty with the job runner off or before any
+          request is made. A host is named only when shared-source evidence (never a personal source) crosses the threshold and
+          at least 3 workspaces follow a source on the host, or it was reached through Hacker News; other hosts are counted only.</p>
+        ${namedBlocked.length ? html`<div class="table-wrap"><table><caption>Hosts currently blocked or refused</caption>
           <thead><tr><th scope="col">Host</th><th scope="col">Reason</th><th scope="col">Until</th></tr></thead>
-          <tbody>${join(blocked.map(host => html`<tr><th scope="row">${host.host}</th><td>${host.reason}</td><td>${localTime(new Date(host.until), 'UTC')}</td></tr>`))}</tbody>
-        </table></div>` : html`<p>No hosts are currently blocked.</p>`}
+          <tbody>${join(namedBlocked.map(host => html`<tr><th scope="row">${host.host}</th><td>${host.reason}</td><td>${localTime(new Date(host.until), 'UTC')}</td></tr>`))}</tbody>
+        </table></div>` : blocked.length ? html`<p>No named blocked hosts.</p>` : html`<p>No hosts are currently blocked.</p>`}
+        ${otherBlockedCount ? html`<p>${otherBlockedCount} other host${otherBlockedCount === 1 ? '' : 's'}.</p>` : html``}
       </section>
       <section id="health-storage"><h2>Storage</h2>
         <p>Disk free: ${formatBytes(disk.freeBytes)}${disk.totalBytes !== null ? html` of ${formatBytes(disk.totalBytes)}` : html``}. Database size: ${formatBytes(dbBytes)}.</p>
@@ -146,9 +171,6 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const q = parseListQuery(c.req.query());
     const result = await listAccounts(db, { search: q.search, sort: q.sort, dir: q.dir, limit: PAGE_SIZE, offset: (q.page - 1) * PAGE_SIZE });
     const totalPages = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
-    const csvParams = new URLSearchParams();
-    if (q.search) csvParams.set('q', q.search);
-    csvParams.set('sort', q.sort); csvParams.set('dir', q.dir);
     const rows = result.rows.map(row => html`<tr>
       <th scope="row"><a href="/admin/accounts/${row.id}">${row.email}</a></th>
       <td>${localTime(row.created_at, 'UTC')}</td>
@@ -160,7 +182,8 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <td>${localTime(row.last_sign_in_at, 'UTC')}</td>
     </tr>`);
     return c.html(page('Accounts', html`${consoleNav('accounts')}${notices(flash)}
-      <p>One row per account. Times are UTC. <a href="/admin/accounts.csv?${csvParams.toString()}">Export CSV</a>.</p>
+      ${q.pageError ? html`<p class="errors" role="alert">${q.pageError}</p>` : html``}
+      <p>One row per account. Times are UTC.</p>
       <form method="get" action="/admin/accounts">
         <label for="q">Search by email</label><input id="q" name="q" type="search" value="${q.search}" maxlength="320">
         <label for="sort">Sort by</label><select id="sort" name="sort">${join(ACCOUNT_SORTS.map(sort => html`<option value="${sort}" ${sort === q.sort ? html`selected` : html``}>${SORT_LABELS[sort]}</option>`))}</select>
@@ -168,6 +191,11 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <option value="asc" ${q.dir === 'asc' ? html`selected` : html``}>Ascending</option>
           <option value="desc" ${q.dir === 'desc' ? html`selected` : html``}>Descending</option></select>
         <button>Search</button>
+      </form>
+      <form method="post" action="/admin/accounts.csv">${hiddenCsrf(session)}
+        ${q.search ? html`<input type="hidden" name="q" value="${q.search}">` : html``}
+        <input type="hidden" name="sort" value="${q.sort}"><input type="hidden" name="dir" value="${q.dir}">
+        <button>Export CSV</button>
       </form>
       ${result.rows.length ? html`<div class="table-wrap"><table><caption>Accounts</caption>
         <thead><tr>
@@ -186,10 +214,11 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         ${q.page < totalPages ? html`<a href="${listPath({ ...q, page: q.page + 1 })}">Next page</a>` : html``}</p>`, session));
   });
 
-  app.get('/admin/accounts.csv', async c => {
+  app.post('/admin/accounts.csv', async c => {
     const session = c.get('session');
     await requireAdmin(ctx, session);
-    const q = parseListQuery(c.req.query());
+    const form = c.get('form');
+    const q = parseListQuery({ q: formText(form, 'q'), sort: formText(form, 'sort'), dir: formText(form, 'dir') });
     const rows = [];
     for (let offset = 0; ; offset += 1000) {
       const page = await listAccounts(db, { search: q.search, sort: q.sort, dir: q.dir, limit: 1000, offset });
@@ -198,7 +227,8 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     }
     await logAdminAction(db, {
       actorUserId: session.userId, targetUserId: null, source: 'console', action: 'export',
-      detail: { search: q.search || null, sort: q.sort, dir: q.dir, rows: rows.length },
+      // Never store the search text, which may be an account's email.
+      detail: { searched: Boolean(q.search), sort: q.sort, dir: q.dir, rows: rows.length },
     });
     return c.body(accountsCsv(rows), 200, {
       'content-type': 'text/csv; charset=utf-8',
@@ -212,7 +242,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     await requireAdmin(ctx, session);
     const flash = await ctx.auth.takeFlash(session);
     const view = await accountView(db, c.req.param('id'));
-    if (!view) throw new UiNotFound();
+    if (!view) throw new UiNotFound('This account is not available.');
     const account = view.account;
     const plans = await listPlans(db);
     const usageRows = view.usage.entries.map(entry => {
@@ -243,12 +273,14 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           workspaces where it is the only member are paused. Nothing was deleted; unsuspending restores access.</p>
           <form method="post" action="/admin/accounts/${account.id}/unsuspend">${hiddenCsrf(session)}
             <label for="unsuspend-note">Note (optional)</label><input id="unsuspend-note" name="note" maxlength="1000">
+            <small>Cleared if this account is deleted.</small>
             <button>Unsuspend account</button></form>`
-          : html`<p>Suspending signs the account out everywhere, refuses sign-in, its API tokens and ingest, and pauses scheduled
-          runs for workspaces where it is the only member. Nothing is deleted. Shared workspaces keep working for their other
-          members, and the last active instance admin cannot be suspended.</p>
+          : html`<p>Suspending signs the account out everywhere, refuses sign-in, its API tokens and ingest, pauses scheduled
+          runs and cancels queued or running runs for workspaces where it is the only member. Nothing is deleted. Shared
+          workspaces keep working for their other members, and the last active instance admin cannot be suspended.</p>
           <form method="post" action="/admin/accounts/${account.id}/suspend">${hiddenCsrf(session)}
             <label for="suspend-note">Note (optional)</label><input id="suspend-note" name="note" maxlength="1000">
+            <small>Cleared if this account is deleted.</small>
             <button>Suspend account</button></form>`}
       </section>
       <section id="plan"><h2>Plan</h2>
@@ -281,14 +313,14 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     try {
       result = await suspendAccount(db, id, { actorUserId: session.userId, source: 'console', note });
     } catch (error) {
-      if (error instanceof Error && /Note must be/.test(error.message)) {
+      if (error instanceof Error && /note must be/i.test(error.message)) {
         await ctx.auth.flash(session, { errors: { suspend: error.message } });
         return c.redirect(`/admin/accounts/${encodeURIComponent(id)}`, 303);
       }
       throw error;
     }
     if (!result.ok) {
-      if (result.error === 'not-found') throw new UiNotFound();
+      if (result.error === 'not-found') throw new UiNotFound('This account is not available.');
       await ctx.auth.flash(session, { errors: { suspend: result.error === 'last-admin'
         ? 'The last active instance admin cannot be suspended. Make another account the instance admin first.'
         : 'Could not suspend this account.' } });
@@ -307,14 +339,14 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     try {
       result = await unsuspendAccount(db, id, { actorUserId: session.userId, source: 'console', note });
     } catch (error) {
-      if (error instanceof Error && /Note must be/.test(error.message)) {
+      if (error instanceof Error && /note must be/i.test(error.message)) {
         await ctx.auth.flash(session, { errors: { suspend: error.message } });
         return c.redirect(`/admin/accounts/${encodeURIComponent(id)}`, 303);
       }
       throw error;
     }
     if (!result.ok) {
-      if (result.error === 'not-found') throw new UiNotFound();
+      if (result.error === 'not-found') throw new UiNotFound('This account is not available.');
       await ctx.auth.flash(session, { errors: { suspend: 'This account is not suspended.' } });
       return c.redirect(`/admin/accounts/${encodeURIComponent(id)}`, 303);
     }
@@ -333,7 +365,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     }
     try {
       const result = await assignAccountPlan(db, { actorUserId: session.userId, targetUserId: id, planName: plan, source: 'console' });
-      if (!result.ok) throw new UiNotFound();
+      if (!result.ok) throw new UiNotFound('This account is not available.');
       await ctx.auth.flash(session, { message: `Plan changed to ${result.plan}.` });
     } catch (error) {
       if (error instanceof UiNotFound) throw error;

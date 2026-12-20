@@ -310,7 +310,6 @@ export const EXCLUDED_ROUTES: Readonly<Record<string, string>> = {
   '/admin': 'Operator console for the instance admin, not part of the reader demo.',
   '/admin/accounts': 'Operator console account list for the instance admin, with operator-only account data.',
   '/admin/accounts/:id': 'Operator console account detail for a dynamic account id not in the reader demo.',
-  '/admin/accounts.csv': 'CSV download attachment from the operator console, not an HTML UI page.',
 };
 
 /** Exact filename format required by #9: `page--state--width--scheme.png`. */

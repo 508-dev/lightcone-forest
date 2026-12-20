@@ -148,7 +148,7 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
   todayRoutes(app,ctx);
   accountDataRoutes(app,ctx,limiter);
   app.onError((error, c) => error instanceof UiForbidden ? c.html(page('Not allowed',html`<p>Only the instance admin can open this page.</p><p><a href="/today">Today</a></p>`,c.get('session')),403) :
-    error instanceof UiNotFound ? c.html(page('Not found',html`<p>This source is not available.</p>`),404) : c.html(page('Unable to complete request', html`<p>Please try again. No private details are included in this error.</p>`), 500));
+    error instanceof UiNotFound ? c.html(page('Not found',html`<p>${error.message || 'This source is not available.'}</p>`),404) : c.html(page('Unable to complete request', html`<p>Please try again. No private details are included in this error.</p>`), 500));
   app.notFound(c => c.html(page('Not found', html`<p>This page is not available.</p>`), 404));
   return app;
 }

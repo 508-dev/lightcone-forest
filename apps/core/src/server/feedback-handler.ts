@@ -9,9 +9,10 @@ import { escapeHtml } from '../edition/render.ts';
 
 export const FEEDBACK_MAX_FORM_BYTES = 4096;
 
-function page(title: string, body: string): Response {
+function page(title: string, body: string, status = 200): Response {
   const html = uiPage(title, raw(body));
   return new Response(html, {
+    status,
     headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'Content-Security-Policy': CSP, 'X-Content-Type-Options': 'nosniff' },
   });
 }
@@ -166,6 +167,12 @@ export async function feedbackHandler(
   if (!payload) {
     if (json) return c.json({error:'Invalid or expired link.'},400);
     return page('Lightcone Forest', '<p>This link is invalid or has expired.</p>');
+  }
+  const owner = (await sql<{ disabled_at: Date | null }>`select l.disabled_at from app_user u
+    left join login_identity l on l.user_id = u.id where u.id::text = ${payload.user} limit 1`.execute(ctx.systemDb)).rows[0];
+  if (owner?.disabled_at) {
+    if (json) return c.json({error:'This link is not available.'},403);
+    return page('Lightcone Forest', '<p>This link is not available.</p>', 403);
   }
 
   if (method === 'get') {

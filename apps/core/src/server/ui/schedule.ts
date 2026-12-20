@@ -9,7 +9,7 @@ import { addDays, DEFAULT_TIME, MAX_LEAD_MINUTES } from '../../schedule.ts';
  * Settings → Schedule (admin only): each workspace's daily edition, off by default, at a local time in
  * the workspace's time zone, and the instance-wide catch-up window for missed runs.
  */
-const OUTCOME: Record<string, string> = { queued: 'Made', missed: 'Missed', 'already-running': 'Already running', 'no-account': 'Skipped' };
+const OUTCOME: Record<string, string> = { queued: 'Made', missed: 'Missed', 'already-running': 'Already running', 'no-account': 'Skipped', suspended: 'Paused' };
 
 export function nextEditionText(schedule: { enabled: boolean; timezone: string; next: { day: string; at: Date; due: boolean } | null } | null,
   jobsEnabled: boolean): Html {

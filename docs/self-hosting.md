@@ -245,24 +245,29 @@ opens `/admin`, server-rendered like the rest of the app and usable without Java
   unsuspend forms with an optional note, and plan assignment. Plan assignment uses the same code as
   `lf plans assign`.
 - **Instance health** shows waiting job counts by task and the oldest waiting job, pipeline runs in
-  the last 24 hours by status, failing and paused feed counts, the hosts of shared feeds only
-  (personal feed URLs and hosts are never shown), model error codes over 24 hours, currently
-  blocked hosts, free disk space and the database size.
+  the last 24 hours by status, failing and paused feed counts, named shared feed hosts, model error
+  codes over 24 hours, named blocked hosts, free disk space and the database size. A feed host or
+  blocked host is named only when at least 3 workspaces follow a shared source on that host, or
+  when the host was reached through Hacker News (public); other hosts appear only as a count ("N
+  other hosts"). Personal feed URLs and hosts are never shown, and a blocked host learned only from
+  personal sources is never named.
 
 The console never shows what readers read: no editions, items, titles, URLs of personal sources,
 votes, interests, mutes, newsletters, captures or social handles. Its queries live in
 `apps/core/src/console/queries.ts`.
 
 Suspending an account signs it out everywhere, refuses sign-in with a plain message, refuses its
-API tokens and ingest, and pauses scheduled runs for workspaces where it is the only member.
-Nothing is deleted. Shared workspaces keep working for their other members, the last active
-instance admin cannot be suspended, and unsuspending restores access (old sessions stay signed
-out). This is the same state as `lf users disable`, not a second mechanism.
+API tokens, ingest and signed feedback links, cancels queued or running runs for workspaces where
+it is the only member, and pauses scheduled runs for those workspaces. Nothing is deleted. Shared
+workspaces keep working for their other members, the last active instance admin cannot be
+suspended, and unsuspending restores access (old sessions stay signed out). This is the same state
+as `lf users disable`, not a second mechanism.
 
 Every console action (suspend, unsuspend, plan assignment, CSV export) writes an entry to the
 action log shown in the console: who acted, what they did, which account, the optional note and
-when. Account deletion clears the operator and target links, as instance settings history does,
-and keeps the anonymised action.
+when. CSV exports record only that a search was used, never its text. Account deletion clears the
+operator and target links and clears the note of every action that targeted the deleted account,
+as instance settings history is anonymised, and keeps the anonymised action.
 
 Operators who prefer a shell can use:
 

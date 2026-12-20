@@ -543,7 +543,7 @@ export async function main(): Promise<void> {
           if (dir !== 'asc' && dir !== 'desc') throw new Error('Use --dir asc or desc.');
           const pageRaw = one(flags, 'page') ?? '1';
           const sizeRaw = one(flags, 'page-size') ?? '25';
-          if (!/^\d+$/.test(pageRaw) || Number(pageRaw) < 1) throw new Error('Use --page with a whole number of 1 or more.');
+          if (!/^\d+$/.test(pageRaw) || Number(pageRaw) < 1 || Number(pageRaw) > 1_000_000) throw new Error('Use --page from 1 to 1000000.');
           if (!/^\d+$/.test(sizeRaw) || Number(sizeRaw) < 1 || Number(sizeRaw) > 1000) throw new Error('Use --page-size from 1 to 1000.');
           const page = Number(pageRaw), pageSize = Number(sizeRaw);
           const result = await listAccounts(db, { search, sort: sort as AccountSort, dir, limit: pageSize, offset: (page - 1) * pageSize });
