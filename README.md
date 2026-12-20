@@ -56,4 +56,5 @@ connecting a model and your sources and making your first edition. The core list
 
 ## License
 
-[AGPL-3.0](LICENSE).
+[AGPL-3.0-or-later](LICENSE). There is no contributor licence agreement, and the hosted
+service the maintainers plan to run uses this same code.
