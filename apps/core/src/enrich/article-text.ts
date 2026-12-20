@@ -15,6 +15,7 @@ import { recoverViaWayback } from './wayback.ts';
 import type { EnrichConfig } from './config.ts';
 import { feedErrorWords } from '../feeds/poll.ts';
 import { adoptStoredStatus, claimsActive, enrichmentClaimKey, leaseLost, withWorkClaim } from './claim.ts';
+import { checkRobots, RobotsDeniedError } from './robots.ts';
 
 export const ARTICLE_TEXT_KIND = 'article_text';
 const PROMPT_VERSION = 'v1';
@@ -55,6 +56,7 @@ export function extractArticle(html: string): {
 interface FetchedWithMeta {
   html: string;
   wayback: { url: string; timestamp: string } | null;
+  fetchReason?: string;
 }
 
 /**
@@ -73,14 +75,15 @@ async function fetchArticleHtml(
   let directFailure: Error;
 
   try {
-    const { html } = await fetchArticleGuarded(url, { ...deps, refuseIpLiterals });
+    const { html } = await fetchArticleGuarded(url, { ...deps, refuseIpLiterals,
+      beforeHop: async target => { await deps.beforeHop?.(target); await checkRobots(target, { ...deps, refuseIpLiterals }); } });
     const article = extractArticle(html);
     if (article.text.trim().length > 0) {
       return { html, wayback: null };
     }
     directFailure = new UnsupportedContentError('readability found no article text', 'no article text found');
   } catch (error) {
-    if (error instanceof HttpStatusError && WAYBACK_STATUSES.has(error.status)) {
+    if (error instanceof RobotsDeniedError || (error instanceof HttpStatusError && WAYBACK_STATUSES.has(error.status))) {
       directFailure = error;
     } else if (error instanceof Error && /readability could not parse/i.test(error.message)) {
       directFailure = error;
@@ -94,7 +97,8 @@ async function fetchArticleHtml(
   }
   const result = await recoverViaWayback(url, deps);
   if (result.recovered) {
-    return { html: result.html, wayback: { url: result.snapshotUrl, timestamp: result.timestamp } };
+    return { html: result.html, wayback: { url: result.snapshotUrl, timestamp: result.timestamp },
+      ...(directFailure instanceof RobotsDeniedError ? { fetchReason: 'blocked by robots.txt; used archived copy' } : {}) };
   }
   throw directFailure;
 }
@@ -193,7 +197,7 @@ export async function runArticleText(
         if (reddit && isIpLiteralHost(new URL(articleUrl).hostname)) {
           throw new UnsupportedContentError('IP-literal outbound link refused for a Reddit capture');
         }
-        const { html, wayback } = await fetchArticleHtml(articleUrl, isShared, waybackFallback, reddit, deps);
+        const { html, wayback, fetchReason } = await fetchArticleHtml(articleUrl, isShared, waybackFallback, reddit, deps);
         const article = extractArticle(html);
         const output = {
           text: article.text.slice(0, MAX_TEXT_CHARS),
@@ -201,6 +205,7 @@ export async function runArticleText(
           byline: article.byline,
           excerpt: article.excerpt,
           ...(wayback ? { wayback } : {}),
+          ...(fetchReason ? { fetchReason } : {}),
         };
         if (!(await info.stillOwns())) leaseLost();
         await insertEnrichment(db, {
@@ -217,6 +222,13 @@ export async function runArticleText(
       } catch (error) {
         if (opts.signal?.aborted) throw error;
         if (!(await info.stillOwns())) leaseLost();
+        if (error instanceof RobotsDeniedError && item.content_text?.trim()) {
+          const text = item.content_text.trim();
+          await insertEnrichment(db, { itemId, kind: ARTICLE_TEXT_KIND, inputHash: hash, promptVersion: PROMPT_VERSION,
+            model: READABILITY_MODEL, status: 'done', output: { text, title: item.title ?? null,
+              byline: null, excerpt: text.slice(0, 500), fetchReason: 'blocked by robots.txt; used feed content' }, error: null });
+          return 'done';
+        }
         if (error instanceof UnsupportedContentError) {
           await insertEnrichment(db, {
             itemId,

@@ -195,6 +195,9 @@ Enrichers add derived data to an item. They never edit the item itself.
 - **Article text:** the article is fetched through the SSRF guard and extracted with Mozilla
   Readability. If the fetch is refused (401, 403, 429) or extraction finds nothing, the enricher
   can fall back to the Internet Archive's closest snapshot (shared sources only).
+  Article requests also check a 24-hour, size-limited robots.txt cache on every redirect host;
+  unreachable robots files allow fetching. Disallowed articles use a shared archive copy when
+  available, or the item's supplied text. Feeds do not check robots.txt.
 - **Article summary:** a one-paragraph summary, key points and a one-line gist, as structured
   JSON.
 - **Discussion summary:** for Hacker News and Reddit threads: a short narrative, themes,
