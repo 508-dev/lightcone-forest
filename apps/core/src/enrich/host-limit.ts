@@ -11,7 +11,9 @@ interface HostState {
   waiters: Waiter[];
   blockedUntil: number;
   nextStart: number;
+  lastStart: number;
   crawlDelay: number;
+  crawlUntil: number;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -30,13 +32,13 @@ function stateFor(host: string): HostState {
   const now = Date.now();
   if (++lookups % 256 === 0) {
     for (const [name, state] of hosts) {
-      if (!state.active && !state.waiters.length && Math.max(state.blockedUntil, state.nextStart) <= now && !state.crawlDelay) hosts.delete(name);
+      if (!state.active && !state.waiters.length && Math.max(state.blockedUntil, state.nextStart, state.crawlUntil) <= now) hosts.delete(name);
     }
   }
   const name = key(host);
   let state = hosts.get(name);
   if (!state) {
-    state = { active: 0, waiters: [], blockedUntil: 0, nextStart: 0, crawlDelay: 0 };
+    state = { active: 0, waiters: [], blockedUntil: 0, nextStart: 0, lastStart: 0, crawlDelay: 0, crawlUntil: 0 };
     hosts.set(name, state);
   }
   return state;
@@ -54,16 +56,29 @@ function pump(host: string, state: HostState): void {
     waiter.signal.removeEventListener('abort', waiter.abort);
     if (waiter.signal.aborted) { waiter.reject(waiter.signal.reason); continue; }
     state.active++;
-    state.nextStart = Date.now() + Math.max(minimumGap(), state.crawlDelay);
+    state.lastStart = Date.now();
+    state.nextStart = state.lastStart + Math.max(minimumGap(), state.crawlUntil > Date.now() ? state.crawlDelay : 0);
     let released = false;
     waiter.resolve(() => {
       if (released) return;
       released = true;
       state.active--;
       pump(host, state);
-      if (!state.active && !state.waiters.length && !state.crawlDelay && Math.max(state.blockedUntil, state.nextStart) <= Date.now() && hosts.get(key(host)) === state) hosts.delete(key(host));
+      if (!state.active && !state.waiters.length && Math.max(state.blockedUntil, state.nextStart, state.crawlUntil) <= Date.now() && hosts.get(key(host)) === state) hosts.delete(key(host));
     });
   }
+}
+
+/** Keep a robots crawl delay no longer than the robots cache entry that supplied it. */
+export function setHostCrawlDelay(host: string, delayMs: number, expiresAt: number): void {
+  const state = stateFor(host);
+  const newPolicy = state.crawlUntil !== expiresAt;
+  state.crawlDelay = Math.max(0, delayMs);
+  state.crawlUntil = expiresAt;
+  // The robots request may already have released its slot and been discarded.
+  // Waiting from policy receipt is conservative and also covers that case.
+  if (newPolicy && state.crawlDelay) state.nextStart = Math.max(state.nextStart, Date.now() + state.crawlDelay);
+  pump(host, state);
 }
 
 /** A process-wide host slot; queueing and rate-limit waits count towards the request deadline. */
