@@ -1,4 +1,22 @@
+{
+	# Keep Caddy's default logger for debugging but strip client addresses, URIs (which can carry
+	# feed tokens or setup tokens) and headers from request objects. No access log is enabled.
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request>remote_ip delete
+				request>client_ip delete
+				request>uri delete
+				request>headers delete
+			}
+		}
+	}
+}
+
 {$LF_DOMAIN} {
 	encode zstd gzip
+	header Strict-Transport-Security "max-age=31536000"
+	header -Server
 	reverse_proxy core:47801
 }

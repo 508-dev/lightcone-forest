@@ -4,7 +4,7 @@ import { withLegacyEnv } from '../env.ts';
 import type { EnrichConfig } from '../enrich/config.ts';
 import { resolveEnrichConfig } from '../models/settings.ts';
 import { runReembedJob } from '../models/reembed.ts';
-import { run, type TaskList } from 'graphile-worker';
+import { run, Logger as WorkerLogger, type TaskList } from 'graphile-worker';
 import type { Pool } from 'pg';
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
@@ -93,7 +93,15 @@ export function makePipelineTasks(db: Kysely<Database>, handlers: Handlers, shut
     });
   }]));
 }
-export interface StartJobsOptions { concurrency?: number; network?: SsrfDeps; prefetchIdleMs?: number; prefetchWatchdogMs?: number; pollIntervalMs?: number }
+/** Writes only the log level and a fixed message: task error messages and stacks may hold data. */
+export function workerLogger(): WorkerLogger {
+  return new WorkerLogger(() => (level) => {
+    if (level === 'error') console.error(`Job runner: ${level}`);
+    else if (level === 'warning') console.warn(`Job runner: ${level}`);
+    else console.log(`Job runner: ${level}`);
+  });
+}
+export interface StartJobsOptions { concurrency?: number; extraTasks?: TaskList; network?: SsrfDeps; prefetchIdleMs?: number; prefetchWatchdogMs?: number; pollIntervalMs?: number }
 export async function startJobs(pool: Pool, db: Kysely<Database>, handlers: Handlers, enabled = process.env.LF_JOBS !== 'off', enrich?: EnrichConfig, options: StartJobsOptions = {}) {
   if (!enabled) return {active:false,stop:async()=>{}};
   const concurrency = options.concurrency ?? parsePositiveInt(withLegacyEnv(process.env).LF_JOB_CONCURRENCY, 1);
@@ -134,8 +142,9 @@ export async function startJobs(pool: Pool, db: Kysely<Database>, handlers: Hand
         } finally {
           // Keep the task handler total even when model settings cannot be read.
         }
-      }},
-      concurrency,parsedCronItems:[],crontab:'',noHandleSignals:true,
+      },
+      ...(options.extraTasks ?? {})},
+      logger: workerLogger(), concurrency,parsedCronItems:[],crontab:'',noHandleSignals:true,
       ...(options.pollIntervalMs !== undefined ? {pollInterval:Math.max(1,options.pollIntervalMs)} : {})});
     const watchdogMs=Math.max(10,options.prefetchWatchdogMs??PREFETCH_WATCHDOG_MS);
     watchdog=setInterval(()=>{ void watchPrefetchSchedule(db).catch(()=>{}); },watchdogMs);

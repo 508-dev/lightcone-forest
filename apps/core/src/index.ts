@@ -43,15 +43,21 @@ export async function main(): Promise<void> {
   // The daily schedule runs beside the job runner, never without it (LF_JOBS=off or pending migrations).
   const scheduler = startScheduler(systemDb, { active: jobs.active });
   const maintenance = startMaintenance(systemDb, { active: jobs.active });
-  // Process-level unexpected errors are recorded sanitised in error_event (never with their message).
+  // Process-level unexpected errors are recorded sanitised in error_event (never with their message),
+  // then the process exits: at most 3 s after the error even if the insert hangs.
+  const recordCrash = (place: string, code: string, error: unknown) => {
+    const timer = setTimeout(() => process.exit(1), 3000);
+    timer.unref();
+    void recordError(systemDb, { place, code, error })
+      .catch(() => {}).finally(() => { clearTimeout(timer); process.exit(1); });
+  };
   process.on('uncaughtException', (error) => {
     console.error('Uncaught exception recorded.');
-    void recordError(systemDb, { place: 'process:uncaught-exception', code: 'uncaught-exception', error })
-      .catch(() => {}).finally(() => process.exit(1));
+    recordCrash('process:uncaught-exception', 'uncaught-exception', error);
   });
   process.on('unhandledRejection', (reason) => {
     console.error('Unhandled rejection recorded.');
-    void recordError(systemDb, { place: 'process:unhandled-rejection', code: 'unhandled-rejection', error: reason }).catch(() => {});
+    recordCrash('process:unhandled-rejection', 'unhandled-rejection', reason);
   });
   // The UI offers runs only when this process's runner really started.
   const app = createApp({

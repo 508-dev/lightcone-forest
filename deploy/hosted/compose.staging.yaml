@@ -4,9 +4,10 @@
 #   LF_ENV_FILE=/etc/lightcone-forest/staging.env \
 #     docker compose -f deploy/hosted/compose.yaml -f deploy/hosted/compose.staging.yaml up -d
 #
-# The fake server speaks the OpenAI-compatible /models, /chat/completions and /embeddings routes
-# and returns synthetic answers and vectors. It has no dependencies and never leaves the compose
-# network.
+# Run staging on a separate host from production (it uses the same fixed compose subnet, ports
+# 80/443 and a separate backup directory anyway). The fake server speaks the OpenAI-compatible
+# /models, /chat/completions and /embeddings routes and returns synthetic answers and vectors. It
+# has no dependencies and never leaves the compose network.
 name: lightcone-forest-staging
 
 services:
@@ -24,6 +25,11 @@ services:
   fake-models:
     image: node:22-slim
     restart: unless-stopped
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
     command: ["node", "/fake-models.mjs"]
     environment:
       FAKE_MODELS_PORT: "8080"

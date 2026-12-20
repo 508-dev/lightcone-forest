@@ -7,7 +7,6 @@ import { statfs } from 'node:fs/promises';
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import { queueDepth, databaseSize, feedHealthCounts } from '../console/queries.ts';
-import { addDays, latestPastSlot, listSchedules } from '../schedule.ts';
 
 const counters = { feedPolls: 0, feedFailures: 0 };
 
@@ -48,19 +47,35 @@ async function diskFree(): Promise<{ freeBytes: number; totalBytes: number } | n
   }
 }
 
-/** Editions whose latest scheduled slot has passed but whose edition for that day is not stored. */
+/**
+ * Editions whose latest scheduled slot has passed but whose edition for that day is not stored.
+ * Suspended sole-member schedules (no active member) are paused, not due. One query.
+ */
 export async function editionsDueButNotBuilt(db: Kysely<Database>, now: Date = new Date()): Promise<number> {
-  const schedules = (await listSchedules(db)).filter(row => row.enabled);
-  let missing = 0;
-  for (const schedule of schedules) {
-    const slotDay = latestPastSlot(now, schedule.local_time, schedule.timezone);
-    const editionDay = addDays(slotDay, -1);
-    const exists = (await sql<{ present: boolean }>`
-      select exists (select 1 from edition where workspace_id = ${schedule.workspace_id} and period = ${editionDay}) as present
-    `.execute(db)).rows[0]?.present;
-    if (!exists) missing += 1;
-  }
-  return missing;
+  const row = (await sql<{ n: number }>`
+    select count(*)::int as n
+    from edition_schedule s
+    left join workspace_setting tz on tz.workspace_id = s.workspace_id and tz.key = 'edition.timezone'
+    cross join lateral (
+      select (${now}::timestamptz at time zone coalesce(tz.value #>> '{}', 'UTC')) as local_now
+    ) local
+    where s.enabled
+      and exists (
+        select 1 from membership m join app_user u on u.id = m.user_id
+        left join login_identity l on l.user_id = u.id
+        where m.workspace_id = s.workspace_id and l.disabled_at is null
+      )
+      and not exists (
+        select 1 from edition e
+        where e.workspace_id = s.workspace_id
+          and e.period = to_char(
+            local.local_now::date
+              - case when local.local_now::time >= s.local_time::time then 0 else 1 end
+              - 1,
+            'YYYY-MM-DD')
+      )
+  `.execute(db)).rows[0];
+  return Number(row?.n ?? 0);
 }
 
 export async function renderMetrics(db: Kysely<Database>, now: Date = new Date()): Promise<string> {
@@ -76,7 +91,7 @@ export async function renderMetrics(db: Kysely<Database>, now: Date = new Date()
       count(*)::int as count from llm_usage where created_at >= ${since} and created_at <= ${now}
       group by kind order by kind`.execute(db).then(r => r.rows),
     sql<{ kind: string; code: string; count: number }>`select case when place = 'model:embedding' then 'embedding' else 'chat' end as kind,
-      code, count(*)::int as count from error_event
+      code, sum(count)::int as count from error_event
       where place in ('model:chat', 'model:embedding') and created_at >= ${since} and created_at <= ${now}
       group by kind, code order by kind, code`.execute(db).then(r => r.rows),
     feedHealthCounts(db),
