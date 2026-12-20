@@ -5,7 +5,7 @@ import type { EnrichConfig } from './config.ts';
 import { inputHash } from './hash.ts';
 import { getDoneEnrichment, getEnrichment, insertEnrichment, loadItem } from './db.ts';
 import { completeJson } from './complete.ts';
-import { adoptStoredStatus, claimsActive, enrichmentClaimKey, logLeaseLost, withWorkClaim } from './claim.ts';
+import { adoptStoredStatus, claimsActive, enrichmentClaimKey, leaseLost, withWorkClaim } from './claim.ts';
 
 export const ARTICLE_SUMMARY_KIND = 'article_summary';
 /** The "model" recorded for a summary taken verbatim from a newsletter's own blurb. */
@@ -103,7 +103,7 @@ export async function runArticleSummary(
           articleSummarySchema,
           { signal: opts.signal },
         );
-        if (!(await info.stillOwns())) { logLeaseLost(); return 'failed'; }
+        if (!(await info.stillOwns())) leaseLost();
         await insertEnrichment(db, {
           itemId,
           kind: ARTICLE_SUMMARY_KIND,
@@ -117,7 +117,7 @@ export async function runArticleSummary(
         return 'done';
       } catch (error) {
         if (opts.signal?.aborted) throw error;
-        if (!(await info.stillOwns())) { logLeaseLost(); return 'failed'; }
+        if (!(await info.stillOwns())) leaseLost();
         await insertEnrichment(db, {
           itemId,
           kind: ARTICLE_SUMMARY_KIND,

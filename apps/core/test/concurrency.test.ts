@@ -15,7 +15,7 @@ import { inputHash } from '../src/enrich/hash.ts';
 import { storyEmbeddingInput } from '../src/enrich/embedding.ts';
 import { checkChat } from '../src/models/check.ts';
 import { chatLlm } from '../src/enrich/llm.ts';
-import { embedOnce, ensureThemeEmbeddings } from '../src/enrich/embedding.ts';
+import { embedOnce, ensureStoryQueryEmbeddings, ensureThemeEmbeddings } from '../src/enrich/embedding.ts';
 import { ingestSource } from '../src/ingest.ts';
 import { waitFor, enrichFor } from './run-fixtures.ts';
 
@@ -1131,5 +1131,140 @@ test('a caller that loses its lease is told it no longer owns the claim', { time
   } finally {
     configureJobConcurrency(1);
     await teardownTestDb(t);
+  }
+});
+
+
+test('a stale theme or query embedding cannot overwrite the current model vector', { timeout: 30_000 }, async () => {
+  configureJobConcurrency(2);
+  configureModelConcurrency({ chat: 1, embedding: 2 });
+  let embeddingCalls = 0;
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    res.setHeader('content-type', 'application/json');
+    if (req.url?.endsWith('/embeddings')) {
+      embeddingCalls++;
+      const body = raw ? JSON.parse(raw) as Record<string, unknown> : {};
+      const inputs = (Array.isArray(body.input) ? body.input : [body.input]) as string[];
+      return res.end(JSON.stringify({ data: inputs.map((_text, index) => ({ index, embedding: [0, 1] })) }));
+    }
+    res.statusCode = 404;
+    res.end('{}');
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
+  const t = await setupTestDb();
+  try {
+    const sourceId = (await sql<{ id: string }>`insert into source(kind,platform,key,scope)
+      values('hn','hacker-news','hn:guard-shared','shared') returning id`.execute(t.systemDb)).rows[0]!.id;
+    await ingestSource(t.systemDb, sourceId, [{
+      sourcePlatform: 'hacker-news', sourceId: 'guard-story', type: 'article', title: 'Guard story',
+      url: 'https://article.example.test/guard', published: '2026-03-15T12:00:00.000Z',
+      engagement: { points: 1, comments: 0, asOf: '2026-03-16T00:00:00.000Z' },
+    }]);
+    const itemId = (await sql<{ id: string }>`select id from item where source_item_id='guard-story'`.execute(t.systemDb)).rows[0]!.id;
+    await sql`insert into enrichment(item_id,kind,input_hash,prompt_version,model,status,output)
+      values(${itemId},'discussion_summary','h','v3','test-chat','done',${JSON.stringify({ themes: ['Guarded theme'] })}::jsonb)`.execute(t.systemDb);
+    await sql`insert into enrichment(item_id,kind,input_hash,prompt_version,model,status,output)
+      values(${itemId},'article_summary','h','v3','test-chat','done',
+        ${JSON.stringify({ summary: 'Guard summary.', one_line: 'Guard gist.', key_points: [] })}::jsonb)`.execute(t.systemDb);
+    await sql`insert into instance_setting(key,value) values('models', ${JSON.stringify({ embedding: { baseUrl: url, model: 'new-model' } })}::jsonb)
+      on conflict (key) do update set value = excluded.value, updated_at = now()`.execute(t.systemDb);
+    await sql`insert into theme_embedding(theme_text,theme_norm,model,input_hash,embedding)
+      values('Guarded theme','guarded theme','new-model','h','{1,0}'::real[])`.execute(t.systemDb);
+    const queryInput = storyEmbeddingInput('Guard story', 'Guard gist.', 'Guard summary.');
+    const queryHash = inputHash('v1', queryInput);
+    await sql`insert into enrichment(item_id,kind,input_hash,prompt_version,model,status,output)
+      values(${itemId},'embedding_query',${queryHash},'v1','new-model','done',${JSON.stringify({ embedding: [1, 0] })}::jsonb)`.execute(t.systemDb);
+    const oldConfig = enrichFor(url);
+    oldConfig.embedding = { ...oldConfig.embedding, model: 'old-model' };
+    await ensureThemeEmbeddings(t.systemDb, ['Guarded theme'], oldConfig);
+    const theme = (await sql<{ model: string; embedding: number[] }>`select model, embedding from theme_embedding
+      where theme_norm='guarded theme'`.execute(t.systemDb)).rows[0]!;
+    assert.equal(theme.model, 'new-model');
+    assert.deepEqual(theme.embedding, [1, 0]);
+    await ensureStoryQueryEmbeddings(t.systemDb, [itemId], oldConfig);
+    const query = (await sql<{ model: string; output: { embedding?: number[] } }>`select model, output from enrichment
+      where item_id=${itemId} and kind='embedding_query' and input_hash=${queryHash} and prompt_version='v1'`.execute(t.systemDb)).rows[0]!;
+    assert.equal(query.model, 'new-model');
+    assert.deepEqual(query.output.embedding, [1, 0]);
+    assert.equal(embeddingCalls, 2, 'the stale calls happened, but neither overwrote the current-model vector');
+  } finally {
+    await closeServer(server);
+    await teardownTestDb(t);
+    configureJobConcurrency(1);
+    configureModelConcurrency({ chat: 1, embedding: 1 });
+  }
+});
+
+test('a caller that lost its lease adopts the new holder result instead of failing', { timeout: 30_000 }, async () => {
+  configureModelConcurrency({ chat: 1, embedding: 1 });
+  let firstCall!: () => void;
+  const firstStarted = new Promise<void>(resolve => { firstCall = resolve; });
+  let chatCalls = 0;
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    res.setHeader('content-type', 'application/json');
+    if (req.url?.endsWith('/models')) return res.end('{"data":[]}');
+    const body = raw ? JSON.parse(raw) as Record<string, unknown> : {};
+    if (req.url?.endsWith('/chat/completions')) {
+      chatCalls++;
+      const mine = chatCalls;
+      if (mine === 1) {
+        firstCall();
+        await delay(800);
+      } else {
+        await delay(20);
+      }
+      return res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ summary: 'Adopted summary.', one_line: 'Adopted gist.', key_points: [] }) } }] }));
+    }
+    if (req.url?.endsWith('/embeddings')) {
+      const inputs = (Array.isArray(body.input) ? body.input : [body.input]) as string[];
+      return res.end(JSON.stringify({ data: inputs.map((_text, index) => ({ index, embedding: [1, 0] })) }));
+    }
+    res.statusCode = 404;
+    res.end('{}');
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
+  const t = await setupTestDb();
+  let jobs: Awaited<ReturnType<typeof startJobs>> | undefined;
+  try {
+    const first = await createWorkspaceUser(t.systemDb, 'Lost lease first', 'reader');
+    const second = await createWorkspaceUser(t.systemDb, 'Lost lease second', 'reader');
+    const sourceId = (await sql<{ id: string }>`insert into source(kind,platform,key,scope)
+      values('rss','rss','lost-lease-shared','shared') returning id`.execute(t.systemDb)).rows[0]!.id;
+    for (const ws of [first, second]) await sql`insert into subscription(workspace_id,source_id) values(${ws.workspaceId},${sourceId})`.execute(t.systemDb);
+    await ingestSource(t.systemDb, sourceId, [{
+      sourcePlatform: 'rss', sourceId: 'lost-lease-item', type: 'article', title: 'Lost lease story',
+      url: 'https://article.example.test/lost-lease', published: '2026-03-16T12:00:00.000Z',
+      content: `LEASE-0 ${'A synthetic article paragraph about a small public library change with enough words to stand alone. '.repeat(15)}`,
+    }]);
+    const config = { ...readConfig(), db: t.config };
+    const enrich = enrichFor(`http://127.0.0.1:${port}/v1`);
+    jobs = await startJobs(t.systemPool, t.systemDb, pipelineHandlers(t.systemDb, config, { enrich }), true, enrich, { concurrency: 2 });
+    const runFirst = await requestRun(t.systemDb, first.workspaceId, first.userId, '2026-03-16', ['enrich']);
+    await firstStarted;
+    // Simulate the first holder losing its lease (for example after a renewal outage), then the
+    // second workspace taking over and finishing the item.
+    await sql`delete from work_claim where key like '%article_summary%'`.execute(t.systemDb);
+    const runSecond = await requestRun(t.systemDb, second.workspaceId, second.userId, '2026-03-16', ['enrich']);
+    await waitFor(
+      async () => (await sql<{ status: string }>`select status from pipeline_run where id in (${runFirst.id}, ${runSecond.id})`.execute(t.systemDb)).rows.map(r => r.status),
+      statuses => statuses.length === 2 && statuses.every(s => s === 'done'),
+      20_000,
+    );
+    assert.equal(chatCalls, 2, 'both holders paid for the model call');
+    const rows = (await sql<{ kind: string; status: string; n: number }>`select kind, status, count(*)::int as n from enrichment
+      where kind='article_summary' group by kind, status`.execute(t.systemDb)).rows;
+    assert.deepEqual(rows, [{ kind: 'article_summary', status: 'done', n: 1 }], 'the lost-lease caller adopted done instead of writing failed');
+  } finally {
+    if (jobs) await jobs.stop();
+    await closeServer(server);
+    await teardownTestDb(t);
+    configureJobConcurrency(1);
+    configureModelConcurrency({ chat: 1, embedding: 1 });
   }
 });
