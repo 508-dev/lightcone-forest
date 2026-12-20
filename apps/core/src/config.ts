@@ -39,11 +39,12 @@ export function parsePositiveInt(raw: string | undefined, fallback: number): num
 
 /**
  * Connection limit for the background (`lf_system`) pool. At the default job concurrency of 1 it
- * stays 10, as before. Higher concurrency adds one connection per running job plus headroom for the
- * runner lease, graphile-worker's LISTEN connection, housekeeping and short concurrent queries.
+ * stays 10, as before. Shared-work leases are short statements, so no connection spans a model call
+ * or fetch; higher concurrency needs room for each job's short queries and lease renewals plus the
+ * runner lease, graphile-worker's LISTEN connection and housekeeping. About two per job plus six.
  */
 export function systemPoolSize(jobConcurrency: number): number {
-  return Math.max(10, Math.max(1, Math.trunc(jobConcurrency)) + 6);
+  return Math.max(10, 2 * Math.max(1, Math.trunc(jobConcurrency)) + 6);
 }
 
 /**

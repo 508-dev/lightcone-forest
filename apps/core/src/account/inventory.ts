@@ -153,6 +153,19 @@ export const ACCOUNT_INVENTORY: Readonly<Record<string, TableInventory>> = {
     link: 'workspace and items',
     export: { mode: 'exclude', reason: 'Model answer cache for story grouping.' },
     delete: 'delete',
+    note: 'Per-workspace grouping answers, including pairs with a personal item; shared-item pairs live in story_pair_answer_shared.',
+  },
+  story_pair_answer_shared: {
+    link: 'shared items and prompt',
+    export: { mode: 'exclude', reason: 'Shared model answer cache for pairs of shared items; no workspace or reader data.' },
+    delete: 'keep',
+    note: 'Shared-item pairs only; personal pairs stay workspace-scoped.',
+  },
+  work_claim: {
+    link: 'shared instance state',
+    export: { mode: 'exclude', reason: 'Short leases for shared model and cache work; no reader data.' },
+    delete: 'keep',
+    note: 'Expired leases are taken over by the next caller; nothing belongs to an account.',
   },
 
   // Editions and social digests.

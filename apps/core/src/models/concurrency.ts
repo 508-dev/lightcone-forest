@@ -61,6 +61,9 @@ function abortError(): Error {
 
 let limits: ModelConcurrencyLimits = { chat: 1, embedding: 1 };
 let sems: Record<ModelEndpointKind, Semaphore> = { chat: new Semaphore(1), embedding: new Semaphore(1) };
+// One reserved slot per endpoint for interactive calls (Settings → Models Test, model checks) so
+// they never wait behind a full pipeline queue.
+let interactiveSems: Record<ModelEndpointKind, Semaphore> = { chat: new Semaphore(1), embedding: new Semaphore(1) };
 let loaded = false;
 
 function loadFromEnv(): void {
@@ -94,9 +97,9 @@ export function modelConcurrencyLimits(): ModelConcurrencyLimits {
 }
 
 /** Acquire one slot for a model request; the returned function releases it. */
-export async function acquireModelSlot(kind: ModelEndpointKind, signal?: AbortSignal): Promise<() => void> {
+export async function acquireModelSlot(kind: ModelEndpointKind, signal?: AbortSignal, interactive = false): Promise<() => void> {
   loadFromEnv();
-  return sems[kind].acquire(signal);
+  return (interactive ? interactiveSems[kind] : sems[kind]).acquire(signal);
 }
 
 /** Sleep that rejects as soon as the signal aborts. */

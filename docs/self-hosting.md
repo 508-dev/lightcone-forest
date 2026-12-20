@@ -146,8 +146,10 @@ Today shows the next edition's time, or "Schedule off".
 - Clock changes are handled: one edition per local day.
 - Under **Lead window** the instance admin can set `schedule.lead_minutes` (default 0). With a
   window, scheduled runs start within that many minutes before their slot, spread deterministically
-  per workspace, so editions are ready by the slot instead of starting at it. Catch-up and clock
-  changes work as before, and a local day still runs at most once.
+  per workspace, so editions are ready by the slot instead of starting at it. A start never goes
+  before the end of the edition day in the workspace's time zone, or for Hacker News subscribers
+  before two hours after that UTC day ends. Catch-up and clock changes work as before, and a local
+  day still runs at most once.
 - `LF_JOBS=off` turns off the job runner and the schedule.
 - `docker compose exec core lf-entrypoint lf schedule status` lists every workspace's schedule
   and next run.
@@ -160,14 +162,18 @@ alone.
 - `LF_JOB_CONCURRENCY` (default 1) sets how many pipeline jobs the core runs at once. Different
   workspaces run in parallel; a workspace's own steps, runs and interest proposals stay serial
   through its own job queue, so one large workspace cannot take more than one job slot. The
-  background database pool grows with this setting (about one connection per job plus headroom),
-  so Postgres must allow that many connections.
+  background database pool grows with this setting (about two connections per job plus six for the
+  runner lease, LISTEN and short housekeeping queries); the web pool adds up to ten more, so
+  Postgres must allow that many connections. Shared work leases do not hold a transaction or
+  connection across a model call or fetch, so a low `idle_in_transaction_session_timeout` is safe.
 - `LF_MODEL_CONCURRENCY_CHAT` and `LF_MODEL_CONCURRENCY_EMBEDDING` (default 1 each) cap concurrent
   requests to the language and embedding endpoints across the whole process. Raise them with
   `LF_JOB_CONCURRENCY` if the model server can take more, or leave them low to protect one GPU.
+  Settings → Models Test uses a small reserved slot so it does not wait behind pipeline calls.
 - Shared items are enriched once: a second workspace that needs the same item waits for the first
-  and picks up the stored result, and shared theme caches are claimed the same way. Shared feeds
-  and Hacker News days keep their existing fetch claims.
+  and picks up the stored result, and shared theme caches and grouping answers for shared-item
+  pairs are claimed the same way. Deterministic failures are remembered for about a day; transient
+  failures are retried. Shared feeds and Hacker News days keep their existing fetch claims.
 
 ## Deleting and exporting an account
 

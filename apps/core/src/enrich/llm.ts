@@ -48,14 +48,6 @@ export function rejectedParameter(body: string, quirks: ChatQuirks): keyof ChatQ
   return null;
 }
 
-// Kept for any caller that needs one chat call at a time regardless of LF_MODEL_CONCURRENCY_CHAT.
-let chain: Promise<unknown> = Promise.resolve();
-export function withLlmMutex<T>(fn: () => Promise<T>): Promise<T> {
-  const result = chain.then(() => fn());
-  chain = result.then(() => undefined, () => undefined);
-  return result;
-}
-
 /** The text of a chat message: a string, or text parts. Reasoning (`reasoning_content`, `<think>`) is never the answer. */
 export function messageText(message: { content?: unknown } | undefined): string {
   const content = message?.content;
@@ -66,7 +58,7 @@ export function messageText(message: { content?: unknown } | undefined): string 
   return text.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^[\s\S]*?<\/think>/i, '').trim();
 }
 
-export interface ChatRequestOptions { maxTokens: number; timeoutMs?: number; signal?: AbortSignal }
+export interface ChatRequestOptions { maxTokens: number; timeoutMs?: number; signal?: AbortSignal; interactive?: boolean }
 
 /**
  * One chat completion. A 400 that names `temperature` or `max_tokens` is retried once without that
@@ -74,7 +66,7 @@ export interface ChatRequestOptions { maxTokens: number; timeoutMs?: number; sig
  */
 export async function chatOnce(cfg: LlmFeatureConfig, messages: ChatMessage[], opts: ChatRequestOptions): Promise<LlmResult> {
   if (!cfg.baseUrl || !cfg.model) throw new ModelNotSetError('language');
-  const release = await acquireModelSlot('chat', opts.signal);
+  const release = await acquireModelSlot('chat', opts.signal, opts.interactive);
   try {
     const key = quirkKey(cfg);
     for (;;) {

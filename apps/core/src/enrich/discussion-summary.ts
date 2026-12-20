@@ -12,7 +12,7 @@ import {
 } from './db.ts';
 import { completeJson } from './complete.ts';
 import { filterQuotes, verifyQuotes, type IncludedComment } from './quotes.ts';
-import { enrichmentChanged, enrichmentClaimKey, enrichmentSnapshot, storedStatus, withSharedClaim } from './claim.ts';
+import { adoptStoredStatus, claimsActive, enrichmentClaimKey, withWorkClaim } from './claim.ts';
 
 export const DISCUSSION_SUMMARY_KIND = 'discussion_summary';
 const PROMPT_VERSION = 'v3';
@@ -171,84 +171,81 @@ export async function runDiscussionSummary(
 
   const { text, included } = buildDiscussionInput(comments, item.source_item_id, config, reddit);
   const hash = inputHash(PROMPT_VERSION, text);
-  const existing = await getEnrichment(db, itemId, DISCUSSION_SUMMARY_KIND, hash, PROMPT_VERSION);
-  if (existing && existing.status === 'done') return 'skipped';
-  const before = enrichmentSnapshot(existing);
   const systemPrompt = reddit ? SYSTEM_PROMPT.replace('Hacker News','Reddit').replaceAll('username','a commenter') : SYSTEM_PROMPT;
-
-  const work = async (conn: Kysely<Database>, afterClaim: boolean): Promise<EnrichStatus> => {
-    if (afterClaim) {
-      const stored = await getEnrichment(conn, itemId, DISCUSSION_SUMMARY_KIND, hash, PROMPT_VERSION);
-      if (enrichmentChanged(before, stored)) return storedStatus(stored!);
-    }
-    try {
-      let proposed = await completeJson(
-        conn,
-        DISCUSSION_SUMMARY_KIND,
-        config.discussionSummary,
-        [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: text },
-        ],
-        discussionSummarySchema,
-        { signal: opts.signal },
-      );
-      let attempts = 1;
-
-      // A thread with at least 10 comments should have something to say; an empty
-      // narrative is retried once, and the attempt count is recorded.
-      if (comments.length >= 10 && proposed.narrative.trim().length === 0) {
-        proposed = await completeJson(
-          conn,
+  const shared = item.owner_workspace_id === null;
+  const check = async (): Promise<{ value: EnrichStatus } | null> => {
+    const stored = await getEnrichment(db, itemId, DISCUSSION_SUMMARY_KIND, hash, PROMPT_VERSION);
+    const adopted = adoptStoredStatus(stored, { claims: shared && claimsActive(), negativeCache: true });
+    return adopted ? { value: adopted } : null;
+  };
+  return withWorkClaim(db, shared, [enrichmentClaimKey(itemId, DISCUSSION_SUMMARY_KIND, hash, PROMPT_VERSION, model)],
+    { signal: opts.signal, check }, async () => {
+      try {
+        let proposed = await completeJson(
+          db,
           DISCUSSION_SUMMARY_KIND,
           config.discussionSummary,
           [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: text },
-            { role: 'user', content: 'Your previous response had an empty narrative. Respond again, and write a 2-3 sentence editorial narrative of the discussion.' },
           ],
           discussionSummarySchema,
           { signal: opts.signal },
         );
-        attempts = 2;
-      }
+        let attempts = 1;
 
-      const quotes = filterQuotes(verifyQuotes(proposed.quotes, included));
-      const output = {
-        narrative: proposed.narrative,
-        themes: proposed.themes,
-        pushback: proposed.pushback,
-        corrections: proposed.corrections,
-        quotes,
-        attempts,
-      };
-      await insertEnrichment(conn, {
-        itemId,
-        kind: DISCUSSION_SUMMARY_KIND,
-        inputHash: hash,
-        promptVersion: PROMPT_VERSION,
-        model,
-        status: 'done',
-        output: output as unknown as Record<string, unknown>,
-        error: null,
-      });
-      return 'done';
-    } catch (error) {
-      await insertEnrichment(conn, {
-        itemId,
-        kind: DISCUSSION_SUMMARY_KIND,
-        inputHash: hash,
-        promptVersion: PROMPT_VERSION,
-        model,
-        status: 'failed',
-        output: null,
-        error: modelErrorCode(error),
-      });
-      return 'failed';
-    }
-  };
-  const shared = item.owner_workspace_id === null;
-  return withSharedClaim(db, shared, [enrichmentClaimKey(itemId, DISCUSSION_SUMMARY_KIND, hash, PROMPT_VERSION, model)],
-    trx => work(trx, shared));
+        // A thread with at least 10 comments should have something to say; an empty
+        // narrative is retried once, and the attempt count is recorded.
+        if (comments.length >= 10 && proposed.narrative.trim().length === 0) {
+          proposed = await completeJson(
+            db,
+            DISCUSSION_SUMMARY_KIND,
+            config.discussionSummary,
+            [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: text },
+              { role: 'user', content: 'Your previous response had an empty narrative. Respond again, and write a 2-3 sentence editorial narrative of the discussion.' },
+            ],
+            discussionSummarySchema,
+            { signal: opts.signal },
+          );
+          attempts = 2;
+        }
+
+        const quotes = filterQuotes(verifyQuotes(proposed.quotes, included));
+        const output = {
+          narrative: proposed.narrative,
+          themes: proposed.themes,
+          pushback: proposed.pushback,
+          corrections: proposed.corrections,
+          quotes,
+          attempts,
+        };
+        await insertEnrichment(db, {
+          itemId,
+          kind: DISCUSSION_SUMMARY_KIND,
+          inputHash: hash,
+          promptVersion: PROMPT_VERSION,
+          model,
+          status: 'done',
+          output: output as unknown as Record<string, unknown>,
+          error: null,
+        });
+        return 'done';
+      } catch (error) {
+        if (opts.signal?.aborted) throw error;
+        await insertEnrichment(db, {
+          itemId,
+          kind: DISCUSSION_SUMMARY_KIND,
+          inputHash: hash,
+          promptVersion: PROMPT_VERSION,
+          model,
+          status: 'failed',
+          output: null,
+          error: modelErrorCode(error),
+        });
+        return 'failed';
+      }
+    });
 }
 import { modelErrorCode } from './errors.ts';
