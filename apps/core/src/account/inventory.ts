@@ -17,6 +17,8 @@ export type DeletionTreatment =
 export interface TableInventory {
   /** How the table links to a reader or a workspace. */
   link: string;
+  /** Rows belong to one reader (`user`) rather than the whole workspace. */
+  ownedBy?: 'user';
   /** What the export zip includes for this table. */
   export: ExportTreatment;
   /** What account deletion does with the table's rows. */
@@ -28,6 +30,7 @@ export const ACCOUNT_INVENTORY: Readonly<Record<string, TableInventory>> = {
   // Tenancy and credentials.
   api_token: {
     link: 'workspace and user',
+    ownedBy: 'user',
     export: { mode: 'exclude', reason: 'Stores token hashes; devices and feed readers are paired again on another install.' },
     delete: 'delete',
     note: 'Belongs to the user and their workspace; removed by cascade.',
@@ -45,17 +48,20 @@ export const ACCOUNT_INVENTORY: Readonly<Record<string, TableInventory>> = {
   },
   login_identity: {
     link: 'user',
+    ownedBy: 'user',
     export: { mode: 'exclude', reason: 'Contains the password hash and sign-in backoff state.' },
     delete: 'delete',
     note: 'Cascades from app_user; sessions and setup links follow.',
   },
   user_session: {
     link: 'user and workspace',
+    ownedBy: 'user',
     export: { mode: 'exclude', reason: 'Session data and CSRF secrets are never exported.' },
     delete: 'delete',
   },
   setup_token: {
     link: 'user (through login_identity)',
+    ownedBy: 'user',
     export: { mode: 'exclude', reason: 'One-time link token hashes are credentials.' },
     delete: 'delete',
   },
@@ -86,7 +92,8 @@ export const ACCOUNT_INVENTORY: Readonly<Record<string, TableInventory>> = {
   },
   source_credential: {
     link: 'workspace and user',
-    export: { mode: 'include', omit: ['secret', 'session_tokens'], note: 'Account metadata in social.json without credentials or session tokens.' },
+    ownedBy: 'user',
+    export: { mode: 'include', omit: ['secret', 'session_tokens'], note: 'The member\'s own account metadata in social.json without credentials or session tokens.' },
     delete: 'delete',
     note: 'Encrypted credentials belong to the user and go with the account; social feeds and appearances follow.',
   },
@@ -102,7 +109,8 @@ export const ACCOUNT_INVENTORY: Readonly<Record<string, TableInventory>> = {
   },
   newsletter_connection: {
     link: 'workspace, user and source',
-    export: { mode: 'include', omit: ['secret'], note: 'Mailbox settings in newsletters.json without the mailbox secret.' },
+    ownedBy: 'user',
+    export: { mode: 'include', omit: ['secret'], note: 'The member\'s own mailbox settings in newsletters.json without the mailbox secret.' },
     delete: 'delete',
   },
 
@@ -167,15 +175,16 @@ export const ACCOUNT_INVENTORY: Readonly<Record<string, TableInventory>> = {
   // The reader's taste and history.
   preference_event: {
     link: 'workspace, user and item (or theme/topic text)',
-    export: { mode: 'include', note: 'All votes, theme/topic feedback and clicks in votes.json with item matching data.' },
+    ownedBy: 'user',
+    export: { mode: 'include', note: 'The member\'s own votes, theme/topic feedback and clicks in votes.json with item matching data.' },
     delete: 'delete',
     note: 'The user\'s own votes and clicks are deleted, including in a shared workspace.',
   },
   interest: {
     link: 'workspace and user',
     export: { mode: 'include', note: 'Every interest and its state in interests.json; accepted ones also in filter.json.' },
-    delete: 'delete',
-    note: 'Deleted with a sole workspace; in a shared workspace the interest stays and its user_id is cleared.',
+    delete: 'anonymise',
+    note: 'Kept with a shared workspace and user_id cleared; deleted with a sole workspace.',
   },
   interest_proposal: {
     link: 'workspace and user',
@@ -185,6 +194,7 @@ export const ACCOUNT_INVENTORY: Readonly<Record<string, TableInventory>> = {
   },
   interest_job: {
     link: 'workspace and user',
+    ownedBy: 'user',
     export: { mode: 'exclude', reason: 'Transient proposal job status, not reader data.' },
     delete: 'delete',
   },
@@ -259,6 +269,11 @@ export const ACCOUNT_INVENTORY: Readonly<Record<string, TableInventory>> = {
     delete: 'keep',
   },
 };
+
+/** Tables whose rows belong to one reader; shared-workspace export keeps only the exporting member's rows. */
+export const USER_OWNED_TABLES: ReadonlySet<string> = new Set(
+  Object.entries(ACCOUNT_INVENTORY).filter(([, entry]) => entry.ownedBy === 'user').map(([table]) => table),
+);
 
 export function exportTreatment(table: string): ExportTreatment {
   return ACCOUNT_INVENTORY[table]?.export ?? { mode: 'exclude', reason: 'Not classified in the account inventory.' };

@@ -3,7 +3,7 @@ import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import { encryptSecret, decryptSecret } from '../social/crypto.ts';
 export interface MailSettings { host:string;port:143|993;user:string;folder:string;markSeen:boolean }
-interface Connection { id:string;workspace_id:string;source_id:string;settings:MailSettings;secret:string }
+interface Connection { id:string;workspace_id:string;user_id:string;source_id:string;settings:MailSettings;secret:string }
 export function validateMailSettings(input:MailSettings,password:string):void {
   if (!/^[a-zA-Z0-9.:-]+$/.test(input.host)||input.host.length>253||![143,993].includes(input.port)||
     !input.user||input.user.length>320||!input.folder||input.folder.length>200||

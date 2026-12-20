@@ -2,7 +2,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { sql } from 'kysely';
 import { setupTestDb, teardownTestDb, type TestDb } from './helpers.ts';
-import { ACCOUNT_INVENTORY, deletionTreatment, exportTreatment } from '../src/account/inventory.ts';
+import { ACCOUNT_INVENTORY, USER_OWNED_TABLES, deletionTreatment, exportTreatment } from '../src/account/inventory.ts';
 
 let t: TestDb;
 before(async () => { t = await setupTestDb(); });
@@ -34,4 +34,12 @@ test('the inventory helpers default unknown tables to the safe side', () => {
   assert.equal(exportTreatment('no_such_table').mode, 'exclude');
   assert.equal(ACCOUNT_INVENTORY.llm_usage!.delete, 'anonymise');
   assert.equal(ACCOUNT_INVENTORY.instance_setting_change!.delete, 'anonymise');
+  // Shared-workspace export scopes these tables to the exporting member.
+  assert.deepEqual([...USER_OWNED_TABLES].sort(), [
+    'api_token', 'interest_job', 'login_identity', 'newsletter_connection',
+    'preference_event', 'setup_token', 'source_credential', 'user_session',
+  ]);
+  // Both interest and proposal anonymise their user link in a shared workspace.
+  assert.equal(ACCOUNT_INVENTORY.interest!.delete, 'anonymise');
+  assert.equal(ACCOUNT_INVENTORY.interest_proposal!.delete, 'anonymise');
 });

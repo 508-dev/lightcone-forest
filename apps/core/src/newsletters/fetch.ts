@@ -11,7 +11,7 @@ export function newsletterHandler(db:Kysely<Database>,coreUrl:string,deps:ImapDe
     await ctx.check();
     const token=generateToken();
     const id=(await sql<{id:string}>`insert into api_token(user_id,workspace_id,name,scopes,token_hash,source_id,pipeline_run_id)
-      values(${ctx.run.user_id},${ctx.run.workspace_id},'Newsletter run',array['ingest'],${hashToken(token)},${mailbox.source_id},${ctx.run.id}) returning id`.execute(db)).rows[0]!.id;
+      values(${ctx.run.user_id ?? mailbox.user_id},${ctx.run.workspace_id},'Newsletter run',array['ingest'],${hashToken(token)},${mailbox.source_id},${ctx.run.id}) returning id`.execute(db)).rows[0]!.id;
     try {
       const result=await runMailbox(mailbox.settings,mailbox.password,{test:false,workspace:ctx.run.workspace_id,
         source:mailbox.source_id,coreUrl,token,signal:ctx.signal},deps);

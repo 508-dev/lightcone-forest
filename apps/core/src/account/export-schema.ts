@@ -5,18 +5,27 @@ export const EXPORT_VERSION = 1;
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 export const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() => z.union([
-  z.string(),
-  z.number(),
+  z.string().max(5 * 1024 * 1024),
+  z.number().finite(),
   z.boolean(),
   z.null(),
   z.array(jsonValueSchema).max(10_000),
-  z.record(z.string().max(200), jsonValueSchema),
+  z.record(z.string().max(200), jsonValueSchema).refine(v => Object.keys(v).length <= 5_000, 'Too many JSON keys.'),
 ]));
+
+export function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch { return false; }
+}
+const optionalHttpUrl = z.string().max(20_000).refine(isHttpUrl, 'URLs must be HTTP or HTTPS.').nullable().optional();
 
 const isoDate = z.string().max(100);
 const nullableDate = isoDate.nullable().optional();
 const shortText = z.string().max(2_000);
 const nullableShort = shortText.nullable().optional();
+const realNumber = z.number().finite().min(-3.4e38).max(3.4e38);
 
 export const manifestSchema = z.object({
   format: z.literal(EXPORT_FORMAT),
@@ -26,8 +35,8 @@ export const manifestSchema = z.object({
 });
 
 export const voteItemSchema = z.object({
-  url: z.string().max(20_000).nullable().optional(),
-  canonicalUrl: z.string().max(20_000).nullable().optional(),
+  url: optionalHttpUrl,
+  canonicalUrl: optionalHttpUrl,
   title: nullableShort,
   sourcePlatform: z.string().max(100).nullable().optional(),
   sourceItemId: z.string().max(500).nullable().optional(),
@@ -41,7 +50,7 @@ export const voteSchema = z.object({
   createdAt: isoDate.optional(),
   undoneAt: nullableDate,
   themeText: nullableShort,
-  topicEmbedding: z.array(z.number().finite()).max(20_000).nullable().optional(),
+  topicEmbedding: z.array(realNumber).max(20_000).nullable().optional(),
   embeddingModel: z.string().max(200).nullable().optional(),
   interestId: z.string().uuid().nullable().optional(),
   item: voteItemSchema.nullable().optional(),
@@ -74,7 +83,7 @@ export const interestsFileSchema = z.object({
     kind: z.string().max(50),
     status: z.string().max(50),
     support: jsonValueSchema.optional(),
-    centroid: z.array(z.number().finite()).max(20_000),
+    centroid: z.array(realNumber).max(20_000),
     flags: z.array(z.string().max(500)).max(100).optional(),
     targetId: z.string().uuid().nullable().optional(),
     targetRevision: z.number().int().nullable().optional(),
@@ -92,12 +101,13 @@ export const interestsFileSchema = z.object({
 });
 
 export const exportedItemSchema = z.object({
+  id: z.string().uuid().optional(),
   sourceKey: z.string().max(500).optional(),
   sourcePlatform: z.string().max(100),
   sourceTitle: z.string().max(1_000).nullable().optional(),
   sourceItemId: z.string().max(1_000),
   type: z.string().max(100),
-  url: z.string().max(20_000).nullable().optional(),
+  url: optionalHttpUrl,
   title: z.string().max(2_000).nullable().optional(),
   contentText: z.string().max(5 * 1024 * 1024).nullable().optional(),
   contentHtml: z.string().max(5 * 1024 * 1024).nullable().optional(),
@@ -186,8 +196,8 @@ export const sourcesFileSchema = z.object({
     sourceKey: z.string().max(500).nullable().optional(),
     scope: z.enum(['shared', 'personal']),
     title: z.string().max(1_000).nullable().optional(),
-    url: z.string().max(20_000).nullable().optional(),
-    siteUrl: z.string().max(20_000).nullable().optional(),
+    url: optionalHttpUrl,
+    siteUrl: optionalHttpUrl,
     folder: z.string().max(1_000).nullable().optional(),
     folderOrder: z.number().int().optional(),
   })).max(10_000),
@@ -204,12 +214,121 @@ export const usageFileSchema = z.object({
   })).max(1_000_000),
 });
 
+const tracePostSchema = z.object({
+  id: z.string().max(500).optional(), network: z.string().max(100).optional(), handle: z.string().max(500).optional(),
+  text: z.string().max(20_000).nullable().optional(), url: z.string().max(20_000).nullable().optional(),
+}).catchall(jsonValueSchema);
+const traceSentenceSchema = z.object({
+  ok: z.boolean(), text: z.string().max(20_000).optional(), reasons: z.array(z.string().max(500)).max(100).optional(),
+}).catchall(jsonValueSchema);
+const traceSummarySchema = z.object({
+  text: z.string().max(50_000).nullable().optional(), fallback: z.boolean().optional(),
+  sentences: z.array(traceSentenceSchema).max(10_000).default([]), trace: jsonValueSchema.optional(),
+}).catchall(jsonValueSchema);
+const traceFeedSchema = z.object({
+  title: z.string().max(1_000), network: z.string().max(100), kind: z.string().max(100),
+  posts: z.number(), weight: z.number(),
+}).catchall(jsonValueSchema);
+const traceTopicSchema = z.object({
+  id: z.string().max(500).optional(), title: z.string().max(2_000), summary: z.string().max(20_000),
+  score: z.number(), reasons: z.array(z.string().max(2_000)).max(1_000).default([]), counts: jsonValueSchema.optional(),
+  trace: jsonValueSchema.optional(),
+}).catchall(jsonValueSchema);
+const traceMutedSchema = z.object({
+  title: z.string().max(2_000), mute: z.string().max(2_000), similarity: z.number(),
+}).catchall(jsonValueSchema);
+const traceClusterSchema = z.object({
+  id: z.string().max(500).optional(), size: z.number(), authors: z.number(),
+  networks: z.array(z.string().max(100)).max(100).default([]), engagement: z.number(),
+  centroidStory: jsonValueSchema.optional(), linkedStory: z.string().max(500).nullable().optional(),
+  top: z.array(tracePostSchema).max(1_000).default([]),
+}).catchall(jsonValueSchema);
+const traceSocialSchema = z.object({
+  builtAt: z.string().max(100).optional(), counts: jsonValueSchema.optional(),
+  errors: z.array(z.string().max(2_000)).max(1_000).optional(),
+  feeds: z.array(traceFeedSchema).max(10_000).default([]),
+  summary: traceSummarySchema.nullable().optional(), summaryCheck: traceSummarySchema.nullable().optional(),
+  topics: z.array(traceTopicSchema).max(10_000).default([]),
+  muted: z.array(traceMutedSchema).max(10_000).default([]),
+  clusters: z.array(traceClusterSchema).max(10_000).default([]),
+  settings: jsonValueSchema.optional(), usage: jsonValueSchema.optional(),
+}).catchall(jsonValueSchema);
+const traceStoryReactionSchema = z.object({
+  network: z.string().max(100), stance: z.string().max(1_000), gist: z.string().max(5_000).nullable().optional(),
+}).catchall(jsonValueSchema);
+const traceStoryMatchSchema = z.object({
+  post: z.string().max(500).optional(), method: z.string().max(100).optional(), score: z.number().nullable().optional(),
+  network: z.string().max(100).optional(), handle: z.string().max(500).optional(), text: z.string().max(20_000).nullable().optional(),
+}).catchall(jsonValueSchema);
+const traceStorySocialSchema = z.object({
+  authors: z.union([z.number(), z.string()]).optional(), attention: z.union([z.number(), z.string()]).optional(),
+  networks: z.array(z.string().max(100)).max(100).default([]),
+  reactions: z.array(traceStoryReactionSchema).max(1_000).default([]),
+  matches: z.array(traceStoryMatchSchema).max(10_000).default([]),
+  reactionTrace: jsonValueSchema.optional(),
+}).catchall(jsonValueSchema);
+const traceGroupMemberSchema = z.object({
+  itemId: z.string().max(500).optional(), title: z.string().max(2_000).optional(), source: z.string().max(1_000).optional(),
+  url: z.string().max(20_000).optional(), tier: z.string().max(100).nullable().optional(),
+  similarity: z.number().nullable().optional(), titleOverlap: z.number().nullable().optional(),
+  answer: z.boolean().optional(), cached: z.boolean().optional(),
+}).catchall(jsonValueSchema);
+const traceGroupSchema = z.object({
+  key: z.string().max(500).optional(), sources: z.number().optional(),
+  members: z.array(traceGroupMemberSchema).max(10_000).default([]),
+}).catchall(jsonValueSchema);
+const traceQuestionSchema = z.object({
+  a: z.string().max(500).optional(), b: z.string().max(500).optional(), titleA: z.string().max(2_000).optional(),
+  titleB: z.string().max(2_000).optional(), similarity: z.union([z.number(), z.string(), z.null()]).optional(),
+  answer: z.boolean().nullable().optional(), cached: z.boolean().optional(),
+}).catchall(jsonValueSchema);
+const traceGroupingSchema = z.object({
+  settings: jsonValueSchema.optional(), widelyCovered: z.number().optional(),
+  errors: z.array(z.string().max(2_000)).max(1_000).optional(),
+  stats: z.object({
+    items: z.number().optional(), atoms: z.number().optional(), vectors: z.number().optional(), centred: z.boolean().optional(),
+    groups: z.number().optional(), grouped: z.number().optional(), ms: z.number().optional(), pairs: jsonValueSchema.optional(),
+  }).catchall(jsonValueSchema).optional(),
+  questions: z.array(traceQuestionSchema).max(10_000).optional(),
+}).catchall(jsonValueSchema);
+const leftOutReasonSchema = z.object({
+  reason: z.string().max(100).optional(), rank: z.number().optional(), score: z.number().optional(), cut: z.number().optional(),
+  preferences: z.array(z.string().max(2_000)).max(1_000).default([]), without: z.number().optional(),
+  text: z.string().max(100).optional(), summary: z.string().max(100).optional(),
+}).catchall(jsonValueSchema);
+export const editionTraceStorySchema = z.object({
+  itemId: z.string().max(500).optional(), title: z.string().max(5_000).optional(), decision: z.string().max(100).optional(),
+  section: z.string().max(1_000).optional(), sourceTitle: z.string().max(1_000).optional(), source: z.string().max(1_000).optional(),
+  url: z.string().max(20_000).optional(), gist: z.string().max(20_000).nullable().optional(),
+  score: z.number().nullable().optional(), sectionRank: z.number().nullable().optional(), leftOut: leftOutReasonSchema.nullable().optional(),
+  coverage: z.number().optional(), alsoIn: z.array(z.string().max(1_000)).max(1_000).optional(),
+  reasons: z.array(z.string().max(5_000)).max(1_000).default([]),
+  features: jsonValueSchema.optional(), group: traceGroupSchema.nullable().optional(),
+  articleText: jsonValueSchema.optional(), articleSummary: jsonValueSchema.optional(), discussionSummary: jsonValueSchema.optional(),
+  embedding: jsonValueSchema.optional(), social: traceStorySocialSchema.nullable().optional(),
+}).catchall(jsonValueSchema);
+export const editionTraceGroupedSchema = z.object({
+  itemId: z.string().max(500).optional(), title: z.string().max(5_000).optional(), url: z.string().max(20_000).optional(),
+  gist: z.string().max(20_000).nullable().optional(), source: z.string().max(1_000).optional(), section: z.string().max(1_000).optional(),
+  score: z.number().nullable().optional(), groupedInto: z.string().max(500).default(''),
+  groupedIntoTitle: z.string().max(5_000).optional(), groupedIntoShown: z.boolean().optional(),
+  tier: z.string().max(100).nullable().optional(),
+}).catchall(jsonValueSchema);
+export const editionTraceSchema = z.object({
+  stories: z.array(editionTraceStorySchema).max(200_000).optional(),
+  grouped: z.array(editionTraceGroupedSchema).max(200_000).optional(),
+  leftOutCount: z.number().int().nonnegative().optional(),
+  sectionOrder: z.array(z.string().max(1_000)).max(10_000).optional(),
+  social: traceSocialSchema.nullable().optional(),
+  grouping: traceGroupingSchema.nullable().optional(),
+}).catchall(jsonValueSchema);
+
 export const editionFileSchema = z.object({
-  kind: z.string().max(100),
-  period: z.string().max(100),
+  kind: z.string().min(1).max(100),
+  period: z.string().min(1).max(100),
   title: z.string().max(1_000).nullable().optional(),
   html: z.string().max(32 * 1024 * 1024).nullable().optional(),
-  trace: jsonValueSchema.optional(),
+  trace: editionTraceSchema.nullable().optional(),
   createdAt: nullableDate,
   updatedAt: nullableDate,
 });

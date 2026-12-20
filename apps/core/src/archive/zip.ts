@@ -42,7 +42,11 @@ export async function* zipArchive(
     if (name.length === 0 || name.length > 0xffff) throw new ZipError('A file name in this export is invalid.');
     const data = typeof entry.data === 'string' ? Buffer.from(entry.data, 'utf8') : entry.data;
     if (data.length > 0xffffffff) throw new ZipError('This export is too large for a zip archive.');
+    if (central.length >= 0xffff) throw new ZipError('This export has too many files for a zip archive.');
     const compressed = deflateRawSync(data, { level: 6 });
+    if (offset > 0xffffffff - 30 - name.length || compressed.length > 0xffffffff - offset - 30 - name.length) {
+      throw new ZipError('This export is too large for a zip archive.');
+    }
     const crc = crc32(data) >>> 0;
     const localOffset = offset;
     const header = Buffer.alloc(30 + name.length);
@@ -62,12 +66,13 @@ export async function* zipArchive(
     if (compressed.length) yield compressed;
     offset += header.length + compressed.length;
     central.push({ name, crc, compressedSize: compressed.length, uncompressedSize: data.length, localOffset, time, date });
-    if (central.length > 0xffff) throw new ZipError('This export has too many files for a zip archive.');
   }
 
   const centralOffset = offset;
+  if (centralOffset > 0xffffffff) throw new ZipError('This export is too large for a zip archive.');
   const centralChunks: Buffer[] = [];
   for (const entry of central) {
+    if (offset > 0xffffffff - 46 - entry.name.length) throw new ZipError('This export is too large for a zip archive.');
     const header = Buffer.alloc(46 + entry.name.length);
     header.writeUInt32LE(0x02014b50, 0);
     header.writeUInt16LE(20, 4); // version made by
@@ -92,6 +97,7 @@ export async function* zipArchive(
   }
   if (centralChunks.length) yield Buffer.concat(centralChunks);
   const centralSize = offset - centralOffset;
+  if (centralSize > 0xffffffff) throw new ZipError('This export is too large for a zip archive.');
   const eocd = Buffer.alloc(22);
   eocd.writeUInt32LE(0x06054b50, 0);
   eocd.writeUInt16LE(0, 4);
@@ -120,7 +126,7 @@ function safeEntryName(name: string): boolean {
 }
 
 /** Read a small zip from untrusted input: bounded sizes, no traversal, no encryption or data descriptors. */
-export function readZip(input: Buffer, limits: ZipReadLimits): Map<string, Buffer> {
+export function readZip(input: Buffer, limits: ZipReadLimits, opts: { skip?: (name: string) => boolean } = {}): Map<string, Buffer> {
   if (input.length > limits.maxZipBytes) {
     throw new ZipError(`This export is too large. The maximum archive size is ${Math.floor(limits.maxZipBytes / (1024 * 1024))} MB.`);
   }
@@ -145,8 +151,10 @@ export function readZip(input: Buffer, limits: ZipReadLimits): Map<string, Buffe
   if (centralOffset + centralSize > eocd) throw new ZipError('This is not a valid export archive.');
 
   const files = new Map<string, Buffer>();
+  const seenNames = new Set<string>();
   let pos = centralOffset;
   let totalUncompressed = 0;
+  let actualTotal = 0;
   for (let index = 0; index < totalEntries; index++) {
     if (pos + 46 > eocd || input.readUInt32LE(pos) !== 0x02014b50) throw new ZipError('This is not a valid export archive.');
     const flags = input.readUInt16LE(pos + 8);
@@ -164,7 +172,8 @@ export function readZip(input: Buffer, limits: ZipReadLimits): Map<string, Buffe
     if (method !== 0 && method !== 8) throw new ZipError('This export uses an unsupported zip feature.');
     const name = input.subarray(pos + 46, pos + 46 + nameLength).toString('utf8');
     if (!safeEntryName(name)) throw new ZipError('This export contains an unsafe file path.');
-    if (files.has(name)) throw new ZipError('This export contains duplicate file names.');
+    if (seenNames.has(name)) throw new ZipError('This export contains duplicate file names.');
+    seenNames.add(name);
     if (uncompressedSize > limits.maxEntryBytes) throw new ZipError('This export contains a file that is too large.');
     totalUncompressed += uncompressedSize;
     if (totalUncompressed > limits.maxTotalBytes) throw new ZipError('This export is too large to unpack.');
@@ -181,14 +190,22 @@ export function readZip(input: Buffer, limits: ZipReadLimits): Map<string, Buffe
     if (dataStart + compressedSize > input.length) throw new ZipError('This is not a valid export archive.');
     const localName = input.subarray(localOffset + 30, localOffset + 30 + localNameLength).toString('utf8');
     if (localName !== name) throw new ZipError('This is not a valid export archive.');
+    if (opts.skip?.(name)) {
+      pos += 46 + nameLength + extraLength + commentLength;
+      continue;
+    }
     const compressed = input.subarray(dataStart, dataStart + compressedSize);
+    if (method === 8 && uncompressedSize > 1024 * 1024 && compressedSize > 0 && uncompressedSize / compressedSize > 100) {
+      throw new ZipError('This export is too large to unpack.');
+    }
     let data: Buffer;
     if (method === 0) {
       if (compressedSize !== uncompressedSize) throw new ZipError('This is not a valid export archive.');
       data = Buffer.from(compressed);
     } else {
+      const limit = Math.max(1, Math.min(uncompressedSize, limits.maxEntryBytes, limits.maxTotalBytes - actualTotal));
       try {
-        data = inflateRawSync(compressed, { maxOutputLength: limits.maxEntryBytes });
+        data = inflateRawSync(compressed, { maxOutputLength: limit });
       } catch {
         throw new ZipError('This export contains an invalid or oversized file.');
       }
@@ -196,6 +213,8 @@ export function readZip(input: Buffer, limits: ZipReadLimits): Map<string, Buffe
     if (data.length !== uncompressedSize || (crc32(data) >>> 0) !== crc) {
       throw new ZipError('This export contains corrupt file data.');
     }
+    actualTotal += data.length;
+    if (actualTotal > limits.maxTotalBytes) throw new ZipError('This export is too large to unpack.');
     files.set(name, data);
     pos += 46 + nameLength + extraLength + commentLength;
   }

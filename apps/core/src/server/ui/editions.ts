@@ -32,14 +32,28 @@ interface GroupTrace {key:string;sources:number;members:GroupMember[]}
 interface GroupingTrace {settings?:Record<string,number>;widelyCovered?:number;errors?:string[];
   stats?:{items:number;atoms:number;vectors:number;centred:boolean;groups:number;grouped:number;ms:number;pairs:Record<string,number>};
   questions?:Array<{a:string;b:string;titleA?:string;titleB?:string;similarity:number;answer:boolean|null;cached:boolean}>}
-interface EditionRow {id:string;period:string;title:string;html:string;updated_at:Date;trace:{stories?:StoryTrace[];social?:SocialTrace|null;grouping?:GroupingTrace}}
+interface EditionRow {id:string;period:string;title:string;html:string;updated_at:Date;trace:unknown}
+const objectOf=(value:unknown):Record<string,unknown>|null=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:null;
+const editionStories=(trace:unknown):StoryTrace[]=>{
+  const stories=objectOf(trace)?.stories;
+  return Array.isArray(stories)?stories.filter((story):story is StoryTrace=>objectOf(story)!==null):[];
+};
+const editionSocial=(trace:unknown):SocialTrace|null=>{
+  const row=objectOf(trace);if(!row||!('social' in row))return null;
+  return objectOf(row.social) as unknown as SocialTrace|null;
+};
+const editionHasSocial=(trace:unknown):boolean=>{const row=objectOf(trace);return !!row&&'social' in row;};
+const editionGrouping=(trace:unknown):GroupingTrace|undefined=>objectOf(objectOf(trace)?.grouping) as unknown as GroupingTrace|undefined;
 const NETWORK:Record<string,string>={bluesky:'Bluesky',mastodon:'Mastodon'};
 const postLabel=(p:{network?:string;handle?:string;text?:string|null})=>`${NETWORK[p.network??'']??p.network??''} @${p.handle??'?'}: ${p.text==null?'(not public; not shown)':p.text.replace(/\s+/g,' ').slice(0,200)}`;
 function storySocial(social:StorySocial|null|undefined) {
   if(!social)return html``;
-  return html`<p>Social: ${social.authors} people you follow on ${social.networks.map(n=>NETWORK[n]??n).join(' and ')} · attention ${Number(social.attention).toFixed(2)}</p>
-    ${social.reactions?.length?html`<ul>${join(social.reactions.map(r=>html`<li>${NETWORK[r.network]??r.network}: ${r.stance}${r.gist?` — ${r.gist}`:''}</li>`))}</ul>`:html``}
-    <details><summary>Matched posts (${social.matches.length})</summary><ul>${join(social.matches.map(m=>html`<li>${m.method}${m.score!=null?` ${Number(m.score).toFixed(2)}`:''} · ${postLabel(m)}</li>`))}</ul>
+  const networks=Array.isArray(social.networks)?social.networks:[];
+  const reactions=Array.isArray(social.reactions)?social.reactions:[];
+  const matches=Array.isArray(social.matches)?social.matches:[];
+  return html`<p>Social: ${social.authors} people you follow on ${networks.map(n=>NETWORK[n]??n).join(' and ')} · attention ${Number(social.attention).toFixed(2)}</p>
+    ${reactions.length?html`<ul>${join(reactions.map(r=>html`<li>${NETWORK[r.network]??r.network}: ${r.stance}${r.gist?` — ${r.gist}`:''}</li>`))}</ul>`:html``}
+    <details><summary>Matched posts (${matches.length})</summary><ul>${join(matches.map(m=>html`<li>${m.method}${m.score!=null?` ${Number(m.score).toFixed(2)}`:''} · ${postLabel(m)}</li>`))}</ul>
     ${social.reactionTrace?html`<pre>${JSON.stringify(social.reactionTrace,null,2)}</pre>`:html``}</details>`;
 }
 /** How a member joined its group, in plain words. */
@@ -55,36 +69,47 @@ function joinedBy(m:GroupMember):string {
   }
 }
 function storyGroup(group:GroupTrace|null|undefined) {
-  if(!group?.members?.length)return html``;
-  return html`<p>One story from ${group.sources} sources, shown once:</p><ul>${join(group.members.map(m=>html`<li>${m.url&&/^https?:\/\//.test(m.url)?html`<a href="${m.url}">${m.title||'(untitled)'}</a>`:m.title||'(untitled)'} · ${m.source} · ${joinedBy(m)}</li>`))}</ul>`;
+  const members=Array.isArray(group?.members)?group.members:[];
+  if(!members.length)return html``;
+  return html`<p>One story from ${group!.sources} sources, shown once:</p><ul>${join(members.map(m=>html`<li>${m.url&&/^https?:\/\//.test(m.url)?html`<a href="${m.url}">${m.title||'(untitled)'}</a>`:m.title||'(untitled)'} · ${m.source} · ${joinedBy(m)}</li>`))}</ul>`;
 }
 function groupingSection(g:GroupingTrace|undefined) {
-  if(!g?.stats)return html``;
-  const q=g.questions??[];
-  return html`<section><h2>Grouping</h2><details><summary>Grouping: ${g.stats.items} candidates became ${g.stats.groups} stories; ${q.length} close calls</summary>
-    <p>${g.stats.centred?`Meaning was compared on ${g.stats.vectors} stories.`:'Too few stories had summaries to compare them by meaning; only links and titles grouped.'}
-    ${g.errors?.length?` The model could not be asked (${g.errors.join(', ')}), so those pairs stayed apart.`:''}</p>
+  const stats=objectOf(g?.stats) as unknown as GroupingTrace['stats']|null;
+  if(!g||!stats)return html``;
+  const q=Array.isArray(g.questions)?g.questions:[];
+  const errors=Array.isArray(g.errors)?g.errors:[];
+  return html`<section><h2>Grouping</h2><details><summary>Grouping: ${stats.items} candidates became ${stats.groups} stories; ${q.length} close calls</summary>
+    <p>${stats.centred?`Meaning was compared on ${stats.vectors} stories.`:'Too few stories had summaries to compare them by meaning; only links and titles grouped.'}
+    ${errors.length?` The model could not be asked (${errors.join(', ')}), so those pairs stayed apart.`:''}</p>
     ${q.length?html`<h3>Close calls</h3><ul>${join(q.map(x=>html`<li>${x.titleA??x.a} / ${x.titleB??x.b} · closeness ${Number(x.similarity).toFixed(2)} · ${
       x.answer===null?'not asked, kept apart':x.answer?'the model said the same story':'the model said different stories'}${x.cached?' (answer reused)':''}</li>`))}</ul>`:html``}
     <pre>${JSON.stringify({settings:g.settings,widelyCovered:g.widelyCovered,stats:g.stats},null,2)}</pre></details></section>`;
 }
 function socialSection(social:SocialTrace|null|undefined) {
   if(!social)return html`<section><h2>Social signals</h2><p>No social digest was used for this edition.</p></section>`;
-  const counts=social.counts??{};
-  return html`<section><h2>Social signals</h2><details><summary>Social signals: ${counts.posts??0} posts, ${counts.matched??0} matched, ${social.clusters?.length??0} clusters, ${social.topics?.length??0} topics</summary>
+  const counts=objectOf(social.counts)??{};
+  const errors=Array.isArray(social.errors)?social.errors:[];
+  const feeds=Array.isArray(social.feeds)?social.feeds:[];
+  const topics=Array.isArray(social.topics)?social.topics:[];
+  const muted=Array.isArray(social.muted)?social.muted:[];
+  const clusters=Array.isArray(social.clusters)?social.clusters:[];
+  const summary=objectOf(social.summary) as unknown as SocialTrace['summary']|null;
+  const summaryCheck=objectOf(social.summaryCheck) as unknown as SocialTrace['summaryCheck']|null;
+  const sentencesOf=(s:{sentences?:Sentence[]}|null|undefined)=>Array.isArray(s?.sentences)?s.sentences:[];
+  return html`<section><h2>Social signals</h2><details><summary>Social signals: ${counts.posts??0} posts, ${counts.matched??0} matched, ${clusters.length} clusters, ${topics.length} topics</summary>
     <p>Built ${social.builtAt??''}</p>
-    ${social.errors?.length?html`<p>Problems: ${social.errors.join('; ')}</p>`:html``}
-    ${social.feeds?.length?html`<h3>Feeds</h3><ul>${join(social.feeds.map(f=>html`<li>${NETWORK[f.network]??f.network} · ${f.kind} · ${f.title}: ${f.posts} posts, weight ${f.weight}</li>`))}</ul>`:html``}
-    ${social.summary?html`<h3>Summary as written${social.summary.fallback?' (template)':''}</h3><p>${social.summary.text}</p>
-      ${sentenceList(social.summary.sentences)}
-      <pre>${JSON.stringify(social.summary.trace,null,2)}</pre>`:html``}
-    ${social.summaryCheck?html`<h3>Summary as built${social.summaryCheck.fallback?' (template)':''}</h3><p>Checked again against this edition's leads, topics and networks.</p>
-      <p>${social.summaryCheck.text??'(none)'}</p>${sentenceList(social.summaryCheck.sentences)}`:html``}
-    ${social.topics?.length?html`<h3>Topics</h3>${join(social.topics.map(t=>html`<details><summary>${t.title} · score ${Number(t.score).toFixed(2)}</summary>
-      <p>${t.summary}</p><ul>${join(t.reasons.map(r=>html`<li>${r}</li>`))}</ul><pre>${JSON.stringify({counts:t.counts,trace:t.trace},null,2)}</pre></details>`))}`:html``}
-    ${social.muted?.length?html`<h3>Hidden by a mute</h3><ul>${join(social.muted.map(m=>html`<li>${m.title}: close to muted “${m.mute}” (${Number(m.similarity).toFixed(2)})</li>`))}</ul>`:html``}
-    <h3>Clusters</h3>${join((social.clusters??[]).map(c=>html`<details><summary>${c.size} posts, ${c.authors} people · ${c.networks.map(n=>NETWORK[n]??n).join(', ')}${c.linkedStory?' · linked to a story':''}</summary>
-      <ul>${join(c.top.map(p=>html`<li>${p.url&&/^https?:\/\//.test(p.url)?html`<a href="${p.url}">${postLabel(p)}</a>`:postLabel(p)}</li>`))}</ul>
+    ${errors.length?html`<p>Problems: ${errors.join('; ')}</p>`:html``}
+    ${feeds.length?html`<h3>Feeds</h3><ul>${join(feeds.map(f=>html`<li>${NETWORK[f.network]??f.network} · ${f.kind} · ${f.title}: ${f.posts} posts, weight ${f.weight}</li>`))}</ul>`:html``}
+    ${summary?html`<h3>Summary as written${summary.fallback?' (template)':''}</h3><p>${summary.text}</p>
+      ${sentenceList(sentencesOf(summary))}
+      <pre>${JSON.stringify(summary.trace,null,2)}</pre>`:html``}
+    ${summaryCheck?html`<h3>Summary as built${summaryCheck.fallback?' (template)':''}</h3><p>Checked again against this edition's leads, topics and networks.</p>
+      <p>${summaryCheck.text??'(none)'}</p>${sentenceList(sentencesOf(summaryCheck))}`:html``}
+    ${topics.length?html`<h3>Topics</h3>${join(topics.map(t=>html`<details><summary>${t.title} · score ${Number(t.score).toFixed(2)}</summary>
+      <p>${t.summary}</p><ul>${join((Array.isArray(t.reasons)?t.reasons:[]).map(r=>html`<li>${r}</li>`))}</ul><pre>${JSON.stringify({counts:t.counts,trace:t.trace},null,2)}</pre></details>`))}`:html``}
+    ${muted.length?html`<h3>Hidden by a mute</h3><ul>${join(muted.map(m=>html`<li>${m.title}: close to muted “${m.mute}” (${Number(m.similarity).toFixed(2)})</li>`))}</ul>`:html``}
+    <h3>Clusters</h3>${join(clusters.map(c=>html`<details><summary>${c.size} posts, ${c.authors} people · ${(Array.isArray(c.networks)?c.networks:[]).map(n=>NETWORK[n]??n).join(', ')}${c.linkedStory?' · linked to a story':''}</summary>
+      <ul>${join((Array.isArray(c.top)?c.top:[]).map(p=>html`<li>${p.url&&/^https?:\/\//.test(p.url)?html`<a href="${p.url}">${postLabel(p)}</a>`:postLabel(p)}</li>`))}</ul>
       <pre>${JSON.stringify({engagement:c.engagement,centroidStory:c.centroidStory,linkedStory:c.linkedStory},null,2)}</pre></details>`))}
     <pre>${JSON.stringify({counts,settings:social.settings,usage:social.usage},null,2)}</pre>
     </details></section>`;
@@ -113,7 +138,7 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
       where workspace_id=${session.workspaceId} order by period desc,updated_at desc`.execute(db))).rows;
     return c.html(page('Editions',html`<p><a href="/feed-reader">Read in a feed reader</a></p>
       ${rows.length?html`<ul>${join(rows.map(row=>html`<li><a href="/editions/${row.id}">${row.title}</a> · ${row.period}
-        · Built ${localTime(row.updated_at,zone)} · ${row.trace?.stories?.filter(s=>s.decision==='lead').length??0} leads</li>`))}</ul>`:
+        · Built ${localTime(row.updated_at,zone)} · ${editionStories(row.trace).filter(s=>s.decision==='lead').length} leads</li>`))}</ul>`:
         html`<p>No editions yet. <a href="/today">Make one on Today.</a></p>`}`,session));
   });
   app.get('/editions/:id',async c=> {
@@ -126,15 +151,15 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
     const content=(row.html??'').replace(/<a\b([^>]*?)>/g,(_tag,attrs:string)=>
       `<a${localFeedbackHref(attrs.replace(/\srel="[^"]*"/g,''),feedbackBase)} rel="noopener noreferrer">`);
     return c.html(page(row.title,html`<article class="edition" id="edition">${raw(content)}</article>
-      <details class="trace"><summary>Why these stories?</summary><section>${join((row.trace?.stories??[]).map(story=>html`
+      <details class="trace"><summary>Why these stories?</summary><section>${join(editionStories(row.trace).map(story=>html`
         <details><summary>Why is this here? ${story.title}</summary>
         <p>${story.decision} · ${story.section??''} · Score ${Number(story.score).toFixed(3)} · ${story.coverage??1} sources</p>
-        <ul>${join((story.reasons??[]).map(reason=>html`<li>${reason}</li>`))}</ul>
-        ${story.group?storyGroup(story.group):story.alsoIn?.length?html`<p>Also in: ${story.alsoIn.join(', ')}</p>`:html``}
+        <ul>${join((Array.isArray(story.reasons)?story.reasons:[]).map(reason=>html`<li>${reason}</li>`))}</ul>
+        ${story.group?storyGroup(story.group):Array.isArray(story.alsoIn)&&story.alsoIn.length?html`<p>Also in: ${story.alsoIn.join(', ')}</p>`:html``}
         ${storySocial(story.social)}
         <pre>${JSON.stringify({features:story.features,articleText:story.articleText,articleSummary:story.articleSummary,
           discussionSummary:story.discussionSummary,embedding:story.embedding},null,2)}</pre>
-        </details>`))}</section>${groupingSection(row.trace?.grouping)}${row.trace&&'social' in row.trace?socialSection(row.trace.social):html``}</details>
+        </details>`))}</section>${groupingSection(editionGrouping(row.trace))}${editionHasSocial(row.trace)?socialSection(editionSocial(row.trace)):html``}</details>
       <p><a href="/editions/${row.id}/left-out">What was left out</a> · <a href="/editions">All editions</a></p>`,session));
   });
   const tokens=(s:Session)=>scoped(s,async db=>(await sql<FeedToken>`select id,name,created_at,last_used_at,revoked_at from api_token
