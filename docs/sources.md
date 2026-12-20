@@ -19,6 +19,9 @@ and never shown again.
 - Addresses that look secret (with a token or key in them) are kept personal to your workspace;
   other feeds are shared between workspaces on the same instance, so each is fetched once.
 - Feeds on private or local network addresses are refused. The core only fetches public sites.
+- Feed, article, social and manual checks share one request slot per host across the core. A host
+  that responds with 429 or 503 is given its requested `Retry-After` pause, or one minute when it
+  does not give one. Requests that cannot wait within their deadline fail and can be tried later.
 
 From the command line: `lf feeds add`, `lf feeds import-opml`, `lf feeds export-opml` and
 `lf feeds list`.
