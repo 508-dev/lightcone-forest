@@ -21,7 +21,7 @@ and never shown again.
 - Feeds on private or local network addresses are refused. The core only fetches public sites.
 - Feed, article, social and manual checks share request slots per host across the core. A host
   that responds with 429 or 503 is given its requested `Retry-After` pause, or one minute when it
-  does not give one. Requests that cannot wait within their deadline fail and can be tried later.
+  gives no valid pause. Requests that cannot wait within their deadline fail and can be tried later.
 - Before fetching article text, the core checks the site's robots.txt, including on redirects. It
   observes `Disallow` and `Crawl-delay` for LightconeForest and `*`; feeds are not subject to
   robots.txt. A robots file is cached for 24 hours and limited to 512 KB. If it cannot be fetched,
@@ -30,8 +30,7 @@ and never shown again.
 - The core remembers recent access denials, rate limits, challenge pages and repeated timeouts by
   host. Feed health says when the host may be blocking it. A blocked host is given time before
   another check, including at redirect destinations; article text can use an archived copy for
-  shared sources while it waits. This
-  recent host state is held in memory and resets when the core restarts.
+  shared sources while it waits. This recent host state is held in memory and resets on restart.
 - Guarded requests identify the core as `LightconeForest/<version>` and include an information
   URL. The default is the project repository. An instance admin can change the URL and list hosts
   that have opted out under Settings → Instance. Each listed host includes its subdomains; guarded

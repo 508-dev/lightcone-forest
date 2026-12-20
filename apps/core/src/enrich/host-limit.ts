@@ -115,7 +115,7 @@ export function noteHostResponse(host: string, status: number, retryAfter: strin
   }
   const seconds = retryAfter === null || retryAfter.trim() === '' ? NaN : Number(retryAfter);
   const date = retryAfter === null ? NaN : Date.parse(retryAfter);
-  const until = Number.isFinite(seconds) ? now + Math.max(0, seconds) * 1000
+  const until = Number.isFinite(seconds) ? (seconds >= 0 ? now + seconds * 1000 : now + 60_000)
     : Number.isFinite(date) ? Math.max(now, date) : now + 60_000;
   const state = stateFor(host);
   state.blockedUntil = Math.max(state.blockedUntil, until);
