@@ -2,6 +2,7 @@ import { canonicalUrl } from '../feeds/canonical.ts';
 import { centerVectors } from '../signals/cluster.ts';
 import { unit } from '../signals/vectors.ts';
 import { titleKey, titleOverlap, type TitleKey } from './titles.ts';
+import { QuotaError } from '../quotas.ts';
 
 /**
  * M8: which of the day's candidates are the same news event. Code decides, the model advises, in tiers:
@@ -250,10 +251,10 @@ export async function groupStories<T extends GroupCandidate>(items: T[], setting
     if (answer === null && deps.judge && !stopped) {
       await deps.check?.();
       try { answer = await deps.judge(a, b); }
-      catch {
+      catch (error) {
         // One failure stops the questions: a model that's down would otherwise time out once per pair.
         stopped = true;
-        errors.push('model-failed');
+        errors.push(error instanceof QuotaError ? 'quota-exceeded' : 'model-failed');
       }
     }
     const [x, y] = a.id < b.id ? [a, b] : [b, a];

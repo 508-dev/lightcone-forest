@@ -15,7 +15,14 @@ export function newsletterHandler(db:Kysely<Database>,coreUrl:string,deps:ImapDe
     try {
       const result=await runMailbox(mailbox.settings,mailbox.password,{test:false,workspace:ctx.run.workspace_id,
         source:mailbox.source_id,coreUrl,token,signal:ctx.signal},deps);
-      return {message:'Newsletters fetched.',counts:{fetched:result.accepted!+result.duplicates!,new:result.accepted!,duplicates:result.duplicates!}};
+      const over=Number((await sql<{n:number}>`select count(*)::int as n from quota_exclusion q
+        join item i on i.id=q.item_id join pipeline_run r on r.id=${ctx.run.id}
+        where q.workspace_id=${ctx.run.workspace_id} and q.reason='newsletters'
+          and coalesce(i.raw->'digestEntry','null'::jsonb)='null'::jsonb
+          and q.created_at>=coalesce(r.started_at,r.created_at)`.execute(db)).rows[0]?.n ?? 0);
+      const quotaNote=over?` ${over} message${over===1?' was':'s were'} saved over today's newsletter limit and ${over===1?'is':'are'} not included today.`:'';
+      return {message:'Newsletters fetched.'+quotaNote,
+        counts:{fetched:result.accepted!+result.duplicates!,new:result.accepted!,duplicates:result.duplicates!,...(over?{overLimit:over}:{})}};
     } finally {await sql`update api_token set revoked_at=now() where id=${id}`.execute(db);}
   };
 }

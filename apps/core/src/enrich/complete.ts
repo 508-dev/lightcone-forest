@@ -5,6 +5,7 @@ import type { LlmFeatureConfig } from './config.ts';
 import type { ChatMessage } from './llm.ts';
 import { chatLlm } from './llm.ts';
 import { insertLlmUsage } from './db.ts';
+import { checkModelBudget, estimateChatTokens } from '../quotas.ts';
 
 /**
  * Parse JSON from a model's answer. Models differ: some wrap it in a ```json code fence, some add a line
@@ -55,6 +56,7 @@ export async function completeJson<T>(
 ): Promise<T> {
   let lastContent = '';
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (opts.record !== false) await checkModelBudget(db, opts.workspaceId, estimateChatTokens(messages));
     const result = await chatLlm(cfg, messages, { ...(opts.maxTokens ? { maxTokens: opts.maxTokens } : {}), signal: opts.signal });
     opts.onUsage?.({ inputTokens: result.inputTokens, outputTokens: result.outputTokens });
     if (opts.record !== false) await insertLlmUsage(db, {

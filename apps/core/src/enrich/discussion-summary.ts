@@ -13,6 +13,7 @@ import {
 import { completeJson } from './complete.ts';
 import { filterQuotes, verifyQuotes, type IncludedComment } from './quotes.ts';
 import { adoptStoredStatus, claimsActive, enrichmentClaimKey, leaseLost, withWorkClaim } from './claim.ts';
+import { QuotaError } from '../quotas.ts';
 
 export const DISCUSSION_SUMMARY_KIND = 'discussion_summary';
 const PROMPT_VERSION = 'v3';
@@ -57,7 +58,7 @@ export const discussionSummarySchema = z.object({
   quotes: z.array(quoteSchema).catch([]),
 });
 
-export type EnrichStatus = 'done' | 'skipped' | 'unsupported' | 'failed';
+export type EnrichStatus = 'done' | 'skipped' | 'unsupported' | 'failed' | 'over_limit';
 
 function truncate(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max)}…`;
@@ -190,7 +191,7 @@ export async function runDiscussionSummary(
             { role: 'user', content: text },
           ],
           discussionSummarySchema,
-          { signal: opts.signal },
+          { signal: opts.signal, workspaceId: item.owner_workspace_id },
         );
         let attempts = 1;
 
@@ -207,7 +208,7 @@ export async function runDiscussionSummary(
               { role: 'user', content: 'Your previous response had an empty narrative. Respond again, and write a 2-3 sentence editorial narrative of the discussion.' },
             ],
             discussionSummarySchema,
-            { signal: opts.signal },
+            { signal: opts.signal, workspaceId: item.owner_workspace_id },
           );
           attempts = 2;
         }
@@ -234,6 +235,7 @@ export async function runDiscussionSummary(
         });
         return 'done';
       } catch (error) {
+        if (error instanceof QuotaError) return 'over_limit';
         if (opts.signal?.aborted) throw error;
         if (!(await info.stillOwns())) leaseLost();
         await insertEnrichment(db, {
