@@ -167,6 +167,7 @@ Signup defaults to closed; waitlist and open are reserved for future signup page
 quotas are off and are reserved for future work. Reader schedules are off by default. When enabled,
 workspace members can change their own daily schedule, and new workspaces start with it on at
 06:00 in their time zone. Existing schedules do not change. The admin keeps the instance-wide view.
+The first run is at the next scheduled time, not a slot before the workspace was created.
 
 Environment variables override the saved settings: `LF_SIGNUP` is `closed`, `waitlist`, or `open`;
 `LF_BILLING`, `LF_QUOTAS`, and `LF_READER_SCHEDULES` are `on` or `off`. Invalid values fail closed.

@@ -1,10 +1,17 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { sql } from 'kysely';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import * as admin from '../src/admin.ts';
 import { setupTestDb, teardownTestDb, createWorkspaceUser, type TestDb } from './helpers.ts';
-import { features, saveFeatures } from '../src/instance/features.ts';
-import { listSchedules } from '../src/schedule.ts';
-import { deadUrl, enrichFor, signedIn } from './run-fixtures.ts';
+import { features, initializeSchedule, saveFeatures } from '../src/instance/features.ts';
+import { listSchedules, nextSlot, tick } from '../src/schedule.ts';
+import { createFirstAdmin, issueFirstRunToken } from '../src/first-run.ts';
+import { inviteUser } from '../src/login-auth.ts';
+import { assertCsrf, deadUrl, enrichFor, signedIn } from './run-fixtures.ts';
+import { JSDOM } from 'jsdom';
 
 let t: TestDb;
 before(async () => { t = await setupTestDb(); });
@@ -18,6 +25,11 @@ test('features use stored values and environment overrides, and audit changes', 
   const overrides = await features(t.systemDb, { LF_SIGNUP: 'open', LF_BILLING: 'off', LF_QUOTAS: 'off', LF_READER_SCHEDULES: 'off' });
   assert.deepEqual(overrides.values, { signup: 'open', billing: false, quotas: false, reader_schedules: false });
   assert.equal(overrides.environment.length, 4);
+  await saveFeatures(t.systemDb, { signup: 'closed', billing: false, quotas: false, reader_schedules: false }, ws.userId,
+    { LF_SIGNUP: 'open', LF_BILLING: 'off', LF_QUOTAS: 'off', LF_READER_SCHEDULES: 'off' });
+  assert.deepEqual((await features(t.systemDb, {})).values, { signup: 'waitlist', billing: true, quotas: true, reader_schedules: true });
+  assert.deepEqual((await features(t.systemDb, { LF_SIGNUP: 'invalid', LF_BILLING: 'invalid' })).values,
+    { signup: 'closed', billing: false, quotas: true, reader_schedules: true });
   const history = await sql<{ n: number }>`select count(*)::int as n from instance_setting_change where user_id=${ws.userId} and key like 'feature.%'`.execute(t.systemDb);
   assert.equal(history.rows[0]!.n, 4);
   await saveFeatures(t.systemDb, { signup: 'closed', billing: false, quotas: false, reader_schedules: false }, ws.userId);
@@ -33,6 +45,9 @@ test('new workspace defaults, reader schedule isolation, and model privacy', asy
   assert.equal((await listSchedules(t.systemDb, reader.workspaceId))[0]!.enabled, false);
   assert.equal((await reader.browser.request('/settings/instance')).status, 403);
   assert.equal((await reader.browser.request('/settings/my-schedule')).status, 403);
+  assert.equal((await reader.browser.post('/settings/my-schedule', { enabled: '1', time: '06:00' }, reader.csrf)).status, 403);
+  await assertCsrf(admin.browser, admin.csrf, ['/settings/instance'], { signup: 'open', billing: 'on', quotas: 'on', reader_schedules: 'on' });
+  await assertCsrf(reader.browser, reader.csrf, ['/settings/my-schedule'], { time: '06:00', enabled: '1' });
   const page = await reader.browser.get('/today');
   for (const secret of ['private-endpoint', 'private-model-name', 'private-api-key']) assert.ok(!page.includes(secret));
   assert.equal((await reader.browser.request('/settings/models')).status, 403);
@@ -46,4 +61,77 @@ test('new workspace defaults, reader schedule isolation, and model privacy', asy
   assert.equal((await listSchedules(t.systemDb, reader.workspaceId))[0]!.local_time, '07:30');
   assert.equal((await listSchedules(t.systemDb, newer.workspaceId))[0]!.local_time, '06:00');
   assert.equal((await reader.browser.post('/settings/schedule', { workspace: newer.workspaceId, time: '09:00' }, reader.csrf)).status, 403);
+  const overrides = { LF_SIGNUP: 'open', LF_BILLING: 'on', LF_QUOTAS: 'on', LF_READER_SCHEDULES: 'off' };
+  const previous = Object.fromEntries(Object.keys(overrides).map(key => [key, process.env[key]]));
+  try {
+    Object.assign(process.env, overrides);
+    const html = await admin.browser.get('/settings/instance');
+    const dom = new JSDOM(html);
+    try {
+      for (const key of ['signup', 'billing', 'quotas', 'reader_schedules']) {
+        assert.equal((dom.window.document.querySelector(`#${key}`) as HTMLSelectElement).disabled, true);
+      }
+      for (const [key, expected] of Object.entries({ signup: 'open', billing: 'on', quotas: 'on', reader_schedules: 'off' })) {
+        assert.equal((dom.window.document.querySelector(`#${key}`) as HTMLSelectElement).value, expected);
+      }
+    }
+    finally { dom.window.close(); }
+    for (const key of Object.keys(overrides)) assert.ok(html.includes(`Set by the environment (${key})`));
+    await admin.browser.post('/settings/instance', { signup: 'closed', billing: 'off', quotas: 'off', reader_schedules: 'off' }, admin.csrf);
+    assert.deepEqual((await features(t.systemDb, {})).values, { signup: 'closed', billing: false, quotas: false, reader_schedules: true });
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
+});
+
+test('new schedules start at the next local slot, without a false missed run', async () => {
+  for (const [i, time, zone] of [[0, '2026-06-10T03:00:00Z', 'UTC'], [1, '2026-06-10T09:00:00Z', 'UTC'],
+    [2, '2026-06-10T20:00:00Z', 'UTC'], [3, '2026-06-10T17:00:00Z', 'Pacific/Auckland']] as const) {
+    await sql`update edition_schedule set enabled=false`.execute(t.systemDb);
+    const slug = `clock-${i}`;
+    const row = (await sql<{id:string}>`insert into workspace(name,slug) values (${slug},${slug}) returning id`.execute(t.systemDb)).rows[0]!;
+    await admin.createUser(t.systemDb, slug, 'reader');
+    await sql`insert into workspace_setting(workspace_id,key,value) values (${row.id},'edition.timezone',${JSON.stringify(zone)}::jsonb)`.execute(t.systemDb);
+    const now = new Date(time);
+    await initializeSchedule(t.systemDb, row.id, now);
+    const schedule = (await listSchedules(t.systemDb, row.id))[0]!;
+    assert.equal(schedule.enabled, true);
+    assert.deepEqual((await tick(t.systemDb, now)).filter(o => o.workspaceId === row.id), []);
+    const unchanged = (await listSchedules(t.systemDb, row.id))[0]!;
+    assert.equal(unchanged.last_outcome, null);
+    const next = nextSlot(schedule, zone, now, 12)!;
+    assert.ok(next.at.getTime() > now.getTime());
+    assert.equal((await tick(t.systemDb, next.at)).find(o => o.workspaceId === row.id)?.outcome, 'queued');
+  }
+});
+
+test('setup and CLI creation obey the default; invitations do not create workspaces', async () => {
+  for (const enabled of [false, true]) {
+    const scratch = await setupTestDb();
+    try {
+      if (enabled) await sql`insert into instance_setting(key,value) values ('feature.reader_schedules','true'::jsonb)`.execute(scratch.systemDb);
+      const now = new Date('2026-06-10T09:00:00Z');
+      const token = (await issueFirstRunToken(scratch.systemDb, now))!;
+      const result = await createFirstAdmin(scratch.systemDb, token, { workspace: 'Setup workspace', email: 'setup@example.test',
+        password: 'a strong synthetic password', timezone: 'Pacific/Auckland' }, now);
+      assert.equal(typeof result, 'object');
+      const setup = (await sql<{id:string}>`select id from workspace where slug='setup-workspace'`.execute(scratch.systemDb)).rows[0]!;
+      const row = (await listSchedules(scratch.systemDb, setup.id))[0]!;
+      assert.equal(row.enabled, enabled);
+      if (enabled) {
+        assert.equal(row.last_day, '2026-06-10');
+        assert.deepEqual((await tick(scratch.systemDb, now)).filter(o => o.workspaceId === setup.id), []);
+        assert.equal((await listSchedules(scratch.systemDb, setup.id))[0]!.last_outcome, null);
+      }
+      const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
+      await promisify(execFile)(process.execPath, [cli, 'admin', 'create-workspace', '--name', 'CLI workspace'], { env: { ...process.env, LF_DB_NAME: scratch.name } });
+      const cliWs = (await sql<{id:string}>`select id from workspace where slug='cli-workspace'`.execute(scratch.systemDb)).rows[0]!;
+      assert.equal((await listSchedules(scratch.systemDb, cliWs.id))[0]!.enabled, enabled);
+      await inviteUser(scratch.systemDb, 'cli-workspace', 'invite@example.test');
+      assert.equal((await sql<{n:number}>`select count(*)::int as n from workspace`.execute(scratch.systemDb)).rows[0]!.n, 2);
+      assert.equal((await listSchedules(scratch.systemDb, cliWs.id))[0]!.enabled, enabled);
+    } finally { await teardownTestDb(scratch); }
+  }
 });

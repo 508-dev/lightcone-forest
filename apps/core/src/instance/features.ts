@@ -1,5 +1,6 @@
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
+import { DEFAULT_TIME, latestPastSlot } from '../schedule.ts';
 
 export const FEATURE_KEYS = ['signup', 'billing', 'quotas', 'reader_schedules'] as const;
 export type FeatureKey = typeof FEATURE_KEYS[number];
@@ -30,12 +31,12 @@ export async function features(db: Kysely<Database>, env: NodeJS.ProcessEnv = pr
   return { values, environment };
 }
 
-export async function saveFeatures(db: Kysely<Database>, input: Features, userId: string): Promise<void> {
+export async function saveFeatures(db: Kysely<Database>, input: Features, userId: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   for (const key of FEATURE_KEYS) if (!valid(key, input[key])) throw new Error('Choose a valid setting.');
   await db.transaction().execute(async trx => {
     await sql`select pg_advisory_xact_lock(5151, 8)`.execute(trx);
     for (const key of FEATURE_KEYS) {
-      if (process.env[FEATURE_ENV[key]] !== undefined) continue;
+      if (env[FEATURE_ENV[key]] !== undefined) continue;
       const name = `feature.${key}`;
       const old = (await sql<{ value: unknown }>`select value from instance_setting where key=${name}`.execute(trx)).rows[0]?.value;
       if (old === input[key]) continue;
@@ -48,8 +49,11 @@ export async function saveFeatures(db: Kysely<Database>, input: Features, userId
 }
 
 /** Called only for newly created workspaces, not when the feature is later enabled. */
-export async function initializeSchedule(db: Kysely<Database>, workspaceId: string): Promise<void> {
+export async function initializeSchedule(db: Kysely<Database>, workspaceId: string, now = new Date()): Promise<void> {
   if ((await features(db)).values.reader_schedules) {
-    await sql`insert into edition_schedule(workspace_id,enabled,local_time) values (${workspaceId},true,'06:00')`.execute(db);
+    const timezone = (await sql<{timezone:string}>`select coalesce((select value #>> '{}' from workspace_setting
+      where workspace_id=${workspaceId} and key='edition.timezone'),'UTC') as timezone`.execute(db)).rows[0]!.timezone;
+    const last = latestPastSlot(now, DEFAULT_TIME, timezone);
+    await sql`insert into edition_schedule(workspace_id,enabled,local_time,last_day) values (${workspaceId},true,${DEFAULT_TIME},${last})`.execute(db);
   }
 }

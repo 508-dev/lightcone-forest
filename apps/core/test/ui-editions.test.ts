@@ -16,7 +16,7 @@ before(async () => { t = await setupTestDb(); models = await fakeModels(); });
 after(async () => { if (models) await models.close(); if (t) await teardownTestDb(t); });
 
 /** A real edition for the workspace: one feed story with a cached summary, built by our renderer. */
-async function edition(workspace: string, day: string, title: string): Promise<string> {
+async function edition(workspace: string, day: string, title: string, enrich = enrichFor(models.url)): Promise<string> {
   const source = (await sql<{id: string}>`insert into source(kind,platform,key,scope,owner_workspace_id,config)
     values('rss','rss',${`editions-${workspace}`},'personal',${workspace},${JSON.stringify({url: `https://feed.example.test/${workspace}`})}::jsonb) returning id`.execute(t.systemDb)).rows[0]!.id;
   await sql`insert into subscription(workspace_id,source_id) values(${workspace},${source})`.execute(t.systemDb);
@@ -26,7 +26,7 @@ async function edition(workspace: string, day: string, title: string): Promise<s
   await sql`insert into enrichment(item_id,kind,input_hash,prompt_version,model,status,output)
     values (${item},'article_summary','hash','v1','fixture','done','{"summary":"A cached synthetic summary.","one_line":"Cached."}')`.execute(t.systemDb);
   const config = readConfig();
-  const result = await withSystem(t.systemDb, db => buildEditionForWorkspace(db, workspace, day, {waitMs: 0, enrichConfig: enrichFor(models.url),
+  const result = await withSystem(t.systemDb, db => buildEditionForWorkspace(db, workspace, day, {waitMs: 0, enrichConfig: enrich,
     linkSecret: config.linkSecret, publicBaseUrl: config.publicBaseUrl}));
   assert.ok(result?.editionId, 'edition built');
   return result.editionId;
@@ -66,6 +66,43 @@ test('Editions lists and renders under the CSP with the trace; another workspace
   assert.doesNotMatch(await b.browser.get('/today'), /Last run/);
   // Today links the latest edition for A.
   assert.match(await a.browser.get('/today'), new RegExp(`href="/editions/${id}"`));
+});
+
+test('reader editions, trace, preview, feeds, Today and errors exclude private model settings', async () => {
+  await signedIn(t, 'Privacy admin', { enrich: enrichFor(models.url) });
+  const config = enrichFor(`${models.url}/private-endpoint-marker`);
+  config.articleSummary.apiKey = 'private-key-marker';
+  config.discussionSummary.apiKey = 'private-key-marker';
+  const reader = await signedIn(t, 'Privacy reader', { enrich: config });
+  const price = 732641.25;
+  await sql`insert into instance_setting(key,value) values ('models',${JSON.stringify({chat:{inputPrice:price,priceModel:config.articleSummary.model}})}::jsonb)
+    on conflict (key) do update set value=excluded.value`.execute(t.systemDb);
+  const day = '2026-02-19';
+  const id = await edition(reader.workspaceId, day, 'Privacy story', config);
+  const stored = (await sql<{html:string;trace:unknown}>`select html,trace from edition where id=${id}`.execute(t.systemDb)).rows[0]!;
+  assert.match(stored.html, /fixture/, 'model attribution remains visible');
+  assert.match(JSON.stringify(stored.trace), /fixture/, 'trace retains model attribution');
+  const bodies = [stored.html, JSON.stringify(stored.trace), await reader.browser.get(`/editions/${id}`), await reader.browser.get('/today'),
+    await (await reader.browser.request('/settings/models')).text()];
+  await reader.browser.post('/settings/edition/preview', { day }, reader.csrf);
+  const preview = await reader.browser.get('/settings/edition');
+  assert.match(preview, /Privacy story/);
+  assert.match(preview, /fixture/, 'preview retains model attribution');
+  bodies.push(preview);
+  const created = await reader.browser.post('/feed-reader', { name: 'Privacy feed' }, reader.csrf);
+  const feedPage = await created.text();
+  for (const selector of ['#atom-url', '#json-url']) {
+    const url = dom(feedPage, d => d.querySelector(selector)!.getAttribute('href')!);
+    const response = await reader.app.request(new URL(url).pathname);
+    assert.equal(response.status, 200);
+    const text = await response.text();
+    assert.match(text, /Privacy story/);
+    assert.match(text, /fixture/, 'feed retains model attribution');
+    bodies.push(text);
+  }
+  for (const body of bodies) for (const secret of ['private-endpoint-marker', 'private-key-marker', String(price)]) {
+    assert.ok(!body.includes(secret), `reader output exposed ${secret}`);
+  }
 });
 
 test('feed-reader links are shown once, listed, revoked, and scoped to their owner', async () => {
