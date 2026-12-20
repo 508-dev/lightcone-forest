@@ -49,10 +49,13 @@ export async function up(db: Kysely<Database>): Promise<void> {
   await sql`alter table subscription alter column added_at set default now(), alter column added_at set not null`.execute(db);
   await sql`create index subscription_added_idx on subscription (workspace_id, added_at)`.execute(db);
 
-  // Runs created before quotas existed never counted against a manual daily limit.
+  // Runs created before quotas existed never counted against a manual daily limit. pipeline_run
+  // has forced RLS, so lift it for the backfill exactly as for subscription above.
   await sql`alter table pipeline_run add column origin text
     check (origin in ('manual','schedule'))`.execute(db);
+  await sql`alter table pipeline_run no force row level security`.execute(db);
   await sql`update pipeline_run set origin = 'schedule' where origin is null`.execute(db);
+  await sql`alter table pipeline_run force row level security`.execute(db);
   await sql`alter table pipeline_run alter column origin set default 'manual', alter column origin set not null`.execute(db);
 
   await sql`alter table llm_usage add column estimated boolean not null default false`.execute(db);

@@ -313,6 +313,13 @@ test('prices apply at write time and usage totals keep unpriced calls distinct',
     assert.equal(line(30).calls, '2'); assert.equal(line(30).input_tokens, '150'); assert.equal(Number(line(30).cost), 0.0015);
     const page = await admin.browser.get('/settings/models');
     assert.match(page, /no price set/); assert.match(page, /priced-embed/); assert.match(page, /Recent price changes/);
+    await insertLlmUsage(t.systemDb, { feature: 'estimated-test', model: 'priced-chat', inputTokens: 100, outputTokens: 20,
+      workspaceId: ws.workspaceId, estimated: true });
+    const estimatedPage = await admin.browser.get('/settings/models');
+    assert.match(estimatedPage, /estimated-test/);
+    assert.match(estimatedPage, /<td>100 \(estimated\)<\/td><td>20 \(estimated\)<\/td><td>\$[^<]+ \(estimated\)<\/td>/);
+    const estimatedTotal = (await usageTotals(t.systemDb)).find(row => row.days === 7 && row.feature === 'estimated-test')!;
+    assert.equal(estimatedTotal.estimated, true);
     assert.ok((await sql`select * from instance_setting_change`.execute(t.systemDb)).rows.length >= 4);
     const form = formData(page, 'form#chat');
     const posted = await admin.browser.post('/settings/models', { ...form, base_url: server.url, model: 'priced-chat', input_price: '9', output_price: '3', action: 'save' }, form.csrf!);

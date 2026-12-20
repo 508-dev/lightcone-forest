@@ -33,16 +33,25 @@ class TsMigrationProvider implements MigrationProvider {
 
 export const migrationsFolder = fileURLToPath(new URL('./migrations', import.meta.url));
 
-export async function migrate(ownerDb: Kysely<Database>): Promise<void> {
+async function runMigration(ownerDb: Kysely<Database>, target?: string): Promise<void> {
   const migrator = new Migrator({
     db: ownerDb,
     provider: new TsMigrationProvider(migrationsFolder),
   });
-  const { error, results } = await migrator.migrateToLatest();
+  const { error, results } = target === undefined ? await migrator.migrateToLatest() : await migrator.migrateTo(target);
   for (const result of results ?? []) {
     console.log(`migration ${result.migrationName}: ${result.status}`);
   }
   if (error) throw error;
+}
+
+export async function migrate(ownerDb: Kysely<Database>): Promise<void> {
+  await runMigration(ownerDb);
+}
+
+/** Test helper and upgrade checks: migrate up to and including one named migration. */
+export async function migrateTo(ownerDb: Kysely<Database>, target: string): Promise<void> {
+  await runMigration(ownerDb, target);
 }
 
 /** Read-only startup gate. A pre-UI database may not grant access yet. */
