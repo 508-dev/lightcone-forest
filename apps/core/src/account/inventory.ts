@@ -281,6 +281,12 @@ export const ACCOUNT_INVENTORY: Readonly<Record<string, TableInventory>> = {
     delete: 'anonymise',
     note: 'History keeps the change and loses the user name (user_id set null).',
   },
+  admin_action: {
+    link: 'instance and user (actor and optional target)',
+    export: { mode: 'exclude', reason: 'Operator console audit log is instance bookkeeping, not reader content.' },
+    delete: 'anonymise',
+    note: 'Actor and target links are cleared (set null) when an account is deleted; the action and time stay.',
+  },
 
   // Migration bookkeeping.
   kysely_migration: {
