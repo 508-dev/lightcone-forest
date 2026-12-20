@@ -44,6 +44,12 @@ test('new workspace defaults, reader schedule isolation, and model privacy', asy
   const reader = await signedIn(t, 'Feature reader', { enrich: cfg });
   assert.equal((await listSchedules(t.systemDb, reader.workspaceId))[0]!.enabled, false);
   assert.equal((await reader.browser.request('/settings/instance')).status, 403);
+  assert.equal((await reader.browser.post('/settings/instance/fetching', {infoUrl:'https://info.example.test/',optOut:'example.test'}, reader.csrf)).status, 403);
+  await assertCsrf(admin.browser, admin.csrf, ['/settings/instance/fetching'], {infoUrl:'https://info.example.test/',optOut:'example.test'});
+  assert.equal((await admin.browser.post('/settings/instance/fetching', {infoUrl:'https://info.example.test/owners',optOut:'example.test\nsub.example.org'}, admin.csrf)).status, 303);
+  const fetching = await admin.browser.get('/settings/instance');
+  assert.ok(fetching.includes('https://info.example.test/owners'));
+  assert.ok(fetching.includes('example.test'));
   assert.equal((await reader.browser.request('/settings/my-schedule')).status, 403);
   assert.equal((await reader.browser.post('/settings/my-schedule', { enabled: '1', time: '06:00' }, reader.csrf)).status, 403);
   await assertCsrf(admin.browser, admin.csrf, ['/settings/instance'], { signup: 'open', billing: 'on', quotas: 'on', reader_schedules: 'on' });

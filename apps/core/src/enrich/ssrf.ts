@@ -3,6 +3,7 @@ import { isIP } from 'node:net';
 import { Agent, fetch as undiciFetch } from 'undici';
 import { REDDIT_DOMAINS, USER_AGENT, isIpLiteralHost } from '@lightcone-forest/schema';
 import { acquireSharedHost, noteHostResponse } from './host-limit.ts';
+import { activeFetchPolicy, optedOut } from '../instance/fetch-policy.ts';
 
 /**
  * SSRF guard for the article fetcher.
@@ -17,7 +18,7 @@ import { acquireSharedHost, noteHostResponse } from './host-limit.ts';
  *     (TOCTOU) gap between check and connect.
  */
 
-export type UnsupportedReason = 'blocked: not a public address' | 'blocked by robots.txt' | 'too large' | 'too many redirects' | 'unsupported content type' | 'no article text found' | 'unsupported address';
+export type UnsupportedReason = 'blocked: not a public address' | 'blocked by robots.txt' | 'site opted out' | 'too large' | 'too many redirects' | 'unsupported content type' | 'no article text found' | 'unsupported address';
 export class UnsupportedContentError extends Error {
   readonly reason?: UnsupportedReason;
   constructor(message: string, reason?: UnsupportedReason) { super(message); this.reason = reason; }
@@ -233,6 +234,8 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
     if (deps.refuseIpLiterals && isIpLiteralHost(parsed.hostname)) {
       throw new UnsupportedContentError(`blocked IP-literal host ${parsed.hostname}`, 'blocked: not a public address');
     }
+    const policy = await activeFetchPolicy();
+    if (optedOut(parsed.hostname, policy.optOut)) throw new UnsupportedContentError('site opted out', 'site opted out');
     await deps.beforeHop?.(parsed);
     const releaseShared = await acquireSharedHost(parsed.hostname, signal);
     let release: (() => void) | undefined;
@@ -240,7 +243,7 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
     release = await deps.acquireHost?.(parsed.hostname, signal);
     await withDeadline(assertPublicHostname(parsed.hostname.replace(/^\[|\]$/g, ''), resolveFn), signal);
     const headers = new Headers({
-      'User-Agent': USER_AGENT,
+      'User-Agent': `${USER_AGENT} (+${policy.infoUrl})`,
       Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
       ...(deps.headers ?? {}),
     });
