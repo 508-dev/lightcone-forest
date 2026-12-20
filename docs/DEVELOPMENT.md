@@ -929,10 +929,11 @@ realistic, fictional content (all URLs on `.example` domains), pre-seeded
 enrichments, deterministic embeddings and social digests, then builds every
 edition through the real build code. No model endpoints are called.
 
-It refuses `LF_DB_NAME=gf` outright, and it refuses any database that already
-has workspaces unless it is marked as a demo database (`instance_setting` key
-`demo.seed`). Re-running on a marked demo database resets its tables and seeds
-from scratch.
+It refuses `gf` outright (however the database name is passed), and it refuses
+any database that is not completely empty across application tables unless it
+carries the `demo.seed` marker in `instance_setting`. Re-running on a marked
+demo database resets its application tables and clears any queued
+`graphile_worker` jobs before seeding from scratch.
 
 ### Create, seed and browse a demo instance
 
@@ -941,16 +942,21 @@ from scratch.
 PGPASSWORD=postgres psql -h 127.0.0.1 -p 55432 -U postgres -d postgres \
   -c 'create database lf_demo'
 
-# 2. Bootstrap roles/schemas, migrate and seed (default --today: 2026-12-18).
+# 2. Bootstrap roles/schemas, migrate and seed.
+#    LF_PUBLIC_BASE_URL defaults to http://127.0.0.1:47811 for `demo seed`
+#    (override with --public-base-url or LF_PUBLIC_BASE_URL so feedback and
+#    setup links match the port the demo core will listen on).
 export LF_DB_NAME=lf_demo
+export LF_PORT=47811
+export LF_PUBLIC_BASE_URL=http://127.0.0.1:47811
 export LF_SECRETS_KEY="$(pnpm lf secrets generate-key)"
 pnpm lf bootstrap
 pnpm lf migrate
 pnpm lf demo seed --today 2026-12-18
 
-# 3. Start the core on a spare loopback port. LF_JOBS=off keeps the demo
+# 3. Start the core on that loopback port. LF_JOBS=off keeps the demo
 #    read-only and preserves the in-progress run shown by running@demo.example.
-LF_PORT=47811 LF_PUBLIC_BASE_URL=http://127.0.0.1:47811 LF_JOBS=off pnpm core
+LF_JOBS=off pnpm core
 ```
 
 Open `http://127.0.0.1:47811/login` and sign in with any of the demo accounts.
@@ -973,9 +979,14 @@ feed token `lf_demo_feed_token_morning_desk_2026`.
 
 The same `--today` date produces the same workspaces, item IDs, story groups,
 scores, leads, briefs, social topics and left-out reasons. Values that still
-vary between runs are the scrypt password salts, the `exp` timestamps signed
-into feedback links (60 days from the build time), and the setup token's expiry
-timestamp (30 days from seed time).
+vary between runs are:
+
+- `edition.id` UUIDs (minted by `buildEditionForWorkspace` when creating each
+  edition row on a freshly reset database);
+- `edition_topic.created_at` timestamps (defaulting to `now()` on insert);
+- scrypt password salts;
+- the `exp` timestamps signed into feedback links (60 days from build time);
+- `setup_token.expires_at` (30 days from seed time).
 
 ## Screenshot harness
 

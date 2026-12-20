@@ -7,7 +7,9 @@ import { createPool } from '../src/db/pool.ts';
 import { readConfig } from '../src/config.ts';
 import { createApp } from '../src/server/app.ts';
 import {
+  assertNotGfDatabase,
   DEMO_ACCOUNTS,
+  DEMO_DEFAULT_BASE_URL,
   DEMO_DEFAULT_TODAY,
   DEMO_PASSWORD,
   seedDemoDatabase,
@@ -23,7 +25,15 @@ async function signIn(browser: Browser, email: string, password = DEMO_PASSWORD)
 }
 
 describe('demo seed (#8)', () => {
-  it('refuses database named gf outright', async () => {
+  it('refuses database named gf however it is given', async () => {
+    assert.throws(() => assertNotGfDatabase('gf', {}), /Refusing to touch database "gf"/);
+    assert.throws(() => assertNotGfDatabase('lightcone', { LF_DB_NAME: 'gf' }), /Refusing to touch database "gf"/);
+    assert.throws(() => assertNotGfDatabase('lightcone', { GF_DB_NAME: 'gf' }), /Refusing to touch database "gf"/);
+    assert.throws(
+      () => assertNotGfDatabase('lightcone', { DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:55432/gf' }),
+      /Refusing to touch database "gf"/,
+    );
+
     const t = await setupTestDb();
     try {
       await assert.rejects(
@@ -33,14 +43,14 @@ describe('demo seed (#8)', () => {
             publicBaseUrl: 'http://127.0.0.1:47811',
             linkSecret: 'test-demo-secret',
           }),
-        /Refusing to seed database "gf"/,
+        /Refusing to touch database "gf"/,
       );
     } finally {
       await teardownTestDb(t);
     }
   });
 
-  it('refuses a non-empty database that is not marked as a demo database', async () => {
+  it('refuses a non-empty database with workspaces that is not marked as a demo database', async () => {
     const t = await setupTestDb();
     try {
       await createWorkspaceUser(t.systemDb, 'Real Workspace', 'alice');
@@ -58,21 +68,63 @@ describe('demo seed (#8)', () => {
     }
   });
 
-  it('seeds 5 consecutive days deterministically, renders rich content & hostile cases safely, and serves 200 on main pages', async () => {
+  it('refuses a zero-workspace database that already has an instance_setting row', async () => {
+    const t = await setupTestDb();
+    try {
+      await sql`
+        insert into instance_setting (key, value)
+        values ('models', '{"chat":{"model":"operator-model"}}'::jsonb)
+      `.execute(t.systemDb);
+      await assert.rejects(
+        () =>
+          seedDemoDatabase(t.systemDb, {
+            databaseName: t.name,
+            publicBaseUrl: 'http://127.0.0.1:47811',
+            linkSecret: 'test-demo-secret',
+          }),
+        /not fresh.*instance_setting/,
+      );
+    } finally {
+      await teardownTestDb(t);
+    }
+  });
+
+  it('refuses a zero-workspace database that already has a shared source row', async () => {
+    const t = await setupTestDb();
+    try {
+      await sql`
+        insert into source (kind, platform, key, scope)
+        values ('hn', 'hacker-news', 'hn:front', 'shared')
+      `.execute(t.systemDb);
+      await assert.rejects(
+        () =>
+          seedDemoDatabase(t.systemDb, {
+            databaseName: t.name,
+            publicBaseUrl: 'http://127.0.0.1:47811',
+            linkSecret: 'test-demo-secret',
+          }),
+        /not fresh.*source/,
+      );
+    } finally {
+      await teardownTestDb(t);
+    }
+  });
+
+  it('seeds 5 consecutive days deterministically, clears graphile_worker on re-seed, and serves 200 on main pages', async () => {
     const t = await setupTestDb();
     const ownerPool = createPool(t.config, t.config.owner);
     try {
-      const origin = 'http://127.0.0.1:47811';
+      const origin = DEMO_DEFAULT_BASE_URL;
       const config = { ...readConfig(), db: t.config, port: 47811, publicBaseUrl: origin };
 
-      // 1. Initial seed.
+      // 1. Initial seed (defaults publicBaseUrl to DEMO_DEFAULT_BASE_URL = http://127.0.0.1:47811).
       const first = await seedDemoDatabase(t.systemDb, {
         today: DEMO_DEFAULT_TODAY,
         databaseName: t.name,
-        publicBaseUrl: origin,
         linkSecret: config.linkSecret,
         ownerPool,
       });
+      assert.equal(first.publicBaseUrl, DEMO_DEFAULT_BASE_URL);
       assert.deepEqual(first.days, ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18']);
       assert.equal(first.editions.length, 5);
       for (const ed of first.editions) {
@@ -80,17 +132,20 @@ describe('demo seed (#8)', () => {
         assert.ok(ed.leads >= 3, `expected >= 3 leads on ${ed.day}, got ${ed.leads}`);
       }
 
-      // Inspect latest edition HTML and trace for genuine build features.
+      // Inspect latest edition HTML and trace for genuine build features and matching base URL.
       const latestId = first.editions.at(-1)!.editionId;
       const latestRow = (
         await sql<{ html: string; trace: {
-          stories: Array<{ title: string; decision: string; leftOut?: { reason: string } | null; coverage?: number }>;
-          grouped: Array<{ tier: string | null }>;
+          stories: Array<{ title: string; section?: string; decision: string; score: number; reasons: string[]; leftOut?: { reason: string } | null; coverage?: number }>;
+          grouped: Array<{ title: string; tier: string | null; groupedIntoTitle?: string }>;
           grouping?: { questions?: Array<{ answer: boolean | null; cached: boolean }> };
           social?: { summaryCheck?: { fallback: boolean; text: string | null }; muted?: Array<{ title: string }> } | null;
           leftOutCount?: number;
         } }>`select html, trace from edition where id = ${latestId}`.execute(t.systemDb)
       ).rows[0]!;
+
+      assert.ok(latestRow.html.includes(`${origin}/f/`), 'seeded feedback links must use the configured demo base URL');
+      assert.ok(!latestRow.html.includes('127.0.0.1:47801/f/'), 'seeded feedback links must never point at 47801 by default');
 
       // Realistic candidate volume (60-120/day) and long left-out list.
       const totalCandidates = latestRow.trace.stories.length + latestRow.trace.grouped.length;
@@ -117,15 +172,40 @@ describe('demo seed (#8)', () => {
       assert.ok(!latestRow.html.includes('<img src=x'), 'raw <img> must never appear in edition HTML');
       assert.ok(latestRow.html.includes('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;'), 'escaped script title should appear');
 
-      // 2. Determinism: re-seeding the marked demo DB produces the exact same edition leads and titles.
-      const beforeSummary = (
-        await sql<{ period: string; leads: string[] }>`
-          select period,
-                 array(select s->>'title' from jsonb_array_elements(trace->'stories') s where s->>'decision' = 'lead') as leads
-          from edition order by period
-        `.execute(t.systemDb)
-      ).rows;
+      // Snapshot full ordered traces (modulo varying edition IDs and link exp) before re-seeding.
+      const snapshotTraces = async () => {
+        const rows = (
+          await sql<{ period: string; trace: { stories: Array<{ itemId: string; title: string; section: string; decision: string; score: number; reasons: string[]; leftOut: unknown }>; grouped: Array<{ itemId: string; title: string; tier: string | null; groupedInto: string }> } }>`
+            select period, trace from edition order by period
+          `.execute(t.systemDb)
+        ).rows;
+        return rows.map((r) => ({
+          period: r.period,
+          stories: r.trace.stories.map((s) => ({
+            itemId: s.itemId,
+            title: s.title,
+            section: s.section,
+            decision: s.decision,
+            score: s.score,
+            reasons: s.reasons,
+            leftOut: s.leftOut,
+          })),
+          grouped: r.trace.grouped.map((g) => ({
+            itemId: g.itemId,
+            title: g.title,
+            tier: g.tier,
+            groupedInto: g.groupedInto,
+          })),
+        }));
+      };
+      const beforeTraces = await snapshotTraces();
 
+      // Queue a stale graphile_worker job and confirm re-seeding clears it.
+      await sql`select graphile_worker.add_job('stale_demo_job', '{"test":true}'::json)`.execute(t.systemDb);
+      const queuedBefore = (await sql<{ n: number }>`select count(*)::int as n from graphile_worker._private_jobs`.execute(t.systemDb)).rows[0]!.n;
+      assert.equal(queuedBefore, 1, 'expected queued stale job before re-seed');
+
+      // 2. Determinism & re-seed cleanup.
       const second = await seedDemoDatabase(t.systemDb, {
         today: DEMO_DEFAULT_TODAY,
         databaseName: t.name,
@@ -133,23 +213,19 @@ describe('demo seed (#8)', () => {
         linkSecret: config.linkSecret,
         ownerPool,
       });
-      const afterSummary = (
-        await sql<{ period: string; leads: string[] }>`
-          select period,
-                 array(select s->>'title' from jsonb_array_elements(trace->'stories') s where s->>'decision' = 'lead') as leads
-          from edition order by period
-        `.execute(t.systemDb)
-      ).rows;
-      assert.deepEqual(afterSummary, beforeSummary, 're-seeding must produce identical leads per day');
+      const queuedAfter = (await sql<{ n: number }>`select count(*)::int as n from graphile_worker._private_jobs`.execute(t.systemDb)).rows[0]!.n;
+      assert.equal(queuedAfter, 0, 're-seeding must clear graphile_worker queued jobs');
+
+      const afterTraces = await snapshotTraces();
+      assert.deepEqual(afterTraces, beforeTraces, 're-seeding must produce identical story traces across all 5 days');
       assert.deepEqual(
         second.editions.map((e) => ({ day: e.day, storyCount: e.storyCount, wordCount: e.wordCount, leads: e.leads })),
         first.editions.map((e) => ({ day: e.day, storyCount: e.storyCount, wordCount: e.wordCount, leads: e.leads })),
       );
 
-      // 3. HTTP checks: main pages return 200 for demo accounts, including setup link and feed URL.
+      // 3. HTTP checks: main pages return 200 for demo accounts, including setup link, relative feedback links, and feed URL.
       const app = createApp({ config, appDb: t.appDb, systemDb: t.systemDb }, {}, { jobsEnabled: true });
 
-      // Main reader pages.
       const reader = new Browser(app, origin);
       await signIn(reader, DEMO_ACCOUNTS.reader.email);
       const latestEditionId = second.editions.at(-1)!.editionId;
@@ -167,12 +243,15 @@ describe('demo seed (#8)', () => {
       ]) {
         const res = await reader.request(path);
         assert.equal(res.status, 200, `expected 200 for reader on ${path}, got ${res.status}`);
+        if (path === `/editions/${latestEditionId}`) {
+          const body = await res.text();
+          assert.match(body, /href="\/f\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"/, 'web reader should rewrite matching feedback links to relative paths');
+          assert.ok(!body.includes('127.0.0.1:47801/f/'), 'web reader must not leak 47801 feedback links');
+        }
       }
-      // Feed reader Atom & JSON Feed endpoints work with the seeded feed token.
       assert.equal((await reader.request(`/feeds/${second.feedToken}/editions.atom`)).status, 200);
       assert.equal((await reader.request(`/feeds/${second.feedToken}/editions.json`)).status, 200);
 
-      // Fresh, running, and failed Today states.
       for (const [email, needle] of [
         [DEMO_ACCOUNTS.fresh.email, 'No edition yet'],
         [DEMO_ACCOUNTS.running.email, 'This run:'],
@@ -186,7 +265,6 @@ describe('demo seed (#8)', () => {
         assert.ok(body.includes(needle), `expected "${needle}" on /today for ${email}`);
       }
 
-      // Admin pages.
       const admin = new Browser(app, origin);
       await signIn(admin, DEMO_ACCOUNTS.admin.email);
       for (const path of ['/settings/models', '/settings/schedule']) {
@@ -194,7 +272,6 @@ describe('demo seed (#8)', () => {
         assert.equal(res.status, 200, `expected 200 for admin on ${path}`);
       }
 
-      // Valid one-time setup link.
       const anon = new Browser(app, origin);
       const setupRes = await anon.request(second.setupPath);
       assert.equal(setupRes.status, 200, 'expected 200 on seeded setup link');

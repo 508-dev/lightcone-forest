@@ -25,7 +25,7 @@ import { migrateGraphileWorker } from './db/graphile.ts';
 import * as admin from './admin.ts';
 import { resolveEnrichConfig } from './models/settings.ts';
 import { buildEditionForWorkspace, buildEditionsForDay } from './edition/build.ts';
-import { DEMO_DEFAULT_TODAY, seedDemoDatabase } from './demo/seed.ts';
+import { assertNotGfDatabase, DEMO_DEFAULT_BASE_URL, DEMO_DEFAULT_TODAY, seedDemoDatabase } from './demo/seed.ts';
 import { getSetting, setSetting, settingDefault, SETTING_KEYS } from './edition/settings.ts';
 import { all, one, parseArgs } from './args.ts';
 import type { Database } from './db/types.ts';
@@ -58,9 +58,9 @@ const USAGE = `Lightcone Forest CLI (lf)
                                     Existing lf_* roles: SUFFIX renames them aside to lf_*_SUFFIX;
                                     --replace-unused-roles drops them if they are unused
   lf migrate                         run app + graphile-worker migrations
-  lf demo seed                       [--today YYYY-MM-DD]
+  lf demo seed                       [--today YYYY-MM-DD] [--public-base-url URL]
                                     fill a scratch or demo database with 5 days of demo data
-                                    (refuses gf and any non-demo database with workspaces)
+                                    (default URL: ${DEMO_DEFAULT_BASE_URL}; refuses gf and non-demo DBs)
   lf enrich --day YYYY-MM-DD --workspace W
                                     enrich the feed/newsletter window once
   lf edition build                   --day <YYYY-MM-DD> [--workspace <slug>] [--wait-ms <ms>]
@@ -306,23 +306,22 @@ export async function main(): Promise<void> {
   }
 
   if (command === 'demo' && positional[1] === 'seed') {
-    if (config.db.database === 'gf' || process.env.LF_DB_NAME === 'gf') {
-      throw new Error('Refusing to seed database "gf". Demo seeding must only target a scratch or demo database.');
-    }
+    assertNotGfDatabase(config.db.database);
     const today = one(flags, 'today') ?? DEMO_DEFAULT_TODAY;
+    const publicBaseUrl = one(flags, 'public-base-url') ?? process.env.LF_PUBLIC_BASE_URL ?? DEMO_DEFAULT_BASE_URL;
     const ownerPool = createPool(config.db, config.db.owner);
     const systemPool = createPool(config.db, config.db.system);
     try {
       const result = await seedDemoDatabase(createKysely(systemPool), {
         today,
         databaseName: config.db.database,
-        publicBaseUrl: config.publicBaseUrl,
+        publicBaseUrl,
         linkSecret: config.linkSecret,
         ownerPool,
       });
       printJson({
         ...result,
-        setupUrl: new URL(result.setupPath, config.publicBaseUrl).href,
+        setupUrl: new URL(result.setupPath, result.publicBaseUrl).href,
       });
     } finally {
       await ownerPool.end();

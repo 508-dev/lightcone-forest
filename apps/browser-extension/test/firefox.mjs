@@ -35,7 +35,7 @@ export const OFFLINE_PREFS = {
   'network.proxy.ssl_port': 1,
   'network.proxy.socks': '127.0.0.1',
   'network.proxy.socks_port': 1,
-  'network.proxy.no_proxies_on': '127.0.0.1,localhost',
+  'network.proxy.no_proxies_on': '127.0.0.1,localhost,::1',
   'network.proxy.allow_hijacking_localhost': false,
   'network.trr.mode': 5,
   'network.dns.disablePrefetch': true,
@@ -92,14 +92,30 @@ export async function launchBidiFirefox({
   }
 
   let ws;
+  let closing;
   async function close() {
-    ws?.close();
-    if (firefox.exitCode === null && firefox.signalCode === null) {
-      const exit = once(firefox, 'exit');
-      firefox.kill();
-      await exit;
-    }
-    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    if (closing) return closing;
+    closing = (async () => {
+      try {
+        ws?.close();
+      } catch {
+        // Ignore close errors on already-closed sockets.
+      }
+      if (firefox.exitCode === null && firefox.signalCode === null) {
+        const exit = once(firefox, 'exit');
+        firefox.kill('SIGTERM');
+        const winner = await Promise.race([
+          exit.then(() => 'exited'),
+          delay(3000).then(() => 'timeout'),
+        ]);
+        if (winner === 'timeout' && firefox.exitCode === null && firefox.signalCode === null) {
+          firefox.kill('SIGKILL');
+          await exit;
+        }
+      }
+      await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    })();
+    return closing;
   }
 
   try {

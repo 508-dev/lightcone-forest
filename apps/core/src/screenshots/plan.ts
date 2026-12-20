@@ -295,7 +295,37 @@ export interface CoverageReport {
   overlapping: string[];
 }
 
-/** Verify every live GET route is either in `SCREENSHOT_TARGETS` or in `EXCLUDED_ROUTES`. */
+/**
+ * Known Hono `app.use(...)` middleware wildcard patterns (`method === 'ALL'`).
+ * Any other `ALL` route (for example `app.all('/new-page', ...)` or a new wildcard)
+ * is treated as GET-capable and must be either captured or explicitly excluded.
+ */
+export const KNOWN_MIDDLEWARE_PATTERNS: ReadonlySet<string> = new Set(['/*', '/setup/*']);
+
+/**
+ * Extract every GET-capable route path from Hono's `app.routes`.
+ *
+ * Hono flattens sub-apps mounted via `app.route(...)` into `app.routes`, records
+ * `app.get(...)` and `app.on(['GET', ...], ...)` with `method === 'GET'`, and
+ * records `app.all(...)` with `method === 'ALL'`.
+ *
+ * Limitation: an HTML response dynamically dispatched solely from inside a `/*`
+ * middleware or `app.notFound(...)` without registering a route path cannot be
+ * enumerated statically from `app.routes`.
+ */
+export function extractGetCapableRoutes(
+  routes: ReadonlyArray<{ method: string; path: string }>,
+): string[] {
+  return [
+    ...new Set(
+      routes
+        .filter((r) => (r.method === 'GET' || r.method === 'ALL') && !KNOWN_MIDDLEWARE_PATTERNS.has(r.path))
+        .map((r) => r.path),
+    ),
+  ].sort();
+}
+
+/** Verify every live GET-capable route is either in `SCREENSHOT_TARGETS` or in `EXCLUDED_ROUTES`. */
 export function checkRouteCoverage(getRoutes: readonly string[]): CoverageReport {
   const live = new Set(getRoutes);
   const covered = new Set(SCREENSHOT_TARGETS.map((t) => t.route));

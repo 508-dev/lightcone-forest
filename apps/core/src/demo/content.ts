@@ -317,9 +317,9 @@ const BACKGROUND_BANK: readonly PoolEntry[] = [
   },
   {
     section: 'Hacker News', sourceKey: 'hn:front', domain: 'wearable-buzz.example', topic: 'gadget-hype',
-    title: 'AuraRing Ultra adds a subscription tier for luxury sleep-score badges',
+    title: 'HaloBand Ultra adds a subscription tier for luxury sleep-score badges',
     oneLine: 'The fourth-generation smart ring moves historical trend charts behind a $19 monthly club.',
-    summary: 'Following a celebrity launch stream, AuraRing revealed its ceramic-coated wearable alongside an invitation-only wellness club. Reviewers highlighted the thinner charging puck, though existing owners noted that raw heart-rate export now requires the premium subscription.',
+    summary: 'Following a celebrity launch stream, HaloBand revealed its ceramic-coated wearable alongside an invitation-only wellness club. Reviewers highlighted the thinner charging puck, though existing owners noted that raw heart-rate export now requires the premium subscription.',
   },
   {
     section: 'Hacker News', sourceKey: 'hn:front', domain: 'token-watch.example', topic: 'crypto-hype',
@@ -400,7 +400,7 @@ const BACKGROUND_BANK: readonly PoolEntry[] = [
   {
     section: 'Open source', sourceKey: 'feed:kernel-loom', domain: 'kernel-loom.example', topic: 'compilers-os',
     title: 'Reproducible initramfs images in 120 lines of POSIX shell',
-    oneLine: 'Normalized timestamps, sorted cpio entries, and pinned busybox builds yield bit-identical boot images.',
+    oneLine: 'Normalized timestamps, sorted cpio entries, and pinned static userland builds yield bit-identical boot images.',
     summary: 'A distribution maintainer walks through eliminating nondeterminism from Linux boot archives. Stripping filesystem inode ordering and clamping mtimes to the source commit epoch lets independent builders verify kernel updates with a single SHA-256 check.',
   },
   {
@@ -596,7 +596,7 @@ const BACKGROUND_BANK: readonly PoolEntry[] = [
     subreddit: 'selfhostednotes',
     title: 'Two years running family photos, feeds, and mail on a fanless 15-watt mini server',
     oneLine: 'A mirrored NVMe box with nightly off-site encrypted snapshots cost $14 a year in electricity.',
-    summary: 'The poster walks through power measurements, ZFS scrub schedules, and how automated weekly restore drills caught a silent backup-key typo before it mattered. Commenters compared UPS sizing and quiet passively cooled enclosures.',
+    summary: 'The poster walks through power measurements, checksum scrub schedules, and how automated weekly restore drills caught a silent backup-key typo before it mattered. Commenters compared UPS sizing and quiet passively cooled enclosures.',
   },
   {
     section: 'Reddit', sourceKey: 'capture:reddit', domain: 'reddit-capture.example', topic: 'transit-rail',
@@ -1730,7 +1730,7 @@ function buildEarlierDayPlan(dayIndex: number): DemoDayPlan {
         oneLine: 'An open municipal software-renewal ledger uncovered $1.9M in overlapping subscriptions.',
       },
       topicTitle: 'Refurbished workstations and open firmware',
-      topicSummary: 'System builders compared SPI clip flashers, coreboot board support lists, and clinic hardware lifecycles.',
+      topicSummary: 'System builders compared SPI clip flashers, open-firmware board support lists, and clinic hardware lifecycles.',
       topicAxis: 'hardware-repair',
       summary: 'Open-source firmware for 4,000 refurbished clinic workstations leads today, alongside an 80-bus pantograph charging depot and a municipal software-renewal ledger. People you follow on Bluesky and Mastodon discussed refurbished workstations and open firmware.',
     },

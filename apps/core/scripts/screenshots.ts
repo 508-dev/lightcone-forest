@@ -4,11 +4,13 @@ import { join, resolve } from 'node:path';
 import { serve } from '@hono/node-server';
 import { all, one, parseArgs } from '../src/args.ts';
 import { readConfig } from '../src/config.ts';
+import { applyLegacyEnv } from '../src/env.ts';
 import { createKysely, createPool } from '../src/db/pool.ts';
 import { createApp } from '../src/server/app.ts';
 import { generateSecretsKey, secretsAvailable } from '../src/social/crypto.ts';
 import {
   assertDemoDatabaseSafe,
+  assertNotGfDatabase,
   DEMO_ACCOUNTS,
   DEMO_DEFAULT_TODAY,
   DEMO_PASSWORD,
@@ -31,7 +33,7 @@ import {
   type ScreenshotManifest,
   type ScreenshotRecord,
 } from '../src/screenshots/contact-sheet.ts';
-import { launchBidiFirefox } from '../../browser-extension/test/firefox.mjs';
+import { launchBidiFirefox, type BidiFirefoxSession } from '../../browser-extension/test/firefox.mjs';
 
 const USAGE = `Usage: pnpm screenshots [options]
 
@@ -48,9 +50,14 @@ function parseList(values: string[]): string[] {
   return values.flatMap((v) => v.split(',')).map((s) => s.trim()).filter(Boolean);
 }
 
-/** Pick the first available loopback port in 47811..47819 (never touching 47801). */
-async function pickLoopbackPort(): Promise<number> {
+/** Pick an available loopback port in 47811..47819 (preferring `preferred` if in range; never 47801). */
+async function pickLoopbackPort(preferred?: number): Promise<number> {
+  const candidates: number[] = [];
+  if (preferred && preferred >= 47811 && preferred <= 47819) candidates.push(preferred);
   for (let port = 47811; port <= 47819; port++) {
+    if (!candidates.includes(port)) candidates.push(port);
+  }
+  for (const port of candidates) {
     const free = await new Promise<boolean>((resolvePort) => {
       const probe = createServer();
       probe.once('error', () => resolvePort(false));
@@ -113,6 +120,20 @@ async function fetchPageHtml(baseUrl: string, path: string, cookie?: SessionCook
   return res.text();
 }
 
+/**
+ * Extract a feedback confirmation path (`/f/<token>`) from an edition page, tolerating
+ * both relative links and absolute loopback links (so `--base-url` works on any loopback port
+ * even when the demo DB was seeded for another port).
+ */
+export function extractFeedbackPath(editionHtml: string): string {
+  const relative = /href="(\/f\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"/.exec(editionHtml)?.[1];
+  if (relative) return relative;
+  const loopbackAbs = /href="https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(\/f\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"/.exec(
+    editionHtml,
+  )?.[1];
+  return loopbackAbs ?? '';
+}
+
 /** Discover dynamic IDs/tokens from the running instance via HTTP so `--base-url` needs no DB access. */
 async function discoverDynamicRoutes(
   baseUrl: string,
@@ -134,7 +155,7 @@ async function discoverDynamicRoutes(
     latestEditionId = /href="\/editions\/([0-9a-f-]{36})"/.exec(editionsHtml)?.[1] ?? '';
     if (latestEditionId) {
       const editionHtml = await fetchPageHtml(baseUrl, `/editions/${latestEditionId}`, reader);
-      feedbackPath = /href="(\/f\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"/.exec(editionHtml)?.[1] ?? '';
+      feedbackPath = extractFeedbackPath(editionHtml);
     }
     const sourcesHtml = await fetchPageHtml(baseUrl, '/sources', reader);
     sourceUnsubscribePath = /href="(\/sources\/[0-9a-f-]{36}\/unsubscribe)"/.exec(sourcesHtml)?.[1] ?? '';
@@ -173,11 +194,15 @@ interface CapturePassOptions {
   widths: number[];
   scheme: ColorScheme;
   jsEnabled: boolean;
+  signal: AbortSignal;
+  activeBrowsers: Set<BidiFirefoxSession>;
 }
 
 /** Run one Firefox BiDi instance for a single (scheme, jsEnabled) pass across all targets & widths. */
 async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecord[]> {
-  const { baseUrl, outDir, targets, routes, cookies, widths, scheme, jsEnabled } = opts;
+  const { baseUrl, outDir, targets, routes, cookies, widths, scheme, jsEnabled, signal, activeBrowsers } = opts;
+  signal.throwIfAborted();
+
   const originUrl = new URL(baseUrl);
   const isHttps = originUrl.protocol === 'https:';
   const records: ScreenshotRecord[] = [];
@@ -190,8 +215,10 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
       'javascript.enabled': jsEnabled,
     },
   });
+  activeBrowsers.add(ff);
 
   try {
+    signal.throwIfAborted();
     const { context } = (await ff.bidi('browsingContext.create', { type: 'tab' })) as { context: string };
     // Navigate once to the loopback origin before manipulating cookies and verifying scheme.
     await ff.navigate(context, `${originUrl.origin}/login`);
@@ -224,6 +251,7 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
     };
 
     for (const target of targets) {
+      signal.throwIfAborted();
       const path = target.resolvePath(routes);
       if (!path) {
         throw new Error(`Could not resolve dynamic URL for ${target.page}/${target.state} (${target.route})`);
@@ -237,6 +265,7 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
       }
 
       for (const width of widths) {
+        signal.throwIfAborted();
         const shotStart = performance.now();
         await ff.setViewport(context, width, 900, 1);
         let overflow: boolean | null = null;
@@ -265,11 +294,31 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
     }
     return records;
   } finally {
+    activeBrowsers.delete(ff);
     await ff.close();
   }
 }
 
+/** Run parallel capture passes; if one fails, abort siblings and await every browser cleanup before rethrowing. */
+async function runParallelPasses(
+  abort: AbortController,
+  passes: Array<() => Promise<ScreenshotRecord[]>>,
+): Promise<ScreenshotRecord[]> {
+  const settled = await Promise.allSettled(
+    passes.map((run) =>
+      run().catch((err) => {
+        abort.abort(err);
+        throw err;
+      }),
+    ),
+  );
+  const firstFailure = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (firstFailure) throw firstFailure.reason;
+  return settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
+}
+
 async function main(): Promise<void> {
+  applyLegacyEnv();
   const { flags } = parseArgs(process.argv.slice(2));
   if (flags.has('help') || flags.has('h')) {
     console.log(USAGE);
@@ -316,26 +365,55 @@ async function main(): Promise<void> {
   let testDb: TestDb | undefined;
   let ownedPools: Array<{ end: () => Promise<void> }> = [];
   let server: ReturnType<typeof serve> | undefined;
+  const activeBrowsers = new Set<BidiFirefoxSession>();
+  const abort = new AbortController();
+
+  let cleaned = false;
+  const cleanup = async (): Promise<void> => {
+    if (cleaned) return;
+    cleaned = true;
+    await Promise.allSettled([...activeBrowsers].map((b) => b.close()));
+    activeBrowsers.clear();
+    if (server) {
+      if ('closeAllConnections' in server) server.closeAllConnections();
+      await new Promise<void>((resolveClose) => server!.close(() => resolveClose()));
+      server = undefined;
+    }
+    for (const pool of ownedPools) {
+      await pool.end().catch(() => {});
+    }
+    ownedPools = [];
+    if (testDb) {
+      const dbToDrop = testDb;
+      testDb = undefined;
+      await teardownTestDb(dbToDrop).catch((err) => console.error('Failed to drop scratch DB:', err));
+    }
+  };
+
+  let interruptedSignal: NodeJS.Signals | null = null;
+  const onSignal = (sig: NodeJS.Signals): void => {
+    interruptedSignal = sig;
+    abort.abort(new Error(`Interrupted by ${sig}`));
+  };
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
 
   try {
     if (!explicitBaseUrl) {
-      if (process.env.LF_DB_NAME === 'gf') {
-        throw new Error('Refusing to run screenshots against database "gf".');
-      }
+      assertNotGfDatabase(process.env.LF_DB_NAME);
       if (!secretsAvailable()) {
         process.env.LF_SECRETS_KEY = generateSecretsKey();
       }
-      const port = await pickLoopbackPort();
-      baseUrl = `http://127.0.0.1:${port}`;
       const today = one(flags, 'today') ?? DEMO_DEFAULT_TODAY;
 
       let dbConfig = readConfig().db;
       let appDb;
       let systemDb;
       let ownerPool;
+      let port: number;
 
       if (process.env.LF_DB_NAME) {
-        // Use the caller's named demo database without dropping it afterwards.
+        // Reuse the caller's named demo database without dropping it afterwards.
         const appPool = createPool(dbConfig, dbConfig.app);
         const systemPool = createPool(dbConfig, dbConfig.system);
         ownerPool = createPool(dbConfig, dbConfig.owner);
@@ -343,7 +421,12 @@ async function main(): Promise<void> {
         appDb = createKysely(appPool);
         systemDb = createKysely(systemPool);
         const check = await assertDemoDatabaseSafe(systemDb, dbConfig.database);
-        if (check.workspaceCount === 0) {
+        const preferredPort = check.marker?.publicBaseUrl
+          ? Number(new URL(check.marker.publicBaseUrl).port) || undefined
+          : undefined;
+        port = await pickLoopbackPort(preferredPort);
+        baseUrl = `http://127.0.0.1:${port}`;
+        if (!check.alreadyMarked) {
           await seedDemoDatabase(systemDb, {
             today,
             databaseName: dbConfig.database,
@@ -354,6 +437,8 @@ async function main(): Promise<void> {
         }
       } else {
         // Isolated throwaway scratch database: seeded cleanly and dropped on exit.
+        port = await pickLoopbackPort();
+        baseUrl = `http://127.0.0.1:${port}`;
         testDb = await setupTestDb();
         dbConfig = testDb.config;
         appDb = testDb.appDb;
@@ -368,8 +453,6 @@ async function main(): Promise<void> {
       }
 
       const config = { ...readConfig(), db: dbConfig, port, publicBaseUrl: baseUrl };
-      // Refresh edition links when running against a pre-seeded demo DB on a new port is not needed
-      // because localFeedbackHref() rewrites stored links to relative paths in the web UI.
       const app = createApp({ config, appDb, systemDb }, {}, { jobsEnabled: true });
       await new Promise<void>((resolveListen) => {
         server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port }, () => resolveListen());
@@ -381,7 +464,6 @@ async function main(): Promise<void> {
       ...selectedTargets.map((t) => t.account),
       ...jsOffTargets.map((t) => t.account),
     ]);
-    // Dynamic URL discovery for feedback/unsubscribe/etc. needs reader/running when those targets are active.
     if (selectedTargets.some((t) => t.route === '/f/:token')) neededAccounts.add('reader');
 
     const cookies = new Map<DemoAccountKey, SessionCookie>();
@@ -399,9 +481,10 @@ async function main(): Promise<void> {
 
     const routes = await discoverDynamicRoutes(baseUrl, cookies);
 
-    // Run light and dark JS-on passes concurrently.
-    const jsOnResults = await Promise.all(
-      schemes.map((scheme) =>
+    // Run light and dark JS-on passes concurrently with coordinated abort & cleanup.
+    const jsOnResults = await runParallelPasses(
+      abort,
+      schemes.map((scheme) => () =>
         runCapturePass({
           baseUrl,
           outDir,
@@ -411,14 +494,17 @@ async function main(): Promise<void> {
           widths,
           scheme,
           jsEnabled: true,
+          signal: abort.signal,
+          activeBrowsers,
         }),
       ),
     );
 
     // Run JS-off pass concurrently across schemes for the declared JS-off targets.
     const jsOffResults = jsOffTargets.length
-      ? await Promise.all(
-          schemes.map((scheme) =>
+      ? await runParallelPasses(
+          abort,
+          schemes.map((scheme) => () =>
             runCapturePass({
               baseUrl,
               outDir,
@@ -428,6 +514,8 @@ async function main(): Promise<void> {
               widths,
               scheme,
               jsEnabled: false,
+              signal: abort.signal,
+              activeBrowsers,
             }),
           ),
         )
@@ -435,7 +523,7 @@ async function main(): Promise<void> {
 
     // Sort shots cleanly in declared target order -> width -> scheme.
     const targetOrder = new Map(selectedTargets.map((t, i) => [`${t.page}:${t.state}`, i]));
-    const shots = [...jsOnResults.flat(), ...jsOffResults.flat()].sort((a, b) => {
+    const shots = [...jsOnResults, ...jsOffResults].sort((a, b) => {
       const baseA = a.state.replace(/-nojs$/, '');
       const baseB = b.state.replace(/-nojs$/, '');
       const orderDiff = (targetOrder.get(`${a.page}:${baseA}`) ?? 999) - (targetOrder.get(`${b.page}:${baseB}`) ?? 999);
@@ -477,16 +565,19 @@ async function main(): Promise<void> {
       ),
     );
   } finally {
-    if (server) {
-      if ('closeAllConnections' in server) server.closeAllConnections();
-      await new Promise<void>((resolveClose) => server!.close(() => resolveClose()));
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+    await cleanup();
+    if (interruptedSignal) {
+      process.exitCode = interruptedSignal === 'SIGINT' ? 130 : 143;
     }
-    for (const pool of ownedPools) await pool.end();
-    if (testDb) await teardownTestDb(testDb);
   }
 }
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.message : String(err));
-  process.exit(1);
-});
+const isMain = process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname);
+if (isMain) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exitCode = process.exitCode || 1;
+  });
+}
