@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Starter source packs (#21): Sources & feeds lists curated packs of public feeds (Tech news,
+  Science, Open source, AI policy, Climate, Cybersecurity and World news). Adding a pack
+  subscribes its feeds in folders, reuses shared sources, leaves feeds you already follow alone
+  and respects feed quotas; removing it unsubscribes only unchanged feeds the pack added. Packs
+  are on by default and an instance admin can turn them off (`LF_PACKS=off`). `pnpm packs:check`
+  checks every pack feed.
 - Operator console (#29): `/admin` for the instance admin shows accounts, plan usage, instance
   health and an action log, with suspend/unsuspend, plan assignment and CSV export; `lf accounts`
   list/show/suspend/unsuspend covers the same from the shell. Suspending an account (also what
