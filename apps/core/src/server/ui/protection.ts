@@ -95,6 +95,7 @@ export function trustedProxyList(raw = process.env.LF_TRUSTED_PROXIES ?? ''): Bl
     const type = addressType(address);
     if (!type) continue;
     const max = type === 'ipv4' ? 32 : 128;
+    if (prefixRaw !== undefined && !/^\d+$/.test(prefixRaw)) continue;
     const prefix = prefixRaw === undefined ? max : Number(prefixRaw);
     if (!Number.isInteger(prefix) || prefix < 0 || prefix > max) continue;
     try { list.addSubnet(address, prefix, type); added++; } catch { /* ignore malformed CIDR */ }
@@ -122,17 +123,18 @@ export function clientAddress(c: Context): string {
   if (!peerType || !trusted.check(peer, peerType)) return peer;
   const forwarded = c.req.header('x-forwarded-for');
   if (!forwarded) return peer;
-  const hops = forwarded.split(',').map(part => normalizeAddress(part)).filter(Boolean);
-  const valid: string[] = [];
-  for (const hop of hops) {
-    if (addressType(hop)) valid.push(hop);
-  }
-  for (let i = valid.length - 1; i >= 0; i--) {
-    const candidate = valid[i]!;
-    const type = addressType(candidate)!;
+  const hops = forwarded.split(',').map(part => normalizeAddress(part));
+  if (hops.length === 0) return peer;
+  // If the rightmost hop is not a bare address (for example host:port from some balancers), do not
+  // walk left into client-controlled entries: fail closed to the proxy peer.
+  if (!addressType(hops[hops.length - 1]!)) return peer;
+  for (let i = hops.length - 1; i >= 0; i--) {
+    const candidate = hops[i]!;
+    const type = addressType(candidate);
+    if (!type) return peer;
     if (!trusted.check(candidate, type)) return candidate;
   }
-  return valid[0] ?? peer;
+  return hops[0] ?? peer;
 }
 
 export function isLoopbackAddress(address: string): boolean {

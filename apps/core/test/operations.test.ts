@@ -28,6 +28,9 @@ import { readEnrichConfig } from '../src/enrich/config.ts';
 import { completeJson } from '../src/enrich/complete.ts';
 import { ModelHttpError } from '../src/enrich/llm.ts';
 import { recordError, sanitizeStack } from '../src/operations/errors.ts';
+import { recordCrashAndExit, CRASH_EXIT_TIMEOUT_MS } from '../src/operations/crash.ts';
+import { deletionLedgerPath } from '../src/account/deletions.ts';
+import { deleteAccount } from '../src/account/delete.ts';
 import { runMaintenance } from '../src/operations/maintenance.ts';
 import { renderMetrics, resetMetricsCounters, recordFeedPoll, metricsCounters } from '../src/operations/metrics.ts';
 import { runChecks } from '../src/operations/check.ts';
@@ -244,6 +247,10 @@ test('trusted proxies use the rightmost untrusted hop in memory; spoofing from u
     assert.equal(await ask('10.0.0.5'), '10.0.0.5', 'no header uses the peer');
     assert.equal(await ask('fd00::5', { 'x-forwarded-for': '2001:db8::1' }), '2001:db8::1');
     assert.equal(await ask('10.0.0.5', { 'x-forwarded-for': 'not-an-ip, 198.51.100.2' }), '198.51.100.2');
+    assert.equal(await ask('10.0.0.5', { 'x-forwarded-for': '198.51.100.1, 198.51.100.4:5555' }), '10.0.0.5',
+      'an invalid rightmost hop fails closed to the peer');
+    process.env.LF_TRUSTED_PROXIES = '10.0.0.0/';
+    assert.equal(await ask('10.0.0.5', { 'x-forwarded-for': '198.51.100.9' }), '10.0.0.5', 'a trailing slash is an invalid prefix');
     process.env.LF_TRUSTED_PROXIES = '';
     assert.equal(await ask('127.0.0.1', { 'x-forwarded-for': '198.51.100.9' }), '127.0.0.1', 'empty list ignores forwarded headers');
   } finally {
@@ -389,6 +396,10 @@ test('planted errors are stored without message content, shown in the console an
   const error = new Error(`${marker} with private content`);
   error.stack = `Error: ${marker} with private content\n    at pipelineStep (/app/apps/core/src/pipeline/runner.ts:42:9)\n    at run (/app/apps/core/src/index.ts:10:3)`;
   assert.equal(sanitizeStack(error).includes(marker), false);
+  const changed = new Error('original message');
+  void changed.stack;
+  changed.message = 'changed message';
+  assert.equal(sanitizeStack(changed), '', 'a stack whose header no longer matches is dropped entirely');
 
   // A real ModelHttpError carries up to 500 chars of response body; its multi-line message can
   // include lines that look like frames ("at 5pm ...") and must never be stored.
@@ -453,6 +464,45 @@ test('planted errors are stored without message content, shown in the console an
   assert.ok(listed.codes.some(group => group.code === 'job-failed'));
   assert.ok(listed.codes.some(group => group.code === 'http-500'));
   assert.equal(stdout.includes(marker), false);
+});
+
+test('deletion ledger is opt-in, and a failed ledger write keeps the deletion and warns lf check for 7 days', { timeout: 30_000 }, async () => {
+  assert.equal(deletionLedgerPath({}), null, 'off unless LF_DELETION_LEDGER_FILE is set');
+  const ws = await createWorkspaceUser(t.systemDb, 'Ledger failure workspace', 'reader');
+  const dir = await mkdtemp(join(tmpdir(), 'lf-ledger-fail-'));
+  try {
+    const blocker = join(dir, 'not-a-directory');
+    await writeFile(blocker, 'file');
+    const result = await deleteAccount(t.systemDb, ws.userId, { ledgerPath: join(blocker, 'deletions.log') });
+    assert.equal(result.ok, true, 'the reader deletion still succeeds');
+    const left = (await sql<{ n: number }>`select count(*)::int as n from app_user where id=${ws.userId}`.execute(t.systemDb)).rows[0]!.n;
+    assert.equal(left, 0, 'the account is really deleted');
+    const row = await waitForError('deletion-ledger-write-failed');
+    assert.equal(row.place, 'account:deletion-ledger');
+    assert.equal(row.stack, '');
+    const now = new Date();
+    const checkEnv: NodeJS.ProcessEnv = { LF_CHECK_MIN_SAMPLE: '1', LF_CHECK_BACKUP_MAX_AGE_HOURS: 'off' };
+    let problems = await runChecks(t.systemDb, { env: checkEnv, now, diskFreeBytes: async () => 100 * 1024 ** 3 });
+    assert.ok(problems.some(line => /^deletion ledger:/.test(line)), problems.join('\n'));
+    await sql`update error_event set created_at=${new Date(now.getTime() - 8 * 86_400_000)}
+      where code='deletion-ledger-write-failed'`.execute(t.systemDb);
+    problems = await runChecks(t.systemDb, { env: checkEnv, now, diskFreeBytes: async () => 100 * 1024 ** 3 });
+    assert.ok(!problems.some(line => /^deletion ledger:/.test(line)), 'ledger warnings older than 7 days are not reported');
+  } finally {
+    await sql`delete from error_event where code='deletion-ledger-write-failed'`.execute(t.systemDb);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a hanging crash recorder still exits on the 3 s timer', { timeout: 8000 }, async () => {
+  assert.equal(CRASH_EXIT_TIMEOUT_MS, 3000);
+  const started = Date.now();
+  const code = await new Promise<number>(resolve => {
+    recordCrashAndExit({ record: () => new Promise(() => {}), exit: resolve });
+  });
+  const elapsed = Date.now() - started;
+  assert.equal(code, 1);
+  assert.ok(elapsed >= 2900 && elapsed < 5000, `exit timer fired after ${elapsed} ms`);
 });
 
 test('lf check reports each planted problem and exits non-zero', { timeout: 30_000 }, async () => {

@@ -22,5 +22,9 @@ done
 
 find "$TARGET/daily" -type f -name 'lf-*.dump.gpg' -mtime +13 -delete
 find "$TARGET/weekly" -type f -name 'lf-*.dump.gpg' -mtime +27 -delete
+if [ -d "$TARGET/ledger" ]; then
+  find "$TARGET/ledger" -type f -name 'lf-*.log.gpg' -mtime +34 -delete
+  find "$TARGET/ledger" -type f -name '*.tmp' -mtime +0 -delete
+fi
 find "$TARGET/daily" "$TARGET/weekly" -type f -name '*.tmp' -mtime +0 -delete
 echo "pruned: $TARGET"

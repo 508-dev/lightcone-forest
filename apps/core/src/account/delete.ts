@@ -2,6 +2,7 @@ import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import { DUMMY_HASH, verifyPassword } from '../passwords.ts';
 import { appendDeletion } from './deletions.ts';
+import { recordErrorSafely, safeCode } from '../operations/errors.ts';
 
 export type DeleteAccountError = 'not-found' | 'invalid-password' | 'last-admin';
 
@@ -110,7 +111,16 @@ export async function deleteAccount(
     return { ok: true, deletedWorkspaces: sole.length, leftWorkspaces: shared.length };
   });
   if (outcome.ok) {
-    await appendDeletion(userId, { at: opts.now, path: opts.ledgerPath, enabled: opts.recordDeletion });
+    try {
+      await appendDeletion(userId, { at: opts.now, path: opts.ledgerPath, enabled: opts.recordDeletion });
+    } catch {
+      // The deletion has committed; keep it successful for the reader and record a fixed error so
+      // lf check can warn that a restore could bring this account back.
+      await recordErrorSafely(db, {
+        place: 'account:deletion-ledger',
+        code: safeCode('deletion-ledger-write-failed'),
+      });
+    }
   }
   return outcome;
 }
