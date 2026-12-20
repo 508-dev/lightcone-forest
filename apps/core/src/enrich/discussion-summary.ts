@@ -231,8 +231,9 @@ export async function runDiscussionSummary(
       model,
       status: 'failed',
       output: null,
-      error: error instanceof Error ? error.message : String(error),
+      error: modelErrorCode(error),
     });
     return 'failed';
   }
 }
+import { modelErrorCode } from './errors.ts';

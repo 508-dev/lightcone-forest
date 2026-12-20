@@ -9,6 +9,7 @@ import { addFeed } from '../src/feeds/admin.ts';
 import { ingestSource } from '../src/ingest.ts';
 import { insertEnrichment } from '../src/enrich/db.ts';
 import { up as repair } from '../src/db/migrations/0029_backfill_under_force_rls.ts';
+import { up as sanitize } from '../src/db/migrations/0031_enrichment_errors.ts';
 
 let t: TestDb;
 before(async () => { t = await setupTestDb(); });
@@ -65,5 +66,25 @@ test('0029 repeats the model and admin backfills under forced row-level security
 
     await repair(createKysely(ownerPool));
     assert.deepEqual(await state(), after, 'a second run changes nothing');
+  } finally { await ownerPool.end(); }
+});
+
+test('0031 sanitizes existing errors as owner and restores forced RLS', async () => {
+  const ws = await createWorkspaceUser(t.systemDb, 'Error repair', 'reader');
+  const feed = await addFeed(t.systemDb, ws.workspaceId, 'https://errors.example.test/rss', { title: 'Feed' });
+  await ingestSource(t.systemDb, feed, [{ sourcePlatform: 'rss', sourceId: 'error-repair', type: 'article', title: 'Story' }]);
+  const item = (await sql<{ id: string }>`select id from item where source_id=${feed}`.execute(t.systemDb)).rows[0]!.id;
+  for (const [kind, error] of [['article_summary', 'LLM HTTP 400: private marker'], ['embedding', 'model-timeout'], ['article_text', 'unexpected private marker']]) {
+    await insertEnrichment(t.systemDb, { itemId: item, kind: kind!, inputHash: kind!, promptVersion: 'v1', model: 'test', status: 'failed', output: null, error: error! });
+  }
+  const ownerPool = createPool(t.config, t.config.owner);
+  try {
+    const owner = createKysely(ownerPool);
+    await owner.transaction().execute(sanitize);
+    await owner.transaction().execute(sanitize);
+    const rows = await sql<{ kind: string; error: string }>`select kind,error from enrichment where item_id=${item} order by kind`.execute(t.systemDb);
+    assert.deepEqual(rows.rows.map(r => r.error), ['model-http-400', 'fetch failed', 'model-timeout']);
+    const forced = await sql<{ forced: boolean }>`select relforcerowsecurity as forced from pg_class where oid='lf.enrichment'::regclass`.execute(t.systemDb);
+    assert.equal(forced.rows[0]!.forced, true);
   } finally { await ownerPool.end(); }
 });

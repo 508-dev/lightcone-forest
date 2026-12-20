@@ -40,6 +40,7 @@ export function feedErrorWords(status: number | null, error: unknown, stage: 'fe
     if (typeof code === 'string' && /CERT|SSL|TLS/.test(code)) return 'certificate problem';
     if (e instanceof Error && e.message.startsWith('could not resolve')) return 'address not found';
     if (e instanceof UnsupportedContentError) {
+      if (e.message === 'IP-literal outbound link refused for a Reddit capture') return e.message;
       if (/^blocked /.test(e.message)) return 'blocked: not a public address';
       if (/exceeds/.test(e.message)) return 'too large';
       if (/redirect/.test(e.message)) return 'too many redirects';
