@@ -77,13 +77,30 @@ test('0031 sanitizes existing errors as owner and restores forced RLS', async ()
   for (const [kind, error] of [['article_summary', 'LLM HTTP 400: private marker'], ['embedding', 'model-timeout'], ['article_text', 'unexpected private marker']]) {
     await insertEnrichment(t.systemDb, { itemId: item, kind: kind!, inputHash: kind!, promptVersion: 'v1', model: 'test', status: 'failed', output: null, error: error! });
   }
+  const cases = [
+    ['article_text', 'blocked hostname private.example', 'blocked: not a public address'],
+    ['article_text', 'body exceeds 500 bytes', 'too large'],
+    ['article_text', 'could not resolve private.example', 'address not found'],
+    ['article_text', 'readability found no article text', 'no article text found'],
+    ['article_text', 'unsupported content type private/content', 'unsupported content type'],
+    ['article_text', 'HTTP 403; fallback failed', 'access denied (403)'],
+    ['article_summary', 'llm http 400: private marker', 'model-http-400'],
+    ['embedding', "The embedding model isn't set. Connect one under Settings → Models.", 'model-not-set'],
+    ['embedding', 'embedding service returned no vector', 'model-no-vector'],
+    ['embedding', '1 vectors for 2 inputs', 'model-bad-vectors'],
+  ];
+  for (const [i, [kind, error]] of cases.entries()) {
+    await insertEnrichment(t.systemDb, { itemId: item, kind: kind!, inputHash: `case-${i}`, promptVersion: 'v1', model: 'test', status: 'failed', output: null, error: error! });
+  }
   const ownerPool = createPool(t.config, t.config.owner);
   try {
     const owner = createKysely(ownerPool);
     await owner.transaction().execute(sanitize);
     await owner.transaction().execute(sanitize);
-    const rows = await sql<{ kind: string; error: string }>`select kind,error from enrichment where item_id=${item} order by kind`.execute(t.systemDb);
+    const rows = await sql<{ kind: string; error: string }>`select kind,error from enrichment where item_id=${item} and input_hash not like 'case-%' order by kind`.execute(t.systemDb);
     assert.deepEqual(rows.rows.map(r => r.error), ['model-http-400', 'fetch failed', 'model-timeout']);
+    const mapped = await sql<{ input_hash: string; error: string }>`select input_hash,error from enrichment where item_id=${item} and input_hash like 'case-%'`.execute(t.systemDb);
+    for (const [i, [, , expected]] of cases.entries()) assert.equal(mapped.rows.find(r => r.input_hash === `case-${i}`)?.error, expected);
     const forced = await sql<{ forced: boolean }>`select relforcerowsecurity as forced from pg_class where oid='lf.enrichment'::regclass`.execute(t.systemDb);
     assert.equal(forced.rows[0]!.forced, true);
   } finally { await ownerPool.end(); }

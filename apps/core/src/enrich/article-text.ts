@@ -42,7 +42,7 @@ export function extractArticle(html: string): {
   const dom = new JSDOM(html, { url: 'https://lightcone-forest.invalid/' });
   const reader = new Readability(dom.window.document);
   const article = reader.parse();
-  if (!article) throw new Error('Readability could not parse the page');
+  if (!article) throw new UnsupportedContentError('Readability could not parse the page', 'no article text found');
   return {
     text: article.textContent ?? '',
     title: article.title ?? null,
@@ -77,7 +77,7 @@ async function fetchArticleHtml(
     if (article.text.trim().length > 0) {
       return { html, wayback: null };
     }
-    directFailure = new UnsupportedContentError('readability found no article text');
+    directFailure = new UnsupportedContentError('readability found no article text', 'no article text found');
   } catch (error) {
     if (error instanceof HttpStatusError && WAYBACK_STATUSES.has(error.status)) {
       directFailure = error;
@@ -91,14 +91,11 @@ async function fetchArticleHtml(
   if (!isShared || !waybackFallback) {
     throw directFailure;
   }
-  const result = await recoverViaWayback(url);
+  const result = await recoverViaWayback(url, deps);
   if (result.recovered) {
     return { html: result.html, wayback: { url: result.snapshotUrl, timestamp: result.timestamp } };
   }
-  if (result.reason === 'no-snapshot') {
-    throw new UnsupportedContentError(`${directFailure.message} and no archived copy`);
-  }
-  throw new Error(`${directFailure.message}; archived-copy fallback failed: ${result.message}`);
+  throw directFailure;
 }
 
 async function loadSourceScope(db: Kysely<Database>, sourceId: string): Promise<string | null> {
