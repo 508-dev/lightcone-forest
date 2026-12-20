@@ -11,13 +11,14 @@ import { UiNotFound } from './system-actions.ts';
 import { html, join, page, notices, type Html } from './html.ts';
 import { hiddenCsrf, formText, type UiContext, type UiEnv } from './context.ts';
 import type { Session } from '../../login-auth.ts';
+import { nearLimits, QuotaError } from '../../quotas.ts';
 
 const labels: Record<StepName,string> = {hn:'Fetch Hacker News',feeds:'Poll feeds',social:'Fetch Bluesky and Mastodon',
   newsletters:'Fetch newsletters',enrich:'Enrich the day',signals:'Social signals',build:'Build the edition'};
 const statusWords: Record<string,string> = {queued:'Waiting',running:'Running',cancelling:'Stopping',done:'Done',
   skipped:'Skipped',failed:'Failed',cancelled:'Stopped'};
 const countWords: Record<string,string> = {fetched:'fetched',new:'new',stored:'stored',failed:'failed',enriched:'enriched',
-  total:'total',duplicates:'already seen',stories:'stories',posts:'posts',matched:'matched to stories',topics:'topics'};
+  total:'total',duplicates:'already seen',stories:'stories',posts:'posts',matched:'matched to stories',topics:'topics',overLimit:'over limit'};
 /** Plain words for why runs can't start in this process. */
 export function jobsMessage(reason: string | undefined): Html {
   if (reason === 'LF_JOBS') return html`Jobs are off: <code>LF_JOBS=off</code>. Remove it and restart <code>pnpm core</code> to make editions.`;
@@ -102,8 +103,12 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           and source_id is null and pipeline_run_id is null`.execute(db)).rows,
       };
     });
-    const [social, mailbox, health, models, notice, schedule] = await Promise.all([ctx.actions.socialList(session), ctx.actions.mailboxInfo(session),
-      ctx.actions.modelHealth(session), ctx.actions.modelConfig(session), ctx.actions.modelNotice(session), ctx.actions.scheduleFor(session)]);
+    const [social, mailbox, health, models, notice, schedule, usage] = await Promise.all([ctx.actions.socialList(session), ctx.actions.mailboxInfo(session),
+      ctx.actions.modelHealth(session), ctx.actions.modelConfig(session), ctx.actions.modelNotice(session), ctx.actions.scheduleFor(session),
+      ctx.actions.usageView(session)]);
+    const near = usage ? nearLimits(usage.entries) : [];
+    const shortLabel = (label: string) => label.replace(/^Connected /, '').replace(/^Active /, '').toLowerCase();
+    const nearText = near.map(e => `${e.used} of ${e.limit} ${shortLabel(e.label)}`).join('; ');
     const zone = data.settings.timezone;
     const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
     const yesterday = yesterdayInZone(zone);
@@ -121,13 +126,14 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const modelsReady = !!(models.llm && models.embedding && health.llm && health.embedding);
     return c.html(page('Today', html`${notices(flash)}
       ${notice ? html`<p class="notice" role="status">${notice.text} ${join(notice.keys.map((k, i) => html`${i ? ', ' : ''}${settingLabels[k] ?? k}`))}${notice.keys.length ? '.' : ''}</p>` : html``}
+      ${near.length ? html`<p class="notice" role="status">You're near your plan's limit: ${nearText}. <a href="/settings/usage">See your usage</a>.</p>` : html``}
       ${enabled ? html`` : html`<p class="notice" role="status">${jobsMessage(ctx.actions.jobsOff())}</p>`}
       <section aria-labelledby="make"><h2 id="make">Make an edition</h2>
       <form data-swap="#main" method="post" action="/runs">${hiddenCsrf(session)}
       <label for="day">Edition day (${zone})</label><input id="day" name="day" type="date" value="${day}" required>
       <button ${disabled}>Make yesterday's edition</button>
       <p>Yesterday is filled in. Pick another day to make that day's edition instead. This fetches every source, enriches the stories and builds the edition.</p>
-      <p id="schedule-status">${nextEditionText(schedule, enabled)}${session.isAdmin ? html` <a href="/settings/schedule">Change the schedule</a>` : readerSchedules ? html` <a href="/settings/my-schedule">Change the schedule</a>` : html``}</p>
+      <p id="schedule-status">${nextEditionText(schedule, enabled)}${session.isAdmin ? html` <a href="/settings/schedule">Change the schedule</a>` : readerSchedules ? html` <a href="/settings/my-schedule">Change the schedule</a>` : html``}${usage ? html` · <a href="/settings/usage">Usage</a>` : html``}</p>
       <details><summary>Advanced</summary><p>Run one step on its own for the day above.</p>
       <label for="refresh-hn"><input id="refresh-hn" type="checkbox" name="refreshHn" value="1"> Fetch Hacker News again even if that day is already complete</label>
       <ul class="actions">${join(STEPS.map(name => html`<li><button name="step" value="${name}" ${disabled}>${labels[name]}</button></li>`))}</ul></details></form></section>
@@ -173,8 +179,9 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       validateDay(day);
       if (step && !STEPS.includes(step as StepName)) throw new Error('invalid step');
       run = await ctx.actions.requestRun(session, day, step ? [step as StepName] : STEPS, formText(form, 'refreshHn') === '1');
-    } catch {
-      await ctx.auth.flash(session, {message: ctx.actions.jobsEnabled() ? 'Could not start. Check the date and try again.' :
+    } catch (error) {
+      await ctx.auth.flash(session, {message: error instanceof QuotaError ? error.message :
+        ctx.actions.jobsEnabled() ? 'Could not start. Check the date and try again.' :
         `Could not start. ${text(jobsMessage(ctx.actions.jobsOff()))}`});
       return c.redirect('/today', 303);
     }

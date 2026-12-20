@@ -13,6 +13,7 @@ import { maskFeedUrl } from '../../feeds/discover.ts';
 import { httpUrl } from '../../feeds/sanitize.ts';
 import { authorizeFeed } from './system-actions.ts';
 import { AddressLimiter, clientAddress } from './protection.ts';
+import { QuotaError } from '../../quotas.ts';
 import type { Context } from 'hono';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
 import { html, join, page, notices, invalid, fieldError, type Html } from './html.ts';
@@ -154,7 +155,14 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       const rows=await sourceRows(db,session.workspaceId); const match=rows.find(r=>(r.folder ?? '')===folder&&!r.ended_at);
       return match?.folder_order ?? Math.max(-1,...rows.map(r=>r.folder_order))+1;
     });
-    const id=await ctx.actions.add(session,choice.url,{folder:folder||null,folderOrder:order,personal:formText(form,'personal')==='1',title:choice.title});
+    let id: string;
+    try {
+      id=await ctx.actions.add(session,choice.url,{folder:folder||null,folderOrder:order,personal:formText(form,'personal')==='1',title:choice.title});
+    } catch (error) {
+      if (!(error instanceof QuotaError)) throw error;
+      await ctx.auth.flash(session,{message:error.message});
+      return c.redirect('/sources/add',303);
+    }
     await ctx.auth.setDraft(session,{choices:[],expires:0});
     await ctx.auth.flash(session,{message:await ctx.actions.fetch(session,id)});
     return c.redirect('/sources',303);
@@ -191,8 +199,18 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const session=c.get('session'); const id=c.req.param('id'); const form=c.get('form');
     let message='Subscription updated.';
     if (action==='fetch') { const refused=tooMany(c); if (refused) return refused; message=await ctx.actions.fetch(session,id); }
+    else if (action==='resubscribe') {
+      try {
+        await ctx.actions.resubscribe(session,id);
+        message='Resubscribed.';
+      } catch (error) {
+        if (!(error instanceof QuotaError)) throw error;
+        await ctx.auth.flash(session,{message:error.message});
+        return c.redirect('/sources',303);
+      }
+    }
     else await scoped(session,async db=> {
-      const row=await authorizeFeed(db,session,id,action==='resubscribe');
+      const row=await authorizeFeed(db,session,id,false);
       if (action==='move') {
         const folder=formText(form,'folder').trim();
         if (folder.length>200) { await ctx.auth.flash(session,{errors:{[`folder-${row.id}`]:'Use at most 200 characters for the folder.'}}); return; }
@@ -201,8 +219,8 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         await sql`update subscription set folder=${folder||null},folder_order=${order} where id=${row.id}`.execute(db);
         message='Feed moved.';
       } else {
-        await sql`update subscription set ended_at=${action==='unsubscribe'?sql`now()`:sql`null`} where id=${row.id}`.execute(db);
-        message=action==='unsubscribe'?'Unsubscribed.':'Resubscribed.';
+        await sql`update subscription set ended_at=now() where id=${row.id}`.execute(db);
+        message='Unsubscribed.';
       }
     });
     if (action!=='move' || formText(form,'folder').trim().length<=200) await ctx.auth.flash(session,{message});

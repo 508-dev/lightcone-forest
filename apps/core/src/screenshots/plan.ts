@@ -306,6 +306,7 @@ export const EXCLUDED_ROUTES: Readonly<Record<string, string>> = {
   '/sources/add': 'Transient feed-discovery draft page that redirects to /sources without a live external fetch.',
   '/sources/import': 'Transient post-upload OPML import results page that requires a prior POST upload.',
   '/social/:id/lists': 'Queries a live Bluesky or Mastodon API endpoint, which is blocked in the offline harness.',
+  '/settings/usage': 'Shown only when quotas are enabled (hosted mode); it returns 404 on the default self-hosted demo.',
 };
 
 /** Exact filename format required by #9: `page--state--width--scheme.png`. */
