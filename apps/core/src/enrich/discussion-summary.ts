@@ -135,7 +135,7 @@ export async function runDiscussionSummary(
   db: Kysely<Database>,
   itemId: string,
   config: EnrichConfig,
-  opts: { signal?: AbortSignal } = {},
+  opts: { signal?: AbortSignal; quotasOn?: boolean } = {},
 ): Promise<EnrichStatus> {
   const model = config.discussionSummary.model;
   const item = await loadItem(db, itemId);
@@ -191,7 +191,7 @@ export async function runDiscussionSummary(
             { role: 'user', content: text },
           ],
           discussionSummarySchema,
-          { signal: opts.signal, workspaceId: item.owner_workspace_id },
+          { signal: opts.signal, workspaceId: item.owner_workspace_id, quotasOn: opts.quotasOn },
         );
         let attempts = 1;
 
@@ -208,7 +208,7 @@ export async function runDiscussionSummary(
               { role: 'user', content: 'Your previous response had an empty narrative. Respond again, and write a 2-3 sentence editorial narrative of the discussion.' },
             ],
             discussionSummarySchema,
-            { signal: opts.signal, workspaceId: item.owner_workspace_id },
+            { signal: opts.signal, workspaceId: item.owner_workspace_id, quotasOn: opts.quotasOn },
           );
           attempts = 2;
         }

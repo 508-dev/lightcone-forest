@@ -13,6 +13,8 @@ export interface Session {
   id: string; userId: string; workspaceId: string; csrfSecret: string;
   /** For showing admin links only; admin actions check the database again. */
   isAdmin?: boolean;
+  /** Whether quotas are on, resolved with the session so pages need no extra feature read. */
+  quotas?: boolean;
 }
 export interface NewSession { token: string; session: Session }
 interface Identity {
@@ -96,14 +98,21 @@ export function createLoginAuth(systemDb: Kysely<Database>, verify = verifyPassw
     },
     async resolve(token: string | undefined): Promise<Session | null> {
       if (!token || !/^[\w-]{43}$/.test(token)) return null;
-      const row = (await sql<{id: string; user_id: string; workspace_id: string; csrf_secret: string; is_admin: boolean}>`
+      const row = (await sql<{id: string; user_id: string; workspace_id: string; csrf_secret: string; is_admin: boolean; quotas_setting: unknown}>`
         update user_session s set last_seen_at=now(),idle_expires_at=least(now()+interval '14 days',absolute_expires_at)
-        from login_identity l, app_user u where s.token_hash=${hashToken(token)} and s.user_id=l.user_id and u.id=s.user_id
+        from login_identity l, app_user u left join instance_setting qs on qs.key='feature.quotas'
+        where s.token_hash=${hashToken(token)} and s.user_id=l.user_id and u.id=s.user_id
           and l.disabled_at is null and s.revoked_at is null
           and s.idle_expires_at>now() and s.absolute_expires_at>now()
           and exists(select 1 from membership m where m.user_id=s.user_id and m.workspace_id=s.workspace_id)
-        returning s.id,s.user_id,s.workspace_id,s.csrf_secret,u.is_admin`.execute(systemDb)).rows[0];
-      return row ? { id: row.id, userId: row.user_id, workspaceId: row.workspace_id, csrfSecret: row.csrf_secret, isAdmin: row.is_admin } : null;
+        returning s.id,s.user_id,s.workspace_id,s.csrf_secret,u.is_admin,qs.value as quotas_setting`.execute(systemDb)).rows[0];
+      if (!row) return null;
+      const rawQuota = process.env.LF_QUOTAS;
+      const quotaEnv = rawQuota === undefined ? undefined
+        : rawQuota === 'on' || rawQuota === 'true' || rawQuota === '1' ? true
+        : rawQuota === 'off' || rawQuota === 'false' || rawQuota === '0' ? false : undefined;
+      const quotas = quotaEnv !== undefined ? quotaEnv : row.quotas_setting === true;
+      return { id: row.id, userId: row.user_id, workspaceId: row.workspace_id, csrfSecret: row.csrf_secret, isAdmin: row.is_admin, quotas };
     },
     async revoke(session: Session): Promise<void> {
       await sql`update user_session set revoked_at=now() where id=${session.id}`.execute(systemDb);

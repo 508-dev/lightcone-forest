@@ -259,7 +259,7 @@ test('provider quirks: temperature, max_completion_tokens, code fences and reaso
   } finally { await server.close(); }
 });
 
-test('embedding usage records the reported token count for each batch', async () => {
+test('embedding usage records reported tokens and estimates a batch whose usage is omitted', async () => {
   let calls = 0;
   const server = await fakeServer((_path, body) => {
     calls++;
@@ -269,11 +269,12 @@ test('embedding usage records the reported token count for each batch', async ()
   });
   try {
     await embedMany(t.systemDb, { baseUrl: server.url, model: 'usage-test' }, ['a', 'b', 'c', 'd', 'e'], 2);
-    const rows = (await sql<{ input_tokens: number; output_tokens: number }>`
-      select input_tokens, output_tokens from llm_usage where model = 'usage-test'
+    const rows = (await sql<{ input_tokens: number; output_tokens: number; estimated: boolean }>`
+      select input_tokens, output_tokens, estimated from llm_usage where model = 'usage-test'
     `.execute(t.systemDb)).rows;
-    assert.deepEqual(rows.map(r => r.input_tokens).sort((a,b) => a-b), [0, 17, 23]);
+    assert.deepEqual(rows.map(r => r.input_tokens).sort((a,b) => a-b), [1, 17, 23]);
     assert.deepEqual(rows.map(r => r.output_tokens), [0, 0, 0]);
+    assert.deepEqual(rows.map(r => r.estimated).sort(), [false, false, true]);
   } finally { await server.close(); }
 });
 
@@ -471,7 +472,10 @@ test('private query embeddings and re-embedding stay attributed to each workspac
     const job = await requestReembed(t.systemDb, owners[0]!.userId, second.embedding.model);
     await runReembedJob(t.systemDb, second, {id:job.id});
     assert.equal((await latestEmbeddingJob(t.systemDb))!.status, 'done');
-    for (const owner of owners) assert.equal((await usage(second.embedding.model)).find(row=>row.workspace_id===owner.workspaceId)?.n, 2);
+    // Re-embedding is operator maintenance: recorded with no workspace, never charged to readers.
+    const reembedUsage = await usage(second.embedding.model);
+    assert.ok((reembedUsage.find(row => row.workspace_id === null)?.n ?? 0) > 0);
+    assert.equal(reembedUsage.some(row => row.workspace_id !== null), false);
     for (const request of server.seen.slice(before)) {
       const texts = (Array.isArray(request.body.input) ? request.body.input : [request.body.input]) as string[];
       assert.ok(!(texts.some(text=>text.includes('Private query 0') || text.includes('Private theme 0')) &&

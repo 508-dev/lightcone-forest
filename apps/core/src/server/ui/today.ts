@@ -108,7 +108,11 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       ctx.actions.usageView(session)]);
     const near = usage ? nearLimits(usage.entries) : [];
     const shortLabel = (label: string) => label.replace(/^Connected /, '').replace(/^Active /, '').toLowerCase();
-    const nearText = near.map(e => `${e.used} of ${e.limit} ${shortLabel(e.label)}`).join('; ');
+    const reached = near.filter(e => e.limit !== null && e.used >= e.limit);
+    const nearText = near.map(e => `${e.used} of ${e.limit} ${shortLabel(e.label)}${e.limit !== null && e.used >= e.limit ? ' (reached)' : ''}`).join('; ');
+    const quotaNotice = reached.length
+      ? html`${reached.length === near.length ? html`You've reached your plan's limit` : html`You've reached a plan limit and are near others`}: ${nearText}.`
+      : html`You're near your plan's limit: ${nearText}.`;
     const zone = data.settings.timezone;
     const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
     const yesterday = yesterdayInZone(zone);
@@ -126,7 +130,7 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const modelsReady = !!(models.llm && models.embedding && health.llm && health.embedding);
     return c.html(page('Today', html`${notices(flash)}
       ${notice ? html`<p class="notice" role="status">${notice.text} ${join(notice.keys.map((k, i) => html`${i ? ', ' : ''}${settingLabels[k] ?? k}`))}${notice.keys.length ? '.' : ''}</p>` : html``}
-      ${near.length ? html`<p class="notice" role="status">You're near your plan's limit: ${nearText}. <a href="/settings/usage">See your usage</a>.</p>` : html``}
+      ${near.length ? html`<p class="notice" role="status">${quotaNotice} <a href="/settings/usage">See your usage</a>.</p>` : html``}
       ${enabled ? html`` : html`<p class="notice" role="status">${jobsMessage(ctx.actions.jobsOff())}</p>`}
       <section aria-labelledby="make"><h2 id="make">Make an edition</h2>
       <form data-swap="#main" method="post" action="/runs">${hiddenCsrf(session)}

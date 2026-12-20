@@ -3,6 +3,7 @@ import type { Database } from '../db/types.ts';
 import type { EnrichConfig } from '../enrich/config.ts';
 import { ensureThemeQueryEmbeddings } from '../enrich/embedding.ts';
 import { completeJson } from '../enrich/complete.ts';
+import { QuotaError } from '../quotas.ts';
 import { getSetting } from '../edition/settings.ts';
 import { dot, unit } from '../signals/vectors.ts';
 import { listInterests, interestInput, type Interest } from './store.ts';
@@ -38,11 +39,15 @@ export async function proposeInterests(db: Kysely<Database>,workspace:string,use
       let text=fallbackTitle(cluster.central.title),note:string|null=null;const flags:string[]=[];
       try {
         if(!config.articleSummary.model||!config.articleSummary.baseUrl)throw new Error('model unavailable');
-        const wording=await completeJson(trx,'interest_wording',config.articleSummary,wordingMessages(cluster),wordingSchema,{workspaceId:workspace,maxTokens:350});
+        const wording=await completeJson(trx,'interest_wording',config.articleSummary,wordingMessages(cluster),wordingSchema,{workspaceId:workspace,maxTokens:350,enforceBudget:false});
         const vec=(await ensureThemeQueryEmbeddings(trx,[wording.text],config,false,workspace)).get(wording.text);
         if(!vec||!grounded(vec,cluster,clusters,floor))throw new Error('wording not grounded');
         text=wording.text;note=wording.note;
-      } catch { flags.push('wording not confirmed'); }
+      } catch(error) {
+        flags.push(error instanceof QuotaError
+          ? "wording skipped over today's model token limit"
+          : 'wording not confirmed');
+      }
       const conflict=clusters.some(c=>c.direction!==cluster.direction&&c.centroid.length===cluster.centroid.length&&dot(c.centroid,cluster.centroid)>=close)
         ||accepted.some(i=>{const v=unit(vectors.get(i.text));return i.direction!==cluster.direction&&v?.length===cluster.centroid.length&&dot(v,cluster.centroid)>=close;});
       const target=accepted.filter(i=>i.direction===cluster.direction).map(i=>({i,v:unit(vectors.get(i.text))}))

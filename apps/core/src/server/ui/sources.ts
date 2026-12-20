@@ -189,7 +189,9 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
   });
   app.get('/sources/import', async c => {
     const session=c.get('session'); const flash=await ctx.auth.takeFlash(session);
-    return c.html(page('OPML import results',html`${notices(flash)}<ul>${join((flash.results ?? []).map(r=>html`<li>${r.title}: ${r.status}</li>`))}</ul><a href="/sources">Back to sources</a>`,session));
+    const grouped=new Map<string,string[]>();
+    for(const r of flash.results ?? [])grouped.set(r.status,[...(grouped.get(r.status) ?? []),r.title]);
+    return c.html(page('OPML import results',html`${notices(flash)}<ul>${join([...grouped].map(([status,titles])=>html`<li>${status}: ${titles.join(', ')}</li>`))}</ul><a href="/sources">Back to sources</a>`,session));
   });
   app.get('/sources/:id/unsubscribe', async c => {
     const session=c.get('session'); await scoped(session,db=>authorizeFeed(db,session,c.req.param('id')));

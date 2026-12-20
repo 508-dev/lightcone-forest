@@ -20,7 +20,7 @@ import { sql, type Kysely } from 'kysely';
 import type { Database } from '../../db/types.ts';
 import { withUserScope, withSystem } from '../../db/scope.ts';
 import type { Session } from '../../login-auth.ts';
-import { addFeed } from '../../feeds/admin.ts';
+import { addFeed, resubscribeFeed } from '../../feeds/admin.ts';
 import { importOpmlReport } from '../../feeds/opml.ts';
 import { isPersonalFeed, normalizeFeedUrl, type FeedConfig } from '../../feeds/detect.ts';
 import { hostSlots, pollSource } from '../../feeds/poll.ts';
@@ -43,7 +43,7 @@ import { fetchSocial } from '../../social/poll.ts';
 import { SocialError, SocialInputError, type SocialDeps } from '../../social/http.ts';
 import { secretsAvailable } from '../../social/crypto.ts';
 import { features, saveFeatures, type Features } from '../../instance/features.ts';
-import { checkFeedAllowed, checkSocialAccountAllowed, listPlans, workspaceUsage, type WorkspaceUsage } from '../../quotas.ts';
+import { checkSocialAccountAllowed, listPlans, workspaceUsage, type WorkspaceUsage } from '../../quotas.ts';
 import { deleteAccount as deleteAccountInDb, isLastInstanceAdmin } from '../../account/delete.ts';
 import { exportAccount } from '../../account/export.ts';
 import { importAccountExport } from '../../account/import.ts';
@@ -200,8 +200,10 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       return {...view, history, plans};
     },
     async usageView(session:Session): Promise<WorkspaceUsage | null> {
+      // Sessions resolved by the web auth carry the feature flag, so pages pay nothing when quotas are off.
+      if(session.quotas===false)return null;
+      if(session.quotas!==true&&!(await features(systemDb)).values.quotas)return null;
       await scoped(session,db=>authorizeWorkspace(db,session));
-      if (!(await features(systemDb)).values.quotas) return null;
       return workspaceUsage(systemDb, session.workspaceId);
     },
     async saveInstanceFeatures(session:Session, input:Features) {
@@ -343,7 +345,7 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
     },
     async socialConnect(session:Session,network:string,identity:string,secret:string) {
       await scoped(session,db=>authorizeWorkspace(db,session));
-      await checkSocialAccountAllowed(systemDb,session.workspaceId);
+      if(session.quotas!==false)await checkSocialAccountAllowed(systemDb,session.workspaceId);
       if(network==='bluesky') return new Bluesky(socialDeps).connect(systemDb,session.workspaceId,session.userId,identity,secret);
       if(network==='mastodon') return new Mastodon(socialDeps).connect(systemDb,session.workspaceId,session.userId,identity,secret);
       throw new SocialError();
@@ -381,9 +383,7 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
         return authorizeFeed(db,session,id,true);
       });
       await withSystem(systemDb,async db=> {
-        await checkFeedAllowed(db,session.workspaceId);
-        await sql`update subscription set ended_at=null,added_at=now() where id=${authorized.id}
-          and workspace_id=${session.workspaceId}`.execute(db);
+        if(!await resubscribeFeed(db,session.workspaceId,authorized.id))throw new UiNotFound();
       });
     },
     async createFeedToken(session: Session, name: string): Promise<string> {

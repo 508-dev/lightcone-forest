@@ -49,8 +49,13 @@ export async function up(db: Kysely<Database>): Promise<void> {
   await sql`alter table subscription alter column added_at set default now(), alter column added_at set not null`.execute(db);
   await sql`create index subscription_added_idx on subscription (workspace_id, added_at)`.execute(db);
 
-  await sql`alter table pipeline_run add column origin text not null default 'manual'
+  // Runs created before quotas existed never counted against a manual daily limit.
+  await sql`alter table pipeline_run add column origin text
     check (origin in ('manual','schedule'))`.execute(db);
+  await sql`update pipeline_run set origin = 'schedule' where origin is null`.execute(db);
+  await sql`alter table pipeline_run alter column origin set default 'manual', alter column origin set not null`.execute(db);
+
+  await sql`alter table llm_usage add column estimated boolean not null default false`.execute(db);
 
   await sql`create table quota_exclusion (
     item_id uuid primary key references item(id) on delete cascade,
@@ -61,7 +66,7 @@ export async function up(db: Kysely<Database>): Promise<void> {
   )`.execute(db);
   await sql`create index quota_exclusion_workspace_day_idx on quota_exclusion (workspace_id, day)`.execute(db);
   await sql`revoke all on quota_exclusion from public, lf_app`.execute(db);
-  await sql`grant select, insert on quota_exclusion to lf_app`.execute(db);
+  await sql`grant select, insert, update on quota_exclusion to lf_app`.execute(db);
   await sql`grant select, insert, update, delete on quota_exclusion to lf_system`.execute(db);
   await sql`alter table quota_exclusion enable row level security`.execute(db);
   await sql`alter table quota_exclusion force row level security`.execute(db);
@@ -69,11 +74,15 @@ export async function up(db: Kysely<Database>): Promise<void> {
     using (workspace_id = lf.current_workspace_id())`.execute(db);
   await sql`create policy quota_exclusion_insert on quota_exclusion for insert to lf_app
     with check (workspace_id = lf.current_workspace_id())`.execute(db);
+  // Re-marking the same item on a later day updates its hold inside the same workspace.
+  await sql`create policy quota_exclusion_update on quota_exclusion for update to lf_app
+    using (workspace_id = lf.current_workspace_id())
+    with check (workspace_id = lf.current_workspace_id())`.execute(db);
 
-  // Readers may learn whether quotas are on (a feature flag only; model settings stay private).
+  // Readers may learn whether quotas are on (only this feature flag; models and other flags stay private).
   await sql`grant select (key, value) on instance_setting to lf_app`.execute(db);
   await sql`create policy instance_setting_feature_select on instance_setting for select to lf_app
-    using (key like 'feature.%')`.execute(db);
+    using (key = 'feature.quotas')`.execute(db);
 }
 
 export async function down(): Promise<void> {

@@ -210,6 +210,7 @@ export const usageFileSchema = z.object({
     inputTokens: z.number().int().nonnegative(),
     outputTokens: z.number().int().nonnegative(),
     costUsd: z.number().nonnegative().nullable(),
+    estimated: z.boolean().optional(),
     createdAt: nullableDate,
   })).max(1_000_000),
 });
