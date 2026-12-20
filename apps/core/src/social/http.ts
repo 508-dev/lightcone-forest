@@ -1,4 +1,5 @@
 import { fetchGuardedRaw, type SsrfDeps } from '../enrich/ssrf.ts';
+import { HostDeferredError } from '../enrich/host-limit.ts';
 import { retryAfter } from '../feeds/poll.ts';
 
 export interface SocialDeps extends SsrfDeps {
@@ -20,6 +21,14 @@ export class SocialError extends Error {
 /** The reader's input (a feed link, list link or hashtag) is malformed. Nothing was sent, and
  * the account is fine, so callers must not record this as the account's last error. */
 export class SocialInputError extends SocialError {}
+/** The shared host limiter paused this server; the poll skips without an account error. */
+export class SocialDeferredError extends Error {
+  retryAt: Date;
+  constructor(until: number) {
+    super('The social server asked us to wait; this will be tried again later.');
+    this.retryAt = new Date(until);
+  }
+}
 export function serverUrl(input: string): string {
   const url = new URL(input);
   if (url.username || url.password || url.search || url.hash || url.pathname !== '/') throw new SocialError();
@@ -60,7 +69,15 @@ export class SocialHttp {
         throw new SocialError(status,at);
       }
       return JSON.parse(res.body) as T;
-    } catch (error) { if (error instanceof SocialError) throw error; throw new SocialError(); }
+    } catch (error) {
+      if (error instanceof SocialError) throw error;
+      if (error instanceof HostDeferredError) {
+        const deferred = new SocialDeferredError(error.until);
+        this.nextAllowed = deferred.retryAt;
+        throw deferred;
+      }
+      throw new SocialError();
+    }
   }
 }
 export function endpoint(origin: string, path: string, query: Record<string,string|undefined> = {}): string {
