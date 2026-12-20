@@ -301,6 +301,13 @@ test('prices apply at write time and usage totals keep unpriced calls distinct',
     assert.equal(shared.calls, '2'); assert.equal(shared.input_tokens, '6'); assert.equal(shared.output_tokens, '4'); assert.equal(shared.cost, null);
     const personal = totals.find(row => row.days === 30 && row.workspace.includes(ws.workspaceId) && row.feature === 'embedding')!;
     assert.equal(personal.calls, '1'); assert.equal(personal.input_tokens, '100'); assert.equal(Number(personal.cost), 0.0005);
+    await sql`insert into llm_usage(workspace_id,feature,model,input_tokens,output_tokens,cost_usd,created_at)
+      values (${ws.workspaceId},'embedding','priced-embed',50,0,0.001,now()-interval '12 days'),
+             (${ws.workspaceId},'embedding','priced-embed',25,0,0.002,now()-interval '31 days')`.execute(t.systemDb);
+    const windows = await usageTotals(t.systemDb);
+    const line = (days: number) => windows.find(row => row.days === days && row.workspace.includes(ws.workspaceId) && row.feature === 'embedding')!;
+    assert.equal(line(7).calls, '1'); assert.equal(line(7).input_tokens, '100');
+    assert.equal(line(30).calls, '2'); assert.equal(line(30).input_tokens, '150'); assert.equal(Number(line(30).cost), 0.0015);
     const page = await admin.browser.get('/settings/models');
     assert.match(page, /no price set/); assert.match(page, /priced-embed/); assert.match(page, /Recent price changes/);
     assert.ok((await sql`select * from instance_setting_change`.execute(t.systemDb)).rows.length >= 4);
