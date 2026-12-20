@@ -9,7 +9,7 @@ export async function workspaceId(db: Kysely<Database>, value: string): Promise<
   if (!row) throw new Error('workspace not found');
   return row.id;
 }
-export async function addFeed(db: Kysely<Database>, workspace: string, value: string, opts: {personal?: boolean; folder?: string | null; folderOrder?: number; title?: string; siteUrl?: string} = {}): Promise<string> {
+export async function addFeed(db: Kysely<Database>, workspace: string, value: string, opts: {personal?: boolean; folder?: string | null; folderOrder?: number; title?: string; siteUrl?: string; packId?: string | null} = {}): Promise<string> {
   const url = normalizeFeedUrl(value);
   const personal = isPersonalFeed(url,opts.personal);
   const key = `rss:${createHash('sha256').update(url).digest('hex')}`;
@@ -33,9 +33,10 @@ export async function addFeed(db: Kysely<Database>, workspace: string, value: st
     }
     const row = (await sql<{id:string}>`select id from source where key=${key}
       and scope=${personal ? 'personal' : 'shared'} and owner_workspace_id is not distinct from ${personal ? workspace : null}::uuid`.execute(tx)).rows[0]!;
-    await sql`insert into subscription (workspace_id,source_id,folder,folder_order)
-      values (${workspace},${row.id},${opts.folder ?? null},${opts.folderOrder ?? 0})
+    await sql`insert into subscription (workspace_id,source_id,folder,folder_order,pack_id)
+      values (${workspace},${row.id},${opts.folder ?? null},${opts.folderOrder ?? 0},${opts.packId ?? null})
       on conflict (workspace_id,source_id) do update set ended_at=null,folder=excluded.folder,folder_order=excluded.folder_order,
+        pack_id=excluded.pack_id,
         added_at=case when subscription.ended_at is not null then now() else subscription.added_at end`.execute(tx);
     return row.id;
   };

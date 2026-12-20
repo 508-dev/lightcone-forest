@@ -1063,6 +1063,7 @@ Hono app and fails if a route is neither in `SCREENSHOT_TARGETS` nor listed in
 | `LF_LINK_SECRET`       | `lf_link_secret_dev` |
 | `LF_SECRETS_KEY`       | unset (required to connect newsletters and social accounts) |
 | `LF_JOBS`              | unset (`off` starts the core without its job runner) |
+| `LF_PACKS`             | unset (`on` or `off`; overrides the Starter packs instance setting, default on) |
 | `LF_PUBLIC_BASE_URL`   | `http://127.0.0.1:47801` |
 | `LF_LLM_BASE_URL` / `LF_LLM_MODEL` / `LF_LLM_API_KEY` | unset (Settings → Models overrides) |
 | `LF_EMBEDDING_BASE_URL` / `LF_EMBEDDING_MODEL` / `LF_EMBEDDING_API_KEY` | unset (Settings → Models overrides) |

@@ -3,16 +3,20 @@ import type { Database } from '../db/types.ts';
 import { DEFAULT_TIME, latestPastSlot } from '../schedule.ts';
 import { quotasFeatureValue } from '../quotas.ts';
 
-export const FEATURE_KEYS = ['signup', 'billing', 'quotas', 'reader_schedules'] as const;
+export const FEATURE_KEYS = ['signup', 'billing', 'quotas', 'reader_schedules', 'packs'] as const;
 export type FeatureKey = typeof FEATURE_KEYS[number];
-export interface Features { signup: 'closed' | 'waitlist' | 'open'; billing: boolean; quotas: boolean; reader_schedules: boolean }
-export const FEATURE_DEFAULTS: Features = { signup: 'closed', billing: false, quotas: false, reader_schedules: false };
+export interface Features { signup: 'closed' | 'waitlist' | 'open'; billing: boolean; quotas: boolean; reader_schedules: boolean; packs: boolean }
+export const FEATURE_DEFAULTS: Features = { signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true };
 export const FEATURE_ENV: Record<FeatureKey, string> = {
-  signup: 'LF_SIGNUP', billing: 'LF_BILLING', quotas: 'LF_QUOTAS', reader_schedules: 'LF_READER_SCHEDULES',
+  signup: 'LF_SIGNUP', billing: 'LF_BILLING', quotas: 'LF_QUOTAS', reader_schedules: 'LF_READER_SCHEDULES', packs: 'LF_PACKS',
 };
 
 function valid(key: FeatureKey, value: unknown): boolean {
   return key === 'signup' ? value === 'closed' || value === 'waitlist' || value === 'open' : typeof value === 'boolean';
+}
+
+function flagValue(raw: string): boolean | undefined {
+  return raw === 'on' || raw === 'true' || raw === '1' ? true : raw === 'off' || raw === 'false' || raw === '0' ? false : undefined;
 }
 
 /** Environment overrides saved values. Invalid values fail closed. */
@@ -27,8 +31,12 @@ export async function features(db: Kysely<Database>, env: NodeJS.ProcessEnv = pr
       : rows.find(row => row.key === `feature.${key}`)?.value;
     if (raw !== undefined) {
       environment.push(key);
-      value = key === 'quotas' ? quotasFeatureValue(undefined, env)
-        : key === 'signup' ? raw : raw === 'on' || raw === 'true' || raw === '1' ? true : raw === 'off' || raw === 'false' || raw === '0' ? false : undefined;
+      if (key === 'quotas') value = quotasFeatureValue(undefined, env);
+      else if (key === 'signup') value = raw;
+      else {
+        const parsed = flagValue(raw);
+        value = parsed === undefined && key === 'packs' ? false : parsed;
+      }
     }
     if (valid(key, value)) (values as unknown as Record<string, unknown>)[key] = value;
   }

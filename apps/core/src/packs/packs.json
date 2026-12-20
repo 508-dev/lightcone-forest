@@ -1,0 +1,385 @@
+{
+  "packs": [
+    {
+      "id": "tech-news",
+      "name": "Tech news",
+      "description": "Daily technology reporting, product news and analysis from independent and established outlets.",
+      "language": "en",
+      "feeds": [
+        {
+          "url": "https://feeds.arstechnica.com/arstechnica/index",
+          "title": "Ars Technica",
+          "folder": "Technology"
+        },
+        {
+          "url": "https://www.theverge.com/rss/index.xml",
+          "title": "The Verge",
+          "folder": "Technology"
+        },
+        {
+          "url": "https://www.theregister.com/headlines.atom",
+          "title": "The Register",
+          "folder": "Technology"
+        },
+        {
+          "url": "https://techcrunch.com/feed/",
+          "title": "TechCrunch",
+          "folder": "Technology"
+        },
+        {
+          "url": "https://www.theguardian.com/uk/technology/rss",
+          "title": "The Guardian Technology",
+          "folder": "Technology"
+        },
+        {
+          "url": "https://feeds.bbci.co.uk/news/technology/rss.xml",
+          "title": "BBC Technology",
+          "folder": "Technology"
+        },
+        {
+          "url": "https://theconversation.com/us/technology/articles.atom",
+          "title": "The Conversation Technology",
+          "folder": "Technology"
+        },
+        {
+          "url": "https://restofworld.org/feed/latest/",
+          "title": "Rest of World",
+          "folder": "Technology"
+        },
+        {
+          "url": "https://spectrum.ieee.org/feeds/feed.rss",
+          "title": "IEEE Spectrum",
+          "folder": "Technology"
+        },
+        {
+          "url": "https://lobste.rs/rss",
+          "title": "Lobsters",
+          "folder": "Technology"
+        }
+      ]
+    },
+    {
+      "id": "science",
+      "name": "Science",
+      "description": "Research news and plain-language science writing from non-profit and independent publications.",
+      "language": "en",
+      "feeds": [
+        {
+          "url": "https://www.quantamagazine.org/feed/",
+          "title": "Quanta Magazine",
+          "folder": "Science"
+        },
+        {
+          "url": "https://www.sciencenews.org/feed",
+          "title": "Science News",
+          "folder": "Science"
+        },
+        {
+          "url": "https://www.nature.com/nature.rss",
+          "title": "Nature",
+          "folder": "Science"
+        },
+        {
+          "url": "https://feeds.arstechnica.com/arstechnica/science",
+          "title": "Ars Technica Science",
+          "folder": "Science"
+        },
+        {
+          "url": "https://www.livescience.com/feeds.xml",
+          "title": "Live Science",
+          "folder": "Science"
+        },
+        {
+          "url": "https://eos.org/feed",
+          "title": "Eos",
+          "folder": "Science"
+        },
+        {
+          "url": "https://knowablemagazine.org/rss",
+          "title": "Knowable Magazine",
+          "folder": "Science"
+        },
+        {
+          "url": "https://www.smithsonianmag.com/rss/science-nature/",
+          "title": "Smithsonian Science & Nature",
+          "folder": "Science"
+        },
+        {
+          "url": "https://physicsworld.com/feed/",
+          "title": "Physics World",
+          "folder": "Science"
+        },
+        {
+          "url": "https://feeds.npr.org/1007/rss.xml",
+          "title": "NPR Science",
+          "folder": "Science"
+        }
+      ]
+    },
+    {
+      "id": "open-source",
+      "name": "Open source",
+      "description": "Free and open source software news, releases and community writing.",
+      "language": "en",
+      "feeds": [
+        {
+          "url": "https://lwn.net/headlines/rss",
+          "title": "LWN.net",
+          "folder": "Open source"
+        },
+        {
+          "url": "https://www.phoronix.com/rss.php",
+          "title": "Phoronix",
+          "folder": "Open source"
+        },
+        {
+          "url": "https://changelog.com/feed",
+          "title": "The Changelog",
+          "folder": "Open source"
+        },
+        {
+          "url": "https://blog.github.com/feed/",
+          "title": "GitHub Blog",
+          "folder": "Open source"
+        },
+        {
+          "url": "https://fedoramagazine.org/feed/",
+          "title": "Fedora Magazine",
+          "folder": "Open source"
+        },
+        {
+          "url": "https://hackaday.com/feed/",
+          "title": "Hackaday",
+          "folder": "Open source"
+        },
+        {
+          "url": "https://planet.gnome.org/atom.xml",
+          "title": "Planet GNOME",
+          "folder": "Open source"
+        },
+        {
+          "url": "https://feed.itsfoss.com/",
+          "title": "It's FOSS",
+          "folder": "Open source"
+        },
+        {
+          "url": "https://sfconservancy.org/feeds/news/",
+          "title": "Software Freedom Conservancy",
+          "folder": "Open source"
+        }
+      ]
+    },
+    {
+      "id": "ai-policy",
+      "name": "AI policy",
+      "description": "Analysis and commentary on artificial intelligence governance, rights and public policy.",
+      "language": "en",
+      "feeds": [
+        {
+          "url": "https://www.eff.org/rss/updates.xml",
+          "title": "EFF Updates",
+          "folder": "AI policy"
+        },
+        {
+          "url": "https://www.normaltech.ai/feed",
+          "title": "AI Snake Oil",
+          "folder": "AI policy"
+        },
+        {
+          "url": "https://importai.substack.com/feed",
+          "title": "Import AI",
+          "folder": "AI policy"
+        },
+        {
+          "url": "https://futureoflife.org/feed/",
+          "title": "Future of Life Institute",
+          "folder": "AI policy"
+        },
+        {
+          "url": "https://www.technologyreview.com/topic/artificial-intelligence/feed/",
+          "title": "MIT Technology Review AI",
+          "folder": "AI policy"
+        },
+        {
+          "url": "https://www.accessnow.org/feed/",
+          "title": "Access Now",
+          "folder": "AI policy"
+        },
+        {
+          "url": "https://ainowinstitute.org/feed",
+          "title": "AI Now Institute",
+          "folder": "AI policy"
+        }
+      ]
+    },
+    {
+      "id": "climate",
+      "name": "Climate",
+      "description": "Climate science, policy and clean energy reporting from non-profit and public-interest outlets.",
+      "language": "en",
+      "feeds": [
+        {
+          "url": "https://www.carbonbrief.org/feed",
+          "title": "Carbon Brief",
+          "folder": "Climate"
+        },
+        {
+          "url": "https://insideclimatenews.org/feed/",
+          "title": "Inside Climate News",
+          "folder": "Climate"
+        },
+        {
+          "url": "https://grist.org/feed/",
+          "title": "Grist",
+          "folder": "Climate"
+        },
+        {
+          "url": "https://www.theguardian.com/environment/climate-crisis/rss",
+          "title": "The Guardian Climate Crisis",
+          "folder": "Climate"
+        },
+        {
+          "url": "https://yaleclimateconnections.org/feed/",
+          "title": "Yale Climate Connections",
+          "folder": "Climate"
+        },
+        {
+          "url": "https://news.mongabay.com/feed/",
+          "title": "Mongabay",
+          "folder": "Climate"
+        },
+        {
+          "url": "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml",
+          "title": "BBC Science & Environment",
+          "folder": "Climate"
+        },
+        {
+          "url": "https://e360.yale.edu/feed.xml",
+          "title": "Yale Environment 360",
+          "folder": "Climate"
+        }
+      ]
+    },
+    {
+      "id": "cybersecurity",
+      "name": "Cybersecurity",
+      "description": "Security research, incident reporting and practical defense writing from independent experts.",
+      "language": "en",
+      "feeds": [
+        {
+          "url": "https://krebsonsecurity.com/feed/",
+          "title": "Krebs on Security",
+          "folder": "Cybersecurity"
+        },
+        {
+          "url": "https://therecord.media/feed",
+          "title": "The Record",
+          "folder": "Cybersecurity"
+        },
+        {
+          "url": "https://www.schneier.com/feed/atom/",
+          "title": "Schneier on Security",
+          "folder": "Cybersecurity"
+        },
+        {
+          "url": "https://www.bleepingcomputer.com/feed/",
+          "title": "BleepingComputer",
+          "folder": "Cybersecurity"
+        },
+        {
+          "url": "https://citizenlab.ca/feed/",
+          "title": "Citizen Lab",
+          "folder": "Cybersecurity"
+        },
+        {
+          "url": "https://www.cisa.gov/cybersecurity-advisories/all.xml",
+          "title": "CISA Cybersecurity Advisories",
+          "folder": "Cybersecurity"
+        },
+        {
+          "url": "https://isc.sans.edu/rssfeed.xml",
+          "title": "SANS ISC",
+          "folder": "Cybersecurity"
+        },
+        {
+          "url": "https://blog.trailofbits.com/index.xml",
+          "title": "Trail of Bits Blog",
+          "folder": "Cybersecurity"
+        },
+        {
+          "url": "https://projectzero.google/feed.xml",
+          "title": "Google Project Zero",
+          "folder": "Cybersecurity"
+        },
+        {
+          "url": "https://www.troyhunt.com/rss/",
+          "title": "Troy Hunt",
+          "folder": "Cybersecurity"
+        },
+        {
+          "url": "https://grahamcluley.com/feed/",
+          "title": "Graham Cluley",
+          "folder": "Cybersecurity"
+        },
+        {
+          "url": "https://risky.biz/feeds/risky-business-news/",
+          "title": "Risky Business",
+          "folder": "Cybersecurity"
+        }
+      ]
+    },
+    {
+      "id": "world-news",
+      "name": "World news",
+      "description": "International reporting from public broadcasters and independent outlets around the world.",
+      "language": "en",
+      "feeds": [
+        {
+          "url": "https://feeds.bbci.co.uk/news/world/rss.xml",
+          "title": "BBC World",
+          "folder": "World news"
+        },
+        {
+          "url": "https://www.theguardian.com/world/rss",
+          "title": "The Guardian World",
+          "folder": "World news"
+        },
+        {
+          "url": "https://www.aljazeera.com/xml/rss/all.xml",
+          "title": "Al Jazeera",
+          "folder": "World news"
+        },
+        {
+          "url": "https://rss.dw.com/rdf/rss-en-world",
+          "title": "Deutsche Welle World",
+          "folder": "World news"
+        },
+        {
+          "url": "https://www.france24.com/en/rss",
+          "title": "France 24",
+          "folder": "World news"
+        },
+        {
+          "url": "https://feeds.npr.org/1004/rss.xml",
+          "title": "NPR World",
+          "folder": "World news"
+        },
+        {
+          "url": "https://www.pbs.org/newshour/feeds/rss/world",
+          "title": "PBS NewsHour World",
+          "folder": "World news"
+        },
+        {
+          "url": "https://feeds.skynews.com/feeds/rss/world.xml",
+          "title": "Sky News World",
+          "folder": "World news"
+        },
+        {
+          "url": "https://globalnews.ca/world/feed/",
+          "title": "Global News World",
+          "folder": "World news"
+        }
+      ]
+    }
+  ]
+}
