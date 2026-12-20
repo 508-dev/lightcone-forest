@@ -197,7 +197,7 @@ async function resetDemoTables(ownerPool: Pool): Promise<void> {
   const res = await ownerPool.query<{ tablename: string }>(
     `select tablename from pg_tables
      where schemaname = 'lf'
-       and tablename not in ('kysely_migration', 'kysely_migration_lock', 'instance_setting')
+       and tablename not in ('kysely_migration', 'kysely_migration_lock', 'instance_setting', 'quota_plan')
      order by tablename`,
   );
   if (!res.rows.length) return;
