@@ -108,7 +108,7 @@ export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:Pipeli
       if (!health.llm) throw new StepFailure('The language model did not answer. Check it under Settings → Models.');
       if (!health.embedding) throw new StepFailure('The embedding model did not answer. Check it under Settings → Models.');
       let counts={enriched:0,total:0,failed:0};
-      const results=await enrichWindow(db,ctx.run.workspace_id,ctx.run.day,enrich,{check:ctx.check,articleDeps:deps.network,
+      const results=await enrichWindow(db,ctx.run.workspace_id,ctx.run.day,enrich,{check:ctx.check,signal:ctx.signal,articleDeps:deps.network,
         progress:async(done,total,failed)=>{counts={enriched:done-failed,total,failed};await ctx.progress(counts,`${done} of ${total} items processed.`);}});
       const stories=results.filter(r=>!r.social);
       const failedStories=stories.filter(r=>[r.articleText,r.summary,r.embedding].includes('failed')).length;
@@ -129,7 +129,7 @@ export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:Pipeli
           await markSignalsFailed(db,workspace,day,'The LLM endpoint did not answer.');
           return {status:'failed',message:'The LLM endpoint did not answer. The edition will be built without social signals.'};
         }
-        const result=await runSignals(db,workspace,day,{enrich,check:ctx.check});
+        const result=await runSignals(db,workspace,day,{enrich,check:ctx.check,signal:ctx.signal});
         const d=result.digest;
         return {status:result.status,message:result.message,counts:d?{posts:d.counts.posts,matched:d.counts.matched,topics:d.counts.topics}:{} as Record<string,number>};
       } catch (error) {
@@ -140,7 +140,7 @@ export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:Pipeli
     },
     build:async ctx=> {
       await ctx.check();
-      const result=await buildEditionForWorkspace(db,ctx.run.workspace_id,ctx.run.day,{waitMs:0,enrichConfig:await models(),check:ctx.check,
+      const result=await buildEditionForWorkspace(db,ctx.run.workspace_id,ctx.run.day,{waitMs:0,enrichConfig:await models(),check:ctx.check,signal:ctx.signal,
         linkSecret:config.linkSecret,publicBaseUrl:config.publicBaseUrl});
       return {status:result?'done':'skipped',message:result?'Your edition is ready to read.':'No stories are available for this day.',counts:{stories:result?.storyCount??0}};
     },

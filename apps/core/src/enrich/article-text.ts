@@ -14,6 +14,7 @@ import type { SsrfDeps } from './ssrf.ts';
 import { recoverViaWayback } from './wayback.ts';
 import type { EnrichConfig } from './config.ts';
 import { feedErrorWords } from '../feeds/poll.ts';
+import { enrichmentChanged, enrichmentClaimKey, enrichmentSnapshot, storedStatus, withSharedClaim } from './claim.ts';
 
 export const ARTICLE_TEXT_KIND = 'article_text';
 const PROMPT_VERSION = 'v1';
@@ -180,58 +181,67 @@ export async function runArticleText(
 
   const scope = await loadSourceScope(db, item.source_id);
   const isShared = scope === 'shared';
+  const before = enrichmentSnapshot(existing);
 
-  try {
-    const reddit = item.source_platform === 'reddit';
-    // A Reddit capture's outbound link must name a host: an IP literal could be
-    // Reddit's own CDN. Refused before any fetch; redirects are checked per hop.
-    if (reddit && isIpLiteralHost(new URL(articleUrl).hostname)) {
-      throw new UnsupportedContentError('IP-literal outbound link refused for a Reddit capture');
+  const work = async (conn: Kysely<Database>, afterClaim: boolean): Promise<EnrichStatus> => {
+    if (afterClaim) {
+      const stored = await getEnrichment(conn, itemId, ARTICLE_TEXT_KIND, hash, PROMPT_VERSION);
+      if (enrichmentChanged(before, stored)) return storedStatus(stored!);
     }
-    const { html, wayback } = await fetchArticleHtml(articleUrl, isShared, waybackFallback, reddit, deps);
-    const article = extractArticle(html);
-    const output = {
-      text: article.text.slice(0, MAX_TEXT_CHARS),
-      title: article.title,
-      byline: article.byline,
-      excerpt: article.excerpt,
-      ...(wayback ? { wayback } : {}),
-    };
-    await insertEnrichment(db, {
-      itemId,
-      kind: ARTICLE_TEXT_KIND,
-      inputHash: hash,
-      promptVersion: PROMPT_VERSION,
-      model: READABILITY_MODEL,
-      status: 'done',
-      output,
-      error: null,
-    });
-    return 'done';
-  } catch (error) {
-    if (error instanceof UnsupportedContentError) {
-      await insertEnrichment(db, {
+    try {
+      const reddit = item.source_platform === 'reddit';
+      // A Reddit capture's outbound link must name a host: an IP literal could be
+      // Reddit's own CDN. Refused before any fetch; redirects are checked per hop.
+      if (reddit && isIpLiteralHost(new URL(articleUrl).hostname)) {
+        throw new UnsupportedContentError('IP-literal outbound link refused for a Reddit capture');
+      }
+      const { html, wayback } = await fetchArticleHtml(articleUrl, isShared, waybackFallback, reddit, deps);
+      const article = extractArticle(html);
+      const output = {
+        text: article.text.slice(0, MAX_TEXT_CHARS),
+        title: article.title,
+        byline: article.byline,
+        excerpt: article.excerpt,
+        ...(wayback ? { wayback } : {}),
+      };
+      await insertEnrichment(conn, {
         itemId,
         kind: ARTICLE_TEXT_KIND,
         inputHash: hash,
         promptVersion: PROMPT_VERSION,
         model: READABILITY_MODEL,
-        status: 'unsupported',
+        status: 'done',
+        output,
+        error: null,
+      });
+      return 'done';
+    } catch (error) {
+      if (error instanceof UnsupportedContentError) {
+        await insertEnrichment(conn, {
+          itemId,
+          kind: ARTICLE_TEXT_KIND,
+          inputHash: hash,
+          promptVersion: PROMPT_VERSION,
+          model: READABILITY_MODEL,
+          status: 'unsupported',
+          output: null,
+          error: feedErrorWords(error instanceof HttpStatusError ? error.status : null, error),
+        });
+        return 'unsupported';
+      }
+      await insertEnrichment(conn, {
+        itemId,
+        kind: ARTICLE_TEXT_KIND,
+        inputHash: hash,
+        promptVersion: PROMPT_VERSION,
+        model: READABILITY_MODEL,
+        status: 'failed',
         output: null,
         error: feedErrorWords(error instanceof HttpStatusError ? error.status : null, error),
       });
-      return 'unsupported';
+      return 'failed';
     }
-    await insertEnrichment(db, {
-      itemId,
-      kind: ARTICLE_TEXT_KIND,
-      inputHash: hash,
-      promptVersion: PROMPT_VERSION,
-      model: READABILITY_MODEL,
-      status: 'failed',
-      output: null,
-      error: feedErrorWords(error instanceof HttpStatusError ? error.status : null, error),
-    });
-    return 'failed';
-  }
+  };
+  return withSharedClaim(db, isShared, [enrichmentClaimKey(itemId, ARTICLE_TEXT_KIND, hash, PROMPT_VERSION, READABILITY_MODEL)],
+    trx => work(trx, isShared));
 }

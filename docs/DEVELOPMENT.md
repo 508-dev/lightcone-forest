@@ -683,7 +683,7 @@ scratch database. It contacts no real service.
 ## Run everything from the admin UI (v5.1)
 
 `pnpm core` starts graphile-worker in the same process with the pipeline tasks
-only: no crontab, no cron items, concurrency 1. Each UI action enqueues one
+only: no crontab, no cron items, and `LF_JOB_CONCURRENCY` jobs at once (default 1). Each UI action enqueues one
 job. `LF_JOBS=off` (or pending migrations at startup) leaves the runner off,
 and Today says why and disables its buttons. Since M10 the daily schedule
 (below) also runs here; `worker.ts` and the crontab were removed.

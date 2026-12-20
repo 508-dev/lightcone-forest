@@ -11,7 +11,7 @@ import { runArticleSummary } from '../enrich/article-summary.ts';
 import { runStoryEmbeddings } from '../enrich/embedding.ts';
 import type { EnrichConfig } from '../enrich/config.ts';
 
-export async function enrichWindow(db: Kysely<Database>, workspaceId: string, day: string, config: EnrichConfig, hooks: {articleDeps?:SsrfDeps;check?:()=>Promise<void>; progress?:(done:number,total:number,failed:number)=>Promise<void>} = {}) {
+export async function enrichWindow(db: Kysely<Database>, workspaceId: string, day: string, config: EnrichConfig, hooks: {articleDeps?:SsrfDeps;check?:()=>Promise<void>; progress?:(done:number,total:number,failed:number)=>Promise<void>; signal?:AbortSignal} = {}) {
   const items = await loadWindowItems(db,workspaceId,day,String(await getSetting(db,workspaceId,'edition.timezone')));
   // The edition deliberately uses the selected UTC HN listing, regardless of the feed timezone.
   const hn = (await sql<{id:string;source_id:string;source_platform:string}>`select i.id,i.source_id,i.source_platform
@@ -30,9 +30,9 @@ export async function enrichWindow(db: Kysely<Database>, workspaceId: string, da
     await hooks.check?.();
     const start = Date.now();
     const articleText = await runArticleText(db,item.id,config,hooks.articleDeps);
-    if (['reddit','hacker-news'].includes(item.source_platform)) await runDiscussionSummary(db,item.id,config);
+    if (['reddit','hacker-news'].includes(item.source_platform)) await runDiscussionSummary(db,item.id,config,{signal:hooks.signal});
     await hooks.check?.();
-    const summary = await runArticleSummary(db,item.id,config);
+    const summary = await runArticleSummary(db,item.id,config,{signal:hooks.signal});
     const index = results.push({id:item.id,sourceId:item.source_id,articleText,summary,embedding:'skipped',elapsedMs:Date.now()-start}) - 1;
     if (['done','skipped'].includes(summary)) eligible.push(index);
   }
@@ -49,6 +49,7 @@ export async function enrichWindow(db: Kysely<Database>, workspaceId: string, da
   let next = 0;
   await runStoryEmbeddings(db, eligible.map(i => results[i]!.id), config, {
     check: hooks.check,
+    signal: hooks.signal,
     progress: async (_id, status) => {
       const result = results[eligible[next++]!]!;
       result.embedding = status;

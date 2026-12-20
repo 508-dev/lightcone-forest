@@ -1,8 +1,9 @@
 import { pathToFileURL } from 'node:url';
 import { serve } from '@hono/node-server';
-import { assertSafeConfig, checkBindAddress, readConfig } from './config.ts';
+import { assertSafeConfig, checkBindAddress, readConfig, systemPoolSize } from './config.ts';
 import { applyLegacyEnv } from './env.ts';
 import { noteEmbeddingModel, resolveEnrichConfig } from './models/settings.ts';
+import { configureModelConcurrency } from './models/concurrency.ts';
 import { createKysely, createPool } from './db/pool.ts';
 import { firstRunMessage, issueFirstRunToken } from './first-run.ts';
 import { linkSecretWarning } from './db/upgrade-names.ts';
@@ -16,11 +17,12 @@ import type { JobsOff } from './server/ui/system-actions.ts';
 export async function main(): Promise<void> {
   applyLegacyEnv();
   const config = readConfig();
+  configureModelConcurrency({ chat: config.modelConcurrencyChat, embedding: config.modelConcurrencyEmbedding });
   assertSafeConfig(config, { superuser: false });
   const warning = checkBindAddress(config);
   if (warning) console.warn(warning);
   const appPool = createPool(config.db, config.db.app);
-  const systemPool = createPool(config.db, config.db.system);
+  const systemPool = createPool(config.db, config.db.system, { max: systemPoolSize(config.jobConcurrency) });
 
   const systemDb = createKysely(systemPool);
   const linkWarning = await linkSecretWarning(systemPool, process.env);
@@ -33,7 +35,7 @@ export async function main(): Promise<void> {
   }
   // No account yet: a one-time link for the first run in the browser, new at each start until it is used.
   const setupToken = jobsOff === 'migrations' ? null : await issueFirstRunToken(systemDb);
-  const jobs = await startJobs(systemPool, systemDb, pipelineHandlers(systemDb, config), !jobsOff);
+  const jobs = await startJobs(systemPool, systemDb, pipelineHandlers(systemDb, config), !jobsOff, undefined, { concurrency: config.jobConcurrency });
   // The daily schedule runs beside the job runner, never without it (LF_JOBS=off or pending migrations).
   const scheduler = startScheduler(systemDb, { active: jobs.active });
   // The UI offers runs only when this process's runner really started.

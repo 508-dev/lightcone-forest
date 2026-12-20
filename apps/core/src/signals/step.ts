@@ -17,6 +17,7 @@ export interface SignalsOptions {
   /** Overrides the configured model (tests, and the read-only dry run's metered client). */
   model?: SignalModel;
   check?: () => Promise<void>;
+  signal?: AbortSignal;
   /** Read only: no digest row, no llm_usage rows, no new preference embeddings. */
   dryRun?: boolean;
   now?: () => Date;
@@ -35,8 +36,8 @@ export async function feedsOf(db: Kysely<Database>, workspaceId: string, weights
  * Topic feedback (v6) plus liked/less themes: what topic ranking leans towards or away from.
  * `topics: false` reads themes only (a database the v6 migration hasn't reached yet).
  */
-export async function topicPreferences(db: Kysely<Database>, workspaceId: string, enrich: EnrichConfig, cacheOnly: boolean, topicEvents = true) {
-  const prefs = await loadPreferenceVectors(db, workspaceId, enrich, cacheOnly);
+export async function topicPreferences(db: Kysely<Database>, workspaceId: string, enrich: EnrichConfig, cacheOnly: boolean, topicEvents = true, signal?: AbortSignal) {
+  const prefs = await loadPreferenceVectors(db, workspaceId, enrich, cacheOnly, undefined, signal);
   // Topic votes carry a centroid from the embedding model of their day; another model's centroids don't count.
   const topics = !topicEvents ? [] : (await sql<{ kind: string; topic_embedding: number[] | null }>`select kind, topic_embedding from preference_event p
     where workspace_id=${workspaceId} and undone_at is null and kind in ('like_topic','less_topic')
@@ -81,7 +82,7 @@ export async function runSignals(db: Kysely<Database>, workspaceId: string, day:
   const { posts } = await loadSignalPosts(db, workspaceId, day, settings.timezone, { enabled: social.enabled, feedWeights: social.feedWeights, feedKindWeights:social.feedKindWeights,
     embeddingModel: opts.enrich.embedding.model });
   if (!posts.length) return save('skipped', 'No Bluesky or Mastodon posts for this day.', null);
-  const model = opts.model ?? signalModel(db, workspaceId, opts.enrich.articleSummary, { record: !opts.dryRun });
+  const model = opts.model ?? signalModel(db, workspaceId, opts.enrich.articleSummary, { record: !opts.dryRun, signal: opts.signal });
   // The build's groups (M8): uncertain pairs asked here are cached, so the build asks nothing new.
   const stories = await loadSignalStories(db, workspaceId, day, settings.timezone, { settings: settings.grouping, record: !opts.dryRun,
     embeddingModel: opts.enrich.embedding.model,
@@ -91,7 +92,7 @@ export async function runSignals(db: Kysely<Database>, workspaceId: string, day:
   const digest = await computeDigest({
     day, timezone: settings.timezone, settings: social, style: settings.style, stories, posts,
     feeds: await feedsOf(db, workspaceId, social.feedWeights, social.feedKindWeights),
-    preferences: { ...await topicPreferences(db, workspaceId, opts.enrich, !!opts.dryRun), minSimilarity: settings.minSimilarity },
+    preferences: { ...await topicPreferences(db, workspaceId, opts.enrich, !!opts.dryRun, true, opts.signal), minSimilarity: settings.minSimilarity },
     previous: previous?.version === 1 ? previous : null,
     sources: new Map(stories.map(s => [s.key, s.source])),
     rankLeads: leadRanker(db, workspaceId, day, opts.enrich, stories),

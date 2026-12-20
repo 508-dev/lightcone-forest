@@ -1,6 +1,7 @@
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import type { EmbeddingConfig, EnrichConfig, LlmFeatureConfig } from './config.ts';
+import { abortableSleep, acquireModelSlot } from '../models/concurrency.ts';
 import { ModelHttpError, ModelNotSetError } from './llm.ts';
 import { BatchMismatch, modelErrorCode } from './errors.ts';
 import { inputHash } from './hash.ts';
@@ -11,6 +12,16 @@ import {
   insertLlmUsage,
   loadItem,
 } from './db.ts';
+import {
+  enrichmentChanged,
+  enrichmentClaimKey,
+  enrichmentSnapshot,
+  storedStatus,
+  themeDocumentClaimKey,
+  themeQueryClaimKey,
+  withSharedClaim,
+  workspaceThemeClaimKey,
+} from './claim.ts';
 
 export const EMBEDDING_KIND = 'embedding';
 const EMBEDDING_VERSION = 'v1';
@@ -75,25 +86,31 @@ interface EmbeddingResponse {
  * their `index` when the server gives one. A single input is sent as a plain string, which servers that
  * reject arrays accept.
  */
-export async function embedOnce(cfg: LlmFeatureConfig, inputs: string[], opts: { timeoutMs?: number } = {}): Promise<{ vectors: number[][]; inputTokens: number | undefined }> {
+export async function embedOnce(cfg: LlmFeatureConfig, inputs: string[], opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<{ vectors: number[][]; inputTokens: number | undefined }> {
   if (!cfg.baseUrl || !cfg.model) throw new ModelNotSetError('embedding');
-  const res = await fetch(`${cfg.baseUrl}/embeddings`, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      ...(cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey}` } : {}),
-    },
-    body: JSON.stringify({ model: cfg.model, input: inputs.length === 1 ? inputs[0] : inputs }),
-    signal: AbortSignal.timeout(opts.timeoutMs ?? TIMEOUT_MS),
-  });
-  if (!res.ok) throw new ModelHttpError('embedding', res.status, await res.text());
-  const data = (await res.json()) as EmbeddingResponse;
-  const entries = Array.isArray(data.data) ? data.data : [];
-  const indexed = entries.every((e, i) => Number.isInteger(e?.index)) && new Set(entries.map((e) => e.index)).size === entries.length;
-  const ordered = indexed ? [...entries].sort((a, b) => (a.index as number) - (b.index as number)) : entries;
-  const vectors = ordered.map((entry) => (Array.isArray(entry?.embedding) ? entry.embedding.map(Number) : []));
-  if (vectors.length !== inputs.length) throw new BatchMismatch(`${vectors.length} vectors for ${inputs.length} inputs`);
-  return { vectors, inputTokens: data.usage?.prompt_tokens ?? data.usage?.total_tokens };
+  const release = await acquireModelSlot('embedding', opts.signal);
+  try {
+    const timeout = AbortSignal.timeout(opts.timeoutMs ?? TIMEOUT_MS);
+    const res = await fetch(`${cfg.baseUrl}/embeddings`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey}` } : {}),
+      },
+      body: JSON.stringify({ model: cfg.model, input: inputs.length === 1 ? inputs[0] : inputs }),
+      signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
+    });
+    if (!res.ok) throw new ModelHttpError('embedding', res.status, await res.text());
+    const data = (await res.json()) as EmbeddingResponse;
+    const entries = Array.isArray(data.data) ? data.data : [];
+    const indexed = entries.every((e, i) => Number.isInteger(e?.index)) && new Set(entries.map((e) => e.index)).size === entries.length;
+    const ordered = indexed ? [...entries].sort((a, b) => (a.index as number) - (b.index as number)) : entries;
+    const vectors = ordered.map((entry) => (Array.isArray(entry?.embedding) ? entry.embedding.map(Number) : []));
+    if (vectors.length !== inputs.length) throw new BatchMismatch(`${vectors.length} vectors for ${inputs.length} inputs`);
+    return { vectors, inputTokens: data.usage?.prompt_tokens ?? data.usage?.total_tokens };
+  } finally {
+    release();
+  }
 }
 
 /** Endpoints and models that answer only one input at a time, learnt and remembered for the process. */
@@ -101,18 +118,20 @@ const oneAtATime = new Set<string>();
 export function forgetEmbeddingQuirks(): void { oneAtATime.clear(); }
 export function embedsOneAtATime(cfg: LlmFeatureConfig): boolean { return oneAtATime.has(JSON.stringify([cfg.baseUrl, cfg.model])); }
 
-async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
+async function withRetry<T>(fn: () => Promise<T>, attempts = 3, signal?: AbortSignal): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt < attempts; attempt++) {
+    if (signal?.aborted) throw signal.reason ?? new DOMException('This operation was aborted', 'AbortError');
     try {
       return await fn();
     } catch (error) {
       lastError = error;
+      if (signal?.aborted) throw signal.reason ?? error;
       const permanent = error instanceof ModelNotSetError || error instanceof BatchMismatch ||
         (error instanceof ModelHttpError && error.status < 500 && error.status !== 429 && error.status !== 408);
       if (permanent) break;
       if (attempt < attempts - 1) {
-        await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+        await abortableSleep(1000 * (attempt + 1), signal);
       }
     }
   }
@@ -133,6 +152,7 @@ async function embedManyOutcomes(
   batchSize: number,
   workspaceId?: string | null,
   continueOnInputError = false,
+  signal?: AbortSignal,
 ): Promise<EmbeddingOutcome[]> {
   const outcomes: EmbeddingOutcome[] = [];
   const key = JSON.stringify([cfg.baseUrl, cfg.model]);
@@ -141,7 +161,7 @@ async function embedManyOutcomes(
     const chunk = inputs.slice(i, i + size);
     let result: Awaited<ReturnType<typeof embedOnce>>;
     try {
-      result = await withRetry(() => embedOnce(cfg, chunk));
+      result = await withRetry(() => embedOnce(cfg, chunk, { signal }), 3, signal);
     } catch (error) {
       const batchProblem = error instanceof BatchMismatch || (error instanceof ModelHttpError && error.status >= 400 && error.status < 500
         && ![401, 403, 404, 408, 429].includes(error.status));
@@ -171,9 +191,9 @@ async function embedManyOutcomes(
 }
 
 export async function embedMany(
-  db: Kysely<Database>, cfg: LlmFeatureConfig, inputs: string[], batchSize: number, workspaceId?: string | null,
+  db: Kysely<Database>, cfg: LlmFeatureConfig, inputs: string[], batchSize: number, workspaceId?: string | null, signal?: AbortSignal,
 ): Promise<number[][]> {
-  const outcomes = await embedManyOutcomes(db, cfg, inputs, batchSize, workspaceId);
+  const outcomes = await embedManyOutcomes(db, cfg, inputs, batchSize, workspaceId, false, signal);
   return outcomes.map(outcome => {
     if ('error' in outcome) throw outcome.error;
     return outcome.vector;
@@ -186,7 +206,8 @@ export async function embedMany(
  * enrichment output (JSON) like every other enrichment; the vector is read back
  * as a number array and cosine similarity is computed in TypeScript.
  */
-type PreparedStory = { status: EnrichStatus } | { itemId: string; input: string; hash: string; workspaceId: string | null };
+type PreparedStory = { status: EnrichStatus } |
+  { itemId: string; input: string; hash: string; workspaceId: string | null; shared: boolean; existing: string | null };
 
 async function prepareStoryEmbedding(db: Kysely<Database>, itemId: string, config: EnrichConfig): Promise<PreparedStory> {
   const model = config.embedding.model;
@@ -222,38 +243,64 @@ async function prepareStoryEmbedding(db: Kysely<Database>, itemId: string, confi
   // A vector from another embedding model is stale: embed again (the row is replaced).
   if (existing && existing.status === 'done' && existing.model === model) return { status: 'skipped' as const };
 
-  return { itemId, input, hash, workspaceId: item?.owner_workspace_id ?? null };
+  return { itemId, input, hash, workspaceId: item?.owner_workspace_id ?? null,
+    shared: item?.owner_workspace_id === null, existing: enrichmentSnapshot(existing) };
 }
 
 /** Embed batches without combining texts belonging to different workspaces. */
 export async function runStoryEmbeddings(
   db: Kysely<Database>, itemIds: string[], config: EnrichConfig,
-  hooks: { check?: () => Promise<void>; progress?: (id: string, status: EnrichStatus) => Promise<void> } = {},
+  hooks: { check?: () => Promise<void>; progress?: (id: string, status: EnrichStatus) => Promise<void>; signal?: AbortSignal } = {},
 ): Promise<EnrichStatus[]> {
   const statuses: EnrichStatus[] = [];
-  let pending: Array<{ itemId: string; input: string; hash: string; workspaceId: string | null }> = [];
+  let pending: Array<{ itemId: string; input: string; hash: string; workspaceId: string | null; shared: boolean; existing: string | null }> = [];
   const flush = async () => {
     if (!pending.length) return;
     await hooks.check?.();
     const batch = pending;
     pending = [];
-    let outcomes: EmbeddingOutcome[] | undefined;
-    let failure: unknown;
-    try {
-      outcomes = await embedManyOutcomes(db, config.embedding, batch.map(p => p.input), config.embeddingBatchSize, batch[0]!.workspaceId, true);
-    } catch (error) { failure = error; }
-    for (let i = 0; i < batch.length; i++) {
-      const entry = batch[i]!;
-      const outcome = outcomes?.[i];
-      const vector = outcome && 'vector' in outcome ? outcome.vector : undefined;
-      const itemFailure = outcome && 'error' in outcome ? outcome.error : failure;
-      const status: EnrichStatus = vector?.length ? 'done' : 'failed';
-      await insertEnrichment(db, {
-        itemId: entry.itemId, kind: EMBEDDING_KIND, inputHash: entry.hash,
-        promptVersion: EMBEDDING_VERSION, model: config.embedding.model, status,
-        output: status === 'done' ? { embedding: vector } : null,
-        error: status === 'done' ? null : vector && !vector.length ? 'model-no-vector' : modelErrorCode(itemFailure),
-      });
+    const shared = batch[0]!.shared;
+    const work = async (conn: Kysely<Database>, afterClaim: boolean): Promise<Array<{ entry: typeof batch[number]; status: EnrichStatus }>> => {
+      const results: Array<{ entry: typeof batch[number]; status: EnrichStatus }> = [];
+      let remaining = batch;
+      if (afterClaim) {
+        remaining = [];
+        for (const entry of batch) {
+          const stored = await getEnrichment(conn, entry.itemId, EMBEDDING_KIND, entry.hash, EMBEDDING_VERSION);
+          if (enrichmentChanged(entry.existing, stored)) results.push({ entry, status: storedStatus(stored!) });
+          else remaining.push(entry);
+        }
+      }
+      if (remaining.length) {
+        let outcomes: EmbeddingOutcome[] | undefined;
+        let failure: unknown;
+        try {
+          outcomes = await embedManyOutcomes(conn, config.embedding, remaining.map(p => p.input), config.embeddingBatchSize,
+            remaining[0]!.workspaceId, true, hooks.signal);
+        } catch (error) { failure = error; }
+        for (let i = 0; i < remaining.length; i++) {
+          const entry = remaining[i]!;
+          const outcome = outcomes?.[i];
+          const vector = outcome && 'vector' in outcome ? outcome.vector : undefined;
+          const itemFailure = outcome && 'error' in outcome ? outcome.error : failure;
+          const status: EnrichStatus = vector?.length ? 'done' : 'failed';
+          await insertEnrichment(conn, {
+            itemId: entry.itemId, kind: EMBEDDING_KIND, inputHash: entry.hash,
+            promptVersion: EMBEDDING_VERSION, model: config.embedding.model, status,
+            output: status === 'done' ? { embedding: vector } : null,
+            error: status === 'done' ? null : vector && !vector.length ? 'model-no-vector' : modelErrorCode(itemFailure),
+          });
+          results.push({ entry, status });
+        }
+      }
+      const byItem = new Map(results.map(r => [r.entry.itemId, r.status]));
+      return batch.map(entry => ({ entry, status: byItem.get(entry.itemId)! }));
+    };
+    const ordered = shared
+      ? await withSharedClaim(db, true, batch.map(entry => enrichmentClaimKey(entry.itemId, EMBEDDING_KIND, entry.hash,
+          EMBEDDING_VERSION, config.embedding.model)), trx => work(trx, true))
+      : await work(db, false);
+    for (const { entry, status } of ordered) {
       statuses.push(status);
       await hooks.progress?.(entry.itemId, status);
     }
@@ -355,6 +402,7 @@ export async function ensureThemeEmbeddings(
   themes: string[],
   config: EnrichConfig,
   cacheOnly = false,
+  signal?: AbortSignal,
 ): Promise<Map<string, number[]>> {
   themes = await sharedThemeTexts(db, themes);
   const normToText = new Map<string, string>();
@@ -374,25 +422,39 @@ export async function ensureThemeEmbeddings(
   const missing = norms.filter((norm) => !result.has(norm));
   if (cacheOnly || missing.length === 0) return result;
 
-  const vectors = await embedMany(
-    db,
-    config.embedding,
-    missing.map((norm) => normToText.get(norm)!),
-    config.embeddingBatchSize,
-  );
-  for (let i = 0; i < missing.length; i++) {
-    const norm = missing[i]!;
-    const embedding = vectors[i];
-    if (!embedding || embedding.length === 0) continue;
-    await insertThemeEmbedding(db, {
-      themeText: normToText.get(norm)!,
-      themeNorm: norm,
-      model: config.embedding.model,
-      inputHash: inputHash(EMBEDDING_VERSION, norm),
-      embedding,
-    });
-    result.set(norm, embedding);
-  }
+  const work = async (conn: Kysely<Database>, afterClaim: boolean): Promise<void> => {
+    let todo = missing;
+    if (afterClaim) {
+      for (const row of await loadThemeEmbeddings(conn, missing)) {
+        if (row.model === config.embedding.model) result.set(row.theme_norm, row.embedding);
+      }
+      todo = missing.filter((norm) => !result.has(norm));
+      if (!todo.length) return;
+    }
+    const vectors = await embedMany(
+      conn,
+      config.embedding,
+      todo.map((norm) => normToText.get(norm)!),
+      config.embeddingBatchSize,
+      undefined,
+      signal,
+    );
+    for (let i = 0; i < todo.length; i++) {
+      const norm = todo[i]!;
+      const embedding = vectors[i];
+      if (!embedding || embedding.length === 0) continue;
+      await insertThemeEmbedding(conn, {
+        themeText: normToText.get(norm)!,
+        themeNorm: norm,
+        model: config.embedding.model,
+        inputHash: inputHash(EMBEDDING_VERSION, norm),
+        embedding,
+      });
+      result.set(norm, embedding);
+    }
+  };
+  await withSharedClaim(db, true, missing.map((norm) => themeDocumentClaimKey(config.embedding.model, norm)),
+    trx => work(trx, true));
   return result;
 }
 
@@ -425,8 +487,9 @@ export async function ensureThemeQueryEmbeddings(
   config: EnrichConfig,
   cacheOnly = false,
   workspaceId?: string,
+  signal?: AbortSignal,
 ): Promise<Map<string, number[]>> {
-  if (workspaceId) return ensureWorkspaceThemeQueries(db, workspaceId, themes, config, cacheOnly);
+  if (workspaceId) return ensureWorkspaceThemeQueries(db, workspaceId, themes, config, cacheOnly, signal);
   themes = await sharedThemeTexts(db, themes);
   const normToText = new Map<string, string>();
   for (const theme of themes) {
@@ -439,7 +502,7 @@ export async function ensureThemeQueryEmbeddings(
 
   // Ensure a row exists for every theme (computes document embeddings only if
   // the theme is genuinely new).
-  if (!cacheOnly) await ensureThemeEmbeddings(db, [...normToText.values()], config);
+  if (!cacheOnly) await ensureThemeEmbeddings(db, [...normToText.values()], config, false, signal);
 
   const missing: Array<{ norm: string; text: string }> = [];
   const haveQuery = new Set<string>();
@@ -456,19 +519,38 @@ export async function ensureThemeQueryEmbeddings(
 
   if (cacheOnly || missing.length === 0) return result;
 
-  const vectors = await embedMany(
-    db,
-    config.embedding,
-    missing.map((m) => queryEmbeddingInput(m.text, config.embedding.queryTemplate)),
-    config.embeddingBatchSize,
-  );
-  for (let i = 0; i < missing.length; i++) {
-    const { norm, text } = missing[i]!;
-    const embedding = vectors[i];
-    if (!embedding || embedding.length === 0) continue;
-    await updateThemeQueryEmbedding(db, norm, config.embedding, embedding);
-    result.set(text, embedding);
-  }
+  const work = async (conn: Kysely<Database>, afterClaim: boolean): Promise<void> => {
+    let todo = missing;
+    if (afterClaim) {
+      const found = new Set<string>();
+      for (const row of await loadThemeEmbeddings(conn, missing.map((m) => m.norm))) {
+        const current = row.model === config.embedding.model && (row.query_template ?? '') === (config.embedding.queryTemplate ?? '');
+        if (current && row.query_embedding && row.query_embedding.length > 0) {
+          result.set(normToText.get(row.theme_norm) ?? row.theme_text, row.query_embedding);
+          found.add(row.theme_norm);
+        }
+      }
+      todo = missing.filter((m) => !found.has(m.norm) && !result.has(m.text));
+    }
+    if (todo.length === 0) return;
+    const vectors = await embedMany(
+      conn,
+      config.embedding,
+      todo.map((m) => queryEmbeddingInput(m.text, config.embedding.queryTemplate)),
+      config.embeddingBatchSize,
+      undefined,
+      signal,
+    );
+    for (let i = 0; i < todo.length; i++) {
+      const { norm, text } = todo[i]!;
+      const embedding = vectors[i];
+      if (!embedding || embedding.length === 0) continue;
+      await updateThemeQueryEmbedding(conn, norm, config.embedding, embedding);
+      result.set(text, embedding);
+    }
+  };
+  await withSharedClaim(db, true, missing.map((m) => themeQueryClaimKey(config.embedding.model,
+    config.embedding.queryTemplate ?? '', m.norm)), trx => work(trx, true));
   return result;
 }
 
@@ -483,6 +565,7 @@ export async function ensureStoryQueryEmbeddings(
   config: EnrichConfig,
   cacheOnly = false,
   workspaceId?: string,
+  signal?: AbortSignal,
 ): Promise<Map<string, number[]>> {
   const result = new Map<string, number[]>();
   const unique = [...new Set(itemIds)];
@@ -521,29 +604,53 @@ export async function ensureStoryQueryEmbeddings(
   const byOwner = new Map<string | null, typeof inputs>();
   for (const entry of missing) byOwner.set(entry.owner, [...(byOwner.get(entry.owner) ?? []), entry]);
   for (const [owner, entries] of byOwner) {
-    const vectors = await embedMany(db, config.embedding, entries.map(entry => entry.text), config.embeddingBatchSize, owner);
-    for (let i = 0; i < entries.length; i++) {
-      const { itemId, text } = entries[i]!;
-      const embedding = vectors[i];
-      if (!embedding || embedding.length === 0) continue;
-      await insertEnrichment(db, {
-        itemId,
-        kind: EMBEDDING_QUERY_KIND,
-        inputHash: inputHash(EMBEDDING_QUERY_VERSION, text),
-        promptVersion: EMBEDDING_QUERY_VERSION,
-        model: config.embedding.model,
-        status: 'done',
-        output: { embedding },
-        error: null,
-      });
-      result.set(itemId, embedding);
+    const work = async (conn: Kysely<Database>, afterClaim: boolean): Promise<void> => {
+      let todo = entries;
+      if (afterClaim) {
+        const stillMissing: typeof entries = [];
+        for (const entry of entries) {
+          const hash = inputHash(EMBEDDING_QUERY_VERSION, entry.text);
+          const existing = await getEnrichment(conn, entry.itemId, EMBEDDING_QUERY_KIND, hash, EMBEDDING_QUERY_VERSION);
+          const vec = existing?.status === 'done' && existing.model === config.embedding.model
+            ? (existing.output as { embedding?: number[] } | undefined)?.embedding
+            : undefined;
+          if (vec && vec.length > 0) result.set(entry.itemId, vec);
+          else stillMissing.push(entry);
+        }
+        todo = stillMissing;
+        if (!todo.length) return;
+      }
+      const vectors = await embedMany(conn, config.embedding, todo.map(entry => entry.text), config.embeddingBatchSize, owner, signal);
+      for (let i = 0; i < todo.length; i++) {
+        const { itemId, text } = todo[i]!;
+        const embedding = vectors[i];
+        if (!embedding || embedding.length === 0) continue;
+        await insertEnrichment(conn, {
+          itemId,
+          kind: EMBEDDING_QUERY_KIND,
+          inputHash: inputHash(EMBEDDING_QUERY_VERSION, text),
+          promptVersion: EMBEDDING_QUERY_VERSION,
+          model: config.embedding.model,
+          status: 'done',
+          output: { embedding },
+          error: null,
+        });
+        result.set(itemId, embedding);
+      }
+    };
+    if (owner === null) {
+      await withSharedClaim(db, true, entries.map(entry => enrichmentClaimKey(entry.itemId, EMBEDDING_QUERY_KIND,
+        inputHash(EMBEDDING_QUERY_VERSION, entry.text), EMBEDDING_QUERY_VERSION, config.embedding.model)),
+        trx => work(trx, true));
+    } else {
+      await work(db, false);
     }
   }
   return result;
 }
 
 /** Same query path as themes, but private text is cached only in its owning workspace and model. */
-async function ensureWorkspaceThemeQueries(db: Kysely<Database>, workspace: string, texts: string[], config: EnrichConfig, cacheOnly: boolean) {
+async function ensureWorkspaceThemeQueries(db: Kysely<Database>, workspace: string, texts: string[], config: EnrichConfig, cacheOnly: boolean, signal?: AbortSignal) {
   const result=new Map<string,number[]>();
   if(!texts.length)return result;
   const unique=new Map(texts.map(t=>[normalizeTheme(t),t]));
@@ -553,13 +660,25 @@ async function ensureWorkspaceThemeQueries(db: Kysely<Database>, workspace: stri
   const vectors=new Map(rows.map(r=>[r.theme_norm,r.query_embedding]));
   const missing=[...unique.keys()].filter(n=>!vectors.has(n));
   if(!cacheOnly && missing.length) {
-    const embedded=await embedMany(db,config.embedding,missing.map(n=>queryEmbeddingInput(unique.get(n)!,config.embedding.queryTemplate)),config.embeddingBatchSize,workspace);
-    for(let i=0;i<missing.length;i++) {
-      const vec=embedded[i];if(!vec?.length||!vec.every(Number.isFinite)||!vec.some(v=>v!==0))continue;
-      await sql`insert into workspace_theme_embedding(workspace_id,theme_norm,model,query_embedding)
-        values(${workspace},${missing[i]!},${model},${toRealArrayLiteral(vec)}::real[]) on conflict do nothing`.execute(db);
-      vectors.set(missing[i]!,vec);
-    }
+    const work = async (conn: Kysely<Database>, afterClaim: boolean) => {
+      let todo = missing;
+      if (afterClaim) {
+        const fresh = (await sql<{theme_norm:string;query_embedding:number[]}>`select theme_norm,query_embedding from workspace_theme_embedding
+          where workspace_id=${workspace} and model=${model} and theme_norm=any(${missing}::text[])`.execute(conn)).rows;
+        for (const row of fresh) vectors.set(row.theme_norm,row.query_embedding);
+        todo = missing.filter(n => !vectors.has(n));
+      }
+      if (!todo.length) return;
+      const embedded=await embedMany(conn,config.embedding,todo.map(n=>queryEmbeddingInput(unique.get(n)!,config.embedding.queryTemplate)),
+        config.embeddingBatchSize,workspace,signal);
+      for(let i=0;i<todo.length;i++) {
+        const vec=embedded[i];if(!vec?.length||!vec.every(Number.isFinite)||!vec.some(v=>v!==0))continue;
+        await sql`insert into workspace_theme_embedding(workspace_id,theme_norm,model,query_embedding)
+          values(${workspace},${todo[i]!},${model},${toRealArrayLiteral(vec)}::real[]) on conflict do nothing`.execute(conn);
+        vectors.set(todo[i]!,vec);
+      }
+    };
+    await withSharedClaim(db, true, missing.map(n => workspaceThemeClaimKey(workspace, model, n)), trx => work(trx, true));
   }
   for(const text of texts) {const vec=vectors.get(normalizeTheme(text));if(vec)result.set(text,vec);}
   return result;

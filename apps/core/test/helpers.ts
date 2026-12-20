@@ -32,7 +32,7 @@ const bootstrapSql = readFileSync(
  * config to create/drop the database; the roles are created cluster-wide and
  * are idempotent.
  */
-export async function setupTestDb(): Promise<TestDb> {
+export async function setupTestDb(options: { systemPoolMax?: number } = {}): Promise<TestDb> {
   const base = readConfig();
   const name = `lf_test_${process.pid}_${randomBytes(4).toString('hex')}`;
 
@@ -64,7 +64,7 @@ export async function setupTestDb(): Promise<TestDb> {
   await migrate(createKysely(ownerPool));
   await ownerPool.end();
 
-  const systemPool = createPool(config, config.system);
+  const systemPool = createPool(config, config.system, { max: options.systemPoolMax });
   await migrateGraphileWorker(systemPool);
 
   const appPool = createPool(config, config.app);
