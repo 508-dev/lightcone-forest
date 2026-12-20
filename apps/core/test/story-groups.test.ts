@@ -234,7 +234,7 @@ test('a newsletter digest entry, a feed story and an HN story about one event re
   for (const [source, href] of links) assert.equal(href, own[source]!, source);
 });
 
-test('band answers are cached per workspace: a rebuild asks nothing new, another workspace asks for itself, and nobody reads another workspace\'s answers', async () => {
+test('band answers: shared-item pairs are cached once for all workspaces, personal pairs stay per workspace', async () => {
   const model = await fakeJudge('yes');
   try {
     const a = await createWorkspaceUser(t.systemDb, 'Cache A', 'reader');
@@ -261,24 +261,41 @@ test('band answers are cached per workspace: a rebuild asks nothing new, another
     assert.equal(model.requests.length, 1, 'a rebuild asks nothing new');
     assert.deepEqual((await traceOf(a)).grouping.questions.map(q => [q.answer, q.cached]), [[true, true]]);
     await buildEditionForWorkspace(t.systemDb, b.workspaceId, '2026-12-11', opts);
-    assert.equal(model.requests.length, 2, 'another workspace never uses this one\'s answers');
+    assert.equal(model.requests.length, 1, 'another workspace reuses the shared pair answer');
+    assert.deepEqual((await traceOf(b)).grouping.questions.map(q => [q.answer, q.cached]), [[true, true]]);
     const visible = (ws: { userId: string; workspaceId: string }) => withUserScope(t.appDb, ws.userId, ws.workspaceId, async db =>
       (await sql<{ workspace_id: string }>`select workspace_id from story_pair_answer`.execute(db)).rows.map(r => r.workspace_id));
-    assert.deepEqual(await visible(a), [a.workspaceId]);
-    assert.deepEqual(await visible(b), [b.workspaceId]);
-    // A dry run reuses answers but never asks or writes.
+    assert.deepEqual(await visible(a), []);
+    assert.deepEqual(await visible(b), []);
+    assert.equal((await sql<{ n: number }>`select count(*)::int as n from story_pair_answer_shared`.execute(t.systemDb)).rows[0]!.n, 1);
+
+    // A personal pair stays in the workspace's own cache and is not shared with another workspace's rows.
+    const personal = await createWorkspaceUser(t.systemDb, 'Cache Personal', 'reader');
+    const pFeeds: string[] = [];
+    for (const n of [1, 2]) {
+      const feed = await addFeed(t.systemDb, personal.workspaceId, `https://personal-${n}.example.test/rss`, { title: `Personal ${n}`, personal: true });
+      pFeeds.push(feed);
+      for (const key of ['grouping.meaning_threshold', 'grouping.meaning_band'] as const) await setSetting(t.systemDb, personal.workspaceId, key, key === 'grouping.meaning_threshold' ? 0.9 : 0.5);
+      await ingestSource(t.systemDb, feed, Array.from({ length: 7 }, (_, i) => ({ sourcePlatform: 'rss', sourceId: `personal-${n}-${i}`,
+        type: 'article', title: `Personal story ${n}-${i}`, url: `https://personal-${n}.example.test/story/${i}`, published: '2026-12-11T06:00:00.000Z' })));
+    }
+    const pRows = [...await itemIds(pFeeds[0]!), ...await itemIds(pFeeds[1]!)];
+    await summarize(pRows.map(r => r.id), i => i === 0 ? mix([[0, Math.sqrt(0.85)], [1, Math.sqrt(0.15)]]) : i === 7 ? mix([[0, Math.sqrt(0.85)], [1, -Math.sqrt(0.15)]]) : basis(10 + i));
+    const requestsBefore = model.requests.length;
+    await buildEditionForWorkspace(t.systemDb, personal.workspaceId, '2026-12-11', opts);
+    assert.equal(model.requests.length, requestsBefore + 1, 'the personal pair was asked');
+    assert.deepEqual(await visible(personal), [personal.workspaceId], 'personal pair answer is stored per workspace');
+    assert.equal((await sql<{ n: number }>`select count(*)::int as n from story_pair_answer_shared`.execute(t.systemDb)).rows[0]!.n, 1,
+      'personal pair never enters the shared cache');
+
+    // A dry run reuses a shared answer but never asks or writes.
     const c = await createWorkspaceUser(t.systemDb, 'Cache C', 'reader');
     await addFeed(t.systemDb, c.workspaceId, 'https://one.example.test/rss', { title: 'One' });
     await addFeed(t.systemDb, c.workspaceId, 'https://two.example.test/rss', { title: 'Two' });
     for (const key of ['grouping.meaning_threshold', 'grouping.meaning_band'] as const) await setSetting(t.systemDb, c.workspaceId, key, key === 'grouping.meaning_threshold' ? 0.9 : 0.5);
     const dry = await withSystem(t.systemDb, db => buildEditionForWorkspace(db, c.workspaceId, '2026-12-11', { ...opts, dryRun: true }));
-    assert.equal(model.requests.length, 2);
-    assert.deepEqual((dry!.trace as { grouping: { questions: Array<{ answer: boolean | null }> } }).grouping.questions.map(q => q.answer), [null]);
-    // A model that's down keeps the pair apart, and says so in the trace.
-    const down = await buildEditionForWorkspace(t.systemDb, c.workspaceId, '2026-12-11', { ...opts, enrichConfig: enrichFor(await deadUrl()) });
-    const trace = (await sql<{ trace: { dedupeHits: number; grouping: { errors: string[] } } }>`select trace from edition where id=${down!.editionId}`.execute(t.systemDb)).rows[0]!.trace;
-    assert.equal(trace.dedupeHits, 0);
-    assert.deepEqual(trace.grouping.errors, ['model-failed']);
+    assert.equal(model.requests.length, requestsBefore + 1);
+    assert.deepEqual((dry!.trace as { grouping: { questions: Array<{ answer: boolean | null; cached: boolean }> } }).grouping.questions.map(q => [q.answer, q.cached]), [[true, true]]);
   } finally { await model.close(); }
 });
 

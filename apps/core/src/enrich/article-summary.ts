@@ -5,7 +5,7 @@ import type { EnrichConfig } from './config.ts';
 import { inputHash } from './hash.ts';
 import { getDoneEnrichment, getEnrichment, insertEnrichment, loadItem } from './db.ts';
 import { completeJson } from './complete.ts';
-import { enrichmentChanged, enrichmentClaimKey, enrichmentSnapshot, storedStatus, withSharedClaim } from './claim.ts';
+import { adoptStoredStatus, claimsActive, enrichmentClaimKey, withWorkClaim } from './claim.ts';
 
 export const ARTICLE_SUMMARY_KIND = 'article_summary';
 /** The "model" recorded for a summary taken verbatim from a newsletter's own blurb. */
@@ -82,55 +82,52 @@ export async function runArticleSummary(
   }
 
   const hash = inputHash(PROMPT_VERSION, text);
-  const existing = await getEnrichment(db, itemId, ARTICLE_SUMMARY_KIND, hash, PROMPT_VERSION);
-  if (existing && existing.status === 'done') return 'skipped';
-  const before = enrichmentSnapshot(existing);
-
-  const work = async (conn: Kysely<Database>, afterClaim: boolean): Promise<EnrichStatus> => {
-    if (afterClaim) {
-      const stored = await getEnrichment(conn, itemId, ARTICLE_SUMMARY_KIND, hash, PROMPT_VERSION);
-      if (enrichmentChanged(before, stored)) return storedStatus(stored!);
-    }
-    const input = text.slice(0, config.articleSummaryMaxInput);
-    try {
-      const output = await completeJson(
-        conn,
-        ARTICLE_SUMMARY_KIND,
-        config.articleSummary,
-        [
-          { role: 'system', content: SYSTEM_PROMPT },
-          { role: 'user', content: input },
-        ],
-        articleSummarySchema,
-        { signal: opts.signal },
-      );
-      await insertEnrichment(conn, {
-        itemId,
-        kind: ARTICLE_SUMMARY_KIND,
-        inputHash: hash,
-        promptVersion: PROMPT_VERSION,
-        model,
-        status: 'done',
-        output: output as unknown as Record<string, unknown>,
-        error: null,
-      });
-      return 'done';
-    } catch (error) {
-      await insertEnrichment(conn, {
-        itemId,
-        kind: ARTICLE_SUMMARY_KIND,
-        inputHash: hash,
-        promptVersion: PROMPT_VERSION,
-        model,
-        status: 'failed',
-        output: null,
-        error: modelErrorCode(error),
-      });
-      return 'failed';
-    }
-  };
   const shared = item?.owner_workspace_id === null;
-  return withSharedClaim(db, shared, [enrichmentClaimKey(itemId, ARTICLE_SUMMARY_KIND, hash, PROMPT_VERSION, model)],
-    trx => work(trx, shared));
+  const check = async (): Promise<{ value: EnrichStatus } | null> => {
+    const stored = await getEnrichment(db, itemId, ARTICLE_SUMMARY_KIND, hash, PROMPT_VERSION);
+    const adopted = adoptStoredStatus(stored, { claims: shared && claimsActive(), negativeCache: true });
+    return adopted ? { value: adopted } : null;
+  };
+  return withWorkClaim(db, shared, [enrichmentClaimKey(itemId, ARTICLE_SUMMARY_KIND, hash, PROMPT_VERSION, model)],
+    { signal: opts.signal, check }, async () => {
+      const input = text.slice(0, config.articleSummaryMaxInput);
+      try {
+        const output = await completeJson(
+          db,
+          ARTICLE_SUMMARY_KIND,
+          config.articleSummary,
+          [
+            { role: 'system', content: SYSTEM_PROMPT },
+            { role: 'user', content: input },
+          ],
+          articleSummarySchema,
+          { signal: opts.signal },
+        );
+        await insertEnrichment(db, {
+          itemId,
+          kind: ARTICLE_SUMMARY_KIND,
+          inputHash: hash,
+          promptVersion: PROMPT_VERSION,
+          model,
+          status: 'done',
+          output: output as unknown as Record<string, unknown>,
+          error: null,
+        });
+        return 'done';
+      } catch (error) {
+        if (opts.signal?.aborted) throw error;
+        await insertEnrichment(db, {
+          itemId,
+          kind: ARTICLE_SUMMARY_KIND,
+          inputHash: hash,
+          promptVersion: PROMPT_VERSION,
+          model,
+          status: 'failed',
+          output: null,
+          error: modelErrorCode(error),
+        });
+        return 'failed';
+      }
+    });
 }
 import { modelErrorCode } from './errors.ts';

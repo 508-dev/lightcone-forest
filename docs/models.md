@@ -11,6 +11,10 @@ The instance admin sets both under **Settings → Models**. Environment variable
 where each value comes from. Nothing is assumed: with neither set, the endpoint is "not set" and
 the steps that need it say so.
 
+Model requests time out after 180 seconds. Pipeline chat and embedding calls retry a network error,
+408, 429 or 5xx up to three times with short waits; the Settings → Models Test button makes one
+short request with a 20-second timeout and uses a reserved slot beside the pipeline calls.
+
 On the page, each endpoint has a base URL, a model name and an optional API key.
 
 - **Presets** fill in the base URL only.

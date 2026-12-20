@@ -32,7 +32,7 @@ const bootstrapSql = readFileSync(
  * config to create/drop the database; the roles are created cluster-wide and
  * are idempotent.
  */
-export async function setupTestDb(options: { systemPoolMax?: number } = {}): Promise<TestDb> {
+export async function setupTestDb(options: { systemPoolMax?: number; idleInTransactionTimeoutMs?: number } = {}): Promise<TestDb> {
   const base = readConfig();
   const name = `lf_test_${process.pid}_${randomBytes(4).toString('hex')}`;
 
@@ -56,6 +56,9 @@ export async function setupTestDb(options: { systemPoolMax?: number } = {}): Pro
   });
   await dbClient.connect();
   await dbClient.query(bootstrapSql);
+  if (options.idleInTransactionTimeoutMs !== undefined) {
+    await dbClient.query(`alter database "${name}" set idle_in_transaction_session_timeout = '${Math.max(1, Math.floor(options.idleInTransactionTimeoutMs))}ms'`);
+  }
   await dbClient.end();
 
   const config: DbConfig = { ...base.db, database: name };

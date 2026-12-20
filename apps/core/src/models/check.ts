@@ -39,7 +39,7 @@ function displayHost(baseUrl: string): string {
 
 export async function checkChat(cfg: LlmFeatureConfig): Promise<CheckResult> {
   try {
-    await chatOnce(cfg, [{ role: 'user', content: 'Reply with the word OK.' }], { maxTokens: 5, timeoutMs: TIMEOUT_MS });
+    await chatOnce(cfg, [{ role: 'user', content: 'Reply with the word OK.' }], { maxTokens: 5, timeoutMs: TIMEOUT_MS, interactive: true });
     return { ok: true, kind: 'works', message: `Works: ${cfg.model} answered.` };
   } catch (error) {
     return describeFailure(error, cfg);
@@ -48,7 +48,7 @@ export async function checkChat(cfg: LlmFeatureConfig): Promise<CheckResult> {
 
 export async function checkEmbedding(cfg: LlmFeatureConfig): Promise<CheckResult> {
   try {
-    const { vectors: [vector] } = await embedOnce(cfg, ['Lightcone Forest connection test'], { timeoutMs: TIMEOUT_MS });
+    const { vectors: [vector] } = await embedOnce(cfg, ['Lightcone Forest connection test'], { timeoutMs: TIMEOUT_MS, interactive: true });
     if (!vector?.length || !vector.every(Number.isFinite)) {
       return { ok: false, kind: 'answer', message: 'The server answered without a vector. Check that this is an embedding model.' };
     }

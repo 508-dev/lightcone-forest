@@ -551,7 +551,7 @@ export async function buildEditionForWorkspace(
   // M8: the same news event from several sources is one story. A dry run asks no model; it uses cached answers.
   const judgeCfg = opts.enrichConfig.articleSummary;
   const grouping = await groupDay(db,workspaceId,stories.map(s=>dayCandidate(s,byItem.get(s.id))),{settings:settings.grouping,
-    judge:opts.dryRun?undefined:modelJudge(db,workspaceId,judgeCfg,!opts.dryRun,opts.signal),check:opts.check,record:!opts.dryRun,model:judgeCfg.model});
+    judge:opts.dryRun?undefined:modelJudge(db,workspaceId,judgeCfg,!opts.dryRun,opts.signal),check:opts.check,signal:opts.signal,record:!opts.dryRun,model:judgeCfg.model});
   const groupOf = new Map(grouping.groups.flatMap(g=>g.items.map(i=>[i.id,g] as const)));
   const sectionEngagement = new Map<string,number>();
   for (const group of [hn, stories.filter(s=>s.is_reddit)]) {

@@ -229,7 +229,7 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
     async scheduleView(session:Session) {
       await requireAdmin(session);
       const [hours,lead]=await Promise.all([catchUpHours(systemDb),leadMinutes(systemDb)]),now=new Date();
-      return {hours,lead,workspaces:(await listSchedules(systemDb)).map(s=>({...s,next:nextSlot(s,s.timezone,now,hours)}))};
+      return {hours,lead,workspaces:(await listSchedules(systemDb)).map(s=>({...s,next:nextSlot(s,s.timezone,now,hours,lead)}))};
     },
     async saveSchedule(session:Session,workspaceId:string,input:{enabled:boolean;time:string}) {
       await requireAdmin(session);
@@ -247,7 +247,8 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
     async scheduleFor(session:Session) {
       await scoped(session,db=>authorizeWorkspace(db,session));
       const [row]=await listSchedules(systemDb,session.workspaceId);
-      return row?{...row,next:nextSlot(row,row.timezone,new Date(),await catchUpHours(systemDb))}:null;
+      const hours=await catchUpHours(systemDb),lead=await leadMinutes(systemDb);
+      return row?{...row,next:nextSlot(row,row.timezone,new Date(),hours,lead)}:null;
     },
     async modelsView(session:Session) {
       await requireAdmin(session);
