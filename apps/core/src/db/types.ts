@@ -189,6 +189,17 @@ export interface WorkspaceSetting {
   updated_at: Date;
 }
 
+export interface AdminAction {
+  id: string;
+  actor_user_id: string | null;
+  target_user_id: string | null;
+  source: 'console' | 'cli';
+  action: 'suspend' | 'unsuspend' | 'plan_assign' | 'export';
+  note: string | null;
+  detail: unknown;
+  created_at: Date;
+}
+
 export interface Database {
   workspace: Workspace;
   app_user: AppUser;
@@ -207,4 +218,5 @@ export interface Database {
   workspace_setting: WorkspaceSetting;
   quota_plan: QuotaPlan;
   quota_exclusion: QuotaExclusion;
+  admin_action: AdminAction;
 }
