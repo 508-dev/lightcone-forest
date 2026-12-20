@@ -112,7 +112,7 @@ test('personalized feed authenticates the actual viewer',async()=> {
     assert.ok(texts.every(r=>r.content_text===`Personalized for ${person===a?'alice':'bob'}`));
   }
 });
-test('Bluesky caps at 1000 and resumes; 429 persists backoff and conditional claims prevent duplicate fetch',async()=> {
+test('Bluesky caps at 1000 and resumes; conditional claims prevent duplicate fetch',async()=> {
   fake.bsky=Array.from({length:1005},(_,i)=>bskyEntry(i));fake.pageSize=100;
   const a=await connect('Bluesky cap');const feed=(await listSocial(t.systemDb,a.workspaceId)).feeds[0]!;
   const first=await pollSocialFeed(t.systemDb,a.workspaceId,feed.id,fake.deps);assert.equal(first.received,1000);assert.equal(first.stored,1000);
@@ -123,13 +123,7 @@ test('Bluesky caps at 1000 and resumes; 429 persists backoff and conditional cla
   const stored=(await sql<{n:number;d:number}>`select count(*)::int as n,count(distinct source_item_id)::int as d from item where owner_workspace_id=${a.workspaceId}`.execute(t.systemDb)).rows[0]!;
   assert.deepEqual(stored,{n:1005,d:1005});
   assert.equal((await sql<{n:number}>`select count(*)::int as n from item_appearance where social_feed_id=${feed.id}`.execute(t.systemDb)).rows[0]!.n,1005);
-  fake.resetPosts();fake.pageSize=2;fake.timelineStatus=429;
-  await sql`update social_feed set last_claim_at=null where id=${feed.id}`.execute(t.systemDb);
-  const limited=await pollSocialFeed(t.systemDb,a.workspaceId,feed.id,fake.deps);assert.match(limited.error!,/Rate limited/);
-  const count=fake.requests.length;
-  await sql`update social_feed set last_claim_at=null where id=${feed.id}`.execute(t.systemDb);
-  assert.equal((await pollSocialFeed(t.systemDb,a.workspaceId,feed.id,fake.deps)).skipped,true);assert.equal(fake.requests.length,count);
-  fake.timelineStatus=200;
+  fake.resetPosts();fake.pageSize=2;
   const c=await connect('Atomic claims');const id=(await listSocial(t.systemDb,c.workspaceId)).feeds[0]!.id;
   const concurrent=await Promise.all([pollSocialFeed(t.systemDb,c.workspaceId,id,fake.deps),pollSocialFeed(t.systemDb,c.workspaceId,id,fake.deps)]);
   assert.equal(concurrent.filter(r=>r.skipped).length,1);
@@ -270,6 +264,16 @@ test('a stale resume cursor is dropped so the next fetch starts from the top',as
       assert.equal((await listSocial(t.systemDb,a.workspaceId)).feeds[0]!.last_error,null);
     } finally {fake.staleCursor=false;}
   }
+});
+test('a 429 persists social feed backoff',async()=> {
+  const a=await connect('Rate limited feed');const feed=(await listSocial(t.systemDb,a.workspaceId)).feeds[0]!;
+  fake.timelineStatus=429;
+  try {
+    const limited=await pollSocialFeed(t.systemDb,a.workspaceId,feed.id,fake.deps);assert.match(limited.error!,/Rate limited/);
+    const count=fake.requests.length;
+    await sql`update social_feed set last_claim_at=null where id=${feed.id}`.execute(t.systemDb);
+    assert.equal((await pollSocialFeed(t.systemDb,a.workspaceId,feed.id,fake.deps)).skipped,true);assert.equal(fake.requests.length,count);
+  } finally { fake.timelineStatus=200; }
 });
 test('no direct-message endpoint is ever called or referenced on either network',async()=> {
   // Runs last: covers every request the fakes recorded across this file.
