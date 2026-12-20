@@ -14,6 +14,7 @@ import { httpUrl } from '../../feeds/sanitize.ts';
 import { authorizeFeed } from './system-actions.ts';
 import { AddressLimiter, clientAddress } from './protection.ts';
 import { QuotaError } from '../../quotas.ts';
+import { packAddMessage, packRemoveMessage } from '../../packs/actions.ts';
 import type { Context } from 'hono';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
 import { html, join, page, notices, invalid, fieldError, type Html } from './html.ts';
@@ -92,7 +93,7 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const session = c.get('session'); const flash = await ctx.auth.takeFlash(session);
     const {rows,settings} = await scoped(session, async db => ({rows:await sourceRows(db,session.workspaceId),settings:await loadEditionSettings(db,session.workspaceId)}));
     const folders = folderNames(rows);
-    const social=await ctx.actions.socialList(session);
+    const [social, packs] = await Promise.all([ctx.actions.socialList(session), ctx.actions.listPacks(session)]);
     const groups = folders.map((folder,index) => html`<section><h2>${folder || 'Feeds'}</h2>
       <form data-swap="#main" method="post" action="/sources/folders/order">${hiddenCsrf(session)}<input type="hidden" name="folder" value="${folder}">
       <button name="direction" value="up" ${index===0?html`disabled`:html``} aria-label="Move ${folder || 'Feeds'} up">↑ Up</button>
@@ -101,6 +102,15 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <label for="rename-${index}">Rename folder</label><input id="rename-${index}" name="name" value="${folder}" maxlength="200" ${invalid(`rename-${index}`,flash.errors)}>${fieldError(`rename-${index}`,flash.errors)}<input type="hidden" name="errorField" value="rename-${index}"><button>Rename</button></form>
       ${join(rows.filter(r=>r.kind==='rss'&&!r.ended_at&&(r.folder ?? '')===folder).map(r=>feedRow(r,session,settings.timezone,folders,flash.errors)))}</section>`);
     return c.html(page('Sources & feeds',html`${notices(flash)}
+      ${packs.length ? html`<section id="starter-packs"><h2>Starter packs</h2>
+        <p>Add a set of good feeds in one click. Each pack subscribes its public feeds in folders, and shared sources are reused.</p>
+        ${join(packs.map(pack => html`<article class="feed pack"><h3>${pack.name}</h3>
+          <p>${pack.description}</p>
+          <p>${pack.feedCount} ${pack.feedCount===1?'feed':'feeds'} · ${pack.complete?'Added':pack.added?`Partly added (${pack.linkedCount} of ${pack.feedCount} feeds)`:'Not added'}</p>
+          <div class="actions">
+            ${!pack.complete ? html`<form method="post" action="/sources/packs/${pack.id}/add">${hiddenCsrf(session)}<button aria-label="${pack.added?`Add remaining feeds from ${pack.name}`:`Add ${pack.name}`}">${pack.added?'Add remaining':'Add'}</button></form>` : html``}
+            ${pack.added ? html`<form method="post" action="/sources/packs/${pack.id}/remove">${hiddenCsrf(session)}<button aria-label="Remove ${pack.name}">Remove</button></form>` : html``}
+          </div></article>`))}</section>` : html``}
       <section id="hacker-news"><h2>Hacker News subscription</h2>${rows.some(r=>r.kind==='hn'&&!r.ended_at)?html`<p>Subscribed. Fetch from Today.</p>`:html`
       <form data-swap="#main" method="post" action="/sources/hn/subscribe">${hiddenCsrf(session)}<button>Subscribe to Hacker News</button></form>`}</section>
       ${newsletterSection(await ctx.actions.mailboxInfo(session),session,ctx.actions.socialAvailable(),await ctx.actions.pythonAvailable(),flash.errors)}
@@ -113,7 +123,7 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <form method="get" action="/sources/export-opml"><label><input type="checkbox" name="personal" value="1"> Include my personal feeds (their addresses may be private)</label>
       <button>Export OPML</button></form></section>
       ${rows.some(r=>r.kind==='hn'&&!r.ended_at)?html`<section><h2>Hacker News</h2>${join(rows.filter(r=>r.kind==='hn'&&!r.ended_at).map(r=>feedRow(r,session,settings.timezone,folders)))}</section>`:html``}
-      ${join(groups)}${!rows.length?html`<p>No sources yet. Add a feed or import an OPML file to get started.</p>`:html``}
+      ${join(groups)}${!rows.length?html`<p>No sources yet. ${packs.length?'Choose a starter pack above, add a feed':'Add a feed'} or import an OPML file to get started.</p>`:html``}
       ${rows.some(r=>r.platform==='email'&&!r.ended_at)?html`<section><h2>Newsletters</h2>${join(rows.filter(r=>r.platform==='email'&&!r.ended_at).map(r=>feedRow(r,session,settings.timezone,folders)))}</section>`:html``}
       ${rows.some(r=>r.platform==='reddit')?html`<section><h2>Reddit</h2>${join(rows.filter(r=>r.platform==='reddit').map(r=>feedRow(r,session,settings.timezone,folders)))}</section>`:html``}
       <section><h2>Unsubscribed</h2>${join(rows.filter(r=>r.kind==='rss'&&r.ended_at).map(r=>feedRow(r,session,settings.timezone,folders)))}</section>`,session));
@@ -261,5 +271,17 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         and exists(select 1 from source s where s.id=sub.source_id and s.kind='rss')`.execute(db);
     });
     await ctx.auth.flash(session,{message:'Folder order updated.'}); return c.redirect('/sources',303);
+  });
+  app.post('/sources/packs/:id/add', async c => {
+    const session = c.get('session');
+    const result = await ctx.actions.addPack(session, c.req.param('id'));
+    await ctx.auth.flash(session, { message: packAddMessage(result.packName, result) });
+    return c.redirect('/sources#starter-packs', 303);
+  });
+  app.post('/sources/packs/:id/remove', async c => {
+    const session = c.get('session');
+    const result = await ctx.actions.removePack(session, c.req.param('id'));
+    await ctx.auth.flash(session, { message: packRemoveMessage(result.packName, result) });
+    return c.redirect('/sources#starter-packs', 303);
   });
 }

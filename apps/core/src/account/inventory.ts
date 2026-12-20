@@ -99,7 +99,7 @@ export const ACCOUNT_INVENTORY: Readonly<Record<string, TableInventory>> = {
   },
   subscription: {
     link: 'workspace and source',
-    export: { mode: 'include', note: 'Active RSS subscriptions in subscriptions.opml; source metadata in sources.json.' },
+    export: { mode: 'include', note: 'Active RSS subscriptions in subscriptions.opml; source metadata in sources.json. Pack provenance (pack_id) is not exported; imported feeds belong to the reader.' },
     delete: 'delete',
   },
   source_credential: {
