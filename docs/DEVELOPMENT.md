@@ -554,6 +554,8 @@ until every edition is ready, model calls per item and kind, peak concurrent
 model requests and server-side Postgres sessions, then drops the scratch
 database. Flags change the concurrency, slot counts and latencies, and `--fast`
 uses short latencies for quick development runs. It is not part of `pnpm test`.
+Very small scenarios lengthen the fake Hacker News text posts so there are enough
+vectors to exercise the centred story-pair check.
 
 **The tests share the cluster's roles.** Postgres roles belong to the whole
 server, not to one database, so the test databases are owned by and granted to
