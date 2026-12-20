@@ -12,6 +12,7 @@ import { STEPS, enqueueStep, recoverRuns, type Run, type StepName } from './runs
 import { configureJobConcurrency } from '../enrich/claim.ts';
 import { PREFETCH_ERROR_RETRY_MS, PREFETCH_WATCHDOG_MS, runSharedPrefetchJob, scheduleNextPrefetch, syncPrefetchSchedule, watchPrefetchSchedule } from '../prefetch/runner.ts';
 import type { SsrfDeps } from '../enrich/ssrf.ts';
+import { recordErrorSafely, unexpectedErrorCode } from '../operations/errors.ts';
 export interface StepResult { status?: 'done'|'skipped'|'failed'; message: string; counts?: Record<string,number> }
 export interface StepContext {
   run: Run; signal: AbortSignal; check: () => Promise<void>;
@@ -68,6 +69,9 @@ export function makePipelineTasks(db: Kysely<Database>, handlers: Handlers, shut
           message=${message} where run_id=${row.id} and name=${name}`.execute(db); }});
       await check();
     } catch (error) {
+      if (!shutdown.aborted && !controller.signal.aborted) {
+        await recordErrorSafely(db, { place: `task:pipeline_${name}`, code: error instanceof StepFailure ? 'job-failed' : 'unexpected-error', error });
+      }
       result={status:'failed',message:shutdown.aborted?'Interrupted when the core stopped. Start a new run.':
         controller.signal.aborted?'Stopped by the reader.':error instanceof StepFailure?error.message:'This step failed. Check its settings and try again.'};
     } finally { clearInterval(timer); shutdown.removeEventListener('abort',abort); }
@@ -124,7 +128,8 @@ export async function startJobs(pool: Pool, db: Kysely<Database>, handlers: Hand
           await runSharedPrefetchJob(db,config,{network:options.network,idleMs:options.prefetchIdleMs,signal:shutdown.signal});
         } catch(error) {
           if (shutdown.signal.aborted) return;
-          console.warn(`Shared background job failed; it will retry in 30 seconds. ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
+          await recordErrorSafely(db, { place: 'task:shared_prefetch', code: unexpectedErrorCode(error, 'job-failed'), error });
+          console.warn('Job runner: warning: task shared_prefetch (see lf errors)');
           await scheduleNextPrefetch(db,PREFETCH_ERROR_RETRY_MS).catch(()=>{});
         } finally {
           // Keep the task handler total even when model settings cannot be read.

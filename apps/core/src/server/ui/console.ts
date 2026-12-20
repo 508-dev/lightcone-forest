@@ -2,7 +2,7 @@ import type { Hono } from 'hono';
 import { statfs } from 'node:fs/promises';
 import type { Session } from '../../login-auth.ts';
 import {
-  ACCOUNT_SORTS, accountView, actionLog, databaseSize, feedHealthCounts, listAccounts,
+  ACCOUNT_SORTS, accountView, actionLog, databaseSize, errorSummary24h, feedHealthCounts, listAccounts,
   modelErrors24h, queueDepth, runsLast24h, sharedFeedHosts, type AccountSort,
 } from '../../console/queries.ts';
 import { accountsCsv, assignAccountPlan, logAdminAction, suspendAccount, unsuspendAccount } from '../../console/actions.ts';
@@ -91,9 +91,9 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const session = c.get('session');
     await requireAdmin(ctx, session);
     const flash = await ctx.auth.takeFlash(session);
-    const [queue, runs, feeds, hostRows, errors, dbBytes, actions, disk] = await Promise.all([
+    const [queue, runs, feeds, hostRows, errors, errorGroups, dbBytes, actions, disk] = await Promise.all([
       queueDepth(db), runsLast24h(db), feedHealthCounts(db), sharedFeedHosts(db),
-      modelErrors24h(db), databaseSize(db), actionLog(db, { limit: 50 }), diskFree(),
+      modelErrors24h(db), errorSummary24h(db), databaseSize(db), actionLog(db, { limit: 50 }), diskFree(),
     ]);
     const blocked = blockedHosts();
     // A host is named only with shared-source evidence and either at least 3 workspaces following
@@ -158,6 +158,13 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       </section>
       <section id="health-storage"><h2>Storage</h2>
         <p>Disk free: ${formatBytes(disk.freeBytes)}${disk.totalBytes !== null ? html` of ${formatBytes(disk.totalBytes)}` : html``}. Database size: ${formatBytes(dbBytes)}.</p>
+      </section>
+      <section id="health-errors"><h2>Recorded errors in the last 24 hours</h2>
+        <p>Unexpected errors with a time, a place, a sanitised code and stack frames only; no message text or reader data is stored. Kept for 14 days.</p>
+        ${errorGroups.length ? html`<div class="table-wrap"><table><caption>Recorded errors by code</caption>
+          <thead><tr><th scope="col">Code</th><th scope="col">Count</th><th scope="col">Last</th></tr></thead>
+          <tbody>${join(errorGroups.map(row => html`<tr><th scope="row">${row.code}</th><td>${row.count}</td><td>${localTime(row.last_at, 'UTC')}</td></tr>`))}</tbody>
+        </table></div>` : html`<p>No recorded errors in the last 24 hours.</p>`}
       </section>
       <section id="action-log"><h2>Action log</h2>
         <p>The 50 most recent operator actions.</p>

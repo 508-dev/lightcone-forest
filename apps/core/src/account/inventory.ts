@@ -287,6 +287,12 @@ export const ACCOUNT_INVENTORY: Readonly<Record<string, TableInventory>> = {
     delete: 'anonymise',
     note: 'Actor and target links are cleared (set null) when an account is deleted; the action and time stay.',
   },
+  error_event: {
+    link: 'instance (no account)',
+    export: { mode: 'exclude', reason: 'Instance-wide sanitised error records hold no account or reader data.' },
+    delete: 'keep',
+    note: 'Operational error tracking: time, route or task, sanitised code and stack frames only; purged after 14 days.',
+  },
 
   // Migration bookkeeping.
   kysely_migration: {

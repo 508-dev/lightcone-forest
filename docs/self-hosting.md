@@ -292,8 +292,37 @@ docker compose logs db
 
 The core logs start-up (bootstrap, migrations, the setup link while there is no account),
 scheduled runs and missed ones, and job runner activity. It never logs passwords, tokens other
-than the one-time setup link, or the text of your sources. A run's progress and errors are on
-Today, in plain words.
+than the one-time setup link, email addresses, item content, titles, personal feed URLs, or model
+prompts and responses. A run's progress and errors are on Today, in plain words.
+
+The core does not store readers' IP addresses. The socket address is used only for a short
+in-memory rate limit (about 10 requests a minute per address), never logged or written to the
+database. Unexpected errors are stored as sanitised codes and stack frames without message text
+for 14 days, shown on `/admin` and with `lf errors`.
+
+## Health, metrics and checks
+
+- `/healthz` is liveness: `{"ok":true}` while the process is up.
+- `/readyz` is readiness: it fails with a short `database` or `job-runner` reason code when the
+  database is unreachable or, on an instance that runs jobs, no job runner holds the lease. Use it
+  in a load balancer or deploy script instead of `/healthz`.
+- `/metrics` is a Prometheus text endpoint, off by default. Set `LF_METRICS=on` to enable it; it
+  then answers only on loopback or with `Authorization: Bearer $LF_METRICS_TOKEN`. It exposes
+  counts and ages only: queue depth and oldest wait, runs in 24 hours, editions due but not built,
+  model requests and errors by code, feed polls and failures, database size and disk free.
+- `lf check` exits non-zero with one plain line per problem when the queue is stuck, too many runs
+  failed in the last hour, the model error rate is high, disk is low, or the newest backup is too
+  old. Thresholds are `LF_CHECK_*` variables in `.env.example`. Run it from a timer.
+- `lf errors` prints the last 24 hours of recorded errors grouped by code as JSON.
+- The scripts in `deploy/hosted/` (backup and restore) work for self-hosters too; set
+  `LF_ENV_FILE=.env` and `LF_COMPOSE_FILE=compose.yaml`, and see `docs/operations.md` for their
+  variables and retention.
+
+```sh
+docker compose exec core lf-entrypoint lf check
+docker compose exec core lf-entrypoint lf errors
+docker compose exec core lf-entrypoint lf check && echo healthy
+```
 
 ## Stopping and removing
 

@@ -4,6 +4,7 @@ import type { EmbeddingConfig, EnrichConfig, LlmFeatureConfig } from './config.t
 import { abortableSleep, acquireModelSlot, BackgroundDeferredError, type BackgroundOperation } from '../models/concurrency.ts';
 import { ModelHttpError, ModelNotSetError } from './llm.ts';
 import { BatchMismatch, modelErrorCode } from './errors.ts';
+import { recordErrorSafely } from '../operations/errors.ts';
 import { checkModelBudget, estimateEmbeddingTokens, QuotaError } from '../quotas.ts';
 import { inputHash } from './hash.ts';
 import {
@@ -179,6 +180,7 @@ async function embedManyOutcomes(
       const batchProblem = error instanceof BatchMismatch || (error instanceof ModelHttpError && error.status >= 400 && error.status < 500
         && ![401, 403, 404, 408, 429].includes(error.status));
       if (chunk.length > 1 && batchProblem) { oneAtATime.add(key); continue; }
+      await recordErrorSafely(db, { place: 'model:embedding', code: modelErrorCode(error), error });
       if (continueOnInputError) {
         if (chunk.length === 1 && oneAtATime.has(key) && batchProblem) {
           outcomes.push({ error });

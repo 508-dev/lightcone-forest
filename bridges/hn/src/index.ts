@@ -86,9 +86,8 @@ async function runBridge(options: RunOptions): Promise<void> {
     for (let i = 0; i < stories.length; i++) {
       const story = stories[i]!;
       const storyItem = perStory[i]![0]! as { title?: string; engagement?: { comments?: number } };
-      console.log(
-        `  #${story.rank} ${story.id}  ${storyItem.title ?? ''}  (${storyItem.engagement?.comments ?? 0} comments)`,
-      );
+      // No titles in logs: dry-run output is counts and ids only.
+      console.log(`  #${story.rank} ${story.id}  (${storyItem.engagement?.comments ?? 0} comments)`);
     }
     return;
   }
@@ -132,8 +131,9 @@ async function daemon(options: RunOptions, at: string): Promise<void> {
     await sleep(delay);
     try {
       await runBridge(options);
-    } catch (error) {
-      console.error('run failed:', error);
+    } catch {
+      // Never log exception text: it can quote fetched URLs or response bodies.
+      console.error('HN bridge run failed');
     }
   }
 }
@@ -168,8 +168,8 @@ const invokedPath = process.argv[1];
 const isMain =
   typeof invokedPath === 'string' && import.meta.url === pathToFileURL(invokedPath).href;
 if (isMain) {
-  main().catch((error) => {
-    console.error(error instanceof Error ? error.message : String(error));
+  main().catch(() => {
+    console.error('HN bridge failed');
     process.exit(1);
   });
 }

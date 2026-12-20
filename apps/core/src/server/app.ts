@@ -1,5 +1,5 @@
 import type { UiOptions } from './ui/system-actions.ts';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import type { AppContext } from './context.ts';
 import { ingestHandler } from './ingest-handler.ts';
 import { feedHandler } from './feed-handler.ts';
@@ -9,11 +9,43 @@ import { createLoginAuth } from '../login-auth.ts';
 import { createUi } from './ui/app.ts';
 import { createSystemActions } from './ui/system-actions.ts';
 import type { SocialDeps } from '../social/http.ts';
+import { checkReadiness } from '../operations/readiness.ts';
+import { renderMetrics } from '../operations/metrics.ts';
+import { recordErrorSafely, routePlace } from '../operations/errors.ts';
+import { clientAddress, equal, isLoopbackAddress } from './ui/protection.ts';
+import { withLegacyEnv } from '../env.ts';
 
-export function createApp(ctx: AppContext, uiFeedDeps: SocialDeps = {}, imapDeps: UiOptions = {}): Hono {
+export interface CreateAppOptions {
+  /** Whether this process is expected to run jobs and hold the runner lease. Defaults to LF_JOBS !== 'off'. */
+  expectsJobs?: boolean;
+}
+
+function metricsAccessAllowed(c: Context): boolean {
+  if (isLoopbackAddress(clientAddress(c))) return true;
+  const token = process.env.LF_METRICS_TOKEN?.trim() ?? '';
+  if (!token) return false;
+  const header = c.req.header('authorization') ?? '';
+  return header.startsWith('Bearer ') && equal(header.slice('Bearer '.length).trim(), token);
+}
+
+export function createApp(ctx: AppContext, uiFeedDeps: SocialDeps = {}, imapDeps: UiOptions = {}, options: CreateAppOptions = {}): Hono {
   const app = new Hono();
+  const expectsJobs = options.expectsJobs ?? (withLegacyEnv(process.env).LF_JOBS !== 'off');
   app.use('*', async (c, next) => { c.header('X-Content-Type-Options', 'nosniff'); await next(); });
   app.get('/healthz', (c) => c.json({ ok: true }));
+  app.get('/readyz', async (c) => {
+    const result = await checkReadiness(ctx.systemDb, { expectsJobs });
+    return c.json(result.ok ? { ok: true } : { ok: false, reason: result.reason }, result.ok ? 200 : 503);
+  });
+  app.get('/metrics', async (c) => {
+    if (process.env.LF_METRICS !== 'on' && process.env.LF_METRICS !== '1' && process.env.LF_METRICS !== 'true') return c.notFound();
+    if (!metricsAccessAllowed(c)) return c.text('Not found', 404);
+    return c.text(await renderMetrics(ctx.systemDb), 200, { 'content-type': 'text/plain; version=0.0.4; charset=utf-8' });
+  });
+  app.onError(async (error, c) => {
+    await recordErrorSafely(ctx.systemDb, { place: routePlace(c, 'api'), code: 'http-500', error });
+    return c.json({ error: 'internal error' }, 500);
+  });
   app.post('/api/v1/ingest', (c) => ingestHandler(c, ctx));
   app.get('/feeds/:token/editions.atom', (c) => feedHandler(c, ctx, 'atom'));
   app.get('/feeds/:token/editions.json', (c) => feedHandler(c, ctx, 'json'));

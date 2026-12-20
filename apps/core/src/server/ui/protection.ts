@@ -68,6 +68,11 @@ export function clientAddress(c: Context): string {
   try { return getConnInfo(c).remote.address ?? 'unknown'; } catch { return 'unknown'; }
 }
 
+export function isLoopbackAddress(address: string): boolean {
+  const value = address.trim().toLowerCase();
+  return value === 'localhost' || value === '::1' || /^127\./.test(value) || /^::ffff:127\./.test(value);
+}
+
 /** Socket addresses only: forwarded headers are untrusted. Bounded, no timer. */
 export class AddressLimiter {
   private entries = new Map<string, { count: number; until: number }>();

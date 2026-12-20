@@ -5,6 +5,7 @@ import { ingestSource } from '../ingest.ts';
 import { parseFeed } from './parse.ts';
 import type { FeedConfig } from './detect.ts';
 import { HostDeferredError } from '../enrich/host-limit.ts';
+import { recordFeedPoll } from '../operations/metrics.ts';
 
 interface FeedRow { id: string; config: FeedConfig }
 export interface PollResult { sourceId: string; status: number | null; fetched: number; accepted: number; updated: number; rejected: number; error?: string; skipped?: boolean; deferred?: { reason: string; until: string } }
@@ -107,6 +108,7 @@ export async function pollSource(db: Kysely<Database>, source: FeedRow, deps: Ss
       config.lastError = out.error;
       config.lastErrorAt = new Date(now).toISOString();
       await sql`update source set config = ${JSON.stringify(config)}::jsonb, updated_at = now() where id = ${source.id}`.execute(db);
+      recordFeedPoll(false);
       return out;
     }
     config.consecutiveErrors = (config.consecutiveErrors ?? 0) + 1;
@@ -117,6 +119,7 @@ export async function pollSource(db: Kysely<Database>, source: FeedRow, deps: Ss
     config.lastErrorAt = new Date(now).toISOString();
   }
   await sql`update source set config = ${JSON.stringify(config)}::jsonb, updated_at = now() where id = ${source.id}`.execute(db);
+  recordFeedPoll(!out.error);
   return out;
 }
 
