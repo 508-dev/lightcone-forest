@@ -11,6 +11,7 @@ export interface AppUser {
   workspace_id: string;
   handle: string;
   display_name: string | null;
+  is_admin: boolean;
   created_at: Date;
   updated_at: Date;
 }

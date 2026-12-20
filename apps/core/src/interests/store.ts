@@ -8,7 +8,7 @@ export const interestInput = z.object({ text: plainText(120), direction: z.enum(
   note: plainText(1000).nullable().optional() });
 export interface InterestExample { title: string; private: boolean }
 export interface Interest {
-  id: string; revision: number; workspace_id: string; user_id: string; text: string; note: string | null;
+  id: string; revision: number; workspace_id: string; user_id: string | null; text: string; note: string | null;
   direction: 'more'|'less'; weight: number; examples: InterestExample[]; origin: 'manual'|'clicks'|'imported';
   status: 'proposed'|'accepted'|'rejected'|'retired'; created_at: Date; updated_at: Date;
 }
