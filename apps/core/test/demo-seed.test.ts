@@ -127,6 +127,8 @@ describe('demo seed (#8)', () => {
       assert.equal(first.publicBaseUrl, DEMO_DEFAULT_BASE_URL);
       assert.deepEqual(first.days, ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18']);
       assert.equal(first.editions.length, 5);
+      const errors = (await sql<{error:string}>`select distinct error from enrichment where error is not null`.execute(t.systemDb)).rows;
+      assert.deepEqual(errors, [{ error: 'access denied (403)' }], 'demo errors use the live fetch reason');
       for (const ed of first.editions) {
         assert.ok(ed.storyCount >= 10, `expected >= 10 stories on ${ed.day}, got ${ed.storyCount}`);
         assert.ok(ed.leads >= 3, `expected >= 3 leads on ${ed.day}, got ${ed.leads}`);
