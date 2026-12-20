@@ -1,4 +1,4 @@
-// The 0037 migration adds a nullable pack_id column to subscription. It changes no rows, but it must
+// The 0036 migration adds a nullable pack_id column to subscription. It changes no rows, but it must
 // still migrate a database that already has subscriptions under forced RLS without disturbing them.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,7 +12,7 @@ import { migrate, migrateTo } from '../src/db/migrate.ts';
 
 const bootstrapSql = readFileSync(fileURLToPath(new URL('../src/db/bootstrap.sql', import.meta.url)), 'utf8');
 
-test('0037 migrates subscriptions with rows under forced RLS', { timeout: 60000 }, async () => {
+test('0036 migrates subscriptions with rows under forced RLS', { timeout: 60000 }, async () => {
   const base = readConfig();
   const name = `lf_test_mig_${process.pid}_${randomBytes(4).toString('hex')}`;
   const adminPostgres = new Client({

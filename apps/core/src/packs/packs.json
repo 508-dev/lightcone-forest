@@ -380,11 +380,6 @@
           "folder": "World news"
         },
         {
-          "url": "https://www.abc.net.au/news/feed/45910/rss.xml",
-          "title": "ABC Australia",
-          "folder": "World news"
-        },
-        {
           "url": "https://www.batimes.com.ar/feed",
           "title": "Buenos Aires Times",
           "folder": "World news"
