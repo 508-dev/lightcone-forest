@@ -185,6 +185,9 @@ docker compose exec core lf-entrypoint lf account export reader@example.org > re
 docker compose exec core lf-entrypoint lf account import reader-export.zip --email reader@example.org
 ```
 
+If the account belongs to several workspaces, both commands use the account's home workspace by
+default; add `--workspace <slug>` to choose another workspace the account is a member of.
+
 The instance admin also has **Settings → Instance → Import an export** to restore an archive into
 their own workspace. See [export-format.md](export-format.md) for what the version 1 archive contains
 and what import restores.

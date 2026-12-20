@@ -175,8 +175,8 @@ pnpm lf users list       --workspace W             # handle, email, password cha
 pnpm lf users promote    --email E                 # makes another account the instance admin
 pnpm lf users disable    --email E                 # blocks sign-in and revokes every session
 pnpm lf account delete   <email> [--yes]           # permanently delete an account and its personal data
-pnpm lf account export   <email> > file.zip        # export a reader's workspace data
-pnpm lf account import   file.zip --email E        # import an export into that reader's workspace
+pnpm lf account export   <email> [--workspace W] > file.zip  # export a reader's workspace data
+pnpm lf account import   file.zip --email E [--workspace W]  # import into that reader's workspace
 ```
 
 Readers delete their own account under **Settings → Delete account** (`/settings/account/delete`), and

@@ -10,6 +10,23 @@ session data, mailbox or social credentials, or encrypted secret values. Feed UR
 the OPML and sources file have user info and token-like query parameters removed. Shared items and
 shared caches belong to no one and are not included, and neither is data from another workspace.
 
+## Shared workspaces
+
+A member of a workspace with other members exports the workspace's shared content: sources and
+active subscriptions, editions, interests and their history, settings and schedules. Tables that
+the inventory marks as user-owned (`ownedBy: 'user'`) export only the exporting member's rows:
+
+- their votes, theme/topic feedback and clicks (`preference_event`);
+- their connected social account metadata and feeds (`source_credential`, `social_feed`) and the
+  captures and appearances tied to those accounts;
+- their own mailbox connection metadata and its newsletter items (`newsletter_connection`).
+
+Another member's votes, social handles, account ids, mailbox address, mailbox settings and
+connected-account feeds never appear in an export. Captures from a workspace-owned personal source
+(for example Reddit captures or a personal feed) are attributed by device name when it matches an API
+token; captures attributed to another member's device are left out, and unattributed workspace
+captures are included.
+
 ## Files
 
 | File | Contents |
@@ -40,9 +57,16 @@ The importer treats an archive as untrusted input:
   absolute paths and no backslashes;
 - encrypted zips, data descriptors and unsupported compression methods are refused;
 - every JSON file, the filter, and the OPML are validated with zod and bounded counts and lengths;
-- corrupt CRCs or sizes, malformed zips, unknown versions and unknown files are refused with a plain
-  message;
-- imported edition HTML is sanitised to the inert tags and attributes the edition renderer uses.
+  JSON nesting depth, node count, key count and strings containing NUL bytes are rejected;
+- corrupt CRCs or sizes, malformed zips, high-ratio entries, lied-about uncompressed sizes, unknown
+  versions and unknown files are refused with a plain message; unused edition `.html` entries are
+  skipped without inflating;
+- imported edition HTML is sanitised to the inert tags and attributes the edition renderer uses
+  (`h2`, `h3`, `p`, `ul`, `li`, `blockquote`, `a`, `span`; `href` only http(s), classes only
+  `votes`/`vote`/`sep`, ids only `story-*`), and imported edition traces are structurally validated
+  so a hostile trace cannot break the editions pages;
+- all database writes of an import (filter, sources, editions, settings, schedule and votes) happen
+  in one transaction; a failure leaves the workspace unchanged.
 
 ## What import restores
 
@@ -53,10 +77,11 @@ Import an export** restore into one workspace:
   (merged, not replacing existing data);
 - RSS and Atom subscriptions from the OPML, with their folders, titles and personal flag;
   a Hacker News subscription from `sources.json` when present;
-- votes: story votes are matched to an existing visible item by canonical URL, or the item is
-  recreated in a personal `import:votes` source from the item data stored in the export. Theme votes
-  are restored from their text; topic votes with a stored vector stay topic votes, otherwise they
-  become theme votes. Undone votes keep their undone time;
+- votes: story votes are matched to an existing visible item by canonical URL (recomputed from the
+  item URL, not trusted from the archive), or the item is recreated in a personal `import:votes`
+  source from the item data stored in the export. Theme votes are restored from their text; topic
+  votes with a stored vector stay topic votes, otherwise they become theme votes. Undone votes keep
+  their undone time; re-importing the same archive skips votes that are already present;
 - editions from their JSON files (sanitised HTML and the stored trace);
 - stored workspace settings (known keys only) and the schedule's enabled state and time.
 

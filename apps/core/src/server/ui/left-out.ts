@@ -65,11 +65,13 @@ function reasonText(s: TracedStory): Html {
 const TIER_WORDS: Record<string, string> = { link: 'the same link', title: 'nearly the same title', meaning: 'the same story by meaning', judged: 'the same story, confirmed by the model' };
 
 function entriesOf(trace: LeftOutTrace, editionId: string): Entry[] {
-  const shown = new Set((trace.stories ?? []).filter(s => s.decision === 'lead' || s.decision === 'brief').map(s => s.itemId));
-  const omitted: Entry[] = (trace.stories ?? []).filter(s => s.decision === 'omitted').map(s => ({
-    itemId: s.itemId, title: s.title || '(untitled)', url: s.url ?? '', gist: s.gist ?? '', source: s.source ?? s.sourceTitle ?? '',
+  const stories = Array.isArray(trace.stories) ? trace.stories.filter((s): s is TracedStory => !!s && typeof s === 'object') : [];
+  const groupedRows = Array.isArray(trace.grouped) ? trace.grouped.filter((g): g is TracedGrouped => !!g && typeof g === 'object') : [];
+  const shown = new Set(stories.filter(s => s.decision === 'lead' || s.decision === 'brief').map(s => s.itemId));
+  const omitted: Entry[] = stories.filter(s => s.decision === 'omitted').map(s => ({
+    itemId: s.itemId ?? '', title: s.title || '(untitled)', url: s.url ?? '', gist: s.gist ?? '', source: s.source ?? s.sourceTitle ?? '',
     section: s.section || 'Stories', score: s.score ?? null, why: reasonText(s) }));
-  const grouped: Entry[] = (trace.grouped ?? []).map(g => {
+  const grouped: Entry[] = groupedRows.map(g => {
     // A shown story is linked in the edition; one that was itself left out is linked on this page.
     const target = g.groupedIntoShown ?? shown.has(g.groupedInto) ? `/editions/${editionId}#story-${g.groupedInto}` : `#left-${g.groupedInto}`;
     return { itemId: g.itemId, title: g.title || '(untitled)', url: g.url ?? '', gist: g.gist ?? '', source: g.source ?? '', section: g.section || 'Stories',
@@ -87,7 +89,8 @@ export function leftOutRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const row = (await scoped(session, db => sql<{ id: string; period: string; title: string; trace: LeftOutTrace | null }>`select id, period, title, trace
       from edition where id::text=${id} and workspace_id=${session.workspaceId}`.execute(db))).rows[0];
     if (!row) throw new UiNotFound();
-    const trace = row.trace ?? {};
+    const rawTrace = row.trace && typeof row.trace === 'object' && !Array.isArray(row.trace) ? row.trace : {};
+    const trace = rawTrace as LeftOutTrace;
     // Votes are minted now, for the signed-in reader, as relative links; their origin says they came from here.
     const exp = Math.floor(Date.now() / 1000) + LINK_TTL_SECONDS;
     const vote = (action: FeedbackAction, target: string) => `/f/${createLinkToken(ctx.config.linkSecret,
@@ -95,10 +98,11 @@ export function leftOutRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const entries = entriesOf(trace, row.id);
     const sections = new Map<string, Entry[]>();
     // Sections in the edition's own order; any it didn't name follow.
-    for (const name of trace.sectionOrder ?? []) if (entries.some(e => e.section === name)) sections.set(name, []);
+    const sectionOrder = Array.isArray(trace.sectionOrder) ? trace.sectionOrder : [];
+    for (const name of sectionOrder) if (entries.some(e => e.section === name)) sections.set(name, []);
     for (const e of entries) sections.set(e.section, [...(sections.get(e.section) ?? []), e]);
     for (const list of sections.values()) list.sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity) || (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
-    const muted = trace.social?.muted ?? [];
+    const muted = Array.isArray(trace.social?.muted) ? trace.social.muted : [];
     // Unmute names a mute event; mutes are listed by title, as in Edition settings.
     const muteIds = muted.length ? new Map((await scoped(session, db => sql<{ id: string; title: string }>`select distinct on (theme_text) id::text as id, theme_text as title
       from preference_event where workspace_id=${session.workspaceId} and kind='mute_topic' and undone_at is null

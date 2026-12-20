@@ -5,7 +5,7 @@ import { parseFilter } from './filter/schema.ts';
 import { inviteUser, resetLink, disableLogin, listLogins, promoteAdmin } from './login-auth.ts';
 import { deleteAccount } from './account/delete.ts';
 import { exportAccount } from './account/export.ts';
-import { importAccountExport } from './account/import.ts';
+import { importAccountExport, MAX_IMPORT_ZIP_BYTES } from './account/import.ts';
 import { normalizeEmail } from './passwords.ts';
 import { createInterface } from 'node:readline/promises';
 import { once } from 'node:events';
@@ -16,7 +16,7 @@ import { addFeed, listFeeds, unsubscribeFeed, workspaceId as resolveWorkspace } 
 import { exportOpml, importOpml } from './feeds/opml.ts';
 import { enrichWindow } from './feeds/enrich.ts';
 import { pollFeeds } from './feeds/poll.ts';
-import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { Client, Pool } from 'pg';
 import type { Kysely } from 'kysely';
@@ -54,9 +54,9 @@ const USAGE = `Lightcone Forest CLI (lf)
   lf account delete                  <email> [--yes]
                                     permanently delete an account and its personal data
                                     (asks for confirmation unless --yes)
-  lf account export                  <email> > file.zip
+  lf account export                  <email> [--workspace W] > file.zip
                                     export a reader's workspace data as a zip (version 1)
-  lf account import                  <zip> --email <email>
+  lf account import                  <zip> --email <email> [--workspace W]
                                     import an export into that reader's workspace
   lf schedule status                 each workspace's daily edition schedule and next run
   lf feeds poll                      [--workspace W] [--source ID]
@@ -93,6 +93,34 @@ Settings keys: ${SETTING_KEYS.join(', ')}
 
 function printJson(value: unknown): void {
   console.log(JSON.stringify(value));
+}
+
+/** Resolve an account email and workspace for operator account commands. */
+async function resolveAccountWorkspace(
+  db: Kysely<Database>, email: string, workspaceFlag?: string,
+): Promise<{ user_id: string; workspace_id: string }> {
+  const user = (await sql<{ user_id: string; home_workspace_id: string }>`
+    select l.user_id, u.workspace_id as home_workspace_id
+    from login_identity l join app_user u on u.id = l.user_id
+    where l.normalized_email = ${normalizeEmail(email)}
+  `.execute(db)).rows[0];
+  if (!user) throw new Error('Account not found.');
+  const memberships = (await sql<{ workspace_id: string; slug: string; name: string }>`
+    select m.workspace_id, w.slug, w.name
+    from membership m join workspace w on w.id = m.workspace_id
+    where m.user_id = ${user.user_id}
+    order by w.name, w.id
+  `.execute(db)).rows;
+  if (workspaceFlag) {
+    const match = memberships.find(m => m.slug === workspaceFlag || m.workspace_id === workspaceFlag);
+    if (!match) throw new Error(`Account is not a member of workspace: ${workspaceFlag}`);
+    return { user_id: user.user_id, workspace_id: match.workspace_id };
+  }
+  if (!memberships.length) throw new Error('Account has no workspace.');
+  if (memberships.length === 1) return { user_id: user.user_id, workspace_id: memberships[0]!.workspace_id };
+  const home = memberships.find(m => m.workspace_id === user.home_workspace_id);
+  if (home) return { user_id: user.user_id, workspace_id: home.workspace_id };
+  throw new Error(`This account belongs to several workspaces (${memberships.map(m => m.slug).join(', ')}). Pass --workspace <slug>.`);
 }
 
 async function runAdmin(
@@ -399,14 +427,8 @@ export async function main(): Promise<void> {
     const pool = createPool(config.db, config.db.system);
     try {
       const db = createKysely(pool);
-      const row = (await sql<{ workspace_id: string }>`
-        select coalesce(m.workspace_id, u.workspace_id) as workspace_id
-        from login_identity l join app_user u on u.id = l.user_id
-        left join lateral (select workspace_id from membership where user_id = u.id order by created_at, workspace_id limit 1) m on true
-        where l.normalized_email = ${normalizeEmail(email)}
-      `.execute(db)).rows[0];
-      if (!row) throw new Error('Account not found.');
-      const archive = await exportAccount(db, row.workspace_id);
+      const row = await resolveAccountWorkspace(db, email, one(flags, 'workspace'));
+      const archive = await exportAccount(db, row.workspace_id, row.user_id);
       for await (const chunk of archive.chunks) {
         if (!process.stdout.write(chunk)) await once(process.stdout, 'drain');
       }
@@ -421,13 +443,10 @@ export async function main(): Promise<void> {
     const pool = createPool(config.db, config.db.system);
     try {
       const db = createKysely(pool);
-      const row = (await sql<{ user_id: string; workspace_id: string }>`
-        select u.id as user_id, coalesce(m.workspace_id, u.workspace_id) as workspace_id
-        from login_identity l join app_user u on u.id = l.user_id
-        left join lateral (select workspace_id from membership where user_id = u.id order by created_at, workspace_id limit 1) m on true
-        where l.normalized_email = ${normalizeEmail(email)}
-      `.execute(db)).rows[0];
-      if (!row) throw new Error('Account not found.');
+      const row = await resolveAccountWorkspace(db, email, one(flags, 'workspace'));
+      if (statSync(path).size > MAX_IMPORT_ZIP_BYTES) {
+        throw new Error(`This export is too large. The maximum archive size is ${Math.floor(MAX_IMPORT_ZIP_BYTES / (1024 * 1024))} MB.`);
+      }
       const zip = readFileSync(path);
       const summary = await importAccountExport(db, row.workspace_id, row.user_id, zip, await resolveEnrichConfig(db));
       printJson(summary);

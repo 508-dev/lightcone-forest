@@ -80,6 +80,10 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
     c.set('session', session);
     if (c.req.method === 'POST') {
       if (!sameOrigin(c, config)) return c.html(page('Request refused', html`<p>Reload the form and try again.</p>`), 403);
+      // Refuse non-admins before parsing a potentially large export upload.
+      if (c.req.path === '/settings/instance/import' && !session.isAdmin) {
+        return c.html(page('Not allowed', html`<p>Only the instance admin can import an export.</p>`, session), 403);
+      }
       const form = await c.req.parseBody();
       if (!equal(formText(form, 'csrf'), csrfToken(session))) return c.html(page('Request refused', html`<p>Reload the form and try again.</p>`), 403);
       c.set('form', form);

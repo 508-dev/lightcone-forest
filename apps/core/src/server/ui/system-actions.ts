@@ -211,7 +211,7 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
     },
     async exportAccountData(session:Session) {
       await scoped(session,db=>authorizeWorkspace(db,session));
-      return exportAccount(systemDb, session.workspaceId);
+      return exportAccount(systemDb, session.workspaceId, session.userId);
     },
     async importAccountData(session:Session, zip:Buffer) {
       await requireAdmin(session);

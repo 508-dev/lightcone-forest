@@ -22,12 +22,14 @@ export async function cancelBilling(_db: Kysely<Database>, _workspaceIds: readon
 
 /** Whether this account is the last instance admin and therefore cannot be deleted. */
 export async function isLastInstanceAdmin(db: Kysely<Database>, userId: string): Promise<boolean> {
-  const row = (await sql<{ is_admin: boolean; others: string }>`
-    select u.is_admin,
-      (select count(*)::text from app_user a where a.is_admin and a.id <> u.id) as others
-    from app_user u where u.id = ${userId}
+  const row = (await sql<{ is_admin: boolean; active: boolean; others: string }>`
+    select u.is_admin, l.disabled_at is null as active,
+      (select count(*)::text from app_user a join login_identity al on al.user_id = a.id
+        where a.is_admin and a.id <> u.id and al.disabled_at is null) as others
+    from app_user u left join login_identity l on l.user_id = u.id
+    where u.id = ${userId}
   `.execute(db)).rows[0];
-  return Boolean(row?.is_admin) && Number(row?.others ?? 0) === 0;
+  return Boolean(row?.is_admin && row?.active) && Number(row?.others ?? 0) === 0;
 }
 
 /**
@@ -68,11 +70,12 @@ export async function deleteAccount(
       }
     }
 
-    // Serialize the last-admin check against concurrent deletions.
+    // Serialize the last-admin check against concurrent deletions and disables.
     await sql`select pg_advisory_xact_lock(5151, 7)`.execute(trx);
     if (user.is_admin) {
       const others = Number((await sql<{ n: string }>`
-        select count(*)::text as n from app_user where is_admin and id <> ${userId}
+        select count(*)::text as n from app_user a join login_identity l on l.user_id = a.id
+        where a.is_admin and a.id <> ${userId} and l.disabled_at is null
       `.execute(trx)).rows[0]!.n);
       if (others === 0) return { ok: false, error: 'last-admin', deletedWorkspaces: 0, leftWorkspaces: 0 };
     }
@@ -84,10 +87,13 @@ export async function deleteAccount(
     const sole: string[] = [];
     const shared: string[] = [];
     for (const workspaceId of workspaceIds) {
-      const others = Number((await sql<{ n: string }>`
-        select count(*)::text as n from membership where workspace_id = ${workspaceId} and user_id <> ${userId}
-      `.execute(trx)).rows[0]!.n);
-      (others === 0 ? sole : shared).push(workspaceId);
+      const other = (await sql<{ found: boolean }>`
+        select (
+          exists(select 1 from membership where workspace_id = ${workspaceId} and user_id <> ${userId})
+          or exists(select 1 from app_user where workspace_id = ${workspaceId} and id <> ${userId})
+        ) as found
+      `.execute(trx)).rows[0]!.found;
+      (other ? shared : sole).push(workspaceId);
     }
 
     await cancelBilling(trx, workspaceIds);
