@@ -1,10 +1,23 @@
 import type { Hono } from 'hono';
+import { Readable } from 'node:stream';
 import { type UiContext, type UiEnv, formText, hiddenCsrf } from './context.ts';
 import { html, page, notices, invalid, fieldError } from './html.ts';
 import { AddressLimiter, clientAddress, sessionCookie } from './protection.ts';
 
 /** Settings → Delete account (#28). One page of its own, with the password and CSRF confirmation. */
 export function accountDataRoutes(app: Hono<UiEnv>, ctx: UiContext, limiter: AddressLimiter): void {
+  // Deliberately no billing or feature gate here: export stays available after a subscription lapses (#34).
+  app.get('/settings/export', async c => {
+    const session = c.get('session');
+    const archive = await ctx.actions.exportAccountData(session);
+    const stream = Readable.toWeb(Readable.from(archive.chunks));
+    return c.body(stream as ReadableStream, 200, {
+      'content-type': 'application/zip',
+      'content-disposition': `attachment; filename="${archive.fileName}"`,
+      'cache-control': 'no-store',
+    });
+  });
+
   app.get('/settings/account/delete', async c => {
     const session = c.get('session');
     const flash = await ctx.auth.takeFlash(session);

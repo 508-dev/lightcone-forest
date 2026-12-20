@@ -1,5 +1,6 @@
 import { todayRoutes } from './today.ts';
 import { accountDataRoutes } from './account.ts';
+import { MAX_IMPORT_REQUEST_BYTES } from '../../account/import.ts';
 import { editionsRoutes } from './editions.ts';
 import { newsletterRoutes } from './newsletters.ts';
 import { Hono } from 'hono';
@@ -39,8 +40,11 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
   app.route('/', setupPages(auth, config, limiter, ctx.actions));
   app.get('/static/app.js', c => { c.header('Content-Type', 'text/javascript; charset=utf-8'); c.header('X-Content-Type-Options', 'nosniff'); return c.body(script); });
   app.get('/static/app.css', c => { c.header('Content-Type', 'text/css; charset=utf-8'); return c.body(css); });
-  app.use('*', bodyLimit({ maxSize: 1024 * 1024 + 16 * 1024,
-    onError: c => c.html(page('Request too large', html`<p>OPML uploads must be no larger than 1 MB.</p>`), 413) }));
+  const smallBody = bodyLimit({ maxSize: 1024 * 1024 + 16 * 1024,
+    onError: c => c.html(page('Request too large', html`<p>OPML uploads must be no larger than 1 MB.</p>`), 413) });
+  const importBody = bodyLimit({ maxSize: MAX_IMPORT_REQUEST_BYTES,
+    onError: c => c.html(page('Request too large', html`<p>Export archives must be no larger than 64 MB.</p>`), 413) });
+  app.use('*', (c, next) => c.req.path === '/settings/instance/import' ? importBody(c, next) : smallBody(c, next));
   app.get('/login', async c => {
     const csrf = anonymousCsrf(c, config, true);
     const failed = (errors.get(csrf) ?? 0) > Date.now(); errors.delete(csrf);
@@ -99,7 +103,10 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
       <label for="current">Current password</label><input id="current" name="current" type="password" autocomplete="current-password" required maxlength="256">
       <label for="password">New password (12–256 characters)</label><input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256" ${invalid('password',flash.errors)}>${fieldError('password',flash.errors)}</fieldset>
       <button>Change password</button></form>
-      <section><h2>Delete account</h2><p><a href="/settings/account/delete">Delete account</a> — permanently delete your account and personal data.</p></section>`, session));
+      <section><h2>Your data</h2>
+        <p><a href="/settings/export">Export your data</a> — download a zip of your workspace's data.</p>
+        <p><a href="/settings/account/delete">Delete account</a> — permanently delete your account and personal data.</p>
+      </section>`, session));
   });
   app.post('/account', async c => {
     const session = c.get('session'); const form = c.get('form');
