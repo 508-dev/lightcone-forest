@@ -12,8 +12,17 @@ const iso = (value: Date | string | null | undefined): string | null =>
   value == null ? null : new Date(value).toISOString();
 
 function safePart(value: string): string {
-  const cleaned = value.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '_').slice(0, 80);
-  return cleaned || '_';
+  const cleaned = value.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '').slice(0, 80);
+  return cleaned && /^[A-Za-z0-9]/.test(cleaned) ? cleaned : `e${cleaned}`;
+}
+
+function safeHttpUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    return stripFeedCredentials(url.href);
+  } catch { return null; }
 }
 
 function jsonFile(value: unknown): Buffer {
@@ -31,7 +40,7 @@ interface EditionRow {
   trace: unknown; created_at: Date; updated_at: Date;
 }
 
-async function* exportEntries(db: Kysely<Database>, workspaceId: string, workspaceName: string, now: Date): AsyncGenerator<ZipFileInput> {
+async function* exportEntries(db: Kysely<Database>, workspaceId: string, userId: string, workspaceName: string, now: Date): AsyncGenerator<ZipFileInput> {
   yield {
     name: 'manifest.json',
     data: jsonFile({
@@ -93,7 +102,7 @@ async function* exportEntries(db: Kysely<Database>, workspaceId: string, workspa
       p.interest_id, i.url, i.title, i.source_platform, i.source_item_id, i.type, i.published_at, i.id as item_id
     from preference_event p
     left join item i on i.id = p.item_id
-    where p.workspace_id = ${workspaceId}
+    where p.workspace_id = ${workspaceId} and p.user_id = ${userId}
     order by p.created_at, p.id
   `.execute(db)).rows;
   yield {
@@ -173,10 +182,18 @@ async function* exportEntries(db: Kysely<Database>, workspaceId: string, workspa
       i.published_at, i.fetched_at, i.thread_root, i.thread_parent, i.engagement, i.provenance, i.raw,
       i.created_at, i.updated_at
     from item i join source s on s.id = i.source_id
+    left join source_credential c on s.kind = 'capture' and s.key = 'social:' || c.id and c.workspace_id = s.owner_workspace_id
     where i.owner_workspace_id = ${workspaceId}
+      and (s.key not like 'social:%' or c.user_id = ${userId})
+      and (
+        i.provenance->>'device' is null
+        or exists(select 1 from api_token t where t.workspace_id = ${workspaceId} and t.user_id = ${userId} and t.name = i.provenance->>'device')
+        or not exists(select 1 from api_token t where t.workspace_id = ${workspaceId} and t.user_id <> ${userId} and t.name = i.provenance->>'device')
+      )
     order by i.created_at, i.id
   `.execute(db)).rows;
   const mapItem = (row: ExportItemRow) => ({
+    id: row.id,
     sourceKey: row.source_key,
     sourcePlatform: row.source_platform,
     sourceTitle: row.source_title,
@@ -200,8 +217,12 @@ async function* exportEntries(db: Kysely<Database>, workspaceId: string, workspa
   const appearances = (await sql<{
     item_id: string; seen_at: Date; first_seen_at: Date; reposted_by: unknown; position: number;
   }>`
-    select item_id, seen_at, first_seen_at, reposted_by, position
-    from item_appearance where workspace_id = ${workspaceId} order by first_seen_at, id
+    select a.item_id, a.seen_at, a.first_seen_at, a.reposted_by, a.position
+    from item_appearance a
+    join social_feed f on f.id = a.social_feed_id and f.workspace_id = a.workspace_id
+    join source_credential c on c.id = f.credential_id and c.workspace_id = f.workspace_id
+    where a.workspace_id = ${workspaceId} and c.user_id = ${userId}
+    order by a.first_seen_at, a.id
   `.execute(db)).rows;
   yield {
     name: 'captures.json',
@@ -215,12 +236,13 @@ async function* exportEntries(db: Kysely<Database>, workspaceId: string, workspa
   };
   const connection = (await sql<{
     id: string; settings: unknown; updated_at: Date;
-  }>`select id, settings, updated_at from newsletter_connection where workspace_id = ${workspaceId}`.execute(db)).rows[0];
+  }>`select id, settings, updated_at from newsletter_connection
+    where workspace_id = ${workspaceId} and user_id = ${userId}`.execute(db)).rows[0];
   yield {
     name: 'newsletters.json',
     data: jsonFile({
       connection: connection ? { settings: connection.settings, updatedAt: iso(connection.updated_at) } : null,
-      items: itemRows.filter(row => row.source_platform === 'email').map(mapItem),
+      items: connection ? itemRows.filter(row => row.source_platform === 'email').map(mapItem) : [],
     }),
   };
 
@@ -229,7 +251,7 @@ async function* exportEntries(db: Kysely<Database>, workspaceId: string, workspa
     last_used_at: Date | null; last_error: string | null; disconnected_at: Date | null;
   }>`
     select id, network, account_id, handle, server, created_at, last_used_at, last_error, disconnected_at
-    from source_credential where workspace_id = ${workspaceId} order by created_at, id
+    from source_credential where workspace_id = ${workspaceId} and user_id = ${userId} order by created_at, id
   `.execute(db)).rows;
   const socialFeeds = (await sql<{
     network: string; account_handle: string; account_server: string; kind: string; external_id: string;
@@ -238,7 +260,7 @@ async function* exportEntries(db: Kysely<Database>, workspaceId: string, workspa
     select c.network, c.handle as account_handle, c.server as account_server, f.kind, f.external_id,
       f.title, f.enabled, f.last_error
     from social_feed f join source_credential c on c.id = f.credential_id and c.workspace_id = f.workspace_id
-    where f.workspace_id = ${workspaceId} order by f.kind, f.title, f.id
+    where f.workspace_id = ${workspaceId} and c.user_id = ${userId} order by f.kind, f.title, f.id
   `.execute(db)).rows;
   yield {
     name: 'social.json',
@@ -299,20 +321,20 @@ async function* exportEntries(db: Kysely<Database>, workspaceId: string, workspa
   }>`
     select s.kind, s.platform, s.key, s.scope, s.config, sub.folder, sub.folder_order, sub.ended_at
     from subscription sub join source s on s.id = sub.source_id
+    left join source_credential c on s.kind = 'capture' and s.key = 'social:' || c.id and c.workspace_id = ${workspaceId}
+    left join newsletter_connection n on n.source_id = s.id and n.workspace_id = ${workspaceId}
     where sub.workspace_id = ${workspaceId} and sub.ended_at is null
       and (s.scope = 'shared' or s.owner_workspace_id = ${workspaceId})
+      and (s.key not like 'social:%' or c.user_id = ${userId})
+      and (n.id is null or n.user_id = ${userId})
     order by sub.folder_order, sub.folder nulls first, sub.created_at, s.id
   `.execute(db)).rows;
   yield {
     name: 'sources.json',
     data: jsonFile({
       subscriptions: subscriptions.map(row => {
-        const rawUrl = typeof row.config.url === 'string' ? row.config.url : null;
-        let safeUrl: string | null = null;
-        if (rawUrl) { try { safeUrl = stripFeedCredentials(rawUrl); } catch { safeUrl = null; } }
-        const rawSite = typeof row.config.siteUrl === 'string' ? row.config.siteUrl : null;
-        let safeSite: string | null = null;
-        if (rawSite) { try { safeSite = stripFeedCredentials(rawSite); } catch { safeSite = null; } }
+        const safeUrl = safeHttpUrl(row.config.url);
+        const safeSite = safeHttpUrl(row.config.siteUrl);
         return {
           kind: row.kind,
           platform: row.platform,
@@ -345,8 +367,8 @@ async function* exportEntries(db: Kysely<Database>, workspaceId: string, workspa
   };
 }
 
-/** Build a streamed zip of one workspace's data. The caller has already authorized the reader. */
-export async function exportAccount(db: Kysely<Database>, workspaceId: string, opts: { now?: Date } = {}): Promise<AccountExport> {
+/** Build a streamed zip of one workspace's data for one member. The caller has already authorized the reader. */
+export async function exportAccount(db: Kysely<Database>, workspaceId: string, userId: string, opts: { now?: Date } = {}): Promise<AccountExport> {
   const now = opts.now ?? new Date();
   const workspace = (await sql<{ name: string }>`select name from workspace where id = ${workspaceId}`.execute(db)).rows[0];
   if (!workspace) throw new Error('Workspace not found.');
@@ -356,7 +378,7 @@ export async function exportAccount(db: Kysely<Database>, workspaceId: string, o
   try {
     day = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
   } catch { day = now.toISOString().slice(0, 10); }
-  const entries = exportEntries(db, workspaceId, workspace.name, now);
+  const entries = exportEntries(db, workspaceId, userId, workspace.name, now);
   return {
     fileName: `lightcone-forest-export-${day}.zip`,
     chunks: zipArchive(entries, { now }),

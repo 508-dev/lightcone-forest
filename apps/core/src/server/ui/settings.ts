@@ -166,7 +166,7 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       ${data.mutes.length?html`<ul>${join(data.mutes.map(m=>html`<li>${m.title} · muted ${localTime(m.created_at,String(values['edition.timezone']))}
         <form data-swap="#main" method="post" action="/settings/edition/mutes/${m.id}/unmute">${hiddenCsrf(session)}<button>Unmute ${m.title}</button></form></li>`))}</ul>`
         :html`<p>No muted topics. Use “Mute this topic” under a topic in an edition.</p>`}</section>
-      <section><h2>Recent changes</h2><ul>${join(data.history.map(row=>html`<li>${localTime(row.created_at,String(values['edition.timezone']))} · ${row.user_id===null?'Automatic':row.user_id===session.userId?'You':row.handle}: ${labels[row.key] ?? row.key}, ${JSON.stringify(row.old_value)} → ${JSON.stringify(row.new_value)}${row.reason?` (${row.reason})`:''}</li>`))}</ul></section>`,session));
+      <section><h2>Recent changes</h2><ul>${join(data.history.map(row=>html`<li>${localTime(row.created_at,String(values['edition.timezone']))} · ${row.user_id===null?(row.reason?'Automatic':'Former member'):row.user_id===session.userId?'You':row.handle}: ${labels[row.key] ?? row.key}, ${JSON.stringify(row.old_value)} → ${JSON.stringify(row.new_value)}${row.reason?` (${row.reason})`:''}</li>`))}</ul></section>`,session));
   });
   app.post('/settings/edition',async c=>{
     const session=c.get('session');const form=c.get('form');const reset=formText(form,'reset');

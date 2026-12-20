@@ -4,8 +4,8 @@ import { sql, type Kysely } from 'kysely';
 import { z } from 'zod';
 import type { Database } from '../db/types.ts';
 import type { EnrichConfig } from '../enrich/config.ts';
-import { applyFilter, previewFilterReadOnly } from '../filter/file.ts';
-import { parseFilter } from '../filter/schema.ts';
+import { applyFilterInTransaction, embedFilterTexts, previewFilter, type ApplyResult } from '../filter/file.ts';
+import { FilterError, parseFilter, type FilterFile } from '../filter/schema.ts';
 import { canonicalUrl } from '../feeds/canonical.ts';
 import { isPersonalFeed } from '../feeds/detect.ts';
 import { addFeed } from '../feeds/admin.ts';
@@ -13,7 +13,7 @@ import { parseOpml } from '../feeds/opml.ts';
 import { getSetting, setSetting, validateSetting, SETTING_KEYS } from '../edition/settings.ts';
 import { readZip, ZipError } from '../archive/zip.ts';
 import {
-  capturesFileSchema, editionFileSchema, EXPORT_FORMAT, EXPORT_VERSION, interestsFileSchema, manifestSchema,
+  capturesFileSchema, editionFileSchema, EXPORT_FORMAT, EXPORT_VERSION, interestsFileSchema, isHttpUrl, manifestSchema,
   newslettersFileSchema, schedulesFileSchema, settingsFileSchema, socialFileSchema, sourcesFileSchema, usageFileSchema,
   votesFileSchema, type EditionFile,
 } from './export-schema.ts';
@@ -31,9 +31,47 @@ const KNOWN_FILES = new Set([
   'newsletters.json', 'social.json', 'settings.json', 'schedules.json', 'sources.json', 'usage.json',
 ]);
 
+const MAX_JSON_DEPTH = 24;
+const MAX_JSON_NODES = 1_000_000;
+const MAX_JSON_KEYS = 5_000;
+
+/** Bound recursion, key count and NUL bytes before Zod or PostgreSQL sees untrusted JSON. */
+function assertSafeValue(root: unknown, name: string): void {
+  const stack: Array<{ value: unknown; depth: number }> = [{ value: root, depth: 0 }];
+  let nodes = 0;
+  while (stack.length) {
+    const { value, depth } = stack.pop()!;
+    if (++nodes > MAX_JSON_NODES) throw new ExportImportError(`The file ${name} in this export is too large.`);
+    if (depth > MAX_JSON_DEPTH) throw new ExportImportError(`The file ${name} in this export is nested too deeply.`);
+    if (typeof value === 'string') {
+      if (value.includes('\0')) throw new ExportImportError(`The file ${name} in this export contains a NUL character.`);
+      continue;
+    }
+    if (typeof value === 'number') {
+      if (!Number.isFinite(value)) throw new ExportImportError(`The file ${name} in this export contains an invalid number.`);
+      continue;
+    }
+    if (value && typeof value === 'object') {
+      if (Array.isArray(value)) {
+        for (const item of value) stack.push({ value: item, depth: depth + 1 });
+      } else {
+        const entries = Object.entries(value as Record<string, unknown>);
+        if (entries.length > MAX_JSON_KEYS) throw new ExportImportError(`The file ${name} in this export has too many keys.`);
+        for (const [key, item] of entries) {
+          if (key.includes('\0')) throw new ExportImportError(`The file ${name} in this export contains a NUL character.`);
+          stack.push({ value: item, depth: depth + 1 });
+        }
+      }
+    }
+  }
+}
+
 function parseJson(text: Buffer, name: string): unknown {
-  try { return JSON.parse(text.toString('utf8')); }
+  let value: unknown;
+  try { value = JSON.parse(text.toString('utf8')); }
   catch { throw new ExportImportError(`The file ${name} in this export is not valid JSON.`); }
+  assertSafeValue(value, name);
+  return value;
 }
 
 function parseWith<T>(schema: z.ZodType<T>, value: unknown, name: string): T {
@@ -45,61 +83,87 @@ function parseWith<T>(schema: z.ZodType<T>, value: unknown, name: string): T {
   return parsed.data;
 }
 
+const httpUrlField = z.string().min(1).max(20_000).refine(isHttpUrl, 'URLs must be HTTP or HTTPS.');
 const opmlFeedListSchema = z.array(z.object({
-  url: z.string().min(1).max(20_000).url().refine(url => {
-    try { return ['http:', 'https:'].includes(new URL(url).protocol); } catch { return false; }
-  }, 'Feed URLs must be HTTP or HTTPS.'),
+  url: httpUrlField,
   title: z.string().max(1_000),
   folder: z.string().max(1_000).nullable(),
   folderOrder: z.number().int().min(0).max(1_000_000),
-  siteUrl: z.string().max(20_000).url().optional(),
+  siteUrl: httpUrlField.optional(),
   personal: z.boolean().optional(),
 })).max(10_000);
 
 const ALLOWED_TAGS = new Set(['h2', 'h3', 'p', 'ul', 'li', 'blockquote', 'a', 'span']);
+const ALLOWED_CLASSES = new Set(['votes', 'vote', 'sep']);
 /** Imported edition HTML is untrusted: keep only the inert tags and attributes our renderer emits. */
-export function sanitizeEditionHtml(input: string): string {
+export interface EditionHtmlSanitizer {
+  sanitize(input: string): string;
+  close(): void;
+}
+export function createEditionHtmlSanitizer(): EditionHtmlSanitizer {
   const dom = new JSDOM('');
-  try {
-    const doc = dom.window.document;
-    doc.body.innerHTML = input;
-    const clean = (parent: Element) => {
-      for (const node of [...parent.childNodes]) {
-        if (node.nodeType === 1) {
-          const element = node as Element;
-          const tag = element.tagName.toLowerCase();
-          if (!ALLOWED_TAGS.has(tag)) { element.remove(); continue; }
-          for (const attr of [...element.attributes]) {
-            const name = attr.name.toLowerCase();
-            const value = attr.value;
-            let keep = false;
-            if (tag === 'a' && name === 'href') {
-              try { keep = ['http:', 'https:'].includes(new URL(value).protocol); } catch { keep = false; }
-            } else if (tag === 'a' && name === 'rel') {
-              keep = value === 'noopener noreferrer';
-            } else if (name === 'class') {
-              keep = /^[A-Za-z0-9 _-]{1,100}$/.test(value);
-            } else if (name === 'id') {
-              keep = /^[A-Za-z0-9_-]{1,100}$/.test(value);
+  const doc = dom.window.document;
+  const clean = (parent: Element) => {
+    for (const node of [...parent.childNodes]) {
+      if (node.nodeType === 1) {
+        const element = node as Element;
+        const tag = element.tagName.toLowerCase();
+        if (!ALLOWED_TAGS.has(tag)) { element.remove(); continue; }
+        for (const attr of [...element.attributes]) {
+          const name = attr.name.toLowerCase();
+          const value = attr.value;
+          let keep = false;
+          if (tag === 'a' && name === 'href') {
+            try {
+              const parsed = new URL(value);
+              if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                element.setAttribute('href', parsed.href);
+                keep = true;
+              }
+            } catch { keep = false; }
+          } else if (tag === 'a' && name === 'rel') {
+            keep = value === 'noopener noreferrer';
+          } else if (name === 'class') {
+            const tokens = value.trim().split(/\s+/).filter(Boolean);
+            if (tokens.length > 0 && tokens.length <= 3 && tokens.every(token => ALLOWED_CLASSES.has(token))) {
+              element.setAttribute('class', tokens.join(' '));
+              keep = true;
             }
-            if (!keep) element.removeAttribute(attr.name);
+          } else if (name === 'id') {
+            keep = /^story-[A-Za-z0-9_-]{1,80}$/.test(value);
           }
-          if (tag === 'a' && element.hasAttribute('href')) element.setAttribute('rel', 'noopener noreferrer');
-          clean(element);
-        } else if (node.nodeType !== 3) {
-          node.remove();
+          if (!keep) element.removeAttribute(attr.name);
         }
+        if (tag === 'a' && element.hasAttribute('href')) element.setAttribute('rel', 'noopener noreferrer');
+        clean(element);
+      } else if (node.nodeType !== 3) {
+        node.remove();
       }
-    };
-    clean(doc.body);
-    return doc.body.innerHTML;
-  } finally { dom.window.close(); }
+    }
+  };
+  return {
+    sanitize(input: string): string {
+      doc.body.innerHTML = input;
+      clean(doc.body);
+      const output = doc.body.innerHTML;
+      doc.body.innerHTML = '';
+      return output;
+    },
+    close() { dom.window.close(); },
+  };
+}
+export function sanitizeEditionHtml(input: string): string {
+  const sanitizer = createEditionHtmlSanitizer();
+  try { return sanitizer.sanitize(input); }
+  finally { sanitizer.close(); }
 }
 
 function validDate(value: string | null | undefined): string | null {
   if (!value) return null;
   const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+  if (Number.isNaN(parsed.getTime())) return null;
+  const year = parsed.getUTCFullYear();
+  return year >= 1970 && year <= 2100 ? parsed.toISOString() : null;
 }
 
 function pgRealArray(values: readonly number[]): string {
@@ -108,7 +172,7 @@ function pgRealArray(values: readonly number[]): string {
 
 interface ValidatedImport {
   manifest: z.infer<typeof manifestSchema>;
-  filterText: string;
+  filter: FilterFile;
   feeds: z.infer<typeof opmlFeedListSchema>;
   votes: z.infer<typeof votesFileSchema>;
   settings?: z.infer<typeof settingsFileSchema>;
@@ -125,7 +189,7 @@ function validateArchive(zip: Buffer): ValidatedImport {
       maxEntries: MAX_IMPORT_ENTRIES,
       maxEntryBytes: MAX_IMPORT_ENTRY_BYTES,
       maxTotalBytes: MAX_IMPORT_TOTAL_BYTES,
-    });
+    }, { skip: name => name.startsWith('editions/') && name.endsWith('.html') });
   } catch (error) {
     if (error instanceof ZipError) throw new ExportImportError(error.message);
     throw new ExportImportError('This is not a valid export archive.');
@@ -136,7 +200,12 @@ function validateArchive(zip: Buffer): ValidatedImport {
       throw new ExportImportError('This export contains an unknown file.');
     }
   }
-  const manifestFile = files.get('manifest.json');
+  const take = (name: string): Buffer | undefined => {
+    const file = files.get(name);
+    if (file) files.delete(name);
+    return file;
+  };
+  const manifestFile = take('manifest.json');
   if (!manifestFile) throw new ExportImportError('This is not a valid export archive: manifest.json is missing.');
   const manifestRaw = parseJson(manifestFile, 'manifest.json');
   if (!manifestRaw || typeof manifestRaw !== 'object' || Array.isArray(manifestRaw)) {
@@ -148,27 +217,33 @@ function validateArchive(zip: Buffer): ValidatedImport {
   }
   const manifest = parseWith(manifestSchema, manifestRaw, 'manifest.json');
 
-  const filterFile = files.get('filter.json');
+  const filterFile = take('filter.json');
   if (!filterFile) throw new ExportImportError('This is not a valid export archive: filter.json is missing.');
-  const filterText = filterFile.toString('utf8');
-  try { parseFilter(filterText); }
-  catch (error) { throw new ExportImportError(error instanceof Error ? error.message : 'The filter file in this export is invalid.'); }
+  let filter: FilterFile;
+  try {
+    filter = parseFilter(filterFile.toString('utf8')).file;
+    assertSafeValue(filter, 'filter.json');
+  } catch (error) {
+    if (error instanceof ExportImportError) throw error;
+    throw new ExportImportError(error instanceof Error ? error.message : 'The filter file in this export is invalid.');
+  }
 
-  const opmlFile = files.get('subscriptions.opml');
+  const opmlFile = take('subscriptions.opml');
   if (!opmlFile) throw new ExportImportError('This is not a valid export archive: subscriptions.opml is missing.');
   let feeds: z.infer<typeof opmlFeedListSchema>;
   try {
     feeds = parseWith(opmlFeedListSchema, parseOpml(opmlFile.toString('utf8')), 'subscriptions.opml');
+    assertSafeValue(feeds, 'subscriptions.opml');
   } catch (error) {
     if (error instanceof ExportImportError) throw error;
     throw new ExportImportError('The OPML file in this export is not valid.');
   }
 
-  const votesFile = files.get('votes.json');
+  const votesFile = take('votes.json');
   if (!votesFile) throw new ExportImportError('This is not a valid export archive: votes.json is missing.');
   const votes = parseWith(votesFileSchema, parseJson(votesFile, 'votes.json'), 'votes.json');
   for (const name of ['interests.json', 'captures.json', 'newsletters.json', 'social.json', 'usage.json']) {
-    const file = files.get(name);
+    const file = take(name);
     if (!file) continue;
     const schema: z.ZodType<unknown> = name === 'interests.json' ? interestsFileSchema
       : name === 'captures.json' ? capturesFileSchema
@@ -176,19 +251,27 @@ function validateArchive(zip: Buffer): ValidatedImport {
       : name === 'social.json' ? socialFileSchema : usageFileSchema;
     parseWith(schema, parseJson(file, name), name);
   }
-  const settingsFile = files.get('settings.json');
+  const settingsFile = take('settings.json');
   const settings = settingsFile ? parseWith(settingsFileSchema, parseJson(settingsFile, 'settings.json'), 'settings.json') : undefined;
-  const schedulesFile = files.get('schedules.json');
+  const schedulesFile = take('schedules.json');
   const schedule = schedulesFile ? parseWith(schedulesFileSchema, parseJson(schedulesFile, 'schedules.json'), 'schedules.json') : undefined;
-  const sourcesFile = files.get('sources.json');
+  const sourcesFile = take('sources.json');
   const sources = sourcesFile ? parseWith(sourcesFileSchema, parseJson(sourcesFile, 'sources.json'), 'sources.json') : undefined;
 
+  // HTML entries were skipped while unzipping; the JSON file carries the HTML and is validated and sanitised here,
+  // outside the database transaction, with one reusable JSDOM.
   const editions: EditionFile[] = [];
   const editionNames = [...files.keys()].filter(name => name.startsWith('editions/') && name.endsWith('.json')).sort();
-  for (const name of editionNames) {
-    editions.push(parseWith(editionFileSchema, parseJson(files.get(name)!, name), name));
-  }
-  return { manifest, filterText, feeds, votes, settings, schedule, sources, editions };
+  const sanitizer = createEditionHtmlSanitizer();
+  try {
+    for (const name of editionNames) {
+      const file = take(name)!;
+      const edition = parseWith(editionFileSchema, parseJson(file, name), name);
+      if (edition.html != null) edition.html = sanitizer.sanitize(edition.html);
+      editions.push(edition);
+    }
+  } finally { sanitizer.close(); }
+  return { manifest, filter, feeds, votes, settings, schedule, sources, editions };
 }
 
 function hashKey(value: string): string {
@@ -212,7 +295,8 @@ async function matchOrCreateItem(
   trx: Kysely<Database>, workspaceId: string, item: NonNullable<z.infer<typeof votesFileSchema>['votes'][number]['item']>,
   existing: Map<string, string>, importedCounts: { recreated: number },
 ): Promise<string | null> {
-  const canonical = item.canonicalUrl ?? canonicalUrl(item.url ?? null);
+  // Only derive the canonical URL from the validated item URL; never trust the archive's canonicalUrl field.
+  const canonical = canonicalUrl(item.url ?? null);
   if (!canonical && !item.url) return null;
   const key = canonical ?? item.url!;
   const found = existing.get(key);
@@ -249,11 +333,15 @@ export async function importAccountExport(
 ): Promise<ImportSummary> {
   const parsed = validateArchive(zip);
   const ignored: string[] = [];
-  const preview = await previewFilterReadOnly(db, workspaceId, parseFilter(parsed.filterText).file, 'merge');
-  const applied = await applyFilter(db, workspaceId, userId, parseFilter(parsed.filterText).file, 'merge', preview.token, config);
-
-  const summary = await db.transaction().execute(async trx => {
-    let feeds = 0;
+  let applied: ApplyResult | null = null;
+  let summary: {
+    feeds: number; hnSubscription: boolean; editions: number; settings: number; schedule: boolean; votes: number; recreatedItems: number;
+  };
+  try {
+    summary = await db.transaction().setIsolationLevel('serializable').execute(async trx => {
+      const preview = await previewFilter(trx, workspaceId, parsed.filter, 'merge');
+      applied = await applyFilterInTransaction(trx, workspaceId, userId, parsed.filter, 'merge', preview.token);
+      let feeds = 0;
     for (const feed of parsed.feeds) {
       await addFeed(trx, workspaceId, feed.url, {
         personal: feed.personal || isPersonalFeed(feed.url),
@@ -278,11 +366,10 @@ export async function importAccountExport(
 
     let editions = 0;
     for (const edition of parsed.editions) {
-      const html = edition.html == null ? null : sanitizeEditionHtml(edition.html);
       await sql`
         insert into edition(workspace_id, kind, period, title, html, trace)
-        values (${workspaceId}, ${edition.kind}, ${edition.period}, ${edition.title ?? null}, ${html},
-          ${edition.trace === undefined ? null : JSON.stringify(edition.trace)}::jsonb)
+        values (${workspaceId}, ${edition.kind}, ${edition.period}, ${edition.title ?? null}, ${edition.html ?? null},
+          ${edition.trace === undefined || edition.trace === null ? null : JSON.stringify(edition.trace)}::jsonb)
         on conflict(workspace_id, kind, period) do update set
           title=excluded.title, html=excluded.html, trace=excluded.trace, updated_at=now()
       `.execute(trx);
@@ -347,14 +434,27 @@ export async function importAccountExport(
         ignored.push('a theme vote without its theme');
         continue;
       }
+      const isStory = kind === 'like_story' || kind === 'less_story';
+      const themeText = isStory ? null : (vote.themeText ?? null);
       const topic = kind === 'like_topic' || kind === 'less_topic'
         ? (vote.topicEmbedding && vote.topicEmbedding.length ? pgRealArray(vote.topicEmbedding) : null) : null;
       const createdAt = validDate(vote.createdAt);
       const undoneAt = validDate(vote.undoneAt);
+      const origin = vote.origin ?? 'edition';
+      // Re-importing the same archive must not duplicate votes.
+      const duplicate = await sql<{ id: string }>`
+        select id from preference_event
+        where workspace_id=${workspaceId} and user_id=${userId} and kind=${kind}
+          and item_id is not distinct from ${itemId}::uuid and theme_text is not distinct from ${themeText}::text
+          and origin=${origin} and undone_at is not distinct from ${undoneAt}::timestamptz
+          and (${createdAt}::timestamptz is null or created_at = ${createdAt}::timestamptz)
+        limit 1
+      `.execute(trx);
+      if (duplicate.rows.length) continue;
       await sql`
         insert into preference_event(workspace_id, user_id, kind, item_id, theme_text, topic_embedding, embedding_model, origin, created_at, undone_at)
-        values (${workspaceId}, ${userId}, ${kind}, ${itemId}, ${vote.themeText ?? null},
-          ${topic}::real[], ${topic ? vote.embeddingModel ?? null : null}, ${vote.origin ?? 'edition'},
+        values (${workspaceId}, ${userId}, ${kind}, ${itemId}, ${themeText},
+          ${topic}::real[], ${topic ? vote.embeddingModel ?? null : null}, ${origin},
           coalesce(${createdAt}::timestamptz, now()), ${undoneAt}::timestamptz)
       `.execute(trx);
       votes++;
@@ -362,14 +462,24 @@ export async function importAccountExport(
     return {
       feeds, hnSubscription, editions, settings: settingsCount, schedule, votes, recreatedItems: recreated.recreated,
     };
-  });
-
+    });
+  } catch (error) {
+    if (error instanceof FilterError) throw new ExportImportError(error.message);
+    if (error instanceof ExportImportError) throw error;
+    if (error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string') {
+      throw new ExportImportError('This export could not be imported. Nothing was changed.');
+    }
+    throw error;
+  }
+  if (!applied) throw new ExportImportError('This export could not be imported.');
+  const embedded = await embedFilterTexts(db, workspaceId, parsed.filter, config);
+  const result = applied as ApplyResult;
   return {
     restored: {
-      filterInterests: applied.added + applied.changed,
-      filterMutes: applied.mutesAdded,
+      filterInterests: result.added + result.changed,
+      filterMutes: result.mutesAdded,
       ...summary,
     },
-    ignored: [...ignored, ...(applied.embedded ? [] : ['the embedding model was unavailable; it will embed new interests next build'])],
+    ignored: [...ignored, ...(embedded ? [] : ['the embedding model was unavailable; it will embed new interests next build'])],
   };
 }

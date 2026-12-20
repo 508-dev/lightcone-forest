@@ -4,6 +4,7 @@ import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
 import { html, join, notices, page } from './html.ts';
 import { localTime } from './time.ts';
 import { ExportImportError, MAX_IMPORT_ZIP_BYTES } from '../../account/import.ts';
+import { UiForbidden } from './system-actions.ts';
 
 const labels = { signup: 'Signup', billing: 'Billing', quotas: 'Quotas', reader_schedules: 'Reader schedules' };
 
@@ -34,6 +35,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
   });
   app.post('/settings/instance/import', async c => {
     const session = c.get('session');
+    if (!(await ctx.actions.isAdmin(session))) throw new UiForbidden();
     const upload = c.get('form').export;
     if (!(upload instanceof File) || upload.size === 0) {
       await ctx.auth.flash(session, { errors: { import: 'Choose an export archive (.zip) to import.' } });

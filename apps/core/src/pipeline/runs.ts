@@ -5,7 +5,7 @@ export const STEPS = ['hn','feeds','social','newsletters','enrich','signals','bu
 export type StepName = typeof STEPS[number];
 export const ACTIVE_STATUSES: readonly string[] = ['queued','running','cancelling'];
 export interface Run {
-  id: string; workspace_id: string; user_id: string; day: string; requested_steps: StepName[];
+  id: string; workspace_id: string; user_id: string | null; day: string; requested_steps: StepName[];
   refresh_hn: boolean; status: string; created_at: Date; started_at: Date | null; finished_at: Date | null;
   /** Set by requestRun when the workspace already had an active run. */
   existing?: boolean;

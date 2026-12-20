@@ -352,6 +352,10 @@ test('import into a fresh scratch database restores filter, sources, votes and e
     assert.ok(storyVote.item_id); assert.equal(storyVote.url, 'https://stories.example.test/vote-story');
     assert.equal(votes.find(v => v.kind === 'less_theme')!.theme_text, 'A theme to see less of');
     assert.equal(votes.find(v => v.kind === 'like_topic')!.embedding_model, 'fixture-embed');
+    // Re-importing the same archive does not duplicate votes.
+    const again = JSON.parse((await promisify(execFile)(process.execPath, [cli, 'account', 'import', zipPath, '--email', imported.email], { env: envTarget })).stdout);
+    assert.equal(again.restored.votes, 0);
+    assert.equal(Number((await sql<{ n: string }>`select count(*)::text as n from preference_event where workspace_id=${imported.workspaceId}`.execute(target.systemDb)).rows[0]!.n), 3);
 
     // Settings, schedule and editions came along.
     assert.equal((await sql<{ value: unknown }>`select value from workspace_setting where workspace_id=${imported.workspaceId} and key='edition.word_budget'`.execute(target.systemDb)).rows[0]!.value, 2345);
@@ -404,6 +408,6 @@ test('malformed, oversized, traversal and unknown-version zips are rejected with
   assert.equal((await sql<{ n: string }>`select count(*)::text as n from preference_event where workspace_id=${target.workspaceId}`.execute(t.systemDb)).rows[0]!.n, '0');
 
   // Imported edition HTML is sanitised to inert renderer tags.
-  const clean = sanitizeEditionHtml('<h2 id="ok" onclick="evil()">Title</h2><script>alert(1)</script><p><a href="javascript:evil()">bad</a> <a href="https://example.test/a" class="vote">good</a></p>');
-  assert.equal(clean, '<h2 id="ok">Title</h2><p><a>bad</a> <a href="https://example.test/a" class="vote" rel="noopener noreferrer">good</a></p>');
+  const clean = sanitizeEditionHtml('<h2 id="story-ok" onclick="evil()">Title</h2><script>alert(1)</script><p><a href="javascript:evil()">bad</a> <a href="https://example.test/a" class="vote">good</a></p>');
+  assert.equal(clean, '<h2 id="story-ok">Title</h2><p><a>bad</a> <a href="https://example.test/a" class="vote" rel="noopener noreferrer">good</a></p>');
 });

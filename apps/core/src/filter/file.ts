@@ -117,6 +117,53 @@ function importedExamples(i:FileInterest,old?:Interest):InterestExample[] {
   const known=new Map((old?.examples??[]).map(e=>[e.title,e.private]));
   return (i.examples??[]).map(title=>({title,private:known.get(title)??true}));
 }
+/** Apply the filter rows inside a caller's transaction. The caller holds the transaction and its locks. */
+export async function applyFilterInTransaction(trx:Kysely<Database>,workspace:string,user:string,file:FilterFile,mode:ImportMode,token:string):Promise<ApplyResult> {
+  const checked=filterSchema.safeParse(file);if(!checked.success)throw new FilterError('Invalid filter file.');file=checked.data;
+  await sql`select pg_advisory_xact_lock(hashtextextended(${workspace},9))`.execute(trx);
+  const preview=await previewFilter(trx,workspace,file,mode);
+  if(preview.token!==token)throw new FilterError('Your filter or the file changed since the preview. Preview the changes again.');
+  const current=(await listInterests(trx,workspace)).filter(i=>i.status==='accepted');const byKey=new Map(current.map(i=>[key(i),i]));
+  const retire=(id:string)=>sql`update interest set status='retired',updated_at=now(),revision=revision+1
+    where id=${id} and workspace_id=${workspace} and status='accepted'`.execute(trx);
+  const changedKeys=new Set(preview.changed.map(key));
+  for(const i of file.interests){
+    const old=byKey.get(key(i));
+    if(old&&!changedKeys.has(key(i)))continue;
+    if(old)await retire(old.id);
+    const id=(await sql<{id:string}>`insert into interest(workspace_id,user_id,text,note,direction,weight,examples,origin,status)
+      values(${workspace},${user},${i.text},${i.note??null},${i.direction},${i.weight},
+        ${JSON.stringify(importedExamples(i,old))}::jsonb,'imported','accepted') returning id`.execute(trx)).rows[0]!.id;
+    // The replacement carries the clicks the old interest absorbed, so they still count once.
+    if(old)await sql`update preference_event set interest_id=${id} where workspace_id=${workspace} and interest_id=${old.id}`.execute(trx);
+  }
+  const removedKeys=new Set(preview.removed.map(key));
+  for(const old of current)if(removedKeys.has(key(old)))await retire(old.id);
+  const ended=new Set(preview.mutesRemoved.map(normalizeTheme));
+  for(const mute of await activeMutes(trx,workspace)){
+    if(!ended.has(normalizeTheme(mute.text)))continue;
+    if(mute.kind==='topic')await sql`update preference_event set undone_at=now() where id=${mute.id} and workspace_id=${workspace}`.execute(trx);
+    else await sql`update text_mute set retired_at=now() where id=${mute.id} and workspace_id=${workspace}`.execute(trx);
+  }
+  for(const text of preview.mutesAdded)await sql`insert into text_mute(workspace_id,text) values(${workspace},${text})`.execute(trx);
+  for(const change of preview.settings){
+    await setSetting(trx,workspace,change.key,change.after);
+    await sql`insert into setting_change(workspace_id,user_id,key,old_value,new_value)
+      values(${workspace},${user},${change.key},${JSON.stringify(change.before)}::jsonb,${JSON.stringify(change.after)}::jsonb)`.execute(trx);
+  }
+  return {added:preview.added.length,changed:preview.changed.length,retired:preview.removed.length,
+    mutesAdded:preview.mutesAdded.length,mutesRemoved:preview.mutesRemoved.length,settings:preview.settings.length,embedded:false};
+}
+
+/** Embed imported interests and mutes after the transaction commits; failure leaves the import standing. */
+export async function embedFilterTexts(db:Kysely<Database>,workspace:string,file:FilterFile,config:EnrichConfig):Promise<boolean> {
+  const texts=[...file.interests.map(i=>i.text),...file.mutes.map(m=>m.text)];
+  try {
+    const embedded=await ensureThemeQueryEmbeddings(db,texts,config,false,workspace);
+    return texts.every(text=>embedded.has(text));
+  } catch { return false; }
+}
+
 /**
  * Apply an import exactly as previewed. The preview's token is checked again inside the serializable transaction.
  * Nothing is deleted: replaced interests are retired and can be restored, and replaced mutes are ended, not removed.
@@ -125,45 +172,7 @@ function importedExamples(i:FileInterest,old?:Interest):InterestExample[] {
  */
 export async function applyFilter(db:Kysely<Database>,workspace:string,user:string,file:FilterFile,mode:ImportMode,token:string,config:EnrichConfig):Promise<ApplyResult> {
   const checked=filterSchema.safeParse(file);if(!checked.success)throw new FilterError('Invalid filter file.');file=checked.data;
-  const result=await db.transaction().setIsolationLevel('serializable').execute(async trx=>{
-    await sql`select pg_advisory_xact_lock(hashtextextended(${workspace},9))`.execute(trx);
-    const preview=await previewFilter(trx,workspace,file,mode);
-    if(preview.token!==token)throw new FilterError('Your filter or the file changed since the preview. Preview the changes again.');
-    const current=(await listInterests(trx,workspace)).filter(i=>i.status==='accepted');const byKey=new Map(current.map(i=>[key(i),i]));
-    const retire=(id:string)=>sql`update interest set status='retired',updated_at=now(),revision=revision+1
-      where id=${id} and workspace_id=${workspace} and status='accepted'`.execute(trx);
-    const changedKeys=new Set(preview.changed.map(key));
-    for(const i of file.interests){
-      const old=byKey.get(key(i));
-      if(old&&!changedKeys.has(key(i)))continue;
-      if(old)await retire(old.id);
-      const id=(await sql<{id:string}>`insert into interest(workspace_id,user_id,text,note,direction,weight,examples,origin,status)
-        values(${workspace},${user},${i.text},${i.note??null},${i.direction},${i.weight},
-          ${JSON.stringify(importedExamples(i,old))}::jsonb,'imported','accepted') returning id`.execute(trx)).rows[0]!.id;
-      // The replacement carries the clicks the old interest absorbed, so they still count once.
-      if(old)await sql`update preference_event set interest_id=${id} where workspace_id=${workspace} and interest_id=${old.id}`.execute(trx);
-    }
-    const removedKeys=new Set(preview.removed.map(key));
-    for(const old of current)if(removedKeys.has(key(old)))await retire(old.id);
-    const ended=new Set(preview.mutesRemoved.map(normalizeTheme));
-    for(const mute of await activeMutes(trx,workspace)){
-      if(!ended.has(normalizeTheme(mute.text)))continue;
-      if(mute.kind==='topic')await sql`update preference_event set undone_at=now() where id=${mute.id} and workspace_id=${workspace}`.execute(trx);
-      else await sql`update text_mute set retired_at=now() where id=${mute.id} and workspace_id=${workspace}`.execute(trx);
-    }
-    for(const text of preview.mutesAdded)await sql`insert into text_mute(workspace_id,text) values(${workspace},${text})`.execute(trx);
-    for(const change of preview.settings){
-      await setSetting(trx,workspace,change.key,change.after);
-      await sql`insert into setting_change(workspace_id,user_id,key,old_value,new_value)
-        values(${workspace},${user},${change.key},${JSON.stringify(change.before)}::jsonb,${JSON.stringify(change.after)}::jsonb)`.execute(trx);
-    }
-    return {added:preview.added.length,changed:preview.changed.length,retired:preview.removed.length,
-      mutesAdded:preview.mutesAdded.length,mutesRemoved:preview.mutesRemoved.length,settings:preview.settings.length,embedded:false};
-  });
-  const texts=[...file.interests.map(i=>i.text),...file.mutes.map(m=>m.text)];
-  try {
-    const embedded=await ensureThemeQueryEmbeddings(db,texts,config,false,workspace);
-    result.embedded=texts.every(text=>embedded.has(text));
-  } catch { result.embedded=false; }
+  const result=await db.transaction().setIsolationLevel('serializable').execute(trx=>applyFilterInTransaction(trx,workspace,user,file,mode,token));
+  result.embedded=await embedFilterTexts(db,workspace,file,config);
   return result;
 }
