@@ -750,7 +750,7 @@ async function populateDemoData(
           insert into enrichment (id, item_id, kind, input_hash, prompt_version, model, status, output, error, created_at, updated_at)
           values (
             ${demoUuid('enr', `${day}:${story.slug}:text`)}, ${itemId}, 'article_text',
-            ${inputHash('v1', story.url)}, 'v1', 'readability', 'failed', null, 'HTTP 403',
+            ${inputHash('v1', story.url)}, 'v1', 'readability', 'failed', null, 'access denied (403)',
             ${pubTs}::timestamptz, ${pubTs}::timestamptz
           )
         `.execute(db);
