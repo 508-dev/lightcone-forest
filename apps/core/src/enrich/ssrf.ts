@@ -174,6 +174,8 @@ export interface SsrfDeps {
   articleRequest?: boolean;
   /** Stable source identity for independent host-refusal evidence. */
   articleSourceId?: string;
+  /** Whether the evidence comes from a shared source, Hacker News, or a personal source. */
+  articleSourceScope?: 'shared' | 'personal' | 'hn';
   /** Robots policy is parsed from the capped prefix rather than discarded. */
   truncateBody?: boolean;
 }
@@ -292,7 +294,7 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
       signal,
       headers,
     });
-    if (res.status !== 200) noteHostResponse(parsed.hostname, res.status, res.headers.get('retry-after'), Date.now(), deps.articleRequest && !deps.robotsRequest ? parsed.pathname + parsed.search : undefined, deps.articleSourceId);
+    if (res.status !== 200) noteHostResponse(parsed.hostname, res.status, res.headers.get('retry-after'), Date.now(), deps.articleRequest && !deps.robotsRequest ? parsed.pathname + parsed.search : undefined, deps.articleSourceId, deps.articleSourceScope);
 
     if ([301, 302, 303, 307, 308].includes(res.status)) {
       await res.body?.cancel();
@@ -310,14 +312,14 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
     if (!readBody) await res.body?.cancel();
     if (deps.articleRequest && !deps.robotsRequest && res.status === 200 && /text\/html/i.test(contentType) &&
       res.headers.get('cf-mitigated') === 'challenge' && /<title>\s*just a moment\s*<\/title>/i.test(body.slice(0, 8192))) {
-      noteHostRefusal(parsed.hostname, parsed.pathname + parsed.search, 'the site presented an access challenge', Date.now(), deps.articleSourceId);
+      noteHostRefusal(parsed.hostname, parsed.pathname + parsed.search, 'the site presented an access challenge', Date.now(), deps.articleSourceId, deps.articleSourceScope);
       return { body: '', contentType, finalUrl: current, status: 403, headers: res.headers };
     }
     if (res.status === 200 && !deps.robotsRequest) noteHostResponse(parsed.hostname, 200, null);
     return { body, contentType, finalUrl: current, status: res.status, headers: res.headers };
     } catch (error) {
       // Waiting for the slot is not a refusal by the remote host.
-      if (releaseShared && deps.articleRequest && !deps.robotsRequest && isTimeout(error)) noteHostTimeout(parsed.hostname, parsed.pathname + parsed.search, Date.now(), deps.articleSourceId);
+      if (releaseShared && deps.articleRequest && !deps.robotsRequest && isTimeout(error)) noteHostTimeout(parsed.hostname, parsed.pathname + parsed.search, Date.now(), deps.articleSourceId, deps.articleSourceScope);
       throw error;
     } finally { try { releaseShared?.(); } finally { release?.(); } }
   }
