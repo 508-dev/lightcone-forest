@@ -597,6 +597,11 @@ test('singleton job survives a thrown settings read, re-enqueues itself, and tog
     await sql`update graphile_worker._private_jobs set run_at = now()
       where key = 'shared_prefetch' and task_id = (select id from graphile_worker._private_tasks where identifier = 'shared_prefetch')`.execute(t.systemDb);
     await waitFor(async () => web!.feedCalls, value => value >= 1, 8000);
+    // Wait for the first poll to finish writing its config before resetting the source row;
+    // otherwise the in-flight poll can overwrite nextPollAt with the hour-long schedule again.
+    await waitFor(async () => (await sql<{ config: { lastSuccessAt?: string } | null; ui_last_fetch_at: Date | null }>`
+      select config, ui_last_fetch_at from source where id = ${sourceId}`.execute(t.systemDb)).rows[0],
+      row => Boolean(row?.config?.lastSuccessAt) && row.ui_last_fetch_at !== null, 8000);
     // After a successful batch it must re-enqueue itself and poll a newly due feed again.
     await sql`update source set ui_last_fetch_at = null, config = config || '{"nextPollAt":"1970-01-01T00:00:00Z"}'::jsonb where id = ${sourceId}`.execute(t.systemDb);
     await waitFor(async () => web!.feedCalls, value => value >= 2, 8000);
