@@ -249,8 +249,8 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
     const policy = await withDeadline(activeFetchPolicy(), signal);
     if (optedOut(parsed.hostname, policy.optOut)) throw new UnsupportedContentError('site opted out', 'site opted out');
     if (deps.beforeHop) await withDeadline(deps.beforeHop(parsed), signal);
-    const releaseShared = await acquireSharedHost(parsed.hostname, signal);
     let release: (() => void) | undefined;
+    let releaseShared: (() => void) | undefined;
     try {
     release = await deps.acquireHost?.(parsed.hostname, signal);
     await withDeadline(assertPublicHostname(parsed.hostname.replace(/^\[|\]$/g, ''), resolveFn), signal);
@@ -267,6 +267,9 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
       parsed.username = ''; parsed.password = '';
     }
 
+    // Reserve the shared slot after DNS and caller-specific waiting, immediately before
+    // starting the HTTP request, so those delays cannot bunch up request starts.
+    releaseShared = await acquireSharedHost(parsed.hostname, signal);
     const res = await fetchFn(parsed.href, {
       method: deps.method ?? 'GET',
       body: deps.body,
@@ -297,9 +300,10 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
     }
     return { body, contentType, finalUrl: current, status: res.status, headers: res.headers };
     } catch (error) {
-      if (isTimeout(error)) noteHostTimeout(parsed.hostname);
+      // Waiting for the slot is not a refusal by the remote host.
+      if (releaseShared && isTimeout(error)) noteHostTimeout(parsed.hostname);
       throw error;
-    } finally { try { release?.(); } finally { releaseShared(); } }
+    } finally { try { releaseShared?.(); } finally { release?.(); } }
   }
 }
 
