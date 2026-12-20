@@ -106,10 +106,10 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <p>Add a set of good feeds in one click. Each pack subscribes its public feeds in folders, and shared sources are reused.</p>
         ${join(packs.map(pack => html`<article class="feed pack"><h3>${pack.name}</h3>
           <p>${pack.description}</p>
-          <p>${pack.feedCount} ${pack.feedCount===1?'feed':'feeds'} · ${pack.complete?'Added':pack.added?`Partly added (${pack.linkedCount} of ${pack.feedCount} feeds)`:'Not added'}</p>
+          <p>${pack.feedCount} ${pack.feedCount===1?'feed':'feeds'} · ${pack.added?'Added':pack.presentCount>0?`Partly added (${pack.presentCount} of ${pack.feedCount} feeds)`:'Not added'}</p>
           <div class="actions">
-            ${!pack.complete ? html`<form method="post" action="/sources/packs/${pack.id}/add">${hiddenCsrf(session)}<button aria-label="${pack.added?`Add remaining feeds from ${pack.name}`:`Add ${pack.name}`}">${pack.added?'Add remaining':'Add'}</button></form>` : html``}
-            ${pack.added ? html`<form method="post" action="/sources/packs/${pack.id}/remove">${hiddenCsrf(session)}<button aria-label="Remove ${pack.name}">Remove</button></form>` : html``}
+            ${!pack.added ? html`<form method="post" action="/sources/packs/${pack.id}/add">${hiddenCsrf(session)}<button aria-label="${pack.presentCount>0?`Add remaining feeds from ${pack.name}`:`Add ${pack.name}`}">${pack.presentCount>0?'Add remaining':'Add'}</button></form>` : html``}
+            ${pack.hasPackSubscriptions ? html`<form method="post" action="/sources/packs/${pack.id}/remove">${hiddenCsrf(session)}<button aria-label="Remove ${pack.name}">Remove</button></form>` : html``}
           </div></article>`))}</section>` : html``}
       <section id="hacker-news"><h2>Hacker News subscription</h2>${rows.some(r=>r.kind==='hn'&&!r.ended_at)?html`<p>Subscribed. Fetch from Today.</p>`:html`
       <form data-swap="#main" method="post" action="/sources/hn/subscribe">${hiddenCsrf(session)}<button>Subscribe to Hacker News</button></form>`}</section>
@@ -236,7 +236,7 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         await sql`update subscription set folder=${folder||null},folder_order=${order} where id=${row.id}`.execute(db);
         message='Feed moved.';
       } else {
-        await sql`update subscription set ended_at=now() where id=${row.id}`.execute(db);
+        await sql`update subscription set ended_at=now(), pack_id=null where id=${row.id}`.execute(db);
         message='Unsubscribed.';
       }
     });

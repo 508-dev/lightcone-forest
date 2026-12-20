@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
+import { canonicalUrl } from '../feeds/canonical.ts';
 import { isPersonalFeed, normalizeFeedUrl } from '../feeds/detect.ts';
 
 const httpsUrl = z.string().min(1).max(2_048).refine((value) => {
@@ -27,7 +28,7 @@ export const packsFileSchema = z.object({
   packs: z.array(packSchema).min(5),
 }).strict().superRefine((value, ctx) => {
   const ids = new Set<string>();
-  const urls = new Set<string>();
+  const canonicalPacks = new Map<string, string>();
   for (const [packIndex, pack] of value.packs.entries()) {
     if (ids.has(pack.id)) {
       ctx.addIssue({ code: 'custom', path: ['packs', packIndex, 'id'], message: `Pack id ${pack.id} is repeated.` });
@@ -35,11 +36,18 @@ export const packsFileSchema = z.object({
     ids.add(pack.id);
     const seen = new Set<string>();
     for (const [feedIndex, feed] of pack.feeds.entries()) {
-      if (seen.has(feed.url)) {
+      const canonical = canonicalUrl(feed.url) ?? feed.url;
+      if (seen.has(canonical)) {
         ctx.addIssue({ code: 'custom', path: ['packs', packIndex, 'feeds', feedIndex, 'url'], message: `Feed URL ${feed.url} is repeated in pack ${pack.id}.` });
       }
-      seen.add(feed.url);
-      urls.add(feed.url);
+      seen.add(canonical);
+      const owner = canonicalPacks.get(canonical);
+      if (owner && owner !== pack.id) {
+        ctx.addIssue({ code: 'custom', path: ['packs', packIndex, 'feeds', feedIndex, 'url'],
+          message: `Feed URL ${feed.url} appears in both ${owner} and ${pack.id}; a feed belongs to at most one pack.` });
+      } else if (!owner) {
+        canonicalPacks.set(canonical, pack.id);
+      }
     }
   }
 });

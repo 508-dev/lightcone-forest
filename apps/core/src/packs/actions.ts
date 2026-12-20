@@ -27,7 +27,8 @@ export interface PackRemoveResult {
   packId: string;
   packName: string;
   removed: number;
-  kept: number;
+  keptOwn: number;
+  keptChanged: number;
 }
 
 export interface PackSummary {
@@ -36,9 +37,18 @@ export interface PackSummary {
   description: string;
   language: Pack['language'];
   feedCount: number;
-  linkedCount: number;
+  presentCount: number;
   added: boolean;
-  complete: boolean;
+  hasPackSubscriptions: boolean;
+}
+
+function packCanonicals(pack: Pack): Map<string, Pack['feeds'][number]> {
+  const feeds = new Map<string, Pack['feeds'][number]>();
+  for (const feed of pack.feeds) {
+    const canonical = canonicalUrl(normalizeFeedUrl(feed.url));
+    if (canonical) feeds.set(canonical, feed);
+  }
+  return feeds;
 }
 
 async function subscribeExistingSource(db: Kysely<Database>, workspace: string, sourceId: string,
@@ -78,6 +88,7 @@ export async function addPack(db: Kysely<Database>, workspace: string, packId: s
   }
   let nextOrder = Math.max(-1, ...active.map(row => row.folder_order)) + 1;
 
+  const packFeeds = packCanonicals(pack);
   const shared = (await sql<{ id: string; url: string | null }>`
     select id, config->>'url' as url from source
     where kind = 'rss' and platform = 'rss' and scope = 'shared'
@@ -86,7 +97,7 @@ export async function addPack(db: Kysely<Database>, workspace: string, packId: s
   const sharedByCanonical = new Map<string, string>();
   for (const row of shared) {
     const canonical = canonicalUrl(row.url);
-    if (canonical && !sharedByCanonical.has(canonical)) sharedByCanonical.set(canonical, row.id);
+    if (canonical && packFeeds.has(canonical) && !sharedByCanonical.has(canonical)) sharedByCanonical.set(canonical, row.id);
   }
 
   const result: PackAddResult = { packId: pack.id, packName: pack.name, added: 0, existing: 0, skipped: [] };
@@ -123,59 +134,82 @@ export async function addPack(db: Kysely<Database>, workspace: string, packId: s
   return result;
 }
 
-/** Unsubscribe only the feeds this pack added that are still subscribed in the pack's folder. */
+/**
+ * Unsubscribe the feeds this pack added that remain unchanged: still subscribed in a pack folder.
+ * Feeds since retired from packs.json are still removed when their folder is a pack folder.
+ */
 export async function removePack(db: Kysely<Database>, workspace: string, packId: string): Promise<PackRemoveResult> {
   const pack = packById(packId);
   if (!pack) throw new PackNotFoundError('That starter pack is not available.');
   const fold = (work: (tx: Kysely<Database>) => Promise<PackRemoveResult>) =>
     db.isTransaction ? work(db) : db.transaction().execute(work);
   return fold(async tx => {
-    const rows = (await sql<{ id: string; folder: string | null; ended_at: Date | null; url: string | null }>`
-      select sub.id, sub.folder, sub.ended_at, s.config->>'url' as url
+    const rows = (await sql<{ id: string; folder: string | null; ended_at: Date | null; url: string | null; pack_id: string | null }>`
+      select sub.id, sub.folder, sub.ended_at, sub.pack_id, s.config->>'url' as url
       from subscription sub join source s on s.id = sub.source_id
       where sub.workspace_id = ${workspace} and sub.pack_id = ${packId}
       order by sub.created_at, sub.id
     `.execute(tx)).rows;
-    const feeds = new Map<string, Pack['feeds'][number]>();
-    for (const feed of pack.feeds) {
-      const canonical = canonicalUrl(normalizeFeedUrl(feed.url));
-      if (canonical) feeds.set(canonical, feed);
+    const feeds = packCanonicals(pack);
+    const packUrls = new Set(feeds.keys());
+    const active = (await sql<{ url: string | null; pack_id: string | null }>`
+      select s.config->>'url' as url, sub.pack_id
+      from subscription sub join source s on s.id = sub.source_id
+      where sub.workspace_id = ${workspace} and sub.ended_at is null
+        and s.kind = 'rss' and s.platform = 'rss'
+        and (s.scope = 'shared' or s.owner_workspace_id = ${workspace})
+    `.execute(tx)).rows;
+    const ownFollowed = new Set<string>();
+    for (const row of active) {
+      const canonical = canonicalUrl(row.url);
+      if (canonical && packUrls.has(canonical) && row.pack_id !== packId) ownFollowed.add(canonical);
     }
-    let removed = 0, kept = 0;
+    const packFolders = new Set(pack.feeds.map(feed => feed.folder));
+    let removed = 0, keptChanged = 0;
     for (const row of rows) {
       const canonical = canonicalUrl(row.url);
       const feed = canonical ? feeds.get(canonical) : undefined;
-      if (feed && row.ended_at === null && row.folder === feed.folder) {
+      const folder = feed ? feed.folder : row.folder;
+      const unchanged = row.ended_at === null && folder !== null && (feed ? row.folder === feed.folder : packFolders.has(row.folder!));
+      if (unchanged) {
         const changed = await sql`update subscription set ended_at=now(), pack_id=null
           where id=${row.id} and workspace_id=${workspace} and pack_id=${packId}
-            and ended_at is null and folder=${feed.folder}`.execute(tx);
+            and ended_at is null and folder=${folder}`.execute(tx);
         if (changed.numAffectedRows) removed++;
       } else {
         await sql`update subscription set pack_id=null
           where id=${row.id} and workspace_id=${workspace} and pack_id=${packId}`.execute(tx);
-        kept++;
+        keptChanged++;
       }
     }
-    return { packId: pack.id, packName: pack.name, removed, kept };
+    return { packId: pack.id, packName: pack.name, removed, keptOwn: ownFollowed.size, keptChanged };
   });
 }
 
-/** Packs and whether this workspace has added them (some or all feeds linked to the pack). */
+/** Packs and how many of their current feeds this workspace follows, whatever added them. */
 export async function packSummaries(db: Kysely<Database>, workspace: string): Promise<PackSummary[]> {
-  const rows = (await sql<{ pack_id: string; n: number }>`
-    select sub.pack_id, count(*)::int as n
+  const active = (await sql<{ url: string | null }>`
+    select s.config->>'url' as url
     from subscription sub join source s on s.id = sub.source_id
-    where sub.workspace_id = ${workspace} and sub.ended_at is null and sub.pack_id is not null
+    where sub.workspace_id = ${workspace} and sub.ended_at is null
       and s.kind = 'rss' and s.platform = 'rss'
       and (s.scope = 'shared' or s.owner_workspace_id = ${workspace})
-    group by sub.pack_id
   `.execute(db)).rows;
-  const counts = new Map(rows.map(row => [row.pack_id, row.n]));
+  const activeUrls = new Set(active.map(row => canonicalUrl(row.url)).filter((url): url is string => url !== null));
+  const linked = (await sql<{ pack_id: string; n: number }>`
+    select pack_id, count(*)::int as n from subscription
+    where workspace_id = ${workspace} and pack_id is not null
+    group by pack_id
+  `.execute(db)).rows;
+  const linkedCounts = new Map(linked.map(row => [row.pack_id, row.n]));
   return PACKS.map(pack => {
-    const linkedCount = counts.get(pack.id) ?? 0;
+    const feeds = packCanonicals(pack);
+    let presentCount = 0;
+    for (const canonical of feeds.keys()) if (activeUrls.has(canonical)) presentCount++;
     return {
       id: pack.id, name: pack.name, description: pack.description, language: pack.language,
-      feedCount: pack.feeds.length, linkedCount, added: linkedCount > 0, complete: linkedCount === pack.feeds.length,
+      feedCount: pack.feeds.length, presentCount, added: presentCount === pack.feeds.length,
+      hasPackSubscriptions: (linkedCounts.get(pack.id) ?? 0) > 0,
     };
   });
 }
@@ -200,10 +234,11 @@ export function packAddMessage(packName: string, result: PackAddResult): string 
 
 export function packRemoveMessage(packName: string, result: PackRemoveResult): string {
   const parts = [`Removed ${result.removed} ${plural(result.removed, 'feed')} from ${packName}.`];
-  if (result.kept) {
-    parts.push(result.kept === 1
-      ? 'Kept 1 feed you changed since.'
-      : `Kept ${result.kept} feeds you changed since.`);
+  if (result.keptOwn) {
+    parts.push(`Kept ${result.keptOwn} ${plural(result.keptOwn, 'feed')} you already follow.`);
+  }
+  if (result.keptChanged) {
+    parts.push(`Kept ${result.keptChanged} ${plural(result.keptChanged, 'feed')} you changed since.`);
   }
   return parts.join(' ');
 }

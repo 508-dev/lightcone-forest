@@ -50,7 +50,8 @@ export async function listFeeds(db: Kysely<Database>, workspace: string) {
     order by sub.folder_order,sub.created_at,s.id`.execute(db)).rows;
 }
 export async function unsubscribeFeed(db: Kysely<Database>, workspace: string, source: string): Promise<boolean> {
-  const r = await sql`update subscription set ended_at=coalesce(ended_at,now()) where workspace_id=${workspace} and source_id=${source} returning id`.execute(db);
+  const r = await sql`update subscription set ended_at=coalesce(ended_at,now()), pack_id=null
+    where workspace_id=${workspace} and source_id=${source} returning id`.execute(db);
   return r.rows.length > 0;
 }
 
@@ -64,7 +65,7 @@ export async function resubscribeFeed(db: Kysely<Database>, workspace: string, s
     if (!current) return false;
     if (current.ended_at === null) return true;
     await checkFeedAllowed(tx, workspace);
-    await sql`update subscription set ended_at=null, added_at=now() where id::text=${subscriptionId}
+    await sql`update subscription set ended_at=null, pack_id=null, added_at=now() where id::text=${subscriptionId}
       and workspace_id=${workspace} and ended_at is not null`.execute(tx);
     return true;
   };
