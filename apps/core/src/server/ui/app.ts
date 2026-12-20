@@ -1,4 +1,5 @@
 import { todayRoutes } from './today.ts';
+import { accountDataRoutes } from './account.ts';
 import { editionsRoutes } from './editions.ts';
 import { newsletterRoutes } from './newsletters.ts';
 import { Hono } from 'hono';
@@ -97,7 +98,8 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
       <form method="post">${hiddenCsrf(session)}<fieldset><legend>Change password</legend>
       <label for="current">Current password</label><input id="current" name="current" type="password" autocomplete="current-password" required maxlength="256">
       <label for="password">New password (12–256 characters)</label><input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256" ${invalid('password',flash.errors)}>${fieldError('password',flash.errors)}</fieldset>
-      <button>Change password</button></form>`, session));
+      <button>Change password</button></form>
+      <section><h2>Delete account</h2><p><a href="/settings/account/delete">Delete account</a> — permanently delete your account and personal data.</p></section>`, session));
   });
   app.post('/account', async c => {
     const session = c.get('session'); const form = c.get('form');
@@ -120,6 +122,7 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
   newsletterRoutes(app,ctx);
   editionsRoutes(app,ctx);
   todayRoutes(app,ctx);
+  accountDataRoutes(app,ctx,limiter);
   app.onError((error, c) => error instanceof UiForbidden ? c.html(page('Not allowed',html`<p>Only the instance admin can open this page.</p><p><a href="/today">Today</a></p>`,c.get('session')),403) :
     error instanceof UiNotFound ? c.html(page('Not found',html`<p>This source is not available.</p>`),404) : c.html(page('Unable to complete request', html`<p>Please try again. No private details are included in this error.</p>`), 500));
   app.notFound(c => c.html(page('Not found', html`<p>This page is not available.</p>`), 404));

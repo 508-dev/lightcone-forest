@@ -2,7 +2,10 @@ import { addDays, catchUpHours, listSchedules, nextSlot } from './schedule.ts';
 import { proposeInterests } from './interests/proposals.ts';
 import { applyFilter, exportFilter, importMode, previewFilterReadOnly } from './filter/file.ts';
 import { parseFilter } from './filter/schema.ts';
-import { inviteUser, resetLink, disableLogin, listLogins } from './login-auth.ts';
+import { inviteUser, resetLink, disableLogin, listLogins, promoteAdmin } from './login-auth.ts';
+import { deleteAccount } from './account/delete.ts';
+import { normalizeEmail } from './passwords.ts';
+import { createInterface } from 'node:readline/promises';
 import { generateSecretsKey } from './social/crypto.ts';
 import { listSocial } from './social/list.ts';
 import { fetchSocial } from './social/poll.ts';
@@ -43,7 +46,11 @@ const USAGE = `Lightcone Forest CLI (lf)
   lf users invite                    --workspace W --email E
   lf users reset-link                --email E
   lf users list                      --workspace W
+  lf users promote                   --email E
   lf users disable                   --email E
+  lf account delete                  <email> [--yes]
+                                    permanently delete an account and its personal data
+                                    (asks for confirmation unless --yes)
   lf schedule status                 each workspace's daily edition schedule and next run
   lf feeds poll                      [--workspace W] [--source ID]
   lf feeds import-opml               --workspace W <file> [--personal]
@@ -338,11 +345,43 @@ export async function main(): Promise<void> {
         const workspace = one(flags, 'workspace');
         if (sub === 'list' && workspace) printJson(await listLogins(db, workspace));
         else if (sub === 'disable' && email) { await disableLogin(db, email); printJson({ disabled: true }); }
+        else if (sub === 'promote' && email) { await promoteAdmin(db, email); printJson({ promoted: true }); }
         else if ((sub === 'invite' && email && workspace) || (sub === 'reset-link' && email)) {
           const token = sub === 'invite' ? await inviteUser(db, workspace!, email!) : await resetLink(db, email!);
           printJson({ link: new URL(`/setup/${token}`, config.publicBaseUrl).href, expiresIn: '24 hours' });
-        } else throw new Error('users requires invite --workspace W --email E, reset-link --email E, list --workspace W, or disable --email E');
+        } else throw new Error('users requires invite --workspace W --email E, reset-link --email E, list --workspace W, promote --email E, or disable --email E');
       });
+    } finally { await pool.end(); }
+    return;
+  }
+
+  if (command === 'account' && positional[1] === 'delete') {
+    const address = positional[2] ?? one(flags, 'email');
+    if (!address) throw new Error('account delete requires <email> (or use --email E)');
+    if (!flags.has('yes')) {
+      const prompt = createInterface({ input: process.stdin, output: process.stderr });
+      try {
+        const answer = (await prompt.question(
+          `Delete the account for ${address!} and its sole workspaces? This cannot be undone. Type "yes" to continue: `,
+        )).trim().toLowerCase();
+        if (answer !== 'yes' && answer !== normalizeEmail(address!)) throw new Error('Account deletion cancelled.');
+      } finally { prompt.close(); }
+    }
+    const pool = createPool(config.db, config.db.system);
+    try {
+      const db = createKysely(pool);
+      const row = (await sql<{ user_id: string }>`
+        select user_id from login_identity where normalized_email = ${normalizeEmail(address!)}
+      `.execute(db)).rows[0];
+      if (!row) throw new Error('Account not found.');
+      const result = await deleteAccount(db, row.user_id);
+      if (!result.ok) {
+        if (result.error === 'last-admin') {
+          throw new Error('This is the last instance admin account and cannot be deleted. Make another account the instance admin first.');
+        }
+        throw new Error('Account not found.');
+      }
+      printJson({ deleted: true, ...result });
     } finally { await pool.end(); }
     return;
   }

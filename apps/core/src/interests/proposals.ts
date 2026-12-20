@@ -12,7 +12,7 @@ import { fallbackTitle, WORDING_PROMPT, wordingMessages, wordingSchema } from '.
 
 export interface Support extends Omit<Click,'vec'> {}
 export interface Proposal {
-  id:string;workspace_id:string;user_id:string;text:string;note:string|null;direction:'more'|'less';weight:number;
+  id:string;workspace_id:string;user_id:string|null;text:string;note:string|null;direction:'more'|'less';weight:number;
   kind:'new'|'support'|'conflict';status:'proposed'|'accepted'|'rejected';support:Support[];centroid:number[];flags:string[];
   target_id:string|null;target_revision:number|null;interest_id:string|null;created_at:Date;
 }

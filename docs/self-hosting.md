@@ -101,6 +101,10 @@ Keep `.env` with your backups, or at least `LF_SECRETS_KEY` and `LF_LINK_SECRET`
 secrets key, saved passwords and API keys can't be read, and without the link secret, feedback
 links in old editions stop working.
 
+Account deletion removes rows from the live database at once, but older backups still hold them until
+those backups are replaced or expired. Keep a backup retention period of at most 30 days if you make
+the 30-day deletion promise in the privacy policy. Deleting a row does not rewrite existing dumps.
+
 To restore, with the same `.env` as the backup:
 
 ```sh
@@ -143,6 +147,34 @@ Today shows the next edition's time, or "Schedule off".
 - `LF_JOBS=off` turns off the job runner and the schedule.
 - `docker compose exec core lf-entrypoint lf schedule status` lists every workspace's schedule
   and next run.
+
+## Deleting and exporting an account
+
+A reader can delete their own account under **Settings → Delete account** (`/account` links to it).
+They confirm with their password and a CSRF token, and every session is signed out when it finishes.
+The last instance admin cannot delete their account because the instance would have no admin; make
+another account the instance admin first with
+`docker compose exec core lf-entrypoint lf users promote --email reader@example.org`.
+
+Deletion follows the inventory in `apps/core/src/account/inventory.ts` and runs in one transaction:
+
+- The user, their sessions, devices, API tokens, login and credentials go.
+- Each workspace where they are the only member is deleted with its personal sources and items,
+  newsletters, captures, votes, interests, editions, settings and schedule.
+- In a workspace with other members, the workspace and its content stay; the reader leaves, their
+  own votes and credentials go, and history that named them is anonymised.
+- `llm_usage` rows lose their workspace link and keep their counts.
+- Shared items and their enrichments stay: they are public and belong to no one.
+- It cannot be undone, not even by an operator. Backups must age out within 30 days for the
+  privacy promise to hold.
+
+For readers who ask by email, the operator can run the same deletion from the command line. It asks
+for confirmation unless `--yes` is given:
+
+```sh
+docker compose exec core lf-entrypoint lf account delete reader@example.org
+docker compose exec core lf-entrypoint lf account delete reader@example.org --yes
+```
 
 ## Logs
 

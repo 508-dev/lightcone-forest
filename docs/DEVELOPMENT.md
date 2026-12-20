@@ -172,8 +172,12 @@ creates a new user with an owner membership. Links point at
 pnpm lf users invite     --workspace W --email E   # one-time setup link (24 hours)
 pnpm lf users reset-link --email E                 # one-time reset link for a forgotten password
 pnpm lf users list       --workspace W             # handle, email, password changed at, disabled at
+pnpm lf users promote    --email E                 # makes another account the instance admin
 pnpm lf users disable    --email E                 # blocks sign-in and revokes every session
+pnpm lf account delete   <email> [--yes]           # permanently delete an account and its personal data
 ```
+
+Readers delete their own account under **Settings → Delete account** (`/settings/account/delete`).
 
 A new link replaces any earlier unused one. Setting a password from a link, or
 changing it under Account, signs out every other session.

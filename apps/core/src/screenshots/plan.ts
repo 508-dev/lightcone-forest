@@ -278,6 +278,14 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     label: 'Account (change password)',
     resolvePath: () => '/account',
   },
+  {
+    page: 'account-delete',
+    state: 'default',
+    route: '/settings/account/delete',
+    account: 'reader',
+    label: 'Delete account',
+    resolvePath: () => '/settings/account/delete',
+  },
 ];
 
 /**
