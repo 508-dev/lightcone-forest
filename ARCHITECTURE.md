@@ -63,7 +63,13 @@ A **source** is anything items come from. Each has a kind, a platform, a key, a 
 **scope**:
 
 - **Shared:** public material anyone could fetch, such as a public feed URL or the Hacker News
-  front page. It is fetched, stored and summarized once for every workspace that subscribes.
+  front page. It is fetched, stored and summarized once for every workspace that subscribes. On
+  larger instances the optional `shared_prefetch` background job polls shared feeds on their own
+  `nextPollAt` schedule and enriches new shared items through the day (article text, summaries,
+  discussion summaries, story and theme embeddings), so runs mostly do personal work and the build.
+  Only shared sources with an active subscriber are touched, personal sources and items are never
+  handled there, and an HN item waits until its day's fetch claim is complete before the background
+  job enriches it. The job is off by default; with it off everything happens inside runs as before.
 - **Personal:** material that came from a reader's own account or device: newsletters, Reddit
   captures, social timelines, feeds behind credentials. Only the owning workspace can see it.
 
@@ -172,6 +178,20 @@ hn → feeds → social → newsletters → enrich → signals → build
   concurrency. Interactive checks (Settings → Models Test) use one reserved slot per endpoint so
   they do not wait behind pipeline calls. A run waiting for a model slot or a shared-work lease
   stops promptly when the reader presses **Stop**.
+- **Background shared work.** When the `shared_prefetch` instance feature is on, a singleton
+  graphile-worker task polls followed shared feeds and enriches a few recent shared items per job
+  (last 48 hours, newest first), then re-enqueues itself; a batch starts no new feed or item after
+  about 15 seconds. A watchdog re-adds the singleton without moving its pending `run_at`, and the
+  run feeds step falls back to overdue shared feeds or when the job has not run recently. It runs
+  at a lower priority than run steps (priority 10 versus 0), uses at most a configured share of
+  each model cap (default 50%), defers its batch when a run is waiting, and keeps under
+  operator-set requests-per-minute budgets per endpoint (chat and embedding, default 60 each),
+  seeded on start from the last minute of no-workspace usage. Later requests of one started
+  operation wait for budget instead of throwing the work away. Its model requests are recorded with
+  no workspace and are never charged to a workspace quota; run calls are not counted against its
+  budgets. Settings → Instance shows when it last ran, how many recent shared items are waiting and
+  its recent request rate, with no item content. With the feature off no background job is
+  scheduled and runs poll shared feeds as before.
 - **Host slots.** Guarded feed, article, social and manual requests share process-wide slots per
   host, including redirect destinations. `LF_FETCH_HOST_CONCURRENCY` defaults to 1 and
   `LF_FETCH_HOST_GAP_MS` defaults to 0. A 429 or 503 pauses that host for `Retry-After`, or one

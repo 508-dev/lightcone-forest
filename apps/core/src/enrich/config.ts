@@ -4,6 +4,8 @@ export interface LlmFeatureConfig {
   baseUrl: string;
   model: string;
   apiKey?: string;
+  /** True for the shared-sources background job: lower model-slot priority and requests-per-minute budget. */
+  background?: boolean;
 }
 
 export interface EmbeddingConfig extends LlmFeatureConfig {

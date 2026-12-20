@@ -18,6 +18,9 @@ import { StepFailure, type Handlers, type StepHandler } from './runner.ts';
 import { checkModels } from './models.ts';
 import { runSignals, markSignalsFailed } from '../signals/step.ts';
 import { activeFetchPolicy, optedOut } from '../instance/fetch-policy.ts';
+import { sharedPrefetchEnabled } from '../instance/features.ts';
+import { loadPrefetchState } from '../prefetch/settings.ts';
+import { PREFETCH_OVERDUE_FALLBACK_MS, PREFETCH_STALE_RUN_MS, watchPrefetchSchedule } from '../prefetch/runner.ts';
 import { USER_AGENT } from '@lightcone-forest/schema';
 /** The bridge reaches the core on loopback, also when the core listens on every address (as in a container). */
 export function loopbackHost(host: string): string {
@@ -43,6 +46,17 @@ export function feedsMessage(polled:number,failed:number):string {
   if (failed===polled) return `${failed===1?'The due feed':`All ${failed} due feeds`} couldn't be fetched; see Sources & feeds.`;
   if (failed) return `${plural(failed,'feed')} couldn't be fetched; see Sources & feeds. ${plural(polled-failed,'feed')} polled.`;
   return `${plural(polled,'feed')} polled.`;
+}
+export function sharedFeedBackgroundNote(lastRunAt: string | null, now = Date.now()): string {
+  const at = lastRunAt ? Date.parse(lastRunAt) : NaN;
+  if (!Number.isFinite(at)) return 'Shared feeds are fetched in the background; the background job has not run yet.';
+  const minutes = Math.max(0, Math.floor((now - at) / 60_000));
+  if (minutes < 1) return 'Shared feeds are fetched in the background; last run less than a minute ago.';
+  if (minutes < 60) return `Shared feeds are fetched in the background; last run ${minutes} minute${minutes===1?'':'s'} ago.`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `Shared feeds are fetched in the background; last run ${hours} hour${hours===1?'':'s'} ago.`;
+  const days = Math.floor(hours / 24);
+  return `Shared feeds are fetched in the background; last run ${days} day${days===1?'':'s'} ago.`;
 }
 export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:PipelineDeps = {}): Handlers {
   // Model settings can change under Settings → Models between runs, so each step reads them when it starts.
@@ -86,10 +100,21 @@ export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:Pipeli
       return {status:fetched?'done':'skipped',message:fetched?(unfinished.length?`Hacker News for ${unfinished.join(', ')} isn't final yet; it will update on a later run.`:'Hacker News fetched.'):'The HN day is already complete or another run is fetching it.',counts:{fetched,new:added}};
     },
     feeds:async ctx=> {
-      const sources=(await sql<{id:string}>`select s.id from source s join subscription sub on sub.source_id=s.id
+      const sharedPrefetch=await sharedPrefetchEnabled(db);
+      if (sharedPrefetch) await watchPrefetchSchedule(db,{enabled:true}).catch(()=>{});
+      const prefetchState=sharedPrefetch ? await loadPrefetchState(db) : null;
+      const lastRun=prefetchState?.lastRunAt ? Date.parse(prefetchState.lastRunAt) : NaN;
+      const jobStale=!Number.isFinite(lastRun) || Date.now()-lastRun > PREFETCH_STALE_RUN_MS;
+      const overdueMinutes=Math.round(PREFETCH_OVERDUE_FALLBACK_MS/60_000);
+      const sources=(await sql<{id:string;scope:string}>`select s.id,s.scope from source s join subscription sub on sub.source_id=s.id
         where s.kind='rss' and sub.workspace_id=${ctx.run.workspace_id} and sub.ended_at is null
-        and (s.scope='shared' or s.owner_workspace_id=${ctx.run.workspace_id}) order by s.id`.execute(db)).rows;
-      const counts={fetched:0,new:0,failed:0};let polled=0;
+        and ${sharedPrefetch ? sql`((s.scope='personal' and s.owner_workspace_id=${ctx.run.workspace_id})
+          or (s.scope='shared' and (${jobStale} or s.config->>'nextPollAt' is null
+            or (s.config->>'nextPollAt')::timestamptz <= now() - interval '${sql.raw(String(overdueMinutes))} minutes')))`
+          : sql`(s.scope='shared' or s.owner_workspace_id=${ctx.run.workspace_id})`} order by s.id`.execute(db)).rows;
+      const sharedTotal=sharedPrefetch ? Number((await sql<{n:number}>`select count(*)::int as n from source s join subscription sub on sub.source_id=s.id
+        where s.kind='rss' and s.scope='shared' and sub.workspace_id=${ctx.run.workspace_id} and sub.ended_at is null`.execute(db)).rows[0]?.n ?? 0) : 0;
+      const counts={fetched:0,new:0,failed:0};let polled=0;let attemptedShared=0;
       for (const source of sources) {
         await ctx.check();
         const claimed=(await sql<{id:string;config:FeedConfig}>`update source set ui_last_fetch_at=now() where id=${source.id}
@@ -97,11 +122,17 @@ export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:Pipeli
           and not coalesce((config->>'dead')::boolean,false)
           and (config->>'nextPollAt' is null or (config->>'nextPollAt')::timestamptz<=now()) returning id,config`.execute(db)).rows[0];
         if (!claimed)continue;
+        if (source.scope==='shared') attemptedShared++;
         const result=await pollSource(db,claimed,deps.network);if(result.skipped)continue;polled++;
         counts.fetched+=result.fetched;counts.new+=result.accepted;counts.failed+=result.error?1:0;
         await ctx.progress(counts,'Polling subscribed feeds.');
       }
-      return {status:feedsStatus(polled,counts.failed),counts,message:feedsMessage(polled,counts.failed)};
+      let message=feedsMessage(polled,counts.failed);
+      if (sharedPrefetch && sharedTotal>attemptedShared) {
+        const note=sharedFeedBackgroundNote(prefetchState?.lastRunAt ?? null);
+        message=polled ? `${message} ${note}` : note;
+      }
+      return {status:feedsStatus(polled,counts.failed),counts,message};
     },
     social:async ctx=> {
       const results=await fetchSocial(db,ctx.run.workspace_id,{}, {...deps.network,check:ctx.check});

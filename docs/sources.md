@@ -78,7 +78,11 @@ for free-to-read English feeds from Asia and Africa; proposals for those are wel
 
 **Subscribe** under Hacker News. Each edition then includes that day's front page (a UTC day),
 with each story's discussion summarized: what commenters agree on, disagree about, and quotes
-that are checked against the thread. A day that is already complete isn't fetched again.
+that are checked against the thread. A day that is already complete isn't fetched again. With the
+optional background shared-sources job on, an HN day is enriched only after its fetch claim is
+complete (at least two hours after the UTC day ended), so discussions are summarized once they
+have settled. A morning edition in a time zone ahead of UTC may be built before that settle time,
+so its HN work still happens in the run.
 
 ## Newsletters (email)
 
