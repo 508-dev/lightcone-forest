@@ -13,6 +13,7 @@ import {
 import type { SsrfDeps } from './ssrf.ts';
 import { recoverViaWayback } from './wayback.ts';
 import type { EnrichConfig } from './config.ts';
+import { feedErrorWords } from '../feeds/poll.ts';
 
 export const ARTICLE_TEXT_KIND = 'article_text';
 const PROMPT_VERSION = 'v1';
@@ -220,7 +221,7 @@ export async function runArticleText(
         model: READABILITY_MODEL,
         status: 'unsupported',
         output: null,
-        error: error.message,
+        error: feedErrorWords(error instanceof HttpStatusError ? error.status : null, error),
       });
       return 'unsupported';
     }
@@ -232,7 +233,7 @@ export async function runArticleText(
       model: READABILITY_MODEL,
       status: 'failed',
       output: null,
-      error: error instanceof Error ? error.message : String(error),
+      error: feedErrorWords(error instanceof HttpStatusError ? error.status : null, error),
     });
     return 'failed';
   }

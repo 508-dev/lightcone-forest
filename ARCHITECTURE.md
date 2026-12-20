@@ -376,7 +376,9 @@ The visibility rule, in one place:
   and sessions, device tokens, feed tokens and setup links (SHA-256 of a random token, shown
   once).
 - **Only in the environment:** the database role passwords, the link secret and the secrets key.
-- Errors are stored as codes or plain words, never as exception text or response bodies.
+- Errors are stored as codes or plain words, never as exception text or response bodies. Model
+  failures use `model-error`, `model-timeout`, `model-invalid-json` or `model-http-<status>`;
+  fetch failures use fixed plain reasons.
 
 ### The network
 
