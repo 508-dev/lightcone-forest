@@ -5,7 +5,7 @@ import { htmlToText, httpUrl } from '../feeds/sanitize.ts';
 import { decryptSecret, secretsKey } from './crypto.ts';
 import { storeCredential, type Credential } from './credentials.ts';
 import { credential, addSocialFeed } from './store.ts';
-import { endpoint, serverUrl, SocialError, SocialInputError, SocialHttp, type SocialDeps } from './http.ts';
+import { endpoint, serverUrl, SocialDeferredError, SocialError, SocialInputError, SocialHttp, type SocialDeps } from './http.ts';
 import type { SocialActor, SocialData, SocialFeed, SocialPage, SocialPost } from './types.ts';
 import type { FeedChoice } from './bluesky.ts';
 import { FIRST_FETCH_LOOKBACK_MS, FEED_CAP, staleCursorReset } from './paging.ts';
@@ -115,6 +115,7 @@ export class Mastodon {
         statuses=await this.request<Status[]>(account,path,{limit:String(Math.min(40,FEED_CAP-received)),since_id:saved,max_id:maxId});
       }
       catch(error) {
+        if(error instanceof SocialDeferredError) throw error;
         if(!received) {
           const reset=staleCursorReset(error,resumed!==undefined&&maxId===resumed,saved);
           if(reset) return reset;
