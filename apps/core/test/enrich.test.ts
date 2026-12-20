@@ -80,6 +80,34 @@ test('extractArticle pulls text out of HTML via Readability', () => {
   assert.ok(article.title);
 });
 
+test('remote error bodies do not reach any stored row', async () => {
+  const marker = 'PRIVATE_ERROR_BODY_MARKER';
+  const server = createServer((req, res) => { req.resume(); res.writeHead(400); res.end(marker); });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  try {
+    await ingestShared({ systemDb: t.systemDb, sourceId, sourcePlatform: 'hacker-news', items: [{
+      sourcePlatform: 'hacker-news', sourceId: 'error-body-story', type: 'article', title: 'Story',
+      url: 'https://article.example.test/story', engagement: { points: 1, comments: 0, asOf: AS_OF },
+    }] });
+    const id = await itemIdBySourceItemId(t.systemDb, 'error-body-story');
+    const cfg = makeConfig(address.port);
+    assert.equal(await runArticleText(t.systemDb, id, cfg, {
+      resolveFn: async () => [{ address: '8.8.8.8', family: 4 }],
+      fetchFn: async () => fetch(`http://127.0.0.1:${address.port}/article`),
+    }), 'unsupported');
+    await insertEnrichment(t.systemDb, { itemId: id, kind: 'article_text', inputHash: 'safe', promptVersion: 'v1',
+      model: 'readability', status: 'done', output: { text: 'A fictional article.' }, error: null });
+    assert.equal(await runArticleSummary(t.systemDb, id, cfg), 'failed');
+    const tables = await sql<{ tablename: string }>`select tablename from pg_tables where schemaname = 'lf'`.execute(t.systemDb);
+    for (const { tablename } of tables.rows) {
+      const rows = await sql<{ row: unknown }>`select row_to_json(t) as row from ${sql.table(tablename)} t`.execute(t.systemDb);
+      assert.ok(!JSON.stringify(rows.rows).includes(marker), `marker persisted in ${tablename}`);
+    }
+  } finally { await close(server); }
+});
+
 test('article_text marks an item with no URL as unsupported', async () => {
   await ingestShared({
     systemDb: t.systemDb,
