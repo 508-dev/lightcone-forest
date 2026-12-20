@@ -1,0 +1,492 @@
+import { createServer } from 'node:net';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { serve } from '@hono/node-server';
+import { all, one, parseArgs } from '../src/args.ts';
+import { readConfig } from '../src/config.ts';
+import { createKysely, createPool } from '../src/db/pool.ts';
+import { createApp } from '../src/server/app.ts';
+import { generateSecretsKey, secretsAvailable } from '../src/social/crypto.ts';
+import {
+  assertDemoDatabaseSafe,
+  DEMO_ACCOUNTS,
+  DEMO_DEFAULT_TODAY,
+  DEMO_PASSWORD,
+  DEMO_SETUP_TOKEN,
+  seedDemoDatabase,
+} from '../src/demo/seed.ts';
+import { setupTestDb, teardownTestDb, type TestDb } from '../test/helpers.ts';
+import {
+  DEFAULT_SCHEMES,
+  DEFAULT_WIDTHS,
+  SCREENSHOT_TARGETS,
+  screenshotFilename,
+  type ColorScheme,
+  type DemoAccountKey,
+  type DynamicRoutes,
+  type ScreenshotTarget,
+} from '../src/screenshots/plan.ts';
+import {
+  renderContactSheet,
+  type ScreenshotManifest,
+  type ScreenshotRecord,
+} from '../src/screenshots/contact-sheet.ts';
+import { launchBidiFirefox } from '../../browser-extension/test/firefox.mjs';
+
+const USAGE = `Usage: pnpm screenshots [options]
+
+  --base-url <url>     Capture against an already-running core instead of starting one
+  --only <pages>       Comma-separated or repeated page names to capture
+  --widths <list>      Comma-separated viewport widths (default: 360,768,1280)
+  --schemes <list>     Comma-separated color schemes: light,dark (default: light,dark)
+  --today <YYYY-MM-DD> Fixed demo date when auto-seeding (default: 2026-12-18)
+  --run <name>         Output subdirectory name under var/screenshots/<run>/
+  --no-js-off          Skip the JavaScript-off pass
+`;
+
+function parseList(values: string[]): string[] {
+  return values.flatMap((v) => v.split(',')).map((s) => s.trim()).filter(Boolean);
+}
+
+/** Pick the first available loopback port in 47811..47819 (never touching 47801). */
+async function pickLoopbackPort(): Promise<number> {
+  for (let port = 47811; port <= 47819; port++) {
+    const free = await new Promise<boolean>((resolvePort) => {
+      const probe = createServer();
+      probe.once('error', () => resolvePort(false));
+      probe.listen(port, '127.0.0.1', () => {
+        probe.close(() => resolvePort(true));
+      });
+    });
+    if (free) return port;
+  }
+  throw new Error('No free loopback port available in 47811..47819.');
+}
+
+interface SessionCookie {
+  name: string;
+  value: string;
+}
+
+/** Sign in over plain HTTP (POST /login) and return the session cookie. */
+async function loginHttp(baseUrl: string, email: string, password = DEMO_PASSWORD): Promise<SessionCookie> {
+  const origin = new URL(baseUrl).origin;
+  const getRes = await fetch(`${origin}/login`, { redirect: 'manual' });
+  if (getRes.status !== 200) throw new Error(`GET /login failed with ${getRes.status}`);
+  const body = await getRes.text();
+  const csrf = /name="csrf"\s+value="([^"]+)"/.exec(body)?.[1];
+  if (!csrf) throw new Error('Could not find CSRF token on /login');
+  const anonCookies = getRes.headers.getSetCookie().map((c) => c.split(';')[0]!).join('; ');
+
+  const postRes = await fetch(`${origin}/login`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: {
+      'content-type': 'application/x-www-form-urlencoded',
+      origin,
+      cookie: anonCookies,
+    },
+    body: new URLSearchParams({ csrf, email, password, next: '/today' }),
+  });
+  if (postRes.status !== 303) {
+    throw new Error(`POST /login failed for ${email}: HTTP ${postRes.status}`);
+  }
+  for (const rawCookie of postRes.headers.getSetCookie()) {
+    const pair = rawCookie.split(';')[0] ?? '';
+    const eq = pair.indexOf('=');
+    if (eq <= 0) continue;
+    const name = pair.slice(0, eq).trim();
+    const value = pair.slice(eq + 1).trim();
+    if (name === 'lf_session' || name === '__Host-lf_session') {
+      return { name, value };
+    }
+  }
+  throw new Error(`No session cookie returned for ${email}`);
+}
+
+async function fetchPageHtml(baseUrl: string, path: string, cookie?: SessionCookie): Promise<string> {
+  const origin = new URL(baseUrl).origin;
+  const res = await fetch(`${origin}${path}`, {
+    headers: cookie ? { cookie: `${cookie.name}=${cookie.value}` } : {},
+  });
+  if (!res.ok) throw new Error(`GET ${path} returned ${res.status}`);
+  return res.text();
+}
+
+/** Discover dynamic IDs/tokens from the running instance via HTTP so `--base-url` needs no DB access. */
+async function discoverDynamicRoutes(
+  baseUrl: string,
+  cookies: Map<DemoAccountKey, SessionCookie>,
+): Promise<DynamicRoutes> {
+  const reader = cookies.get('reader');
+  const running = cookies.get('running');
+
+  let latestEditionId = '';
+  let feedbackPath = '';
+  let sourceUnsubscribePath = '';
+  let socialDisconnectPath = '';
+  let deviceRevokePath = '';
+  let feedReaderRevokePath = '';
+  let runningRunProgressPath = '';
+
+  if (reader) {
+    const editionsHtml = await fetchPageHtml(baseUrl, '/editions', reader);
+    latestEditionId = /href="\/editions\/([0-9a-f-]{36})"/.exec(editionsHtml)?.[1] ?? '';
+    if (latestEditionId) {
+      const editionHtml = await fetchPageHtml(baseUrl, `/editions/${latestEditionId}`, reader);
+      feedbackPath = /href="(\/f\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"/.exec(editionHtml)?.[1] ?? '';
+    }
+    const sourcesHtml = await fetchPageHtml(baseUrl, '/sources', reader);
+    sourceUnsubscribePath = /href="(\/sources\/[0-9a-f-]{36}\/unsubscribe)"/.exec(sourcesHtml)?.[1] ?? '';
+    socialDisconnectPath = /href="(\/social\/[0-9a-f-]{36}\/disconnect)"/.exec(sourcesHtml)?.[1] ?? '';
+
+    const devicesHtml = await fetchPageHtml(baseUrl, '/devices', reader);
+    deviceRevokePath = /href="(\/devices\/[0-9a-f-]{36}\/revoke)"/.exec(devicesHtml)?.[1] ?? '';
+
+    const feedReaderHtml = await fetchPageHtml(baseUrl, '/feed-reader', reader);
+    feedReaderRevokePath = /href="(\/feed-reader\/[0-9a-f-]{36}\/revoke)"/.exec(feedReaderHtml)?.[1] ?? '';
+  }
+
+  if (running) {
+    const todayHtml = await fetchPageHtml(baseUrl, '/today', running);
+    runningRunProgressPath = /data-poll="(\/runs\/[0-9a-f-]{36}\/progress)"/.exec(todayHtml)?.[1] ?? '';
+  }
+
+  return {
+    latestEditionId,
+    feedbackPath,
+    runningRunProgressPath,
+    sourceUnsubscribePath,
+    socialDisconnectPath,
+    deviceRevokePath,
+    feedReaderRevokePath,
+    setupInvitePath: `/setup/${DEMO_SETUP_TOKEN}`,
+  };
+}
+
+interface CapturePassOptions {
+  baseUrl: string;
+  outDir: string;
+  targets: ScreenshotTarget[];
+  routes: DynamicRoutes;
+  cookies: Map<DemoAccountKey, SessionCookie>;
+  widths: number[];
+  scheme: ColorScheme;
+  jsEnabled: boolean;
+}
+
+/** Run one Firefox BiDi instance for a single (scheme, jsEnabled) pass across all targets & widths. */
+async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecord[]> {
+  const { baseUrl, outDir, targets, routes, cookies, widths, scheme, jsEnabled } = opts;
+  const originUrl = new URL(baseUrl);
+  const isHttps = originUrl.protocol === 'https:';
+  const records: ScreenshotRecord[] = [];
+
+  const ff = await launchBidiFirefox({
+    profilePrefix: `lf-shots-${scheme}-${jsEnabled ? 'js' : 'nojs'}-`,
+    prefs: {
+      // 0 = dark, 1 = light in Firefox content-override.
+      'layout.css.prefers-color-scheme.content-override': scheme === 'dark' ? 0 : 1,
+      'javascript.enabled': jsEnabled,
+    },
+  });
+
+  try {
+    const { context } = (await ff.bidi('browsingContext.create', { type: 'tab' })) as { context: string };
+    // Navigate once to the loopback origin before manipulating cookies and verifying scheme.
+    await ff.navigate(context, `${originUrl.origin}/login`);
+    if (jsEnabled) {
+      const matches = await ff.value<boolean>(context, `matchMedia('(prefers-color-scheme: ${scheme})').matches`);
+      if (!matches) {
+        throw new Error(`Firefox color scheme mismatch: expected ${scheme}`);
+      }
+    }
+
+    let currentAccount: DemoAccountKey | null = null;
+    const switchAccount = async (account: DemoAccountKey): Promise<void> => {
+      if (currentAccount === account) return;
+      await ff.bidi('storage.deleteCookies', {});
+      if (account !== 'anon') {
+        const cookie = cookies.get(account);
+        if (!cookie) throw new Error(`Missing session cookie for account "${account}"`);
+        await ff.bidi('storage.setCookie', {
+          cookie: {
+            name: cookie.name,
+            value: { type: 'string', value: cookie.value },
+            domain: originUrl.hostname,
+            path: '/',
+            httpOnly: true,
+            secure: isHttps,
+          },
+        });
+      }
+      currentAccount = account;
+    };
+
+    for (const target of targets) {
+      const path = target.resolvePath(routes);
+      if (!path) {
+        throw new Error(`Could not resolve dynamic URL for ${target.page}/${target.state} (${target.route})`);
+      }
+      const stateSlug = jsEnabled ? target.state : `${target.state}-nojs`;
+      await switchAccount(target.account);
+      await ff.setViewport(context, widths[0]!, 900, 1);
+      await ff.navigate(context, `${originUrl.origin}${path}`);
+      if (jsEnabled && target.prepareJs) {
+        await ff.evaluate(context, target.prepareJs);
+      }
+
+      for (const width of widths) {
+        const shotStart = performance.now();
+        await ff.setViewport(context, width, 900, 1);
+        let overflow: boolean | null = null;
+        if (jsEnabled) {
+          overflow = await ff.value<boolean>(context, 'document.documentElement.scrollWidth > window.innerWidth');
+        }
+        const png = await ff.screenshot(context, { origin: 'document' });
+        const file = screenshotFilename(target.page, stateSlug, width, scheme);
+        await writeFile(join(outDir, file), png);
+        records.push({
+          page: target.page,
+          state: stateSlug,
+          label: jsEnabled ? target.label : `${target.label} (JavaScript off)`,
+          route: target.route,
+          path,
+          account: target.account,
+          width,
+          scheme,
+          js: jsEnabled,
+          file,
+          bytes: png.byteLength,
+          overflow,
+          durationMs: Math.round(performance.now() - shotStart),
+        });
+      }
+    }
+    return records;
+  } finally {
+    await ff.close();
+  }
+}
+
+async function main(): Promise<void> {
+  const { flags } = parseArgs(process.argv.slice(2));
+  if (flags.has('help') || flags.has('h')) {
+    console.log(USAGE);
+    return;
+  }
+
+  const startedAt = new Date();
+  const t0 = performance.now();
+
+  const knownPages = [...new Set(SCREENSHOT_TARGETS.map((t) => t.page))];
+  const onlyPages = parseList(all(flags, 'only'));
+  for (const p of onlyPages) {
+    if (!knownPages.includes(p)) {
+      throw new Error(`Unknown page "${p}" in --only. Valid pages: ${knownPages.join(', ')}`);
+    }
+  }
+  const selectedTargets = onlyPages.length
+    ? SCREENSHOT_TARGETS.filter((t) => onlyPages.includes(t.page))
+    : [...SCREENSHOT_TARGETS];
+
+  const widthRaw = parseList(all(flags, 'widths'));
+  const widths = widthRaw.length ? widthRaw.map(Number) : [...DEFAULT_WIDTHS];
+  if (!widths.length || widths.some((w) => !Number.isInteger(w) || w < 200 || w > 4000)) {
+    throw new Error('Invalid --widths: pass comma-separated pixel integers between 200 and 4000.');
+  }
+
+  const schemeRaw = parseList(all(flags, 'schemes'));
+  const schemes = (schemeRaw.length ? schemeRaw : [...DEFAULT_SCHEMES]) as ColorScheme[];
+  if (!schemes.length || schemes.some((s) => s !== 'light' && s !== 'dark')) {
+    throw new Error('Invalid --schemes: pass light, dark, or light,dark.');
+  }
+
+  const includeJsOff = !flags.has('no-js-off');
+  const jsOffTargets = includeJsOff ? selectedTargets.filter((t) => t.jsOff) : [];
+
+  const runName =
+    one(flags, 'run') ??
+    startedAt.toISOString().replace(/[:.]/g, '-').replace(/-\d{3}Z$/, 'Z');
+  const outDir = resolve('var', 'screenshots', runName);
+  await mkdir(outDir, { recursive: true });
+
+  const explicitBaseUrl = one(flags, 'base-url');
+  let baseUrl = explicitBaseUrl ?? '';
+  let testDb: TestDb | undefined;
+  let ownedPools: Array<{ end: () => Promise<void> }> = [];
+  let server: ReturnType<typeof serve> | undefined;
+
+  try {
+    if (!explicitBaseUrl) {
+      if (process.env.LF_DB_NAME === 'gf') {
+        throw new Error('Refusing to run screenshots against database "gf".');
+      }
+      if (!secretsAvailable()) {
+        process.env.LF_SECRETS_KEY = generateSecretsKey();
+      }
+      const port = await pickLoopbackPort();
+      baseUrl = `http://127.0.0.1:${port}`;
+      const today = one(flags, 'today') ?? DEMO_DEFAULT_TODAY;
+
+      let dbConfig = readConfig().db;
+      let appDb;
+      let systemDb;
+      let ownerPool;
+
+      if (process.env.LF_DB_NAME) {
+        // Use the caller's named demo database without dropping it afterwards.
+        const appPool = createPool(dbConfig, dbConfig.app);
+        const systemPool = createPool(dbConfig, dbConfig.system);
+        ownerPool = createPool(dbConfig, dbConfig.owner);
+        ownedPools = [appPool, systemPool, ownerPool];
+        appDb = createKysely(appPool);
+        systemDb = createKysely(systemPool);
+        const check = await assertDemoDatabaseSafe(systemDb, dbConfig.database);
+        if (check.workspaceCount === 0) {
+          await seedDemoDatabase(systemDb, {
+            today,
+            databaseName: dbConfig.database,
+            publicBaseUrl: baseUrl,
+            linkSecret: readConfig().linkSecret,
+            ownerPool,
+          });
+        }
+      } else {
+        // Isolated throwaway scratch database: seeded cleanly and dropped on exit.
+        testDb = await setupTestDb();
+        dbConfig = testDb.config;
+        appDb = testDb.appDb;
+        systemDb = testDb.systemDb;
+        const cfg = readConfig();
+        await seedDemoDatabase(systemDb, {
+          today,
+          databaseName: testDb.name,
+          publicBaseUrl: baseUrl,
+          linkSecret: cfg.linkSecret,
+        });
+      }
+
+      const config = { ...readConfig(), db: dbConfig, port, publicBaseUrl: baseUrl };
+      // Refresh edition links when running against a pre-seeded demo DB on a new port is not needed
+      // because localFeedbackHref() rewrites stored links to relative paths in the web UI.
+      const app = createApp({ config, appDb, systemDb }, {}, { jobsEnabled: true });
+      await new Promise<void>((resolveListen) => {
+        server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port }, () => resolveListen());
+      });
+    }
+
+    // Sign in once per needed demo account over HTTP.
+    const neededAccounts = new Set<DemoAccountKey>([
+      ...selectedTargets.map((t) => t.account),
+      ...jsOffTargets.map((t) => t.account),
+    ]);
+    // Dynamic URL discovery for feedback/unsubscribe/etc. needs reader/running when those targets are active.
+    if (selectedTargets.some((t) => t.route === '/f/:token')) neededAccounts.add('reader');
+
+    const cookies = new Map<DemoAccountKey, SessionCookie>();
+    const emailByKey: Record<Exclude<DemoAccountKey, 'anon'>, string> = {
+      reader: DEMO_ACCOUNTS.reader.email,
+      fresh: DEMO_ACCOUNTS.fresh.email,
+      running: DEMO_ACCOUNTS.running.email,
+      failed: DEMO_ACCOUNTS.failed.email,
+      admin: DEMO_ACCOUNTS.admin.email,
+    };
+    for (const acc of neededAccounts) {
+      if (acc === 'anon') continue;
+      cookies.set(acc, await loginHttp(baseUrl, emailByKey[acc]));
+    }
+
+    const routes = await discoverDynamicRoutes(baseUrl, cookies);
+
+    // Run light and dark JS-on passes concurrently.
+    const jsOnResults = await Promise.all(
+      schemes.map((scheme) =>
+        runCapturePass({
+          baseUrl,
+          outDir,
+          targets: selectedTargets,
+          routes,
+          cookies,
+          widths,
+          scheme,
+          jsEnabled: true,
+        }),
+      ),
+    );
+
+    // Run JS-off pass concurrently across schemes for the declared JS-off targets.
+    const jsOffResults = jsOffTargets.length
+      ? await Promise.all(
+          schemes.map((scheme) =>
+            runCapturePass({
+              baseUrl,
+              outDir,
+              targets: jsOffTargets,
+              routes,
+              cookies,
+              widths,
+              scheme,
+              jsEnabled: false,
+            }),
+          ),
+        )
+      : [];
+
+    // Sort shots cleanly in declared target order -> width -> scheme.
+    const targetOrder = new Map(selectedTargets.map((t, i) => [`${t.page}:${t.state}`, i]));
+    const shots = [...jsOnResults.flat(), ...jsOffResults.flat()].sort((a, b) => {
+      const baseA = a.state.replace(/-nojs$/, '');
+      const baseB = b.state.replace(/-nojs$/, '');
+      const orderDiff = (targetOrder.get(`${a.page}:${baseA}`) ?? 999) - (targetOrder.get(`${b.page}:${baseB}`) ?? 999);
+      if (orderDiff !== 0) return orderDiff;
+      if (a.js !== b.js) return a.js ? -1 : 1;
+      if (a.width !== b.width) return a.width - b.width;
+      return a.scheme === b.scheme ? 0 : a.scheme === 'light' ? -1 : 1;
+    });
+
+    const finishedAt = new Date();
+    const manifest: ScreenshotManifest = {
+      run: runName,
+      startedAt: startedAt.toISOString(),
+      finishedAt: finishedAt.toISOString(),
+      durationMs: Math.round(performance.now() - t0),
+      baseUrl,
+      widths,
+      schemes,
+      firefoxBin: process.env.FIREFOX_BIN || '/usr/bin/firefox',
+      shots,
+    };
+
+    await writeFile(join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+    await writeFile(join(outDir, 'index.html'), renderContactSheet(manifest));
+
+    const overflows = shots.filter((s) => s.overflow === true);
+    console.log(
+      JSON.stringify(
+        {
+          outDir,
+          contactSheet: join(outDir, 'index.html'),
+          manifest: join(outDir, 'manifest.json'),
+          shots: shots.length,
+          overflows: overflows.map((s) => s.file),
+          durationMs: manifest.durationMs,
+        },
+        null,
+        2,
+      ),
+    );
+  } finally {
+    if (server) {
+      if ('closeAllConnections' in server) server.closeAllConnections();
+      await new Promise<void>((resolveClose) => server!.close(() => resolveClose()));
+    }
+    for (const pool of ownedPools) await pool.end();
+    if (testDb) await teardownTestDb(testDb);
+  }
+}
+
+main().catch((err) => {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exit(1);
+});

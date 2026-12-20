@@ -14,7 +14,8 @@
     "test:browser": "node apps/browser-extension/test/browser-smoke.mjs",
     "demo:signals": "node apps/core/scripts/signals-demo.ts",
     "demo:social": "node apps/core/scripts/social-demo.ts",
-    "demo:ui-run": "node apps/core/scripts/ui-run-demo.ts"
+    "demo:ui-run": "node apps/core/scripts/ui-run-demo.ts",
+    "screenshots": "node apps/core/scripts/screenshots.ts"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
