@@ -8,7 +8,7 @@ import { getSetting } from '../edition/settings.ts';
 import { runDiscussionSummary } from '../enrich/discussion-summary.ts';
 import { runArticleText } from '../enrich/article-text.ts';
 import { runArticleSummary } from '../enrich/article-summary.ts';
-import { runStoryEmbedding } from '../enrich/embedding.ts';
+import { runStoryEmbeddings } from '../enrich/embedding.ts';
 import type { EnrichConfig } from '../enrich/config.ts';
 
 export async function enrichWindow(db: Kysely<Database>, workspaceId: string, day: string, config: EnrichConfig, hooks: {articleDeps?:SsrfDeps;check?:()=>Promise<void>; progress?:(done:number,total:number,failed:number)=>Promise<void>} = {}) {
@@ -24,7 +24,8 @@ export async function enrichWindow(db: Kysely<Database>, workspaceId: string, da
   let done=0,failed=0;
   await hooks.progress?.(done,total,failed);
   const results: Array<{id:string;sourceId:string;articleText:string;summary:string;embedding:string;elapsedMs:number;social?:boolean}> = [];
-  // Sequential local model calls, no queue, cron or worker needed.
+  // Summaries are prepared before vectors so the model can embed them in batches.
+  const eligible: number[] = [];
   for (const item of [...hn,...items]) {
     await hooks.check?.();
     const start = Date.now();
@@ -32,20 +33,28 @@ export async function enrichWindow(db: Kysely<Database>, workspaceId: string, da
     if (['reddit','hacker-news'].includes(item.source_platform)) await runDiscussionSummary(db,item.id,config);
     await hooks.check?.();
     const summary = await runArticleSummary(db,item.id,config);
-    await hooks.check?.();
-    const embedding = ['done','skipped'].includes(summary) ? await runStoryEmbedding(db,item.id,config) : 'skipped';
-    if ([articleText,summary,embedding].includes('failed')) failed++;
-    await hooks.progress?.(++done,total,failed);
-    results.push({id:item.id,sourceId:item.source_id,articleText,summary,embedding,elapsedMs:Date.now()-start});
+    const index = results.push({id:item.id,sourceId:item.source_id,articleText,summary,embedding:'skipped',elapsedMs:Date.now()-start}) - 1;
+    if (['done','skipped'].includes(summary)) eligible.push(index);
   }
-
   for (const post of social) for (const id of post.itemIds) {
-    await hooks.check?.();
-    const start=Date.now();
-    const embedding=await runStoryEmbedding(db,id,config);
-    if (embedding==='failed') failed++;
-    await hooks.progress?.(++done,total,failed);
-    results.push({id,social:true,sourceId:post.sourceId,articleText:'skipped',summary:'skipped',embedding,elapsedMs:Date.now()-start});
+    eligible.push(results.push({id,social:true,sourceId:post.sourceId,articleText:'skipped',summary:'skipped',embedding:'skipped',elapsedMs:0}) - 1);
   }
+  const eligibleSet = new Set(eligible);
+  for (let i = 0; i < results.length; i++) {
+    if (eligibleSet.has(i)) continue;
+    const result = results[i]!;
+    if ([result.articleText,result.summary].includes('failed')) failed++;
+    await hooks.progress?.(++done,total,failed);
+  }
+  let next = 0;
+  await runStoryEmbeddings(db, eligible.map(i => results[i]!.id), config, {
+    check: hooks.check,
+    progress: async (_id, status) => {
+      const result = results[eligible[next++]!]!;
+      result.embedding = status;
+      if ([result.articleText,result.summary,status].includes('failed')) failed++;
+      await hooks.progress?.(++done,total,failed);
+    },
+  });
   return results;
 }
