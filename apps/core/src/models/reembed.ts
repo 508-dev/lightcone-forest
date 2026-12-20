@@ -2,6 +2,7 @@ import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import { endpointSet, type EnrichConfig } from '../enrich/config.ts';
 import { ensureStoryQueryEmbeddings, ensureThemeQueryEmbeddings, runStoryEmbeddings } from '../enrich/embedding.ts';
+import { REEMBED_QUEUE } from '../pipeline/runs.ts';
 
 /**
  * "Re-embed recent items": after the embedding model changes, embed again with the current model the
@@ -37,8 +38,8 @@ export async function requestReembed(db: Kysely<Database>, userId: string, model
     if (active) return active;
     const job = (await sql<EmbeddingJob>`insert into embedding_job (status, model, message, requested_by)
       values ('queued', ${model}, 'Waiting to start.', ${userId}) returning *`.execute(trx)).rows[0]!;
-    await sql`select graphile_worker.add_job('reembed', ${JSON.stringify({ id: job.id })}::json, max_attempts := 1,
-      job_key := ${`reembed:${job.id}`})`.execute(trx);
+    await sql`select graphile_worker.add_job('reembed', ${JSON.stringify({ id: job.id })}::json,
+      queue_name := ${REEMBED_QUEUE}, max_attempts := 1, job_key := ${`reembed:${job.id}`})`.execute(trx);
     return job;
   });
 }

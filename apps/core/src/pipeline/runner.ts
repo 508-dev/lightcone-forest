@@ -1,4 +1,6 @@
 import { runProposalJob } from '../interests/jobs.ts';
+import { parsePositiveInt } from '../config.ts';
+import { withLegacyEnv } from '../env.ts';
 import type { EnrichConfig } from '../enrich/config.ts';
 import { resolveEnrichConfig } from '../models/settings.ts';
 import { runReembedJob } from '../models/reembed.ts';
@@ -72,13 +74,15 @@ export function makePipelineTasks(db: Kysely<Database>, handlers: Handlers, shut
         where run_id=${row.id} and status='queued'`.execute(trx);
       const next=(await sql<{name:StepName}>`select name from pipeline_step where run_id=${row.id}
         and status='queued' order by position limit 1`.execute(trx)).rows[0];
-      if (next) await enqueueStep(trx,row.id,next.name);
+      if (next) await enqueueStep(trx,row.id,next.name,row.workspace_id);
       else await sql`update pipeline_run set status=${cancelled?'cancelled':stop?'failed':'done'},finished_at=now() where id=${row.id}`.execute(trx);
     });
   }]));
 }
-export async function startJobs(pool: Pool, db: Kysely<Database>, handlers: Handlers, enabled = process.env.LF_JOBS !== 'off', enrich?: EnrichConfig) {
+export interface StartJobsOptions { concurrency?: number }
+export async function startJobs(pool: Pool, db: Kysely<Database>, handlers: Handlers, enabled = process.env.LF_JOBS !== 'off', enrich?: EnrichConfig, options: StartJobsOptions = {}) {
   if (!enabled) return {active:false,stop:async()=>{}};
+  const concurrency = options.concurrency ?? parsePositiveInt(withLegacyEnv(process.env).LF_JOB_CONCURRENCY, 1);
   // One core runner per database; prevents startup recovery racing another core.
   const lease=await pool.connect();
   if (!(await lease.query('select pg_try_advisory_lock(5151,1) as ok')).rows[0].ok) {
@@ -92,7 +96,7 @@ export async function startJobs(pool: Pool, db: Kysely<Database>, handlers: Hand
     const runner=await run({pgPool:pool,taskList:{...makePipelineTasks(db,handlers,shutdown.signal),
       interest_proposals:async payload=>runProposalJob(db,await resolveEnrichConfig(db,enrich),payload,()=>shutdown.signal.throwIfAborted()),
       reembed:async payload=>runReembedJob(db,await resolveEnrichConfig(db,enrich),payload,()=>shutdown.signal.throwIfAborted())},
-      concurrency:1,parsedCronItems:[],crontab:'',noHandleSignals:true});
+      concurrency,parsedCronItems:[],crontab:'',noHandleSignals:true});
     return {active:true,stop:async()=> { shutdown.abort(); try { await runner.stop(); } finally {
       await lease.query('select pg_advisory_unlock(5151,1)'); lease.release();
     } }};

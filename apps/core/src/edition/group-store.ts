@@ -56,9 +56,9 @@ export function sameStoryMessages(a: DayCandidate, b: DayCandidate): ChatMessage
 }
 
 /** The configured chat model as a judge, charged to the workspace (`record: false` writes no usage rows). */
-export function modelJudge(db: Kysely<Database>, workspaceId: string, cfg: LlmFeatureConfig, record = true) {
+export function modelJudge(db: Kysely<Database>, workspaceId: string, cfg: LlmFeatureConfig, record = true, signal?: AbortSignal) {
   return async (a: DayCandidate, b: DayCandidate) =>
-    (await completeJson(db, 'story_group', cfg, sameStoryMessages(a, b), sameStorySchema, { workspaceId, record, maxTokens: 20 })).answer === 'yes';
+    (await completeJson(db, 'story_group', cfg, sameStoryMessages(a, b), sameStorySchema, { workspaceId, record, maxTokens: 20, signal })).answer === 'yes';
 }
 
 /** Earlier answers for pairs among these items, in this workspace only. */

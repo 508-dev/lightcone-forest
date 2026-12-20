@@ -41,6 +41,7 @@ export interface CompleteOptions {
   /** Skip the llm_usage row (a read-only dry run); `onUsage` still sees every call. */
   record?: boolean;
   maxTokens?: number;
+  signal?: AbortSignal;
   onUsage?: (usage: { inputTokens: number; outputTokens: number }) => void;
 }
 
@@ -54,7 +55,7 @@ export async function completeJson<T>(
 ): Promise<T> {
   let lastContent = '';
   for (let attempt = 0; attempt < 2; attempt++) {
-    const result = await chatLlm(cfg, messages, opts.maxTokens ? { maxTokens: opts.maxTokens } : {});
+    const result = await chatLlm(cfg, messages, { ...(opts.maxTokens ? { maxTokens: opts.maxTokens } : {}), signal: opts.signal });
     opts.onUsage?.({ inputTokens: result.inputTokens, outputTokens: result.outputTokens });
     if (opts.record !== false) await insertLlmUsage(db, {
       feature,

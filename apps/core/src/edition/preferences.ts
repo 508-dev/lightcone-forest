@@ -69,6 +69,7 @@ export async function loadPreferenceVectors(
   config: EnrichConfig,
   cacheOnly = false,
   preview?: { interests: Interest[]; absorbedIds: string[] },
+  signal?: AbortSignal,
 ): Promise<PreferenceVectors> {
   const events = await sql<PreferenceEventRow>`
     select p.id, kind, item_id, theme_text from preference_event p
@@ -94,12 +95,12 @@ export async function loadPreferenceVectors(
   let storyQuery = new Map<string, number[]>();
   let themeQuery = new Map<string, number[]>();
   try {
-    storyQuery = await ensureStoryQueryEmbeddings(db, storyIds, config, cacheOnly, workspaceId);
+    storyQuery = await ensureStoryQueryEmbeddings(db, storyIds, config, cacheOnly, workspaceId, signal);
   } catch {
     storyQuery = new Map();
   }
   try {
-    themeQuery = await ensureThemeQueryEmbeddings(db, themeList, config, cacheOnly, workspaceId);
+    themeQuery = await ensureThemeQueryEmbeddings(db, themeList, config, cacheOnly, workspaceId, signal);
   } catch {
     themeQuery = new Map();
   }

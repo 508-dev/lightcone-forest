@@ -503,6 +503,8 @@ export interface BuildEditionOptions {
   dryRun?: boolean;
   /** Called before each model question; may throw to stop the build. */
   check?: () => Promise<void>;
+  /** Aborts a model request or a wait for a model slot (Stop). */
+  signal?: AbortSignal;
   waitMs: number;
   linkSecret: string;
   publicBaseUrl: string;
@@ -540,7 +542,7 @@ export async function buildEditionForWorkspace(
   const byItem = await waitForEnrichments(db, stories.map(s=>s.id), stories, opts.dryRun ? 0 : opts.waitMs, opts.enrichConfig.embedding.model);
   const userId = await resolveWorkspaceUser(db,workspaceId);
   const allThemes = hn.flatMap(s=>discussionOf(byItem.get(s.id)?.get('discussion_summary'))?.themes ?? []);
-  const themeEmbeddings = await ensureThemeEmbeddings(db,allThemes,opts.enrichConfig,opts.dryRun);
+  const themeEmbeddings = await ensureThemeEmbeddings(db,allThemes,opts.enrichConfig,opts.dryRun,opts.signal);
   const themeVecByItem = new Map(hn.map(s=>[s.id,
     (discussionOf(byItem.get(s.id)?.get('discussion_summary'))?.themes ?? [])
       .map(theme=>({theme,vec:themeEmbeddings.get(normalizeTheme(theme))}))
@@ -549,14 +551,14 @@ export async function buildEditionForWorkspace(
   // M8: the same news event from several sources is one story. A dry run asks no model; it uses cached answers.
   const judgeCfg = opts.enrichConfig.articleSummary;
   const grouping = await groupDay(db,workspaceId,stories.map(s=>dayCandidate(s,byItem.get(s.id))),{settings:settings.grouping,
-    judge:opts.dryRun?undefined:modelJudge(db,workspaceId,judgeCfg),check:opts.check,record:!opts.dryRun,model:judgeCfg.model});
+    judge:opts.dryRun?undefined:modelJudge(db,workspaceId,judgeCfg,!opts.dryRun,opts.signal),check:opts.check,record:!opts.dryRun,model:judgeCfg.model});
   const groupOf = new Map(grouping.groups.flatMap(g=>g.items.map(i=>[i.id,g] as const)));
   const sectionEngagement = new Map<string,number>();
   for (const group of [hn, stories.filter(s=>s.is_reddit)]) {
     const values = engagementFeatures(group);
     group.forEach((s,i)=>sectionEngagement.set(s.id,values[i]!));
   }
-  const preferences = opts.dryRun && opts.preferenceOverride ? opts.preferenceOverride : await loadPreferenceVectors(db,workspaceId,opts.enrichConfig,opts.dryRun);
+  const preferences = opts.dryRun && opts.preferenceOverride ? opts.preferenceOverride : await loadPreferenceVectors(db,workspaceId,opts.enrichConfig,opts.dryRun,undefined,opts.signal);
   const scored = scoreSections(resolved.map(s=>({id:s.id,section:s.section,isHn:s.isHn,useEngagement:s.isHn || s.isReddit,
     published:s.published,coverage:groupOf.get(s.id)!.sources,canonicalKey:groupOf.get(s.id)!.key,title:s.title ?? '',
     engagement:sectionEngagement.get(s.id) ?? 0,vectors:{storyVec:s.storyVec,themes:s.themeVecs}})),preferences,{
