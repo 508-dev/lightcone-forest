@@ -43,7 +43,10 @@ import { listSocial } from '../../social/list.ts';
 import { fetchSocial } from '../../social/poll.ts';
 import { SocialError, SocialInputError, type SocialDeps } from '../../social/http.ts';
 import { secretsAvailable } from '../../social/crypto.ts';
-import { features, saveFeatures, type Features } from '../../instance/features.ts';
+import { features, saveFeatures, sharedPrefetchEnabled, type Features } from '../../instance/features.ts';
+import { applyPrefetchModelLimits, loadPrefetchState, prefetchSettings, savePrefetchSettings, type PrefetchSettings } from '../../prefetch/settings.ts';
+import { sharedWaitingCount, syncPrefetchSchedule } from '../../prefetch/runner.ts';
+import { backgroundRequestRate } from '../../models/concurrency.ts';
 import { checkSocialAccountAllowed, listPlans, workspaceUsage, type WorkspaceUsage } from '../../quotas.ts';
 import { fetchPolicy, saveFetchPolicy, type FetchPolicy } from '../../instance/fetch-policy.ts';
 import { deleteAccount as deleteAccountInDb, isLastInstanceAdmin } from '../../account/delete.ts';
@@ -226,7 +229,7 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       await requireAdmin(session);
       const view = await features(systemDb);
       const history = (await sql<{key:string;old_value:unknown;new_value:unknown;created_at:Date}>`
-        select key,old_value,new_value,created_at from instance_setting_change where key like 'feature.%'
+        select key,old_value,new_value,created_at from instance_setting_change where key like 'feature.%' or key like 'prefetch.%'
         order by created_at desc,id desc limit 12`.execute(systemDb)).rows;
       const plans = view.values.quotas ? await listPlans(systemDb) : [];
       return {...view, history, plans};
@@ -241,6 +244,28 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
     async saveInstanceFeatures(session:Session, input:Features) {
       await requireAdmin(session);
       await saveFeatures(systemDb,input,session.userId);
+      await syncPrefetchSchedule(systemDb);
+    },
+    async instancePrefetch(session:Session) {
+      await requireAdmin(session);
+      const [enabled, settings, state] = await Promise.all([
+        sharedPrefetchEnabled(systemDb), prefetchSettings(systemDb), loadPrefetchState(systemDb),
+      ]);
+      const waiting = enabled ? await sharedWaitingCount(systemDb) : 0;
+      return {
+        values: settings.values,
+        environment: settings.environment,
+        enabled,
+        state,
+        waiting,
+        rate: { chat: backgroundRequestRate('chat'), embedding: backgroundRequestRate('embedding') },
+      };
+    },
+    async saveInstancePrefetch(session:Session, input:PrefetchSettings) {
+      await requireAdmin(session);
+      const saved = await savePrefetchSettings(systemDb, input, session.userId);
+      await applyPrefetchModelLimits(systemDb);
+      return saved;
     },
     async instanceFetchPolicy(session:Session) {
       await requireAdmin(session);

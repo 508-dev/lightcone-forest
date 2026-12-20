@@ -7,6 +7,7 @@ import { getDoneEnrichment, getEnrichment, insertEnrichment, loadItem } from './
 import { completeJson } from './complete.ts';
 import { adoptStoredStatus, claimsActive, enrichmentClaimKey, leaseLost, withWorkClaim } from './claim.ts';
 import { QuotaError } from '../quotas.ts';
+import { BackgroundDeferredError } from '../models/concurrency.ts';
 
 export const ARTICLE_SUMMARY_KIND = 'article_summary';
 /** The "model" recorded for a summary taken verbatim from a newsletter's own blurb. */
@@ -118,6 +119,7 @@ export async function runArticleSummary(
         return 'done';
       } catch (error) {
         if (error instanceof QuotaError) return 'over_limit';
+        if (error instanceof BackgroundDeferredError) throw error;
         if (opts.signal?.aborted) throw error;
         if (!(await info.stillOwns())) leaseLost();
         await insertEnrichment(db, {

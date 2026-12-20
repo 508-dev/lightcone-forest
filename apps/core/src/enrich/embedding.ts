@@ -1,7 +1,7 @@
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import type { EmbeddingConfig, EnrichConfig, LlmFeatureConfig } from './config.ts';
-import { abortableSleep, acquireModelSlot } from '../models/concurrency.ts';
+import { abortableSleep, acquireModelSlot, BackgroundDeferredError, type BackgroundOperation } from '../models/concurrency.ts';
 import { ModelHttpError, ModelNotSetError } from './llm.ts';
 import { BatchMismatch, modelErrorCode } from './errors.ts';
 import { checkModelBudget, estimateEmbeddingTokens, QuotaError } from '../quotas.ts';
@@ -88,9 +88,10 @@ interface EmbeddingResponse {
  * their `index` when the server gives one. A single input is sent as a plain string, which servers that
  * reject arrays accept.
  */
-export async function embedOnce(cfg: LlmFeatureConfig, inputs: string[], opts: { timeoutMs?: number; signal?: AbortSignal; interactive?: boolean } = {}): Promise<{ vectors: number[][]; inputTokens: number | undefined }> {
+export async function embedOnce(cfg: LlmFeatureConfig, inputs: string[], opts: { timeoutMs?: number; signal?: AbortSignal; interactive?: boolean; backgroundOperation?: BackgroundOperation } = {}): Promise<{ vectors: number[][]; inputTokens: number | undefined }> {
   if (!cfg.baseUrl || !cfg.model) throw new ModelNotSetError('embedding');
-  const release = await acquireModelSlot('embedding', opts.signal, opts.interactive);
+  const release = await acquireModelSlot('embedding', opts.signal,
+    { interactive: opts.interactive, background: cfg.background === true, operation: opts.backgroundOperation });
   try {
     const timeout = AbortSignal.timeout(opts.timeoutMs ?? TIMEOUT_MS);
     const res = await fetch(`${cfg.baseUrl}/embeddings`, {
@@ -129,7 +130,7 @@ async function withRetry<T>(fn: () => Promise<T>, attempts = 3, signal?: AbortSi
     } catch (error) {
       lastError = error;
       if (signal?.aborted) throw signal.reason ?? error;
-      const permanent = error instanceof ModelNotSetError || error instanceof BatchMismatch ||
+      const permanent = error instanceof BackgroundDeferredError || error instanceof ModelNotSetError || error instanceof BatchMismatch ||
         (error instanceof ModelHttpError && error.status < 500 && error.status !== 429 && error.status !== 408);
       if (permanent) break;
       if (attempt < attempts - 1) {
@@ -161,6 +162,7 @@ async function embedManyOutcomes(
 ): Promise<EmbeddingOutcome[]> {
   const outcomes: EmbeddingOutcome[] = [];
   const key = JSON.stringify([cfg.baseUrl, cfg.model]);
+  const backgroundOperation = cfg.background ? { started: false } : undefined;
   for (let i = 0; i < inputs.length;) {
     if (signal?.aborted) throw signal.reason ?? new DOMException('This operation was aborted', 'AbortError');
     const size = oneAtATime.has(key) ? 1 : Math.max(1, batchSize);
@@ -170,8 +172,9 @@ async function embedManyOutcomes(
     }
     let result: Awaited<ReturnType<typeof embedOnce>>;
     try {
-      result = await withRetry(() => embedOnce(cfg, chunk, { signal }), 3, signal);
+      result = await withRetry(() => embedOnce(cfg, chunk, { signal, backgroundOperation }), 3, signal);
     } catch (error) {
+      if (error instanceof BackgroundDeferredError) throw error;
       if (signal?.aborted) throw signal.reason ?? error;
       const batchProblem = error instanceof BatchMismatch || (error instanceof ModelHttpError && error.status >= 400 && error.status < 500
         && ![401, 403, 404, 408, 429].includes(error.status));
@@ -303,6 +306,7 @@ export async function runStoryEmbeddings(
               workspaceId, true, hooks.signal, { enforceBudget: hooks.enforceBudget, quotasOn: hooks.quotasOn });
           } catch (error) { failure = error; }
           if (hooks.signal?.aborted) throw failure ?? hooks.signal.reason ?? new DOMException('This operation was aborted', 'AbortError');
+          if (failure instanceof BackgroundDeferredError) throw failure;
           if (failure instanceof QuotaError) {
             for (const entry of remaining) adopted.set(entry.itemId, 'over_limit');
           } else for (let i = 0; i < remaining.length; i++) {

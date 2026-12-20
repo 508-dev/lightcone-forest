@@ -1,19 +1,25 @@
 import type { Hono } from 'hono';
 import { FEATURE_ENV, FEATURE_KEYS, type Features } from '../../instance/features.ts';
+import { PREFETCH_ENV, PREFETCH_LIMITS, validatePrefetchSettings, type PrefetchSettings } from '../../prefetch/settings.ts';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
-import { html, join, notices, page } from './html.ts';
+import { fieldError, html, invalid, join, notices, page } from './html.ts';
 import { localTime } from './time.ts';
 import { ExportImportError, MAX_IMPORT_ZIP_BYTES } from '../../account/import.ts';
 import { UiForbidden } from './system-actions.ts';
 import { LIMIT_KEYS, LIMIT_LABELS } from '../../quotas.ts';
 
-const labels = { signup: 'Signup', billing: 'Billing', quotas: 'Quotas', reader_schedules: 'Reader schedules', packs: 'Starter packs' };
+const labels = { signup: 'Signup', billing: 'Billing', quotas: 'Quotas', reader_schedules: 'Reader schedules', packs: 'Starter packs', shared_prefetch: 'Shared sources in the background' };
+const outcomeLabels: Record<string, string> = {
+  done: 'Finished a batch.', idle: 'Nothing was waiting.', deferred: 'Waiting for model capacity or budget.',
+  'models-unset': 'Waiting for model settings.', error: 'Stopped early; it will retry.', stopped: 'Stopped with the core.',
+};
 
 export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
   app.get('/settings/instance', async c => {
     const session = c.get('session');
     const view = await ctx.actions.instanceFeatures(session);
     const fetching = await ctx.actions.instanceFetchPolicy(session);
+    const prefetch = await ctx.actions.instancePrefetch(session);
     const flash = await ctx.auth.takeFlash(session);
     return c.html(page('Instance', html`${notices(flash)}
       <p><a href="/admin">Operator console</a> · Accounts, plan usage and instance health.</p>
@@ -36,6 +42,27 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <textarea id="fetch-opt-out" name="optOut" rows="6">${fetching.optOut.join('\n')}</textarea>
           <p>Each entry includes its subdomains. Guarded feed, article, social and manual requests skip those hosts.</p>
           <button>Save fetching settings</button>
+        </form>
+      </section>
+      <section id="shared-prefetch"><h2>Shared sources in the background</h2>
+        <p>When on, a background job polls shared feeds on their own schedule and enriches shared items as they arrive, using model slots and request budgets below. Personal sources and items are never handled here.</p>
+        <p><strong>${prefetch.enabled ? 'On' : 'Off'}</strong>${prefetch.enabled ? '' : ' (turn it on under the feature setting above)'}</p>
+        <ul>
+          <li>Last ran: ${localTime(prefetch.state?.lastRunAt ?? null, 'UTC')}${prefetch.state ? ` — ${outcomeLabels[prefetch.state.lastOutcome] ?? prefetch.state.lastOutcome}` : ''}</li>
+          <li>Shared items waiting: ${prefetch.waiting}</li>
+          <li>Recent model requests (last minute): chat ${prefetch.rate.chat} (budget ${prefetch.values.chatRpm}/min), embedding ${prefetch.rate.embedding} (budget ${prefetch.values.embeddingRpm}/min)</li>
+        </ul>
+        <form method="post" action="/settings/instance/prefetch">${hiddenCsrf(session)}
+          <label for="prefetch-share">Share of model slots (percent)</label>
+          <input id="prefetch-share" name="modelSharePercent" type="number" min="0" max="${PREFETCH_LIMITS.modelSharePercent}" value="${prefetch.values.modelSharePercent}" ${invalid('prefetch-share', flash.errors)} ${prefetch.environment.includes('modelSharePercent') ? html`disabled` : html`required`}>
+          ${fieldError('prefetch-share', flash.errors)}${prefetch.environment.includes('modelSharePercent') ? html`<p>Set by ${PREFETCH_ENV.modelSharePercent}.</p>` : html``}
+          <label for="prefetch-chat-rpm">Chat requests per minute</label>
+          <input id="prefetch-chat-rpm" name="chatRpm" type="number" min="0" max="${PREFETCH_LIMITS.chatRpm}" value="${prefetch.values.chatRpm}" ${invalid('prefetch-chat-rpm', flash.errors)} ${prefetch.environment.includes('chatRpm') ? html`disabled` : html`required`}>
+          ${fieldError('prefetch-chat-rpm', flash.errors)}${prefetch.environment.includes('chatRpm') ? html`<p>Set by ${PREFETCH_ENV.chatRpm}.</p>` : html``}
+          <label for="prefetch-embedding-rpm">Embedding requests per minute</label>
+          <input id="prefetch-embedding-rpm" name="embeddingRpm" type="number" min="0" max="${PREFETCH_LIMITS.embeddingRpm}" value="${prefetch.values.embeddingRpm}" ${invalid('prefetch-embedding-rpm', flash.errors)} ${prefetch.environment.includes('embeddingRpm') ? html`disabled` : html`required`}>
+          ${fieldError('prefetch-embedding-rpm', flash.errors)}${prefetch.environment.includes('embeddingRpm') ? html`<p>Set by ${PREFETCH_ENV.embeddingRpm}.</p>` : html``}
+          <button>Save background settings</button>
         </form>
       </section>
       <section><h2>Recent changes</h2><ul>${join(view.history.map(change => html`<li>${localTime(change.created_at, 'UTC')} (UTC): ${change.key} ${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}</li>`))}</ul></section>
@@ -68,6 +95,31 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     }
     return c.redirect('/settings/instance', 303);
   });
+  app.post('/settings/instance/prefetch', async c => {
+    const session = c.get('session');
+    const current = await ctx.actions.instancePrefetch(session);
+    const form = c.get('form');
+    const field = (name: keyof PrefetchSettings, input: string): number => {
+      if (current.environment.includes(name)) return current.values[name];
+      const raw = formText(form, input).trim();
+      return /^\d+$/.test(raw) ? Number(raw) : NaN;
+    };
+    const input: PrefetchSettings = {
+      modelSharePercent: field('modelSharePercent', 'modelSharePercent'),
+      chatRpm: field('chatRpm', 'chatRpm'),
+      embeddingRpm: field('embeddingRpm', 'embeddingRpm'),
+    };
+    const checked = validatePrefetchSettings(input);
+    if (!checked.ok) {
+      const id = checked.field === 'modelSharePercent' ? 'prefetch-share'
+        : checked.field === 'chatRpm' ? 'prefetch-chat-rpm' : 'prefetch-embedding-rpm';
+      await ctx.auth.flash(session, { errors: { [id]: checked.error } });
+    } else {
+      await ctx.actions.saveInstancePrefetch(session, checked.value);
+      await ctx.auth.flash(session, { message: 'Background settings saved.' });
+    }
+    return c.redirect('/settings/instance', 303);
+  });
   app.post('/settings/instance/import', async c => {
     const session = c.get('session');
     if (!(await ctx.actions.isAdmin(session))) throw new UiForbidden();
@@ -96,16 +148,18 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const view = await ctx.actions.instanceFeatures(session);
     const form = c.get('form');
     const signup = view.environment.includes('signup') ? view.values.signup : formText(form, 'signup');
-    const flag = (key: 'billing' | 'quotas' | 'reader_schedules' | 'packs'): boolean | null => {
+    const flag = (key: 'billing' | 'quotas' | 'reader_schedules' | 'packs' | 'shared_prefetch'): boolean | null => {
       if (view.environment.includes(key)) return view.values[key];
       const value = formText(form, key);
+      if (key === 'shared_prefetch' && value === '') return view.values[key];
       return value === 'on' ? true : value === 'off' ? false : null;
     };
     const billing = flag('billing'), quotas = flag('quotas'), reader_schedules = flag('reader_schedules'), packs = flag('packs');
-    if (!['closed', 'waitlist', 'open'].includes(signup) || billing === null || quotas === null || reader_schedules === null || packs === null) {
+    const shared_prefetch = flag('shared_prefetch');
+    if (!['closed', 'waitlist', 'open'].includes(signup) || billing === null || quotas === null || reader_schedules === null || packs === null || shared_prefetch === null) {
       await ctx.auth.flash(session, { message: 'Choose a valid setting.' });
     } else {
-      await ctx.actions.saveInstanceFeatures(session, { signup, billing, quotas, reader_schedules, packs } as Features);
+      await ctx.actions.saveInstanceFeatures(session, { signup, billing, quotas, reader_schedules, packs, shared_prefetch } as Features);
       await ctx.auth.flash(session, { message: 'Instance settings saved.' });
     }
     return c.redirect('/settings/instance', 303);

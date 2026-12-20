@@ -14,6 +14,7 @@ import { completeJson } from './complete.ts';
 import { filterQuotes, verifyQuotes, type IncludedComment } from './quotes.ts';
 import { adoptStoredStatus, claimsActive, enrichmentClaimKey, leaseLost, withWorkClaim } from './claim.ts';
 import { QuotaError } from '../quotas.ts';
+import { BackgroundDeferredError } from '../models/concurrency.ts';
 
 export const DISCUSSION_SUMMARY_KIND = 'discussion_summary';
 const PROMPT_VERSION = 'v3';
@@ -182,6 +183,7 @@ export async function runDiscussionSummary(
   return withWorkClaim(db, shared, [enrichmentClaimKey(itemId, DISCUSSION_SUMMARY_KIND, hash, PROMPT_VERSION, model)],
     { signal: opts.signal, check }, async info => {
       try {
+        const backgroundOperation = config.discussionSummary.background ? { started: false } : undefined;
         let proposed = await completeJson(
           db,
           DISCUSSION_SUMMARY_KIND,
@@ -191,7 +193,7 @@ export async function runDiscussionSummary(
             { role: 'user', content: text },
           ],
           discussionSummarySchema,
-          { signal: opts.signal, workspaceId: item.owner_workspace_id, quotasOn: opts.quotasOn },
+          { signal: opts.signal, workspaceId: item.owner_workspace_id, quotasOn: opts.quotasOn, backgroundOperation },
         );
         let attempts = 1;
 
@@ -208,7 +210,7 @@ export async function runDiscussionSummary(
               { role: 'user', content: 'Your previous response had an empty narrative. Respond again, and write a 2-3 sentence editorial narrative of the discussion.' },
             ],
             discussionSummarySchema,
-            { signal: opts.signal, workspaceId: item.owner_workspace_id, quotasOn: opts.quotasOn },
+            { signal: opts.signal, workspaceId: item.owner_workspace_id, quotasOn: opts.quotasOn, backgroundOperation },
           );
           attempts = 2;
         }
@@ -236,6 +238,7 @@ export async function runDiscussionSummary(
         return 'done';
       } catch (error) {
         if (error instanceof QuotaError) return 'over_limit';
+        if (error instanceof BackgroundDeferredError) throw error;
         if (opts.signal?.aborted) throw error;
         if (!(await info.stillOwns())) leaseLost();
         await insertEnrichment(db, {

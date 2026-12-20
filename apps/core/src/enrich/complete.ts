@@ -6,6 +6,7 @@ import type { ChatMessage } from './llm.ts';
 import { chatLlm } from './llm.ts';
 import { insertLlmUsage } from './db.ts';
 import { checkModelBudget, estimateChatTokens } from '../quotas.ts';
+import type { BackgroundOperation } from '../models/concurrency.ts';
 
 /**
  * Parse JSON from a model's answer. Models differ: some wrap it in a ```json code fence, some add a line
@@ -48,6 +49,8 @@ export interface CompleteOptions {
   enforceBudget?: boolean;
   /** Precomputed quota feature flag for a whole operation, avoiding per-call reads. */
   quotasOn?: boolean;
+  /** Shared state for a background operation's retries, so a later request waits for budget. */
+  backgroundOperation?: BackgroundOperation;
 }
 
 export async function completeJson<T>(
@@ -59,11 +62,12 @@ export async function completeJson<T>(
   opts: CompleteOptions = {},
 ): Promise<T> {
   let lastContent = '';
+  const operation = opts.backgroundOperation ?? (cfg.background ? { started: false } : undefined);
   for (let attempt = 0; attempt < 2; attempt++) {
     if (opts.record !== false && opts.enforceBudget !== false) {
       await checkModelBudget(db, opts.workspaceId, estimateChatTokens(messages), { quotasOn: opts.quotasOn });
     }
-    const result = await chatLlm(cfg, messages, { ...(opts.maxTokens ? { maxTokens: opts.maxTokens } : {}), signal: opts.signal });
+    const result = await chatLlm(cfg, messages, { ...(opts.maxTokens ? { maxTokens: opts.maxTokens } : {}), signal: opts.signal, backgroundOperation: operation });
     opts.onUsage?.({ inputTokens: result.inputTokens, outputTokens: result.outputTokens });
     if (opts.record !== false) await insertLlmUsage(db, {
       feature,

@@ -10,6 +10,8 @@ import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import { STEPS, enqueueStep, recoverRuns, type Run, type StepName } from './runs.ts';
 import { configureJobConcurrency } from '../enrich/claim.ts';
+import { PREFETCH_ERROR_RETRY_MS, PREFETCH_WATCHDOG_MS, runSharedPrefetchJob, scheduleNextPrefetch, syncPrefetchSchedule, watchPrefetchSchedule } from '../prefetch/runner.ts';
+import type { SsrfDeps } from '../enrich/ssrf.ts';
 export interface StepResult { status?: 'done'|'skipped'|'failed'; message: string; counts?: Record<string,number> }
 export interface StepContext {
   run: Run; signal: AbortSignal; check: () => Promise<void>;
@@ -87,7 +89,7 @@ export function makePipelineTasks(db: Kysely<Database>, handlers: Handlers, shut
     });
   }]));
 }
-export interface StartJobsOptions { concurrency?: number }
+export interface StartJobsOptions { concurrency?: number; network?: SsrfDeps; prefetchIdleMs?: number; prefetchWatchdogMs?: number; pollIntervalMs?: number }
 export async function startJobs(pool: Pool, db: Kysely<Database>, handlers: Handlers, enabled = process.env.LF_JOBS !== 'off', enrich?: EnrichConfig, options: StartJobsOptions = {}) {
   if (!enabled) return {active:false,stop:async()=>{}};
   const concurrency = options.concurrency ?? parsePositiveInt(withLegacyEnv(process.env).LF_JOB_CONCURRENCY, 1);
@@ -98,6 +100,7 @@ export async function startJobs(pool: Pool, db: Kysely<Database>, handlers: Hand
     lease.release(); throw new Error('A core job runner is already active.');
   }
   const shutdown=new AbortController();
+  let watchdog: ReturnType<typeof setInterval> | undefined;
   try {
     await recoverRuns(db);
     // The lease guarantees no other runner is active, so any graphile-worker locks left behind
@@ -111,12 +114,29 @@ export async function startJobs(pool: Pool, db: Kysely<Database>, handlers: Hand
     await sql`update interest_job set status='failed',message='Interrupted when the core stopped. Make proposals again.',finished_at=now() where status='running'`.execute(db);
     await sql`update embedding_job set status='failed',message='Interrupted when the core stopped. Start it again.',finished_at=now() where status='running'`.execute(db);
     await sql`delete from work_claim where expires_at < now() - interval '1 day'`.execute(db);
+    await syncPrefetchSchedule(db);
     const runner=await run({pgPool:pool,taskList:{...makePipelineTasks(db,handlers,shutdown.signal),
       interest_proposals:async payload=>runProposalJob(db,await resolveEnrichConfig(db,enrich),payload,()=>shutdown.signal.throwIfAborted()),
-      reembed:async payload=>runReembedJob(db,await resolveEnrichConfig(db,enrich),payload,()=>shutdown.signal.throwIfAborted())},
-      concurrency,parsedCronItems:[],crontab:'',noHandleSignals:true});
-    return {active:true,stop:async()=> { shutdown.abort(); try { await runner.stop(); } finally {
+      reembed:async payload=>runReembedJob(db,await resolveEnrichConfig(db,enrich),payload,()=>shutdown.signal.throwIfAborted()),
+      shared_prefetch:async ()=>{
+        try {
+          const config=await resolveEnrichConfig(db,enrich);
+          await runSharedPrefetchJob(db,config,{network:options.network,idleMs:options.prefetchIdleMs,signal:shutdown.signal});
+        } catch(error) {
+          if (shutdown.signal.aborted) return;
+          console.warn(`Shared background job failed; it will retry in 30 seconds. ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
+          await scheduleNextPrefetch(db,PREFETCH_ERROR_RETRY_MS).catch(()=>{});
+        } finally {
+          // Keep the task handler total even when model settings cannot be read.
+        }
+      }},
+      concurrency,parsedCronItems:[],crontab:'',noHandleSignals:true,
+      ...(options.pollIntervalMs !== undefined ? {pollInterval:Math.max(1,options.pollIntervalMs)} : {})});
+    const watchdogMs=Math.max(10,options.prefetchWatchdogMs??PREFETCH_WATCHDOG_MS);
+    watchdog=setInterval(()=>{ void watchPrefetchSchedule(db).catch(()=>{}); },watchdogMs);
+    watchdog.unref?.();
+    return {active:true,stop:async()=> { shutdown.abort(); if(watchdog)clearInterval(watchdog); try { await runner.stop(); } finally {
       await lease.query('select pg_advisory_unlock(5151,1)'); lease.release();
     } }};
-  } catch (error) { await lease.query('select pg_advisory_unlock(5151,1)'); lease.release(); throw error; }
+  } catch (error) { if(watchdog)clearInterval(watchdog); await lease.query('select pg_advisory_unlock(5151,1)'); lease.release(); throw error; }
 }
