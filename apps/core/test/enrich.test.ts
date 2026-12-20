@@ -270,7 +270,9 @@ test('robots outages leave shared and personal snippets retryable until the real
     calls.push(url);
     if (url.endsWith('/robots.txt')) return new Response('',{status:recovered ? 200 : 500});
     if (url.endsWith('/story')) return new Response(html,{headers:{'content-type':'text/html'}});
-    throw new Error('unexpected archive request');
+    if (url.startsWith('https://archive.org/')) return new Response(JSON.stringify({archived_snapshots:{closest:{
+      available:true,url:'https://outage-snapshot.example/story',timestamp:'20260101000000'}}}));
+    throw new Error('unexpected fixture request');
   }};
   const cfg=makeConfig(1); cfg.waybackFallback=true;
   const ids = await Promise.all(['outage-personal','outage-shared'].map(key=>itemIdBySourceItemId(t.systemDb,key)));
@@ -280,9 +282,45 @@ test('robots outages leave shared and personal snippets retryable until the real
     assert.equal(row.status,'failed');
     assert.equal(row.output,null);
   }
+  assert.equal(calls.filter(url=>url.startsWith('https://archive.org/')).length,0);
   recovered = true; now += 3_600_001;
   for (const id of ids) assert.equal(await runArticleText(t.systemDb,id,cfg,deps),'done');
   assert.equal(calls.filter(url=>url.endsWith('/story')).length,2);
+  assert.equal(calls.filter(url=>url.startsWith('https://archive.org/')).length,0);
+});
+
+test('real transient article statuses store retryable failures and refetch when healthy with claims on', {timeout:15000}, async () => {
+  const { configureJobConcurrency, isNegativeCacheableError } = await import('../src/enrich/claim.ts');
+  const html = `<html><body><article><h1>Healthy</h1><p>${'Recovered article content. '.repeat(50)}</p></article></body></html>`;
+  const expected = new Map([[408,'HTTP 408'],[425,'HTTP 425'],[429,'rate limited (429)'],[500,'server error (500)'],[503,'server error (503)']]);
+  const cfg = makeConfig(1); cfg.waybackFallback = false;
+  configureJobConcurrency(2);
+  try {
+    for (const [status, errorCode] of expected) {
+      const key = `transient-${status}`;
+      const url = `https://${key}.example/story`;
+      await ingestShared({systemDb:t.systemDb,sourceId,sourcePlatform:'hacker-news',items:[{
+        sourcePlatform:'hacker-news',sourceId:key,type:'article',title:'Story',url,engagement:{points:1,comments:0,asOf:AS_OF},
+      }]});
+      const id = await itemIdBySourceItemId(t.systemDb, key);
+      let healthy = false;
+      const calls: string[] = [];
+      const deps = {resolveFn:async()=>[{address:'8.8.8.8',family:4}],fetchFn:async (target:string)=>{
+        calls.push(target);
+        if (target.endsWith('/robots.txt')) return new Response('');
+        if (!healthy) return new Response('',{status,headers:{'retry-after':'0'}});
+        return new Response(html,{headers:{'content-type':'text/html'}});
+      }};
+      assert.equal(await runArticleText(t.systemDb,id,cfg,deps),'failed');
+      const row = (await sql<{status:string;error:string|null}>`select status,error from enrichment where item_id=${id} and kind='article_text'`.execute(t.systemDb)).rows[0]!;
+      assert.equal(row.status,'failed',`status ${status}`);
+      assert.equal(row.error,errorCode);
+      assert.equal(isNegativeCacheableError(row.error),false);
+      healthy = true;
+      assert.equal(await runArticleText(t.systemDb,id,cfg,deps),'done',`retry ${status}`);
+      assert.equal(calls.filter(target=>target.endsWith('/story')).length,2);
+    }
+  } finally { configureJobConcurrency(1); }
 });
 
 test('robots redirect loops allow the article and other robots redirect errors stay retryable', {timeout:10000}, async () => {
@@ -302,24 +340,33 @@ test('robots redirect loops allow the article and other robots redirect errors s
   }
 });
 
-test('a legacy robots outage feed-content row is replaced once robots.txt recovers', {timeout:10000}, async () => {
-  const { inputHash } = await import('../src/enrich/hash.ts');
-  const url = 'https://legacy-outage.example/story';
-  await ingestShared({systemDb:t.systemDb,sourceId,sourcePlatform:'hacker-news',items:[{sourcePlatform:'hacker-news',sourceId:'legacy-outage',
-    type:'article',title:'Story',url,engagement:{points:1,comments:0,asOf:AS_OF}}]});
-  const id = await itemIdBySourceItemId(t.systemDb,'legacy-outage');
-  const legacyText = 'Legacy snippet stored during a robots outage.';
-  await insertEnrichment(t.systemDb, { itemId:id, kind:'article_text', inputHash:inputHash('v1',url), promptVersion:'v1',
-    model:'readability', status:'done', output:{ text:legacyText, title:'Story', byline:null, excerpt:legacyText,
-      fetchReason:'robots.txt temporarily unavailable; used feed content' }, error:null });
-  const html = `<html><body><article><h1>Recovered</h1><p>${'Real article content after recovery. '.repeat(50)}</p></article></body></html>`;
-  assert.equal(await runArticleText(t.systemDb, id, makeConfig(1), {
-    resolveFn:async()=>[{address:'8.8.8.8',family:4}],
-    fetchFn:async url => url.endsWith('/robots.txt') ? new Response('') : new Response(html,{headers:{'content-type':'text/html'}}),
-  }), 'done');
-  const row = (await sql<{output:{text:string;fetchReason?:string}}>`select output from enrichment where item_id=${id} and kind='article_text'`.execute(t.systemDb)).rows[0]!;
-  assert.match(row.output.text, /Real article content after recovery/);
-  assert.equal(row.output.fetchReason, undefined);
+test('Hacker News items count as separate sources while one feed alone cannot block a host', {timeout:10000}, async () => {
+  const { hostRefusal } = await import('../src/enrich/host-limit.ts');
+  const cfg = makeConfig(1); cfg.waybackFallback = false;
+  const hnHost = 'hn-blocking.example';
+  for (const key of ['hn-blocking-one','hn-blocking-two','hn-blocking-three']) {
+    await ingestShared({systemDb:t.systemDb,sourceId,sourcePlatform:'hacker-news',items:[{
+      sourcePlatform:'hacker-news',sourceId:key,type:'article',title:'Story',url:`https://${hnHost}/${key}`,
+      engagement:{points:1,comments:0,asOf:AS_OF},
+    }]});
+    await runArticleText(t.systemDb, await itemIdBySourceItemId(t.systemDb,key), cfg, {
+      resolveFn:async()=>[{address:'8.8.8.8',family:4}],
+      fetchFn:async url=>url.endsWith('/robots.txt') ? new Response('') : new Response('',{status:403}),
+    });
+  }
+  assert.ok(hostRefusal(hnHost)?.backedOff);
+  const ws = await createWorkspaceUser(t.systemDb,'Single feed refusal','reader');
+  const feed = await addFeed(t.systemDb, ws.workspaceId, 'https://single-feed.example/rss', {personal:true});
+  await ingestSource(t.systemDb, feed, ['one','two','three'].map(n=>({
+    sourcePlatform:'rss',sourceId:`single-feed-${n}`,type:'article',title:'Story',url:`https://single-feed-host.example/${n}`,
+  })));
+  for (const key of ['single-feed-one','single-feed-two','single-feed-three']) {
+    await runArticleText(t.systemDb, await itemIdBySourceItemId(t.systemDb,key), cfg, {
+      resolveFn:async()=>[{address:'8.8.8.8',family:4}],
+      fetchFn:async url=>url.endsWith('/robots.txt') ? new Response('') : new Response('',{status:403}),
+    });
+  }
+  assert.equal(hostRefusal('single-feed-host.example'), null);
 });
 
 test('a paused article is retryable with shared-work claims enabled', { timeout: 10000 }, async () => {

@@ -120,36 +120,6 @@ export async function pollSource(db: Kysely<Database>, source: FeedRow, deps: Ss
   return out;
 }
 
-/** Share slots across initial hosts and redirect destinations within a poll run
- * (or, for the admin UI, across every UI-initiated fetch in the process). */
-export function hostSlots(): NonNullable<SsrfDeps['acquireHost']> {
-  const tails = new Map<string, Promise<void>>();
-  return async (host, signal) => {
-    const previous = tails.get(host) ?? Promise.resolve();
-    let unlock!: () => void;
-    const slot = new Promise<void>(resolve => { unlock = resolve; });
-    const tail = previous.then(() => slot);
-    tails.set(host, tail);
-    const release = () => {
-      unlock();
-      if (tails.get(host) === tail) tails.delete(host);
-    };
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const abort = () => reject(signal.reason);
-        signal.addEventListener('abort', abort, { once: true });
-        if (signal.aborted) abort();
-        previous.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
-      });
-      return release;
-    } catch (error) {
-      // Preserve the chain until the earlier holder finishes.
-      void previous.then(release);
-      throw error;
-    }
-  };
-}
-
 /** One-shot bounded queue: four in flight, one per hostname. */
 export async function pollFeeds(db: Kysely<Database>, options: { workspaceId?: string; sourceId?: string } = {}, deps: SsrfDeps = {}): Promise<PollResult[]> {
   const rows = await sql<FeedRow>`select s.id, s.config from source s where s.kind = 'rss'

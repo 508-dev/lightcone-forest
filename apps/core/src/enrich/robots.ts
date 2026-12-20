@@ -54,7 +54,7 @@ export function parseRobots(body: string, now = Date.now()): Policy {
     if ((name === 'allow' || name === 'disallow') && value.startsWith('/')) {
       const rule = (name === 'allow' ? 'A' : 'D') + normalise(value);
       group.bytes += Buffer.byteLength(rule);
-      if (group.rules.length < MAX_RULES && group.bytes <= MAX_RULE_BYTES) group.rules.push(rule);
+      if (group.bytes <= MAX_RULE_BYTES) group.rules.push(rule);
     }
     if (name === 'crawl-delay' && /^\d+(?:\.\d+)?$/.test(value)) group.delay = Math.max(group.delay, Math.min(Number(value) * 1000, 60_000));
   }

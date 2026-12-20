@@ -26,6 +26,8 @@ const READABILITY_MODEL = 'readability';
 
 /** HTTP statuses that trigger the archived-copy fallback. */
 const WAYBACK_STATUSES = new Set([401, 403, 429]);
+/** Temporary failure statuses from the article host itself; never stored as permanent. */
+const TRANSIENT_STATUSES: ReadonlySet<number> = new Set([408, 425, 429]);
 
 export type EnrichStatus = 'done' | 'skipped' | 'unsupported' | 'failed';
 
@@ -99,8 +101,6 @@ async function fetchArticleHtml(
     const block = hostRefusal(lastHost);
     if (block?.backedOff && (error instanceof HttpStatusError || feedErrorWords(null, error) === 'timed out')) {
       directFailure = new HostDeferredError(block.until, 'blocked');
-    } else if (error instanceof RobotsUnavailableError) {
-      throw error;
     } else if (error instanceof RobotsDeniedError ||
         error instanceof HostDeferredError && error.kind === 'blocked' ||
         (error instanceof HttpStatusError && WAYBACK_STATUSES.has(error.status))) {
@@ -205,9 +205,7 @@ export async function runArticleText(
   const isShared = scope === 'shared';
   const check = async (): Promise<{ value: EnrichStatus } | null> => {
     const stored = await getEnrichment(db, itemId, ARTICLE_TEXT_KIND, hash, PROMPT_VERSION);
-    const staleRobotsFallback = stored?.status === 'done' && typeof stored.output?.fetchReason === 'string' &&
-      stored.output.fetchReason.startsWith('robots.txt temporarily unavailable;');
-    const adopted = staleRobotsFallback || stored?.status === 'unsupported' && ['site opted out', 'blocked by robots.txt'].includes(stored.error ?? '')
+    const adopted = stored?.status === 'unsupported' && stored.error === 'site opted out'
       ? null : adoptStoredStatus(stored, { claims: isShared && claimsActive(), negativeCache: true });
     return adopted ? { value: adopted } : null;
   };
@@ -220,7 +218,8 @@ export async function runArticleText(
         if (reddit && isIpLiteralHost(new URL(articleUrl).hostname)) {
           throw new UnsupportedContentError('IP-literal outbound link refused for a Reddit capture');
         }
-        const { html, wayback, fetchReason } = await fetchArticleHtml(articleUrl, isShared, waybackFallback, reddit, { ...deps, articleSourceId: item.source_id });
+        const evidenceSource = item.source_platform === 'hacker-news' ? `hn-item:${item.id}` : `source:${item.source_id}`;
+        const { html, wayback, fetchReason } = await fetchArticleHtml(articleUrl, isShared, waybackFallback, reddit, { ...deps, articleSourceId: evidenceSource });
         const article = extractArticle(html);
         const output = {
           text: article.text.slice(0, MAX_TEXT_CHARS),
@@ -255,6 +254,19 @@ export async function runArticleText(
         if (error instanceof HostDeferredError || error instanceof RobotsUnavailableError || error instanceof RobotsDeniedError) {
           await insertEnrichment(db, { itemId, kind: ARTICLE_TEXT_KIND, inputHash: hash, promptVersion: PROMPT_VERSION,
             model: READABILITY_MODEL, status: 'failed', output: null, error: error.message });
+          return 'failed';
+        }
+        if (error instanceof HttpStatusError && (error.status >= 500 || TRANSIENT_STATUSES.has(error.status))) {
+          await insertEnrichment(db, {
+            itemId,
+            kind: ARTICLE_TEXT_KIND,
+            inputHash: hash,
+            promptVersion: PROMPT_VERSION,
+            model: READABILITY_MODEL,
+            status: 'failed',
+            output: null,
+            error: feedErrorWords(error.status, error),
+          });
           return 'failed';
         }
         if (error instanceof UnsupportedContentError) {

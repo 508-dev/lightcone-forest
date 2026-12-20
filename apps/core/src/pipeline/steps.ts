@@ -66,7 +66,9 @@ export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:Pipeli
           const page=await fetchHnFrontPage(day,{...deps.hn,check:ctx.check,signal:ctx.signal,userAgent:`${USER_AGENT} (+${policy.infoUrl})`,
             checkUrl:async url => {
               const current = await activeFetchPolicy();
-              if (optedOut(url.hostname, current.optOut)) throw Object.assign(new Error('site opted out'), {retryable:false});
+              if (optedOut(url.hostname, current.optOut)) {
+                throw Object.assign(new StepFailure('A Hacker News host opted out of fetching.'), {retryable:false});
+              }
             }});
           for (let i=0;i<page.items.length;i+=500) {
             await ctx.check();
