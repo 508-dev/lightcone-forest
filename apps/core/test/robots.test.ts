@@ -55,3 +55,24 @@ test('robots policy is checked for article redirect destinations', { timeout: 30
   }), RobotsDeniedError);
   assert.equal(requests.includes('https://target-robots.example/private'), false);
 });
+
+test('the article deadline includes waiting for a robots policy', { timeout: 3000 }, async () => {
+  let release!: () => void;
+  let fetchedArticle = false;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const deps = { resolveFn, timeoutMs: 30, fetchFn: async (url: string) => {
+    if (url.endsWith('/robots.txt')) { await hold; return new Response(''); }
+    fetchedArticle = true;
+    return new Response('<p>article</p>', { headers: { 'content-type': 'text/html' } });
+  } };
+  const timer = setTimeout(() => {}, 1000);
+  try {
+    await assert.rejects(fetchArticleGuarded('https://deadline-robots.example/article', {
+      ...deps, beforeHop: url => checkRobots(url, deps),
+    }));
+    assert.equal(fetchedArticle, false);
+  } finally {
+    release();
+    clearTimeout(timer);
+  }
+});
