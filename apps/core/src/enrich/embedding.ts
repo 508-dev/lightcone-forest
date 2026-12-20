@@ -166,11 +166,9 @@ export async function embedMany(
  * enrichment output (JSON) like every other enrichment; the vector is read back
  * as a number array and cosine similarity is computed in TypeScript.
  */
-export async function runStoryEmbedding(
-  db: Kysely<Database>,
-  itemId: string,
-  config: EnrichConfig,
-): Promise<EnrichStatus> {
+type PreparedStory = { status: EnrichStatus } | { itemId: string; input: string; hash: string; workspaceId: string | null };
+
+async function prepareStoryEmbedding(db: Kysely<Database>, itemId: string, config: EnrichConfig): Promise<PreparedStory> {
   const model = config.embedding.model;
 
   const item = await loadItem(db, itemId);
@@ -196,44 +194,67 @@ export async function runStoryEmbedding(
       output: null,
       error: 'no article summary available',
     });
-    return 'unsupported';
+    return { status: 'unsupported' as const };
   }
 
   const hash = inputHash(EMBEDDING_VERSION, input);
   const existing = await getEnrichment(db, itemId, EMBEDDING_KIND, hash, EMBEDDING_VERSION);
   // A vector from another embedding model is stale: embed again (the row is replaced).
-  if (existing && existing.status === 'done' && existing.model === model) return 'skipped';
+  if (existing && existing.status === 'done' && existing.model === model) return { status: 'skipped' as const };
 
-  try {
-    const vectors = await embedMany(db, config.embedding, [input], config.embeddingBatchSize, item?.owner_workspace_id);
-    const embedding = vectors[0];
-    if (!embedding || embedding.length === 0) {
-      throw new Error('embedding service returned no vector');
+  return { itemId, input, hash, workspaceId: item?.owner_workspace_id ?? null };
+}
+
+/** Embed batches without combining texts belonging to different workspaces. */
+export async function runStoryEmbeddings(
+  db: Kysely<Database>, itemIds: string[], config: EnrichConfig,
+  hooks: { check?: () => Promise<void>; progress?: (id: string, status: EnrichStatus) => Promise<void> } = {},
+): Promise<EnrichStatus[]> {
+  const statuses: EnrichStatus[] = [];
+  let pending: Array<{ itemId: string; input: string; hash: string; workspaceId: string | null }> = [];
+  const flush = async () => {
+    if (!pending.length) return;
+    await hooks.check?.();
+    const batch = pending;
+    pending = [];
+    let vectors: number[][] | undefined;
+    let failure: unknown;
+    try {
+      vectors = await embedMany(db, config.embedding, batch.map(p => p.input), config.embeddingBatchSize, batch[0]!.workspaceId);
+    } catch (error) { failure = error; }
+    for (let i = 0; i < batch.length; i++) {
+      const entry = batch[i]!;
+      const vector = vectors?.[i];
+      const status: EnrichStatus = vector?.length ? 'done' : 'failed';
+      await insertEnrichment(db, {
+        itemId: entry.itemId, kind: EMBEDDING_KIND, inputHash: entry.hash,
+        promptVersion: EMBEDDING_VERSION, model: config.embedding.model, status,
+        output: status === 'done' ? { embedding: vector } : null,
+        error: status === 'done' ? null : failure instanceof Error ? failure.message : 'embedding service returned no vector',
+      });
+      statuses.push(status);
+      await hooks.progress?.(entry.itemId, status);
     }
-    await insertEnrichment(db, {
-      itemId,
-      kind: EMBEDDING_KIND,
-      inputHash: hash,
-      promptVersion: EMBEDDING_VERSION,
-      model,
-      status: 'done',
-      output: { embedding },
-      error: null,
-    });
-    return 'done';
-  } catch (error) {
-    await insertEnrichment(db, {
-      itemId,
-      kind: EMBEDDING_KIND,
-      inputHash: hash,
-      promptVersion: EMBEDDING_VERSION,
-      model,
-      status: 'failed',
-      output: null,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return 'failed';
+  };
+  for (const itemId of itemIds) {
+    await hooks.check?.();
+    const prepared = await prepareStoryEmbedding(db, itemId, config);
+    if ('status' in prepared) {
+      await flush();
+      statuses.push(prepared.status);
+      await hooks.progress?.(itemId, prepared.status);
+    } else {
+      if (pending.length && pending[0]!.workspaceId !== prepared.workspaceId) await flush();
+      pending.push(prepared);
+      if (pending.length >= Math.max(1, config.embeddingBatchSize)) await flush();
+    }
   }
+  await flush();
+  return statuses;
+}
+
+export async function runStoryEmbedding(db: Kysely<Database>, itemId: string, config: EnrichConfig): Promise<EnrichStatus> {
+  return (await runStoryEmbeddings(db, [itemId], config))[0]!;
 }
 
 interface ThemeEmbeddingRow {

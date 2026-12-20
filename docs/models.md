@@ -129,6 +129,8 @@ once and remembering the answer per endpoint and model until the core restarts:
 Model usage is recorded in `llm_usage`. Embedding calls use the endpoint's reported input token
 count, or zero when it reports none.
 Enrichment is cached: a story is summarized and embedded once, whichever editions it appears in.
+Enrichment writes summaries first, then embeds eligible stories and social posts in batches. The
+re-embed job uses batches too. Batches do not mix workspaces; Stop is checked between batches.
 
 | Feature | Language model | Embedding model |
 |---|---|---|
