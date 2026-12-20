@@ -76,10 +76,15 @@ test('conditional GET, idempotent polls, 304, 429, 410 and ten failures', async 
   assert.equal(seenHeaders['user-agent'],USER_AGENT);
   assert.equal((await poll(304,Date.now()+259200_000)).status,304);
   const now = Date.now()+345600_000;
+  // The feed clock below is simulated; host backoff uses wall time. Give this
+  // 429 its own fixture hostname so later scenarios do not pretend the host's
+  // real Retry-After interval has elapsed.
+  await sql`update source set config=jsonb_set(config,'{url}',${JSON.stringify('https://rate-limit.example/feed')}::jsonb) where id=${id}`.execute(t.systemDb);
   assert.equal((await poll(429,now)).status,429);
   const config = (await sql<{config:FeedConfig}>`select config from source where id=${id}`.execute(t.systemDb)).rows[0]!.config;
   assert.equal(Date.parse(config.nextPollAt!), now+120000);
   assert.equal((await poll(200,now+1000)).skipped,true);
+  await sql`update source set config=jsonb_set(config,'{url}',${JSON.stringify(initial.url)}::jsonb) where id=${id}`.execute(t.systemDb);
   assert.equal((await poll(410,now+180000)).status,410);
   assert.equal((await poll(200,now+86400_000)).skipped,true);
   assert.equal((await sql`select * from item where source_id=${id}`.execute(t.systemDb)).rows.length,1);
