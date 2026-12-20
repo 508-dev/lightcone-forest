@@ -58,6 +58,17 @@ export async function runReembedJob(db: Kysely<Database>, config: EnrichConfig, 
   try {
     if (!endpointSet(config.embedding)) throw new Error('No embedding model is set.');
     const model = config.embedding.model;
+    // Wait for active runs to finish before re-embedding. A run that already read the old model
+    // settings can otherwise overwrite a vector from the new model; runs started after this see
+    // the current settings. This replaces serialising re-embed behind every workspace queue.
+    for (;;) {
+      check();
+      const active = (await sql<{ n: number }>`select count(*)::int as n from pipeline_run
+        where status in ('queued','running','cancelling')`.execute(db)).rows[0]!.n;
+      if (active === 0) break;
+      await sql`update embedding_job set message = ${`Waiting for ${active} active run${active === 1 ? '' : 's'} to finish.`} where id = ${job.id}`.execute(db);
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
     const items = (await sql<{ id: string }>`select distinct i.id from item i
       join enrichment e on e.item_id = i.id and e.kind = 'embedding' and e.status = 'done'
       where coalesce(i.published_at, i.created_at) >= now() - make_interval(days => ${REEMBED_DAYS})

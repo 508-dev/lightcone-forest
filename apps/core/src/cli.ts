@@ -1,4 +1,4 @@
-import { addDays, catchUpHours, leadMinutes, listSchedules, nextSlot } from './schedule.ts';
+import { addDays, catchUpHours, leadMinutes, listSchedules, nextSlot, wallClock } from './schedule.ts';
 import { proposeInterests } from './interests/proposals.ts';
 import { applyFilter, exportFilter, importMode, previewFilterReadOnly } from './filter/file.ts';
 import { parseFilter } from './filter/schema.ts';
@@ -464,9 +464,11 @@ export async function main(): Promise<void> {
     try {
       const db = createKysely(pool), now = new Date(), hours = await catchUpHours(db), lead = await leadMinutes(db);
       printJson({ catchUpHours: hours, leadMinutes: lead, workspaces: (await listSchedules(db)).map(s => {
-        const next = nextSlot(s, s.timezone, now, hours);
+        const next = nextSlot(s, s.timezone, now, hours, lead);
+        const wall = next ? wallClock(next.at, s.timezone) : null;
         return { workspace: s.slug, enabled: s.enabled, time: s.local_time, timezone: s.timezone,
-          nextRun: next ? { edition: addDays(next.day, -1), at: next.at.toISOString(), local: `${next.day} ${s.local_time}`, due: next.due } : null,
+          nextRun: next && wall ? { edition: addDays(next.day, -1), at: next.at.toISOString(),
+            local: `${wall.date} ${String(Math.floor(wall.minutes / 60)).padStart(2, '0')}:${String(wall.minutes % 60).padStart(2, '0')}`, due: next.due } : null,
           last: s.last_day ? { day: s.last_day, outcome: s.last_outcome, message: s.last_message } : null };
       }) });
     } finally { await pool.end(); }

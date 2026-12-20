@@ -9,6 +9,7 @@ import type { Pool } from 'pg';
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import { STEPS, enqueueStep, recoverRuns, type Run, type StepName } from './runs.ts';
+import { configureJobConcurrency } from '../enrich/claim.ts';
 export interface StepResult { status?: 'done'|'skipped'|'failed'; message: string; counts?: Record<string,number> }
 export interface StepContext {
   run: Run; signal: AbortSignal; check: () => Promise<void>;
@@ -83,6 +84,7 @@ export interface StartJobsOptions { concurrency?: number }
 export async function startJobs(pool: Pool, db: Kysely<Database>, handlers: Handlers, enabled = process.env.LF_JOBS !== 'off', enrich?: EnrichConfig, options: StartJobsOptions = {}) {
   if (!enabled) return {active:false,stop:async()=>{}};
   const concurrency = options.concurrency ?? parsePositiveInt(withLegacyEnv(process.env).LF_JOB_CONCURRENCY, 1);
+  configureJobConcurrency(concurrency);
   // One core runner per database; prevents startup recovery racing another core.
   const lease=await pool.connect();
   if (!(await lease.query('select pg_try_advisory_lock(5151,1) as ok')).rows[0].ok) {
@@ -91,8 +93,17 @@ export async function startJobs(pool: Pool, db: Kysely<Database>, handlers: Hand
   const shutdown=new AbortController();
   try {
     await recoverRuns(db);
+    // The lease guarantees no other runner is active, so any graphile-worker locks left behind
+    // belong to a process that died without a clean stop. Release them now instead of waiting
+    // graphile-worker's four-hour stale-lock expiry, which would leave those workspaces queued.
+    await sql`select graphile_worker.force_unlock_workers(array(
+      select locked_by from graphile_worker._private_jobs where locked_by is not null
+      union
+      select locked_by from graphile_worker._private_job_queues where locked_by is not null
+    ))`.execute(db);
     await sql`update interest_job set status='failed',message='Interrupted when the core stopped. Make proposals again.',finished_at=now() where status='running'`.execute(db);
     await sql`update embedding_job set status='failed',message='Interrupted when the core stopped. Start it again.',finished_at=now() where status='running'`.execute(db);
+    await sql`delete from work_claim where expires_at < now() - interval '1 day'`.execute(db);
     const runner=await run({pgPool:pool,taskList:{...makePipelineTasks(db,handlers,shutdown.signal),
       interest_proposals:async payload=>runProposalJob(db,await resolveEnrichConfig(db,enrich),payload,()=>shutdown.signal.throwIfAborted()),
       reembed:async payload=>runReembedJob(db,await resolveEnrichConfig(db,enrich),payload,()=>shutdown.signal.throwIfAborted())},

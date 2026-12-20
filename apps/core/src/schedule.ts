@@ -18,6 +18,7 @@ import { createHash } from 'node:crypto';
 import { sql, type Kysely } from 'kysely';
 import type { Database } from './db/types.ts';
 import { requestRun } from './pipeline/runs.ts';
+import { HN_SETTLE_MS } from './pipeline/steps.ts';
 
 export const DEFAULT_TIME = '06:00';
 export const CATCH_UP_KEY = 'schedule.catch_up_hours';
@@ -31,7 +32,7 @@ export interface ScheduleRow {
   workspace_id: string; enabled: boolean; local_time: string; last_day: string | null;
   last_outcome: string | null; last_message: string | null; last_run_id: string | null; last_at: Date | null;
 }
-export interface WorkspaceSchedule extends ScheduleRow { name: string; slug: string; timezone: string }
+export interface WorkspaceSchedule extends ScheduleRow { name: string; slug: string; timezone: string; hn_subscribed: boolean }
 
 /** The local date and minute of the day at an instant. */
 export function wallClock(at: Date, timezone: string): { date: string; minutes: number } {
@@ -77,18 +78,39 @@ export function latestPastSlot(now: Date, time: string, timezone: string): strin
 }
 
 /**
- * The next slot this schedule will handle, and whether it is already due (waiting for the next check
- * or for an active run). Null when off.
+ * When a slot's run actually starts: the slot minus the workspace's deterministic lead offset, but
+ * never before the edition day has ended in the workspace's time zone, and for workspaces that
+ * subscribe to Hacker News never before that UTC day has settled (two hours after it ended).
  */
-export function nextSlot(row: Pick<ScheduleRow, 'enabled' | 'local_time' | 'last_day'>, timezone: string, now: Date, catchUpHours: number):
+export function scheduledStart(date: string, localTime: string, timezone: string, workspaceId: string,
+  lead: number, hnSubscribed: boolean): Date {
+  const slot = slotInstant(date, localTime, timezone);
+  const offset = leadOffsetMinutes(workspaceId, lead);
+  const editionDay = addDays(date, -1);
+  // The edition day ends at local midnight at the start of `date`.
+  let earliest = slotInstant(date, '00:00', timezone).getTime();
+  if (hnSubscribed) {
+    const hnReady = Date.parse(`${editionDay}T00:00:00.000Z`) + 86_400_000 + HN_SETTLE_MS;
+    earliest = Math.max(earliest, hnReady);
+  }
+  return new Date(Math.max(slot.getTime() - offset * MINUTE, earliest));
+}
+
+/**
+ * The next slot this schedule will handle, when its run will actually start, and whether it is
+ * already due (waiting for the next check or for an active run). Null when off.
+ */
+export function nextSlot(row: Pick<ScheduleRow, 'enabled' | 'local_time' | 'last_day'> & { workspace_id?: string; hn_subscribed?: boolean },
+  timezone: string, now: Date, catchUpHours: number, lead = 0):
   { day: string; at: Date; due: boolean } | null {
   if (!row.enabled) return null;
   const today = wallClock(now, timezone).date;
   for (let offset = -1; offset <= 2; offset++) {
     const day = addDays(today, offset);
     if (row.last_day && day <= row.last_day) continue;
-    const at = slotInstant(day, row.local_time, timezone);
-    if (now.getTime() - at.getTime() > catchUpHours * 3600_000) continue;
+    const slotAt = slotInstant(day, row.local_time, timezone);
+    const at = scheduledStart(day, row.local_time, timezone, row.workspace_id ?? '', lead, row.hn_subscribed ?? false);
+    if (now.getTime() - slotAt.getTime() > catchUpHours * 3600_000) continue;
     return { day, at, due: at.getTime() <= now.getTime() };
   }
   return null;
@@ -131,7 +153,9 @@ export function leadOffsetMinutes(workspaceId: string, lead: number): number {
 export async function listSchedules(db: Kysely<Database>, workspaceId?: string): Promise<WorkspaceSchedule[]> {
   return (await sql<WorkspaceSchedule>`select w.id as workspace_id, w.name, w.slug,
       coalesce(tz.value #>> '{}', 'UTC') as timezone, coalesce(s.enabled, false) as enabled,
-      coalesce(s.local_time, ${DEFAULT_TIME}) as local_time, s.last_day, s.last_outcome, s.last_message, s.last_run_id, s.last_at
+      coalesce(s.local_time, ${DEFAULT_TIME}) as local_time, s.last_day, s.last_outcome, s.last_message, s.last_run_id, s.last_at,
+      exists(select 1 from subscription sub join source hn on hn.id = sub.source_id
+        where sub.workspace_id = w.id and sub.ended_at is null and hn.scope = 'shared' and hn.key = 'hn:front') as hn_subscribed
     from workspace w
     left join edition_schedule s on s.workspace_id = w.id
     left join workspace_setting tz on tz.workspace_id = w.id and tz.key = 'edition.timezone'
@@ -165,12 +189,11 @@ export async function tick(db: Kysely<Database>, now: Date, log: (message: strin
   const outcomes: TickOutcome[] = [];
   for (const ws of (await listSchedules(db)).filter((s) => s.enabled)) {
     const today = wallClock(now, ws.timezone).date;
-    const offset = leadOffsetMinutes(ws.workspace_id, lead);
     let last = ws.last_day;
     for (const day of [addDays(today, -1), today, addDays(today, 1)]) {
       if (last && day <= last) continue;
       const slotAt = slotInstant(day, ws.local_time, ws.timezone);
-      const at = new Date(slotAt.getTime() - offset * MINUTE);
+      const at = scheduledStart(day, ws.local_time, ws.timezone, ws.workspace_id, lead, ws.hn_subscribed);
       if (at.getTime() > now.getTime()) continue;
       const editionDay = addDays(day, -1);
       const record = async (outcome: TickOutcome['outcome'], message: string, runId: string | null = null) => {

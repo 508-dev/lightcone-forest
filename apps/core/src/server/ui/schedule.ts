@@ -76,7 +76,9 @@ export function scheduleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <button>Save</button></form></section>
       <section aria-labelledby="lead"><h2 id="lead">Lead window</h2>
         <p>With a lead window, scheduled runs start within this many minutes before their slot, spread evenly per workspace,
-          so editions are usually ready by their slot. Zero keeps every run starting at its slot.</p>
+          so editions are usually ready by their slot. Zero keeps every run starting at its slot. A start is never earlier than
+          the end of the edition day in the workspace's time zone, or for Hacker News subscribers the two-hour settle time after
+          that UTC day ends.</p>
         <form method="post" action="/settings/schedule/lead">${hiddenCsrf(session)}
         <label for="lead_minutes">Lead window (minutes, 0–${MAX_LEAD_MINUTES})</label>
         <input type="number" id="lead_minutes" name="lead_minutes" min="0" max="${MAX_LEAD_MINUTES}" step="1" required value="${view.lead}" ${invalid('lead_minutes', errors)}>${fieldError('lead_minutes', errors)}

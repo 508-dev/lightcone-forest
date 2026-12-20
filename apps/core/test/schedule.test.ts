@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
 import { setupTestDb, teardownTestDb, createWorkspaceUser, type TestDb } from './helpers.ts';
 import { setSetting } from '../src/edition/settings.ts';
-import { addDays, latestPastSlot, leadMinutes, leadOffsetMinutes, listSchedules, nextSlot, saveSchedule, setCatchUpHours,
-  setLeadMinutes, slotInstant, startScheduler, tick, wallClock } from '../src/schedule.ts';
+import { addDays, latestPastSlot, leadMinutes, leadOffsetMinutes, listSchedules, nextSlot, saveSchedule, scheduledStart,
+  setCatchUpHours, setLeadMinutes, slotInstant, startScheduler, tick, wallClock } from '../src/schedule.ts';
 import { startJobs } from '../src/pipeline/runner.ts';
 import { signedIn, assertCsrf, enrichFor, deadUrl } from './run-fixtures.ts';
 import { formData } from './ui-helpers.ts';
@@ -257,6 +257,51 @@ test('lead window spreads starts deterministically and never runs a day twice', 
     const wsIds = workspaces.map(w => w.workspaceId);
     const after = await tick(t.systemDb, at('2026-06-10T07:00:00Z'));
     assert.deepEqual(after.filter(o => wsIds.includes(o.workspaceId)), [], 'no second run after the slot');
+  } finally {
+    await setLeadMinutes(t.systemDb, 0);
+  }
+});
+
+
+test('lead window clamps a midnight crossing to the end of the edition day and HN to its settle time', { timeout: 30_000 }, async () => {
+  await setLeadMinutes(t.systemDb, 1440);
+  try {
+    // Find a workspace whose 1440-minute offset pulls a 00:10 slot back across midnight.
+    let ws: { workspaceId: string; userId: string };
+    for (let i = 0; i < 10; i++) {
+      ws = await workspace(`Lead midnight ${i}`, 'UTC');
+      if (leadOffsetMinutes(ws.workspaceId, 1440) >= 10) break;
+    }
+    await saveSchedule(t.systemDb, ws!.workspaceId, { enabled: true, time: '00:10' }, ws!.userId, at('2026-06-09T23:30:00Z'));
+    const [row] = await listSchedules(t.systemDb, ws!.workspaceId);
+    const dayStart = at('2026-06-10T00:00:00.000Z');
+    assert.equal(nextSlot(row!, 'UTC', at('2026-06-09T23:45:00Z'), 12, 1440)!.at.toISOString(), dayStart.toISOString());
+    assert.equal(nextSlot(row!, 'UTC', at('2026-06-09T23:45:00Z'), 12, 1440)!.due, false);
+    assert.ok(leadOffsetMinutes(ws!.workspaceId, 1440) >= 10);
+    assert.equal(scheduledStart('2026-06-10', '00:10', 'UTC', ws!.workspaceId, 1440, false).toISOString(), dayStart.toISOString(),
+      'the start is clamped to the end of the edition day instead of crossing into it');
+    assert.deepEqual(mine(await tick(t.systemDb, at('2026-06-09T23:59:00Z')), ws!), [], 'not before the edition day ends');
+    assert.deepEqual(mine(await tick(t.systemDb, dayStart), ws!).map(o => [o.day, o.outcome]), [['2026-06-10', 'queued']]);
+    await finish(ws!.workspaceId);
+    assert.deepEqual(mine(await tick(t.systemDb, at('2026-06-10T00:10:00Z')), ws!), [], 'the slot does not queue the day again');
+
+    // A Hacker News subscriber waits until the UTC day ended and settled (two hours).
+    const hn = await workspace('Lead HN subscriber', 'UTC');
+    const source = (await sql<{ id: string }>`insert into source(kind,platform,key,scope)
+      values('hn','hacker-news','hn:front','shared')
+      on conflict (key) where scope='shared' do update set updated_at=now() returning id`.execute(t.systemDb)).rows[0]!;
+    await sql`insert into subscription(workspace_id,source_id) values(${hn.workspaceId},${source.id})
+      on conflict (workspace_id,source_id) do update set ended_at=null`.execute(t.systemDb);
+    await saveSchedule(t.systemDb, hn.workspaceId, { enabled: true, time: '00:10' }, hn.userId, at('2026-06-09T23:30:00Z'));
+    await setLeadMinutes(t.systemDb, 30);
+    const [hnRow] = await listSchedules(t.systemDb, hn.workspaceId);
+    assert.equal(hnRow!.hn_subscribed, true);
+    const hnReady = at('2026-06-10T02:00:00.000Z');
+    assert.equal(nextSlot(hnRow!, 'UTC', at('2026-06-10T00:30:00Z'), 12, 30)!.at.toISOString(), hnReady.toISOString());
+    assert.equal(scheduledStart('2026-06-10', '00:10', 'UTC', hn.workspaceId, 30, true).toISOString(), hnReady.toISOString(),
+      'HN subscribers never start before the UTC day plus two hours');
+    assert.deepEqual(mine(await tick(t.systemDb, at('2026-06-10T01:59:00Z')), hn), [], 'HN day is not settled yet');
+    assert.deepEqual(mine(await tick(t.systemDb, hnReady), hn).map(o => [o.day, o.outcome]), [['2026-06-10', 'queued']]);
   } finally {
     await setLeadMinutes(t.systemDb, 0);
   }

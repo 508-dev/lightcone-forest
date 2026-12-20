@@ -29,7 +29,7 @@ export async function enrichWindow(db: Kysely<Database>, workspaceId: string, da
   for (const item of [...hn,...items]) {
     await hooks.check?.();
     const start = Date.now();
-    const articleText = await runArticleText(db,item.id,config,hooks.articleDeps);
+    const articleText = await runArticleText(db,item.id,config,hooks.articleDeps,{signal:hooks.signal});
     if (['reddit','hacker-news'].includes(item.source_platform)) await runDiscussionSummary(db,item.id,config,{signal:hooks.signal});
     await hooks.check?.();
     const summary = await runArticleSummary(db,item.id,config,{signal:hooks.signal});
