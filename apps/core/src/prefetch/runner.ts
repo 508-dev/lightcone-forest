@@ -15,6 +15,7 @@ import {
   seedBackgroundRequestWindows,
 } from '../models/concurrency.ts';
 import { applyPrefetchModelLimits, PREFETCH_STATE_THROTTLE_MS, savePrefetchState, type PrefetchState } from './settings.ts';
+import { recordErrorSafely, unexpectedErrorCode } from '../operations/errors.ts';
 
 export const PREFETCH_TASK = 'shared_prefetch';
 export const PREFETCH_JOB_KEY = 'shared_prefetch';
@@ -357,7 +358,8 @@ export async function runSharedPrefetchJob(db: Kysely<Database>, config: EnrichC
         outcome = 'deferred';
       } else {
         outcome = 'error';
-        console.warn(`Shared background job failed; it will retry in 30 seconds. ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
+        await recordErrorSafely(db, { place: 'task:shared_prefetch', code: unexpectedErrorCode(error, 'job-failed'), error });
+        console.warn('Job runner: warning: task shared_prefetch (see lf errors)');
       }
     }
     try {
@@ -385,7 +387,8 @@ export async function runSharedPrefetchJob(db: Kysely<Database>, config: EnrichC
       try { await savePrefetchState(db, { lastRunAt: now().toISOString(), lastOutcome: 'stopped', counts }, { force: true }); } catch { /* best effort */ }
       return { ran, outcome: 'stopped', counts };
     }
-    console.warn(`Shared background job failed; it will retry in 30 seconds. ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
+    await recordErrorSafely(db, { place: 'task:shared_prefetch', code: unexpectedErrorCode(error, 'job-failed'), error });
+    console.warn('Job runner: warning: task shared_prefetch (see lf errors)');
     try { await savePrefetchState(db, { lastRunAt: now().toISOString(), lastOutcome: 'error', counts }, { force: true }); } catch { /* best effort */ }
     if (schedule) await scheduleNextPrefetch(db, PREFETCH_ERROR_RETRY_MS).catch(() => {});
     return { ran, outcome: 'error', counts };
