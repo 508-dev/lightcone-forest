@@ -2,6 +2,7 @@ import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { Agent, fetch as undiciFetch } from 'undici';
 import { REDDIT_DOMAINS, USER_AGENT, isIpLiteralHost } from '@lightcone-forest/schema';
+import { acquireSharedHost, noteHostResponse } from './host-limit.ts';
 
 /**
  * SSRF guard for the article fetcher.
@@ -230,8 +231,10 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
     if (deps.refuseIpLiterals && isIpLiteralHost(parsed.hostname)) {
       throw new UnsupportedContentError(`blocked IP-literal host ${parsed.hostname}`, 'blocked: not a public address');
     }
-    const release = await deps.acquireHost?.(parsed.hostname, signal);
+    const releaseShared = await acquireSharedHost(parsed.hostname, signal);
+    let release: (() => void) | undefined;
     try {
+    release = await deps.acquireHost?.(parsed.hostname, signal);
     await withDeadline(assertPublicHostname(parsed.hostname.replace(/^\[|\]$/g, ''), resolveFn), signal);
     const headers = new Headers({
       'User-Agent': USER_AGENT,
@@ -253,6 +256,7 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
       signal,
       headers,
     });
+    noteHostResponse(parsed.hostname, res.status, res.headers.get('retry-after'));
 
     if ([301, 302, 303, 307, 308].includes(res.status)) {
       await res.body?.cancel();
@@ -269,7 +273,7 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
     const body = readBody ? await readCapped(res, Math.min(deps.maxBytes ?? MAX_BYTES, MAX_BYTES)) : '';
     if (!readBody) await res.body?.cancel();
     return { body, contentType, finalUrl: current, status: res.status, headers: res.headers };
-    } finally { release?.(); }
+    } finally { release?.(); releaseShared(); }
   }
 }
 

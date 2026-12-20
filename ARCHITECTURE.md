@@ -172,6 +172,9 @@ hn → feeds → social → newsletters → enrich → signals → build
   concurrency. Interactive checks (Settings → Models Test) use one reserved slot per endpoint so
   they do not wait behind pipeline calls. A run waiting for a model slot or a shared-work lease
   stops promptly when the reader presses **Stop**.
+- **Host slots.** Guarded feed, article, social and manual requests share one process-wide slot per
+  host, including redirect destinations. A 429 or 503 pauses that host for `Retry-After`, or one
+  minute without it. The request deadline includes time waiting for a slot or a paused host.
 - **Lead window.** The instance setting `schedule.lead_minutes` (default 0) lets scheduled runs
   start deterministically spread within that many minutes before their local slot, so editions are
   ready by the slot instead of starting at it. The clamp only limits how early a lead may start:
