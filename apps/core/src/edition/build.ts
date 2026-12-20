@@ -101,6 +101,7 @@ interface ResolvedStory {
   storyVec: number[] | null;
   themeVecs: Array<{ theme: string; vec: number[] }>;
   wayback: { url: string; timestamp: string } | null;
+  fetchReason: string | null;
 }
 
 export async function loadListingId(db: Kysely<Database>, day: string): Promise<string | null> {
@@ -274,7 +275,7 @@ function storyOf(
   const articleSummary = summaryOf(kinds?.get('article_summary'));
   const discussion = (story.is_hn && story.scope === 'shared') || story.is_reddit ? discussionOf(kinds?.get('discussion_summary')) : null;
   const articleText = kinds?.get('article_text')?.output as
-    | { text?: string; excerpt?: string; wayback?: { url: string; timestamp: string } }
+    | { text?: string; excerpt?: string; wayback?: { url: string; timestamp: string }; fetchReason?: string }
     | null
     | undefined;
   const postText =
@@ -304,6 +305,7 @@ function storyOf(
     storyVec: embeddingOf(kinds?.get('embedding')),
     themeVecs: themeVecByItem.get(story.id) ?? [],
     wayback: articleText?.wayback ?? null,
+    fetchReason: articleText?.fetchReason === 'blocked by robots.txt; used feed content' || articleText?.fetchReason === 'blocked by robots.txt; used archived copy' ? articleText.fetchReason : null,
   };
 }
 
@@ -699,7 +701,7 @@ export async function buildEditionForWorkspace(
       groupedInto:r.id,groupedIntoTitle:r.title,groupedIntoShown:decision.has(r.id),tier:join?.tier ?? null,similarity:join?.similarity ?? null};})),
     stories:ranked.map(s=>{const story=byId.get(s.id)!;const kinds=byItem.get(s.id);const ds=socialOf.get(story.group.key);return {
       itemId:s.id,sourceItemId:story.sourceItemId,title:story.title,sourceTitle:story.sourceTitle,section:story.section,
-      url:ownUrl(story),gist:story.oneLine ?? null,source:story.sourceName,sectionRank:why.rank.get(s.id) ?? null,leftOut:why.reasons.get(s.id) ?? null,
+      url:ownUrl(story),gist:story.oneLine ?? null,source:story.sourceName,sectionRank:why.rank.get(s.id) ?? null,leftOut:why.reasons.get(s.id) ?? null,fetchReason:story.fetchReason,
       rank:story.rank,articleText:traceOf(kinds,'article_text'),articleSummary:traceOf(kinds,'article_summary'),
       discussionSummary:traceOf(kinds,'discussion_summary'),embedding:traceOf(kinds,'embedding'),
       score:s.score,features:s.features,preferences:s.details,decision:decision.get(s.id) ?? 'omitted',reasons:s.reasons,

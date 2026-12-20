@@ -95,7 +95,7 @@ export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:Pipeli
           and not coalesce((config->>'dead')::boolean,false)
           and (config->>'nextPollAt' is null or (config->>'nextPollAt')::timestamptz<=now()) returning id,config`.execute(db)).rows[0];
         if (!claimed)continue;
-        const result=await pollSource(db,claimed,deps.network);polled++;
+        const result=await pollSource(db,claimed,deps.network);if(result.skipped)continue;polled++;
         counts.fetched+=result.fetched;counts.new+=result.accepted;counts.failed+=result.error?1:0;
         await ctx.progress(counts,'Polling subscribed feeds.');
       }

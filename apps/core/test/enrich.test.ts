@@ -153,14 +153,14 @@ test('article failures keep the live reason if archive recovery fails', async ()
     ['empty-article', new Response('<html><body></body></html>', { headers: { 'content-type': 'text/html' } }), 'no article text found'],
   ] as const) {
     await ingestShared({ systemDb: t.systemDb, sourceId, sourcePlatform: 'hacker-news', items: [{
-      sourcePlatform: 'hacker-news', sourceId: key, type: 'article', title: 'Story', url: `https://article.example.test/${key}`,
+      sourcePlatform: 'hacker-news', sourceId: key, type: 'article', title: 'Story', url: `https://${key}.example.test/${key}`,
       engagement: { points: 1, comments: 0, asOf: AS_OF },
     }] });
     const id = await itemIdBySourceItemId(t.systemDb, key);
     const cfg = makeConfig(1); cfg.waybackFallback = true;
     assert.equal(await runArticleText(t.systemDb, id, cfg, {
       resolveFn: async () => [{ address: '93.184.216.34', family: 4 }],
-      fetchFn: async url => url.includes('archive.org') ? new Response('error', { status: 500 }) : response,
+      fetchFn: async url => url.endsWith('/robots.txt') ? new Response('') : url.includes('archive.org') ? new Response('error', { status: 500 }) : response,
     }), 'unsupported');
     const row = (await sql<{error:string}>`select error from enrichment where item_id=${id} and kind='article_text'`.execute(t.systemDb)).rows[0];
     assert.equal(row?.error, expected);
@@ -203,6 +203,37 @@ test('robots refusal uses the item content without fetching the article', { time
   const row = (await sql<{output:{text:string;fetchReason:string}}>`select output from enrichment where item_id=${id} and kind='article_text'`.execute(t.systemDb)).rows[0]!;
   assert.equal(row.output.text, 'A short supplied description.');
   assert.match(row.output.fetchReason, /robots\.txt/);
+});
+
+test('blocked article hosts use the archive and appear in feed health', { timeout: 5000 }, async () => {
+  const { feedHealth } = await import('../src/server/ui/sources.ts');
+  const calls: string[] = [];
+  const fakeHtml = `<html><body><article><h1>Recovered</h1><p>${'An invented article with useful context. '.repeat(30)}</p></article></body></html>`;
+  const deps = {
+    resolveFn: async () => [{ address: '8.8.8.8', family: 4 }],
+    fetchFn: async (url: string) => {
+      calls.push(url);
+      if (url.endsWith('/robots.txt')) return new Response('');
+      if (url.startsWith('https://blocked-article.example/')) return new Response('', { status: 403 });
+      if (url.startsWith('https://archive.org/')) return new Response(JSON.stringify({ archived_snapshots: { closest: {
+        available: true, url: 'https://snapshot.example.test/article', timestamp: '20260101000000',
+      } } }));
+      if (url.startsWith('https://snapshot.example.test/')) return new Response(fakeHtml);
+      throw new Error('unexpected fixture URL');
+    },
+  };
+  const cfg = makeConfig(1); cfg.waybackFallback = true;
+  for (const key of ['blocked-fallback-one', 'blocked-fallback-two']) {
+    await ingestShared({ systemDb: t.systemDb, sourceId, sourcePlatform: 'hacker-news', items: [{
+      sourcePlatform: 'hacker-news', sourceId: key, type: 'article', title: 'Story',
+      url: 'https://blocked-article.example/story', engagement: { points: 1, comments: 0, asOf: AS_OF },
+    }] });
+    const id = await itemIdBySourceItemId(t.systemDb, key);
+    assert.equal(await runArticleText(t.systemDb, id, cfg, deps), 'done');
+  }
+  assert.equal(calls.filter(url => url === 'https://blocked-article.example/story').length, 1);
+  assert.equal(calls.filter(url => url.startsWith('https://archive.org/')).length, 2);
+  assert.match(feedHealth({url:'https://blocked-article.example/feed',title:'Blocked',consecutiveErrors:0}, 'UTC').value, /may be blocking/);
 });
 
 test('article_summary summarizes article text and records llm_usage', async () => {

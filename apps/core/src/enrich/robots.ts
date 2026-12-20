@@ -61,7 +61,7 @@ export async function checkRobots(url: URL, deps: SsrfDeps = {}): Promise<void> 
     if (cache.size >= 10_000) cache.delete(cache.keys().next().value!);
     entry = (async () => {
       try {
-        const response = await fetchGuardedRaw(`${origin}/robots.txt`, { ...deps, beforeHop: undefined, maxBytes: MAX_BYTES, timeoutMs: Math.min(deps.timeoutMs ?? 15_000, 15_000) });
+        const response = await fetchGuardedRaw(`${origin}/robots.txt`, { ...deps, beforeHop: undefined, robotsRequest: true, maxBytes: MAX_BYTES, timeoutMs: Math.min(deps.timeoutMs ?? 15_000, 15_000) });
         return parseRobots(response.status === 200 ? response.body : '');
       } catch { return parseRobots(''); }
     })();
