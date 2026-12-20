@@ -76,6 +76,20 @@ test('fetch-now limit is global per source and respects Retry-After; a reader ma
   assert.match(await a.actions.fetch(a.session,aId),/five minutes/);assert.equal(fetches,start+2);
 });
 
+test('fetch now reports host deferral without spending its fetch claim', async () => {
+  const { noteHostResponse } = await import('../src/enrich/host-limit.ts');
+  const a = await fixture('UI deferred feed');
+  const id = await a.actions.add(a.session,'https://ui-deferred.example/feed',{title:'Deferred feed'});
+  const before = fetches;
+  noteHostResponse('ui-deferred.example',503,'60');
+  const message = await a.actions.fetch(a.session,id);
+  assert.match(message,/Fetch deferred: host temporarily paused\. Next try/);
+  assert.equal(fetches,before);
+  const row=(await sql<{ui_last_fetch_at:Date|null}>`select ui_last_fetch_at from source where config->>'url'='https://ui-deferred.example/feed'`.execute(t.systemDb)).rows[0]!;
+  assert.equal(row.ui_last_fetch_at,null);
+  assert.match(await a.browser.get('/sources'),/Deferred.*host temporarily paused/);
+});
+
 test('Sources & feeds shows each feed\'s health in plain words, with in-place Try again and a confirmed Unsubscribe',async()=>{
   const a=await fixture('UI health');
   const id=await a.actions.add(a.session,'https://example.test/health',{title:'Health feed'});
