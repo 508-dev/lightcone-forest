@@ -42,16 +42,18 @@ const NOT_READY: Record<string, string> = { failed: 'failed', missing: 'was miss
 
 /** The reason a story was left out, in plain words. */
 function reasonText(s: TracedStory): Html {
-  const r = s.leftOut;
-  const place = r ? `${ordinal(r.rank)} in ${s.section ?? 'its section'}, score ${num(r.score)}` : '';
+  const r = s.leftOut && typeof s.leftOut === 'object' ? s.leftOut : null;
+  const place = r ? `${ordinal(Number(r.rank ?? 0))} in ${s.section ?? 'its section'}, score ${num(r.score)}` : '';
   // Briefs fill the budget in score order, skipping any too long for the room left, so a shorter one further down can fit.
-  const cut = r?.cut == null ? '' : r.score > r.cut ? `; its entry was longer than the room left, and a shorter one with a lower score fit`
+  const cut = r?.cut == null || r.score == null ? '' : r.score > r.cut ? `; its entry was longer than the room left, and a shorter one with a lower score fit`
     : `; the last story shown there scored ${num(r.cut)}`;
   if (!r) return html`<strong>Didn't fit.</strong> This edition was built before reasons were recorded${s.score != null ? html`; its score was ${num(s.score)}` : html``}.`;
   switch (r.reason) {
-    case 'lowered':
-      return html`<strong>Lowered by your feedback:</strong> ${r.preferences.length ? r.preferences.join('; ') : 'a Less like this'}.
+    case 'lowered': {
+      const preferences = Array.isArray(r.preferences) ? r.preferences.filter(x => typeof x === 'string') : [];
+      return html`<strong>Lowered by your feedback:</strong> ${preferences.length ? preferences.join('; ') : 'a Less like this'}.
         Without it, it would have scored ${num(r.without)}, at or above the last story shown in its section (${num(r.cut)}). ${place}.`;
+    }
     case 'not_ready': {
       const parts = [r.text !== 'done' && r.text !== 'missing' ? `the article text ${NOT_READY[r.text] ?? r.text}` : '',
         `the summary ${NOT_READY[r.summary] ?? r.summary}`].filter(Boolean);
@@ -98,11 +100,11 @@ export function leftOutRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const entries = entriesOf(trace, row.id);
     const sections = new Map<string, Entry[]>();
     // Sections in the edition's own order; any it didn't name follow.
-    const sectionOrder = Array.isArray(trace.sectionOrder) ? trace.sectionOrder : [];
+    const sectionOrder = Array.isArray(trace.sectionOrder) ? trace.sectionOrder.filter(name => typeof name === 'string') : [];
     for (const name of sectionOrder) if (entries.some(e => e.section === name)) sections.set(name, []);
     for (const e of entries) sections.set(e.section, [...(sections.get(e.section) ?? []), e]);
     for (const list of sections.values()) list.sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity) || (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
-    const muted = Array.isArray(trace.social?.muted) ? trace.social.muted : [];
+    const muted = Array.isArray(trace.social?.muted) ? trace.social.muted.filter(m => !!m && typeof m === 'object') : [];
     // Unmute names a mute event; mutes are listed by title, as in Edition settings.
     const muteIds = muted.length ? new Map((await scoped(session, db => sql<{ id: string; title: string }>`select distinct on (theme_text) id::text as id, theme_text as title
       from preference_event where workspace_id=${session.workspaceId} and kind='mute_topic' and undone_at is null

@@ -189,7 +189,7 @@ function validateArchive(zip: Buffer): ValidatedImport {
       maxEntries: MAX_IMPORT_ENTRIES,
       maxEntryBytes: MAX_IMPORT_ENTRY_BYTES,
       maxTotalBytes: MAX_IMPORT_TOTAL_BYTES,
-    }, { skip: name => name.startsWith('editions/') && name.endsWith('.html') });
+    }, { skip: name => /^editions\/[A-Za-z0-9][A-Za-z0-9._-]*\.html$/.test(name) });
   } catch (error) {
     if (error instanceof ZipError) throw new ExportImportError(error.message);
     throw new ExportImportError('This is not a valid export archive.');
