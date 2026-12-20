@@ -126,7 +126,8 @@ once and remembering the answer per endpoint and model until the core restarts:
 
 ## What each feature costs in calls
 
-Every call is recorded with its token counts (`llm_usage`), so you can check real costs.
+Model usage is recorded in `llm_usage`. Embedding calls use the endpoint's reported input token
+count, or zero when it reports none.
 Enrichment is cached: a story is summarized and embedded once, whichever editions it appears in.
 
 | Feature | Language model | Embedding model |

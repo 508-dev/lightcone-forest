@@ -48,7 +48,7 @@ export async function checkChat(cfg: LlmFeatureConfig): Promise<CheckResult> {
 
 export async function checkEmbedding(cfg: LlmFeatureConfig): Promise<CheckResult> {
   try {
-    const [vector] = await embedOnce(cfg, ['Lightcone Forest connection test'], { timeoutMs: TIMEOUT_MS });
+    const { vectors: [vector] } = await embedOnce(cfg, ['Lightcone Forest connection test'], { timeoutMs: TIMEOUT_MS });
     if (!vector?.length || !vector.every(Number.isFinite)) {
       return { ok: false, kind: 'answer', message: 'The server answered without a vector. Check that this is an embedding model.' };
     }
