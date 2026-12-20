@@ -23,7 +23,7 @@ import type { Session } from '../../login-auth.ts';
 import { addFeed, resubscribeFeed } from '../../feeds/admin.ts';
 import { importOpmlReport } from '../../feeds/opml.ts';
 import { isPersonalFeed, normalizeFeedUrl, type FeedConfig } from '../../feeds/detect.ts';
-import { hostSlots, pollSource } from '../../feeds/poll.ts';
+import { pollSource } from '../../feeds/poll.ts';
 import { discoverFeeds } from '../../feeds/discover.ts';
 import type { SsrfDeps } from '../../enrich/ssrf.ts';
 import { buildEditionForWorkspace } from '../../edition/build.ts';
@@ -76,9 +76,8 @@ function displayUrl(value:string):string {
   try { const url=new URL(value); return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/,'')}`; } catch { return 'an invalid URL'; }
 }
 export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Database>, feedDeps: SocialDeps = {}, imapDeps: UiOptions = {}) {
-  // One request at a time per host across all UI discovery and fetch-now
-  // requests in this process, including redirect destinations.
-  const deps: SsrfDeps = {...feedDeps, acquireHost: feedDeps.acquireHost ?? hostSlots()};
+  // The guarded fetcher shares host slots across all callers and redirect destinations.
+  const deps: SsrfDeps = {...feedDeps};
   const scoped = <T>(session: Session, fn: (db: Kysely<Database>) => Promise<T>) => withUserScope(appDb,session.userId,session.workspaceId,fn);
   const socialDeps={...feedDeps,acquireHost:deps.acquireHost};
   const authorizeAccount = async (session:Session,id:string) => scoped(session,async db=> {

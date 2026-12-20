@@ -1,65 +1,86 @@
-import { abortableSleep } from '../models/concurrency.ts';
+import { parsePositiveInt } from '../config.ts';
 
+interface Waiter {
+  signal: AbortSignal;
+  resolve: (release: () => void) => void;
+  reject: (error: unknown) => void;
+  abort: () => void;
+}
 interface HostState {
-  tail: Promise<void>;
-  waiting: number;
+  active: number;
+  waiters: Waiter[];
   blockedUntil: number;
+  nextStart: number;
+  crawlDelay: number;
+  timer?: ReturnType<typeof setTimeout>;
 }
 
-// One core owns the worker for a database. Keep this state shared across its callers, including
-// redirect hops. No URLs, paths, credentials or response bodies are retained here.
+// One core owns the worker for a database. No paths, credentials or bodies are retained.
 const hosts = new Map<string, HostState>();
 let lookups = 0;
-
-function key(host: string): string { return host.toLowerCase().replace(/\.+$/, ''); }
+const key = (host: string) => host.toLowerCase().replace(/\.+$/, '');
+const nonnegative = (value: string | undefined, fallback: number) => {
+  const n = Number(value);
+  return value !== undefined && Number.isSafeInteger(n) && n >= 0 ? n : fallback;
+};
+const concurrency = () => parsePositiveInt(process.env.LF_FETCH_HOST_CONCURRENCY, 1);
+const minimumGap = () => nonnegative(process.env.LF_FETCH_HOST_GAP_MS, 0);
 
 function stateFor(host: string): HostState {
   const now = Date.now();
   if (++lookups % 256 === 0) {
     for (const [name, state] of hosts) {
-      if (state.waiting === 0 && state.blockedUntil <= now) hosts.delete(name);
+      if (!state.active && !state.waiters.length && Math.max(state.blockedUntil, state.nextStart) <= now && !state.crawlDelay) hosts.delete(name);
     }
   }
   const name = key(host);
   let state = hosts.get(name);
   if (!state) {
-    state = { tail: Promise.resolve(), waiting: 0, blockedUntil: 0 };
+    state = { active: 0, waiters: [], blockedUntil: 0, nextStart: 0, crawlDelay: 0 };
     hosts.set(name, state);
   }
   return state;
 }
 
-/** One request at a time per host across the process. Waiting honours the request deadline. */
-export async function acquireSharedHost(host: string, signal: AbortSignal): Promise<() => void> {
-  const state = stateFor(host);
-  const previous = state.tail;
-  let unlock!: () => void;
-  const slot = new Promise<void>(resolve => { unlock = resolve; });
-  state.tail = previous.then(() => slot);
-  state.waiting++;
-  let released = false;
-  const release = () => {
-    if (released) return;
-    released = true;
-    state.waiting--;
-    unlock();
-    if (state.waiting === 0 && state.blockedUntil <= Date.now() && hosts.get(key(host)) === state) hosts.delete(key(host));
-  };
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const abort = () => reject(signal.reason);
-      signal.addEventListener('abort', abort, { once: true });
-      if (signal.aborted) abort();
-      previous.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+function pump(host: string, state: HostState): void {
+  if (state.timer) { clearTimeout(state.timer); state.timer = undefined; }
+  while (state.waiters.length && state.active < concurrency()) {
+    const wait = Math.max(state.blockedUntil, state.nextStart) - Date.now();
+    if (wait > 0) {
+      state.timer = setTimeout(() => { state.timer = undefined; pump(host, state); }, Math.min(wait, 2_147_483_647));
+      return;
+    }
+    const waiter = state.waiters.shift()!;
+    waiter.signal.removeEventListener('abort', waiter.abort);
+    if (waiter.signal.aborted) { waiter.reject(waiter.signal.reason); continue; }
+    state.active++;
+    state.nextStart = Date.now() + Math.max(minimumGap(), state.crawlDelay);
+    let released = false;
+    waiter.resolve(() => {
+      if (released) return;
+      released = true;
+      state.active--;
+      pump(host, state);
+      if (!state.active && !state.waiters.length && !state.crawlDelay && Math.max(state.blockedUntil, state.nextStart) <= Date.now() && hosts.get(key(host)) === state) hosts.delete(key(host));
     });
-    while (state.blockedUntil > Date.now()) await abortableSleep(Math.min(state.blockedUntil - Date.now(), 2_147_483_647), signal);
-    signal.throwIfAborted();
-    return release;
-  } catch (error) {
-    // Do not let an aborted waiter release the next caller ahead of its predecessor.
-    void previous.then(release);
-    throw error;
   }
+}
+
+/** A process-wide host slot; queueing and rate-limit waits count towards the request deadline. */
+export function acquireSharedHost(host: string, signal: AbortSignal): Promise<() => void> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  const state = stateFor(host);
+  return new Promise((resolve, reject) => {
+    const waiter: Waiter = { signal, resolve, reject, abort: () => {
+      const index = state.waiters.indexOf(waiter);
+      if (index >= 0) state.waiters.splice(index, 1);
+      reject(signal.reason);
+      pump(host, state);
+    } };
+    signal.addEventListener('abort', waiter.abort, { once: true });
+    state.waiters.push(waiter);
+    pump(host, state);
+  });
 }
 
 /** A 429 or 503 tells all callers to give the host time to recover. */
@@ -71,4 +92,5 @@ export function noteHostResponse(host: string, status: number, retryAfter: strin
     : Number.isFinite(date) ? Math.max(now, date) : now + 60_000;
   const state = stateFor(host);
   state.blockedUntil = Math.max(state.blockedUntil, until);
+  pump(host, state);
 }
