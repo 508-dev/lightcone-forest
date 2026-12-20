@@ -248,9 +248,9 @@ opens `/admin`, server-rendered like the rest of the app and usable without Java
   the last 24 hours by status, failing and paused feed counts, named shared feed hosts, model error
   codes over 24 hours, named blocked hosts, free disk space and the database size. A feed host or
   blocked host is named only when at least 3 workspaces follow a shared source on that host, or
-  when the host was reached through Hacker News (public); other hosts appear only as a count ("N
-  other hosts"). Personal feed URLs and hosts are never shown, and a blocked host learned only from
-  personal sources is never named.
+  when the host was reached through Hacker News (public); other shared hosts appear only as a
+  count ("N other hosts"). Personal feed URLs and hosts are never shown, and a blocked host
+  learned only from personal sources is neither named nor counted.
 
 The console never shows what readers read: no editions, items, titles, URLs of personal sources,
 votes, interests, mutes, newsletters, captures or social handles. Its queries live in

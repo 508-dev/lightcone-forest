@@ -462,10 +462,11 @@ hosted operator and works without JavaScript; the rest of the reader UI is uncha
   active instance admin; `lf_app` gains no bypass of row-level security.
 - **Host naming and k-anonymity:** a feed host or blocked host is named only when at least 3
   workspaces follow a shared source on that host, or when the host was reached through Hacker News
-  (public); every other host appears only as "N other hosts". A blocked host also needs refusal
-  evidence from shared sources or Hacker News that crosses the threshold on its own: the limiter
-  still counts personal-source evidence for politeness, but the console never names a host learned
-  from a personal feed, newsletter or capture. Blocked hosts are process-local (#25).
+  (public); every other shared host appears only as "N other hosts". A blocked host also needs
+  refusal evidence from shared sources or Hacker News that crosses the threshold on its own: the
+  limiter still counts personal-source evidence for politeness, but the console never names or
+  counts a host known only from a personal feed, newsletter or capture. Blocked hosts are
+  process-local (#25).
 - **Actions:** suspending and unsuspending reuse the sign-in identity's `disabled_at` state, the
   same mechanism as `lf users disable`. Suspending revokes sessions, refuses sign-in with a plain
   message, rejects API tokens, ingest and signed feedback links, cancels queued or running runs for
