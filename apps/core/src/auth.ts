@@ -24,13 +24,15 @@ export async function resolveToken(
     source_id: string | null;
     name: string;
     revoked_at: string | null;
+    disabled_at: Date | null;
   }>`
-    select id, user_id, workspace_id, scopes, source_id, name, revoked_at
-    from api_token
-    where token_hash = ${hash}
+    select t.id, t.user_id, t.workspace_id, t.scopes, t.source_id, t.name, t.revoked_at, l.disabled_at
+    from api_token t
+    left join login_identity l on l.user_id = t.user_id
+    where t.token_hash = ${hash}
   `.execute(systemDb);
   const row = result.rows[0];
-  if (!row || row.revoked_at != null) return null;
+  if (!row || row.revoked_at != null || row.disabled_at != null) return null;
 
   // Best-effort last_used_at update; never fail the request over it.
   await sql`update api_token set last_used_at = now() where id = ${row.id}`

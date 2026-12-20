@@ -151,7 +151,7 @@ export async function saveSchedule(db: Kysely<Database>, workspaceId: string, in
       last_day = excluded.last_day, updated_by = excluded.updated_by, updated_at = now()`.execute(db);
 }
 
-export interface TickOutcome { workspaceId: string; day: string; outcome: 'queued' | 'missed' | 'already-running' | 'no-account' | 'waiting'; runId?: string }
+export interface TickOutcome { workspaceId: string; day: string; outcome: 'queued' | 'missed' | 'already-running' | 'no-account' | 'suspended' | 'waiting'; runId?: string }
 
 /** One check: queue the due slots, record the missed ones. Runs only in the core that holds the job runner. */
 export async function tick(db: Kysely<Database>, now: Date, log: (message: string) => void = () => {}): Promise<TickOutcome[]> {
@@ -186,9 +186,18 @@ export async function tick(db: Kysely<Database>, now: Date, log: (message: strin
         else outcomes.push({ workspaceId: ws.workspace_id, day, outcome: 'waiting' });
         break;
       }
-      const owner = (await sql<{ user_id: string }>`select m.user_id from membership m join app_user u on u.id = m.user_id
-        where m.workspace_id = ${ws.workspace_id} order by (m.role = 'owner') desc, m.created_at limit 1`.execute(db)).rows[0];
-      if (!owner) { await record('no-account', 'This workspace has no account to run as.'); continue; }
+      const members = (await sql<{ user_id: string; suspended: boolean }>`select m.user_id, (l.disabled_at is not null) as suspended
+        from membership m join app_user u on u.id = m.user_id left join login_identity l on l.user_id = u.id
+        where m.workspace_id = ${ws.workspace_id}
+        order by (m.role = 'owner') desc, m.created_at, m.user_id`.execute(db)).rows;
+      if (!members.length) { await record('no-account', 'This workspace has no account to run as.'); continue; }
+      const owner = members.find(member => !member.suspended);
+      if (!owner) {
+        // A suspended account's sole-user workspace pauses: the slot is not marked handled, so
+        // unsuspending within the catch-up window lets it run.
+        outcomes.push({ workspaceId: ws.workspace_id, day, outcome: 'suspended' });
+        continue;
+      }
       const run = await requestRun(db, ws.workspace_id, owner.user_id, editionDay, undefined, false, { origin: 'schedule' });
       if ((run as { existing?: boolean }).existing) { outcomes.push({ workspaceId: ws.workspace_id, day, outcome: 'waiting' }); break; }
       await record('queued', `Made the edition of ${editionDay}.`, run.id);

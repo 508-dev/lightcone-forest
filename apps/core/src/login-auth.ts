@@ -8,8 +8,11 @@ import type { Database } from './db/types.ts';
 import { hashToken } from './tokens.ts';
 import { DUMMY_HASH, hashPassword, needsRehash, normalizeEmail, passwordError, verifyPassword } from './passwords.ts';
 import { quotasFeatureValue } from './quotas.ts';
+import { suspendAccount } from './console/actions.ts';
 
 export const LOGIN_ERROR = 'Email or password is incorrect.';
+export const SUSPENDED_ERROR = 'This account is suspended. Contact the operator.';
+export type LoginOutcome = { ok: true; session: NewSession } | { ok: false; reason: 'invalid' | 'suspended' };
 export interface Session {
   id: string; userId: string; workspaceId: string; csrfSecret: string;
   /** For showing admin links only; admin actions check the database again. */
@@ -45,6 +48,31 @@ export async function newSession(db: Kysely<Database>, userId: string): Promise<
 }
 
 export function createLoginAuth(systemDb: Kysely<Database>, verify = verifyPassword) {
+  const attempt = async (email: string, password: string): Promise<LoginOutcome> =>
+    systemDb.transaction().execute(async db => {
+      const row = (await sql<Identity>`select * from login_identity
+        where normalized_email=${normalizeEmail(email)} for update`.execute(db)).rows[0];
+      const valid = await verify(password, row?.password_hash ?? DUMMY_HASH);
+      if (!row || (row.next_allowed_at && row.next_allowed_at.getTime() > Date.now())) {
+        return { ok: false as const, reason: 'invalid' as const };
+      }
+      if (row.disabled_at) {
+        return valid && row.password_hash
+          ? { ok: false as const, reason: 'suspended' as const }
+          : { ok: false as const, reason: 'invalid' as const };
+      }
+      if (!valid || !row.password_hash) {
+        const seconds = Math.min(900, 2 ** Math.min(row.failed_attempts, 10));
+        await sql`update login_identity set failed_attempts=failed_attempts+1,
+          next_allowed_at=now()+${seconds}*interval '1 second',updated_at=now()
+          where user_id=${row.user_id}`.execute(db);
+        return { ok: false as const, reason: 'invalid' as const };
+      }
+      const updated = needsRehash(row.password_hash) ? await hashPassword(password) : row.password_hash;
+      await sql`update login_identity set failed_attempts=0,next_allowed_at=null,
+        password_hash=${updated},updated_at=now() where user_id=${row.user_id}`.execute(db);
+      return { ok: true as const, session: await newSession(db, row.user_id) };
+    });
   return {
     async setDraft(session: Session, draft: FeedDraft): Promise<void> {
       await sql`update user_session set draft=${JSON.stringify(draft)}::jsonb where id=${session.id}`.execute(systemDb);
@@ -53,24 +81,19 @@ export function createLoginAuth(systemDb: Kysely<Database>, verify = verifyPassw
       const row = (await sql<{draft: FeedDraft | null}>`select draft from user_session where id=${session.id}`.execute(systemDb)).rows[0];
       return row?.draft && row.draft.expires > Date.now() ? row.draft : null;
     },
+    /** Sign-in with the reason kept for the web page: a suspended account gets a plain message. */
+    loginAttempt: attempt,
     async login(email: string, password: string): Promise<NewSession | null> {
-      return systemDb.transaction().execute(async db => {
-        const row = (await sql<Identity>`select * from login_identity
-          where normalized_email=${normalizeEmail(email)} for update`.execute(db)).rows[0];
-        const valid = await verify(password, row?.password_hash ?? DUMMY_HASH);
-        if (!row || row.disabled_at || (row.next_allowed_at && row.next_allowed_at.getTime() > Date.now())) return null;
-        if (!valid || !row.password_hash) {
-          const seconds = Math.min(900, 2 ** Math.min(row.failed_attempts, 10));
-          await sql`update login_identity set failed_attempts=failed_attempts+1,
-            next_allowed_at=now()+${seconds}*interval '1 second',updated_at=now()
-            where user_id=${row.user_id}`.execute(db);
-          return null;
-        }
-        const updated = needsRehash(row.password_hash) ? await hashPassword(password) : row.password_hash;
-        await sql`update login_identity set failed_attempts=0,next_allowed_at=null,
-          password_hash=${updated},updated_at=now() where user_id=${row.user_id}`.execute(db);
-        return newSession(db, row.user_id);
-      });
+      const outcome = await attempt(email, password);
+      return outcome.ok ? outcome.session : null;
+    },
+    /** Whether a session cookie belongs to an account that is currently suspended (for console 403s). */
+    async isSuspendedSession(token: string | undefined): Promise<boolean> {
+      if (!token || !/^[\w-]{43}$/.test(token)) return false;
+      const row = (await sql<{ one: number }>`select 1 as one from user_session s
+        join login_identity l on l.user_id = s.user_id
+        where s.token_hash = ${hashToken(token)} and l.disabled_at is not null limit 1`.execute(systemDb)).rows[0];
+      return Boolean(row);
     },
     async setupInfo(token: string): Promise<{email: string} | null> {
       return (await sql<{email: string}>`select l.email from setup_token t
@@ -182,28 +205,23 @@ export async function promoteAdmin(db: Kysely<Database>, email: string): Promise
     returning id as user_id`.execute(db)).rows[0];
   if (!row) throw new Error('Active login not found.');
 }
+/**
+ * `lf users disable` stays as the shell name for suspending an account: it calls the same mechanism
+ * as the operator console (`disabled_at` on the sign-in identity, sessions revoked, tokens and
+ * schedules refused while disabled), so there is only one suspension state.
+ */
 export async function disableLogin(db: Kysely<Database>, email: string): Promise<void> {
-  await db.transaction().execute(async trx => {
-    await sql`select pg_advisory_xact_lock(5151, 7)`.execute(trx);
-    const existing = (await sql<{ user_id: string; disabled_at: Date | null }>`
-      select user_id, disabled_at from login_identity where normalized_email=${normalizeEmail(email)} for update
-    `.execute(trx)).rows[0];
-    if (!existing) throw new Error('Login not found.');
-    if (!existing.disabled_at) {
-      const admin = (await sql<{ is_admin: boolean; others: string }>`
-        select u.is_admin,
-          (select count(*)::text from app_user a join login_identity l on l.user_id=a.id
-            where a.is_admin and a.id <> u.id and l.disabled_at is null) as others
-        from app_user u where u.id=${existing.user_id}
-      `.execute(trx)).rows[0];
-      if (admin?.is_admin && Number(admin.others) === 0) {
-        throw new Error('This is the last active instance admin and cannot be disabled. Make another account the instance admin first.');
-      }
+  const existing = (await sql<{ user_id: string }>`
+    select user_id from login_identity where normalized_email=${normalizeEmail(email)}
+  `.execute(db)).rows[0];
+  if (!existing) throw new Error('Login not found.');
+  const result = await suspendAccount(db, existing.user_id, { source: 'cli' });
+  if (!result.ok) {
+    if (result.error === 'last-admin') {
+      throw new Error('This is the last active instance admin and cannot be disabled. Make another account the instance admin first.');
     }
-    await sql`update login_identity set disabled_at=coalesce(disabled_at,now()),updated_at=now()
-      where user_id=${existing.user_id}`.execute(trx);
-    await sql`update user_session set revoked_at=now() where user_id=${existing.user_id} and revoked_at is null`.execute(trx);
-  });
+    throw new Error('Login not found.');
+  }
 }
 export async function listLogins(db: Kysely<Database>, workspace: string) {
   return (await sql`select u.handle,l.email,l.password_changed_at,l.disabled_at from workspace w
