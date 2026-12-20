@@ -76,8 +76,8 @@ async function main(): Promise<void> {
       const lessThemes = events.rows.filter((e) => e.kind === 'less_theme' && e.theme_text).map((e) => e.theme_text!);
 
       // Compute and cache query embeddings through the shipped helpers.
-      const storyQuery = await ensureStoryQueryEmbeddings(d, likeStoryIds, enrichConfig);
-      const themeQuery = await ensureThemeQueryEmbeddings(d, [...likeThemes, ...lessThemes], enrichConfig);
+      const storyQuery = await ensureStoryQueryEmbeddings(d, likeStoryIds, enrichConfig, false, workspaceId);
+      const themeQuery = await ensureThemeQueryEmbeddings(d, [...likeThemes, ...lessThemes], enrichConfig, false, workspaceId);
 
       console.log('like story query embedding computed:', likeStoryIds.map((id) => [id, storyQuery.has(id)]));
       console.log('theme query embeddings computed:', [...themeQuery.keys()].map((t) => `${t.slice(0, 30)}…:${themeQuery.get(t) != null}`));

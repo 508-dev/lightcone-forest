@@ -74,12 +74,19 @@ export async function runReembedJob(db: Kysely<Database>, config: EnrichConfig, 
     if (items.length && counts.failed === items.length) throw new Error('every item failed');
 
     await progress('Re-embedding liked and less-liked stories and themes.');
-    const stories = (await sql<{ item_id: string }>`select distinct item_id from preference_event
-      where kind in ('like_story','less_story') and undone_at is null and item_id is not null`.execute(db)).rows.map((r) => r.item_id);
-    counts.preferences += (await ensureStoryQueryEmbeddings(db, stories, config)).size;
-    const themes = (await sql<{ theme_text: string }>`select distinct theme_text from preference_event
-      where kind in ('like_theme','less_theme') and undone_at is null and theme_text is not null`.execute(db)).rows.map((r) => r.theme_text);
-    counts.preferences += (await ensureThemeQueryEmbeddings(db, themes, config)).size;
+    const preferences = (await sql<{workspace_id:string; item_id:string|null; theme_text:string|null}>`
+      select distinct workspace_id, item_id, theme_text from preference_event
+      where undone_at is null and ((kind in ('like_story','less_story') and item_id is not null)
+        or (kind in ('like_theme','less_theme') and theme_text is not null)) order by workspace_id`.execute(db)).rows;
+    const workspaceIds = [...new Set(preferences.map(row => row.workspace_id))];
+    for (const workspace of workspaceIds) {
+      check();
+      const rows = preferences.filter(row => row.workspace_id === workspace);
+      const stories = rows.flatMap(row => row.item_id ? [row.item_id] : []);
+      const themes = rows.flatMap(row => row.theme_text ? [row.theme_text] : []);
+      counts.preferences += (await ensureStoryQueryEmbeddings(db, stories, config, false, workspace)).size;
+      counts.preferences += (await ensureThemeQueryEmbeddings(db, themes, config, false, workspace)).size;
+    }
 
     await progress('Re-embedding interests and imported mutes.');
     const texts = (await sql<{ workspace_id: string; text: string }>`
