@@ -561,6 +561,15 @@ uses short latencies for quick development runs. It is not part of `pnpm test`.
 Very small scenarios lengthen the fake Hacker News text posts so there are enough
 vectors to exercise the centred story-pair check.
 
+With `--shared-prefetch` the load test turns the shared-sources background job
+on. Feeds publish their items in steps through a compressed day, the background
+job polls and enriches them, and the workspace editions run as a burst at the
+end. It reports shared model requests made by the background job against those
+made by runs, the background job's peak requests per minute against its budgets,
+and the time until all editions are ready. `--prefetch-share` (default 50, in
+percent), `--prefetch-chat-rpm` and `--prefetch-embedding-rpm` (default 120
+each), and `--day-steps` (default 6) change the scenario.
+
 **The tests share the cluster's roles.** Postgres roles belong to the whole
 server, not to one database, so the test databases are owned by and granted to
 the same `lf_owner`, `lf_app` and `lf_system` roles as any Lightcone Forest
@@ -1064,6 +1073,9 @@ Hono app and fails if a route is neither in `SCREENSHOT_TARGETS` nor listed in
 | `LF_SECRETS_KEY`       | unset (required to connect newsletters and social accounts) |
 | `LF_JOBS`              | unset (`off` starts the core without its job runner) |
 | `LF_PACKS`             | unset (`on` or `off`; overrides the Starter packs instance setting, default on) |
+| `LF_SHARED_PREFETCH`   | unset (feature `shared_prefetch`; `on` or `off`) |
+| `LF_PREFETCH_MODEL_SHARE` | `50` (percent of model slots for the background job) |
+| `LF_PREFETCH_CHAT_RPM` / `LF_PREFETCH_EMBEDDING_RPM` | `60` each (background job requests per minute) |
 | `LF_PUBLIC_BASE_URL`   | `http://127.0.0.1:47801` |
 | `LF_LLM_BASE_URL` / `LF_LLM_MODEL` / `LF_LLM_API_KEY` | unset (Settings → Models overrides) |
 | `LF_EMBEDDING_BASE_URL` / `LF_EMBEDDING_MODEL` / `LF_EMBEDDING_API_KEY` | unset (Settings → Models overrides) |
