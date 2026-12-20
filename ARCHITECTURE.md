@@ -124,7 +124,8 @@ Items reach the core in two ways.
 ## 4. The pipeline
 
 A **run** makes one workspace's edition for one day. It is a sequence of steps, each a job on the
-in-process queue (graphile-worker, concurrency 1):
+in-process queue (graphile-worker, concurrency 1 by default, `LF_JOB_CONCURRENCY` for larger
+instances):
 
 ```
 hn → feeds → social → newsletters → enrich → signals → build
@@ -137,6 +138,29 @@ hn → feeds → social → newsletters → enrich → signals → build
   every source in it failed.
 - **Enrich** fails the run only when the models are unreachable, every item failed, or more than
   half failed on the model side. Paywalls and blocked sites don't stop the build.
+
+### Concurrency
+
+- **Per-workspace queues.** Every workspace has one graphile-worker queue. Its steps, runs and
+  interest proposals run one at a time, in order; re-embedding has its own serial queue. Different
+  workspaces run in parallel, up to `LF_JOB_CONCURRENCY` jobs at once (default 1, unchanged for
+  self-hosted installs). The background database pool is sized to match.
+- **Fair scheduling.** One workspace can occupy at most one job slot, and its next job enters
+  behind work already ready for other workspaces, so a workspace with hundreds of feeds delays
+  only itself.
+- **Shared work is claimed.** Enriching a shared item (article text, summaries, embeddings) and
+  computing shared theme caches takes a transaction-scoped advisory lock per item or theme and
+  kind. A second workspace waits for the first and then reuses the stored result instead of
+  calling the model twice. Personal items belong to one workspace, so its serial queue is enough.
+  Shared feeds and Hacker News days keep their existing fetch claims.
+- **Model caps.** `LF_MODEL_CONCURRENCY_CHAT` and `LF_MODEL_CONCURRENCY_EMBEDDING` (default 1
+  each) cap concurrent requests to each model endpoint across the process, whatever the job
+  concurrency. A job waiting for a slot still stops promptly when the reader presses **Stop**.
+- **Lead window.** The instance setting `schedule.lead_minutes` (default 0) lets scheduled runs
+  start deterministically spread within that many minutes before their local slot, so editions are
+  ready by the slot instead of starting at it. Catch-up, no double runs and DST handling are
+  unchanged, and Hacker News still counts a day as complete only when fetched at least two hours
+  after it ended.
 
 ### Fetch
 
@@ -492,7 +516,9 @@ They also run as a standalone program that pushes through the ingest API with a 
   in-place actions as progressive enhancement; every page works without JavaScript.
 - **Database:** Postgres 17 through Kysely and `pg`, with row-level security. Vectors are stored
   in Postgres as plain arrays and compared in the core.
-- **Jobs:** graphile-worker, in-process, on the same Postgres. No Redis.
+- **Jobs:** graphile-worker, in-process, on the same Postgres, with one queue per workspace and
+  configurable concurrency (`LF_JOB_CONCURRENCY`, default 1). No Redis. Process-wide model slots
+  bound chat and embedding requests; shared-item claims use Postgres advisory locks.
 - **Schemas:** zod, shared between the core, the HN bridge and the ingest contract
   (`packages/schema`).
 - **Parsing:** fast-xml-parser for feeds and OPML; Mozilla Readability and jsdom for articles.

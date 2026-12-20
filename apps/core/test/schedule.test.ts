@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
 import { setupTestDb, teardownTestDb, createWorkspaceUser, type TestDb } from './helpers.ts';
 import { setSetting } from '../src/edition/settings.ts';
-import { addDays, latestPastSlot, listSchedules, nextSlot, saveSchedule, setCatchUpHours, slotInstant, startScheduler, tick,
-  wallClock } from '../src/schedule.ts';
+import { addDays, latestPastSlot, leadMinutes, leadOffsetMinutes, listSchedules, nextSlot, saveSchedule, setCatchUpHours,
+  setLeadMinutes, slotInstant, startScheduler, tick, wallClock } from '../src/schedule.ts';
 import { startJobs } from '../src/pipeline/runner.ts';
 import { signedIn, assertCsrf, enrichFor, deadUrl } from './run-fixtures.ts';
 import { formData } from './ui-helpers.ts';
@@ -213,4 +213,51 @@ test('Settings → Schedule is admin-only; Today shows the next edition or "Sche
   assert.match(row.nextRun!.local, /^\d{4}-\d{2}-\d{2} 07:15$/);
   assert.equal(row.nextRun!.edition, addDays(row.nextRun!.local.slice(0, 10), -1));
   assert.equal(status.workspaces.find((w) => w.workspace === admin.slug)!.nextRun, null, 'off');
+});
+
+
+test('lead window spreads starts deterministically and never runs a day twice', { timeout: 30_000 }, async () => {
+  await setLeadMinutes(t.systemDb, 10);
+  try {
+    assert.equal(await leadMinutes(t.systemDb), 10);
+    await assert.rejects(setLeadMinutes(t.systemDb, -1), /0 to 1440/);
+    await assert.rejects(setLeadMinutes(t.systemDb, 12.5), /0 to 1440/);
+    const offsets = Array.from({ length: 20 }, (_, i) => leadOffsetMinutes(`workspace-${i}`, 10));
+    assert.ok(offsets.every(o => o >= 0 && o <= 10));
+    assert.ok(new Set(offsets).size > 1, 'spread over the window');
+    assert.deepEqual(offsets, Array.from({ length: 20 }, (_, i) => leadOffsetMinutes(`workspace-${i}`, 10)), 'deterministic');
+    assert.equal(leadOffsetMinutes('workspace-0', 0), 0);
+
+    const workspaces = [];
+    for (let i = 0; i < 4; i++) workspaces.push(await workspace(`Lead window ${i}`));
+    for (const ws of workspaces) {
+      await saveSchedule(t.systemDb, ws.workspaceId, { enabled: true, time: '06:00' }, ws.userId, at('2026-06-10T00:00:00Z'));
+    }
+    const expected = new Map(workspaces.map(ws => [ws.workspaceId, leadOffsetMinutes(ws.workspaceId, 10)]));
+    const slot = at('2026-06-10T06:00:00Z').getTime();
+    assert.deepEqual(mine(await tick(t.systemDb, new Date(slot - 11 * 60_000)), workspaces[0]!), [], 'nothing starts before the widest window');
+    const firstQueued = new Map<string, number>();
+    for (let minute = -10; minute <= 2; minute++) {
+      const now = new Date(slot + minute * 60_000);
+      const outcomes = await tick(t.systemDb, now);
+      for (const ws of workspaces) {
+        const outcomesFor = mine(outcomes, ws).filter(o => o.day === '2026-06-10');
+        if (outcomesFor.length) {
+          assert.equal(outcomesFor[0]!.outcome, 'queued');
+          assert.ok(!firstQueued.has(ws.workspaceId), 'a day is never queued twice');
+          firstQueued.set(ws.workspaceId, now.getTime());
+          const startAt = slot - expected.get(ws.workspaceId)! * 60_000;
+          assert.ok(now.getTime() >= startAt && now.getTime() < startAt + 60_000,
+            `workspace starts within its offset minute (offset ${expected.get(ws.workspaceId)})`);
+        }
+      }
+      for (const ws of workspaces) await finish(ws.workspaceId);
+    }
+    assert.equal(firstQueued.size, workspaces.length);
+    const wsIds = workspaces.map(w => w.workspaceId);
+    const after = await tick(t.systemDb, at('2026-06-10T07:00:00Z'));
+    assert.deepEqual(after.filter(o => wsIds.includes(o.workspaceId)), [], 'no second run after the slot');
+  } finally {
+    await setLeadMinutes(t.systemDb, 0);
+  }
 });

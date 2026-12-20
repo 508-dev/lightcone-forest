@@ -11,6 +11,7 @@ export interface EnrichmentRow {
   status: 'pending' | 'done' | 'failed' | 'unsupported';
   output: Record<string, unknown> | null;
   error: string | null;
+  updated_at?: Date;
 }
 
 export interface ItemRow {
@@ -45,7 +46,7 @@ export async function getEnrichment(
   promptVersion: string,
 ): Promise<EnrichmentRow | null> {
   const result = await sql<EnrichmentRow>`
-    select id, item_id, kind, input_hash, prompt_version, model, status, output, error
+    select id, item_id, kind, input_hash, prompt_version, model, status, output, error, updated_at
     from enrichment
     where item_id = ${itemId} and kind = ${kind} and input_hash = ${inputHash} and prompt_version = ${promptVersion}
   `.execute(db);
@@ -58,7 +59,7 @@ export async function getDoneEnrichment(
   kind: string,
 ): Promise<EnrichmentRow | null> {
   const result = await sql<EnrichmentRow>`
-    select id, item_id, kind, input_hash, prompt_version, model, status, output, error
+    select id, item_id, kind, input_hash, prompt_version, model, status, output, error, updated_at
     from enrichment
     where item_id = ${itemId} and kind = ${kind} and status = 'done'
     order by updated_at desc
@@ -76,6 +77,7 @@ export interface NewEnrichment {
   status: 'done' | 'failed' | 'unsupported';
   output: Record<string, unknown> | null;
   error: string | null;
+  updated_at?: Date;
 }
 
 export async function insertEnrichment(db: Kysely<Database>, e: NewEnrichment): Promise<void> {

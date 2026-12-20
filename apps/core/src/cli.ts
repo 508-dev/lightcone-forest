@@ -1,4 +1,4 @@
-import { addDays, catchUpHours, listSchedules, nextSlot } from './schedule.ts';
+import { addDays, catchUpHours, leadMinutes, listSchedules, nextSlot } from './schedule.ts';
 import { proposeInterests } from './interests/proposals.ts';
 import { applyFilter, exportFilter, importMode, previewFilterReadOnly } from './filter/file.ts';
 import { parseFilter } from './filter/schema.ts';
@@ -462,8 +462,8 @@ export async function main(): Promise<void> {
   if (command === 'schedule' && positional[1] === 'status') {
     const pool = createPool(config.db, config.db.system);
     try {
-      const db = createKysely(pool), now = new Date(), hours = await catchUpHours(db);
-      printJson({ catchUpHours: hours, workspaces: (await listSchedules(db)).map(s => {
+      const db = createKysely(pool), now = new Date(), hours = await catchUpHours(db), lead = await leadMinutes(db);
+      printJson({ catchUpHours: hours, leadMinutes: lead, workspaces: (await listSchedules(db)).map(s => {
         const next = nextSlot(s, s.timezone, now, hours);
         return { workspace: s.slug, enabled: s.enabled, time: s.local_time, timezone: s.timezone,
           nextRun: next ? { edition: addDays(next.day, -1), at: next.at.toISOString(), local: `${next.day} ${s.local_time}`, due: next.due } : null,

@@ -30,7 +30,7 @@ import { buildEditionForWorkspace } from '../../edition/build.ts';
 import { describeModels, dismissNotice, ModelSettingsError, modelNotice, resetEndpoint, resolveEnrichConfig, saveEndpoint, validBaseUrl, type Endpoint, type EndpointInput } from '../../models/settings.ts';
 import { priceHistory, usageTotals } from '../../models/usage.ts';
 import { checkChat, checkEmbedding } from '../../models/check.ts';
-import { catchUpHours, listSchedules, nextSlot, saveSchedule as saveWorkspaceSchedule, setCatchUpHours } from '../../schedule.ts';
+import { catchUpHours, leadMinutes, listSchedules, nextSlot, saveSchedule as saveWorkspaceSchedule, setCatchUpHours, setLeadMinutes } from '../../schedule.ts';
 import { createFirstAdmin, firstRunState, hasAccounts, type FirstRunInput } from '../../first-run.ts';
 import { latestEmbeddingJob, requestReembed, staleRecentCount } from '../../models/reembed.ts';
 import { generateToken, hashToken } from '../../tokens.ts';
@@ -228,8 +228,8 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
     },
     async scheduleView(session:Session) {
       await requireAdmin(session);
-      const hours=await catchUpHours(systemDb),now=new Date();
-      return {hours,workspaces:(await listSchedules(systemDb)).map(s=>({...s,next:nextSlot(s,s.timezone,now,hours)}))};
+      const [hours,lead]=await Promise.all([catchUpHours(systemDb),leadMinutes(systemDb)]),now=new Date();
+      return {hours,lead,workspaces:(await listSchedules(systemDb)).map(s=>({...s,next:nextSlot(s,s.timezone,now,hours)}))};
     },
     async saveSchedule(session:Session,workspaceId:string,input:{enabled:boolean;time:string}) {
       await requireAdmin(session);
@@ -238,6 +238,10 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
     async saveCatchUp(session:Session,hours:number) {
       await requireAdmin(session);
       await setCatchUpHours(systemDb,hours);
+    },
+    async saveLead(session:Session,minutes:number) {
+      await requireAdmin(session);
+      await setLeadMinutes(systemDb,minutes);
     },
     /** This workspace's schedule, for Today; any member may see it. */
     async scheduleFor(session:Session) {

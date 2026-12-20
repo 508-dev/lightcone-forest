@@ -144,9 +144,30 @@ Today shows the next edition's time, or "Schedule off".
   misses are skipped and noted.
 - A workspace with a run already in progress waits for it.
 - Clock changes are handled: one edition per local day.
+- Under **Lead window** the instance admin can set `schedule.lead_minutes` (default 0). With a
+  window, scheduled runs start within that many minutes before their slot, spread deterministically
+  per workspace, so editions are ready by the slot instead of starting at it. Catch-up and clock
+  changes work as before, and a local day still runs at most once.
 - `LF_JOBS=off` turns off the job runner and the schedule.
 - `docker compose exec core lf-entrypoint lf schedule status` lists every workspace's schedule
   and next run.
+
+## Larger instances
+
+These settings are mostly for instances with many workspaces; a self-hosted install can leave them
+alone.
+
+- `LF_JOB_CONCURRENCY` (default 1) sets how many pipeline jobs the core runs at once. Different
+  workspaces run in parallel; a workspace's own steps, runs and interest proposals stay serial
+  through its own job queue, so one large workspace cannot take more than one job slot. The
+  background database pool grows with this setting (about one connection per job plus headroom),
+  so Postgres must allow that many connections.
+- `LF_MODEL_CONCURRENCY_CHAT` and `LF_MODEL_CONCURRENCY_EMBEDDING` (default 1 each) cap concurrent
+  requests to the language and embedding endpoints across the whole process. Raise them with
+  `LF_JOB_CONCURRENCY` if the model server can take more, or leave them low to protect one GPU.
+- Shared items are enriched once: a second workspace that needs the same item waits for the first
+  and picks up the stored result, and shared theme caches are claimed the same way. Shared feeds
+  and Hacker News days keep their existing fetch claims.
 
 ## Deleting and exporting an account
 

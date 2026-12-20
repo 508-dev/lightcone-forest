@@ -20,7 +20,7 @@ export class ModelBudgetExceeded extends Error {}
  * row is written; usage is still counted. `maxCalls` bounds one run (each retry counts).
  */
 export function signalModel(db: Kysely<Database>, workspaceId: string, cfg: LlmFeatureConfig,
-  opts: { record?: boolean; maxCalls?: number; onCall?: (feature: string, ms: number) => void } = {}): SignalModel {
+  opts: { record?: boolean; maxCalls?: number; signal?: AbortSignal; onCall?: (feature: string, ms: number) => void } = {}): SignalModel {
   const usage: ModelUsage = { calls: 0, inputTokens: 0, outputTokens: 0, byFeature: {} };
   return {
     usage,
@@ -28,7 +28,7 @@ export function signalModel(db: Kysely<Database>, workspaceId: string, cfg: LlmF
       if (opts.maxCalls !== undefined && usage.calls >= opts.maxCalls) throw new ModelBudgetExceeded();
       const start = Date.now();
       try {
-        return await completeJson(db, `social_${feature}`, cfg, messages, schema, { workspaceId, record: opts.record, maxTokens,
+        return await completeJson(db, `social_${feature}`, cfg, messages, schema, { workspaceId, record: opts.record, maxTokens, signal: opts.signal,
           onUsage: u => { usage.calls++; usage.inputTokens += u.inputTokens; usage.outputTokens += u.outputTokens;
             usage.byFeature[feature] = (usage.byFeature[feature] ?? 0) + 1; } });
       } finally { opts.onCall?.(feature, Date.now() - start); }
