@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchGuardedRaw } from '../src/enrich/ssrf.ts';
-import { HostDeferredError, hostRefusal, noteHostResponse, noteHostTimeout, setHostCrawlDelay } from '../src/enrich/host-limit.ts';
+import { acquireSharedHost, HostDeferredError, hostRefusal, noteHostRefusal, noteHostResponse, noteHostTimeout, setHostCrawlDelay } from '../src/enrich/host-limit.ts';
 
 const resolveFn = async () => [{ address: '8.8.8.8', family: 4 }];
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -150,40 +150,53 @@ test('slow DNS cannot bunch up HTTP request starts', { timeout: 3000 }, async ()
 });
 
 test('repeated challenge pages and timeouts across paths mark a host as blocked', { timeout: 3000 }, async () => {
-  for (const path of ['one', 'one', 'two']) {
+  for (const [index, path] of ['one', 'one', 'two'].entries()) {
     const response = await fetchGuardedRaw(`https://challenge.example/${path}`, {
-      resolveFn, articleRequest: true, fetchFn: async () => new Response('<title>Just a moment</title>', { headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' } }),
+      resolveFn, articleRequest: true, articleSourceId: index === 2 ? 'two' : 'one', fetchFn: async () => new Response('<title>Just a moment</title>', { headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' } }),
     });
     assert.equal(response.status, 403);
   }
   assert.match(hostRefusal('challenge.example')!.reason, /challenge/);
-  noteHostTimeout('timed-out.example', '/one');
+  noteHostTimeout('timed-out.example', '/one', Date.now(), 'one');
   assert.equal(hostRefusal('timed-out.example'), null);
-  noteHostTimeout('timed-out.example', '/one');
+  noteHostTimeout('timed-out.example', '/one', Date.now(), 'one');
   assert.equal(hostRefusal('timed-out.example'), null);
-  noteHostTimeout('timed-out.example', '/two');
+  noteHostTimeout('timed-out.example', '/two', Date.now(), 'two');
   assert.match(hostRefusal('timed-out.example')!.reason, /timed out/);
   assert.equal(hostRefusal('timed-out.example')!.backedOff, true);
 });
 
 test('one feed 403, one article path, and a successful recovery do not block a host', { timeout: 3000 }, async () => {
   const host = 'recovery.example';
-  const get = (path: string, code: number, articleRequest: boolean) => fetchGuardedRaw(`https://${host}/${path}`, {
-    resolveFn, articleRequest, fetchFn: async () => new Response('', {status:code}),
+  const get = (path: string, code: number, articleRequest: boolean, source = 'one') => fetchGuardedRaw(`https://${host}/${path}`, {
+    resolveFn, articleRequest, articleSourceId: source, fetchFn: async () => new Response('', {status:code}),
   });
   await get('feed', 403, false);
-  await get('a', 403, true);
-  await get('a', 403, true);
+  await get('a', 403, true, 'one');
+  await get('a', 403, true, 'one');
   assert.equal(hostRefusal(host), null);
-  await get('ok', 200, true);
-  await get('b', 403, true);
+  await get('ok', 200, true, 'one');
+  await get('b', 403, true, 'two');
   assert.equal(hostRefusal(host), null, 'a 200 cleared earlier refusals');
-  await get('c', 403, true);
-  await get('d', 403, true);
+  await get('c', 403, true, 'one');
+  assert.equal(hostRefusal(host), null);
+  await get('d', 403, true, 'two');
   assert.ok(hostRefusal(host)?.backedOff);
   let sent = false;
   await assert.rejects(fetchGuardedRaw(`https://${host}/not-sent`, {resolveFn, fetchFn:async()=>{sent=true;return new Response('');}}), HostDeferredError);
   assert.equal(sent, false);
+});
+
+test('a 200 clears a stored refusal once the block has ended', () => {
+  const host = 'refused-recovery.example';
+  const now = Date.now();
+  for (const [path, source] of [['/a', 'one'], ['/a', 'one'], ['/b', 'two']] as const) {
+    noteHostRefusal(host, path, 'denied', now, source);
+  }
+  assert.ok(hostRefusal(host, now + 1));
+  noteHostResponse(host, 200, null, now + 300_000);
+  assert.equal(hostRefusal(host, now + 1), null);
+  assert.equal(hostRefusal(host, now + 300_000), null);
 });
 
 test('Retry-After is capped and excessive crawl gaps defer immediately', { timeout: 3000 }, async () => {
@@ -196,4 +209,65 @@ test('Retry-After is capped and excessive crawl gaps defer immediately', { timeo
   await assert.rejects(fetchGuardedRaw('https://long-gap.example/article', {resolveFn, timeoutMs:50, fetchFn:async()=>{called=true;return new Response('');}}), error =>
     error instanceof HostDeferredError && error.kind === 'gap' && error.until <= now + 60_100);
   assert.equal(called, false);
+});
+
+test('refusals require distinct paths, independent sources, and a ten-minute window', () => {
+  const now = Date.now();
+  for (const source of ['one','one','two']) noteHostRefusal('same-path.example', '/same', 'denied', now, source);
+  assert.equal(hostRefusal('same-path.example'), null);
+  for (const path of ['/a','/b','/c']) noteHostRefusal('same-source.example', path, 'denied', now, 'one');
+  assert.equal(hostRefusal('same-source.example'), null);
+  noteHostRefusal('window.example', '/a', 'denied', now - 600_001, 'one');
+  noteHostRefusal('window.example', '/b', 'denied', now, 'one');
+  noteHostRefusal('window.example', '/c', 'denied', now, 'two');
+  assert.equal(hostRefusal('window.example'), null);
+  noteHostRefusal('window.example', '/d', 'denied', now, 'two');
+  assert.ok(hostRefusal('window.example'));
+});
+
+test('robots requests never contribute refusal evidence', async () => {
+  for (const [index, path] of ['/a','/b','/c'].entries()) {
+    await fetchGuardedRaw(`https://robots-evidence.example${path}`, {resolveFn, robotsRequest:true, articleRequest:true,
+      articleSourceId: String(index), fetchFn:async()=>new Response('',{status:403})});
+  }
+  assert.equal(hostRefusal('robots-evidence.example'), null);
+  for (const [index, path] of ['/a','/b','/c'].entries()) {
+    await fetchGuardedRaw(`https://robots-challenge.example${path}`, {resolveFn, robotsRequest:true, articleRequest:true,
+      articleSourceId: String(index), fetchFn:async()=>new Response('<title>Just a moment</title>',
+        {headers:{'content-type':'text/html','cf-mitigated':'challenge'}})});
+  }
+  assert.equal(hostRefusal('robots-challenge.example'), null);
+  const keepAlive = setTimeout(() => {}, 1000);
+  try {
+    for (const [index, path] of ['/a','/b','/c'].entries()) {
+      await assert.rejects(fetchGuardedRaw(`https://robots-timeout.example${path}`, {resolveFn, robotsRequest:true, articleRequest:true,
+        articleSourceId: index === 1 ? 'two' : 'one', timeoutMs:15,
+        fetchFn:async (_url, init) => new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
+        })}));
+    }
+    assert.equal(hostRefusal('robots-timeout.example'), null);
+  } finally { clearTimeout(keepAlive); }
+});
+
+test('feed timeouts never contribute refusal evidence', { timeout: 3000 }, async () => {
+  const keepAlive = setTimeout(() => {}, 1000);
+  try {
+    for (const [index, path] of ['/a','/b','/c'].entries()) {
+      await assert.rejects(fetchGuardedRaw(`https://feed-timeout.example${path}`, {resolveFn, articleRequest:false,
+        articleSourceId: index === 1 ? 'two' : 'one', timeoutMs:15, fetchFn:async (_url, init) => new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
+        })}));
+    }
+    assert.equal(hostRefusal('feed-timeout.example'), null);
+  } finally { clearTimeout(keepAlive); }
+});
+
+test('a busy queue deadline defers instead of timing out', async () => {
+  const release = await acquireSharedHost('busy-queue.example', new AbortController().signal);
+  const keepAlive = setTimeout(() => {}, 1000);
+  try {
+    await assert.rejects(fetchGuardedRaw('https://busy-queue.example/feed', {resolveFn, timeoutMs:50, fetchFn:async()=>new Response('')}),
+      error => error instanceof HostDeferredError && error.kind === 'busy');
+  } finally { clearTimeout(keepAlive); release(); }
 });

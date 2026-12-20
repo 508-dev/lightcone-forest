@@ -26,12 +26,13 @@ and never shown again.
 - Before fetching article text, the core checks the site's robots.txt, including on redirects. It
   observes `Disallow` for the most specific LightconeForest group, or `*` if no group matches;
   feeds are not subject to robots.txt. A robots file is cached for up to 24 hours and its first
-  512 KiB are parsed. A 4xx allows articles; a 5xx or network failure defers them for one hour.
+  512 KiB are parsed. A 4xx allows articles except 408 and 429; those, 5xx and network failures
+  defer articles for one hour. A robots redirect loop or chain over five redirects allows access.
   `Crawl-delay` is capped at 60 seconds and applies to other guarded requests on that host too.
   A refused article may use an archived copy for a shared source, or the
   text supplied with the item; personal URLs are never sent to the archive.
 - The core marks a host blocked only after three recent article refusals on at least two paths in
-  ten minutes. A feed's own 403 does not block other requests. Feed health says when the host may
+  ten minutes, from at least two sources. A feed's own 403 does not block other requests. Feed health says when the host may
   be blocking the core. A blocked host is given time before
   another check, including at redirect destinations; article text can use an archived copy for
   shared sources while it waits. This recent host state is held in memory and resets on restart.

@@ -4,7 +4,7 @@ import { forgetHostCrawlDelay, HostDeferredError, setHostCrawlDelay } from './ho
 const TTL = 24 * 60 * 60 * 1000;
 const FAILURE_TTL = 60 * 60 * 1000;
 const MAX_BYTES = 512 * 1024;
-const MAX_RULE_BYTES = 64 * 1024;
+const MAX_RULE_BYTES = 512 * 1024;
 const MAX_RULES = 5000;
 const MAX_ORIGINS = 2000;
 const MAX_CACHE_BYTES = 16 * 1024 * 1024;
@@ -35,7 +35,7 @@ function normalise(value: string): string {
 
 /** RFC 9309 uses the most specific matching product-token group, or * as fallback. */
 export function parseRobots(body: string, now = Date.now()): Policy {
-  const groups: Array<{ agents: string[]; rules: string[]; delay: number; overflow: boolean; bytes: number }> = [];
+  const groups: Array<{ agents: string[]; rules: string[]; delay: number; bytes: number }> = [];
   let group: typeof groups[number] | undefined;
   let directives = false;
   for (const line of body.split(/\r\n|\r|\n/)) {
@@ -45,7 +45,7 @@ export function parseRobots(body: string, now = Date.now()): Policy {
     const name = text.slice(0, colon).trim().toLowerCase();
     const value = text.slice(colon + 1).trim();
     if (name === 'user-agent') {
-      if (!group || directives) { group = { agents: [], rules: [], delay: 0, overflow: false, bytes: 0 }; groups.push(group); directives = false; }
+      if (!group || directives) { group = { agents: [], rules: [], delay: 0, bytes: 0 }; groups.push(group); directives = false; }
       group.agents.push(value.toLowerCase());
       continue;
     }
@@ -54,19 +54,16 @@ export function parseRobots(body: string, now = Date.now()): Policy {
     if ((name === 'allow' || name === 'disallow') && value.startsWith('/')) {
       const rule = (name === 'allow' ? 'A' : 'D') + normalise(value);
       group.bytes += Buffer.byteLength(rule);
-      if (group.rules.length >= MAX_RULES || group.bytes > MAX_RULE_BYTES) group.overflow = true;
-      else group.rules.push(rule);
+      if (group.rules.length < MAX_RULES && group.bytes <= MAX_RULE_BYTES) group.rules.push(rule);
     }
     if (name === 'crawl-delay' && /^\d+(?:\.\d+)?$/.test(value)) group.delay = Math.max(group.delay, Math.min(Number(value) * 1000, 60_000));
   }
-  const specificity = (agent: string) => agent === '*' ? 0 : agent && 'lightconeforest'.includes(agent) ? agent.length : -1;
+  const specificity = (agent: string) => agent === '*' ? 0 : agent === 'lightconeforest' ? agent.length : -1;
   let best = -1;
   for (const g of groups) for (const agent of g.agents) best = Math.max(best, specificity(agent));
   const chosen = groups.filter(g => g.agents.some(a => specificity(a) === best && best >= 0));
-  const rules = [...new Set(chosen.flatMap(g => g.rules))];
-  // If the compact representation would overflow, deny rather than silently drop rules.
-  const overflow = chosen.some(g => g.overflow) || rules.length > MAX_RULES || rules.reduce((n, r) => n + Buffer.byteLength(r), 0) > MAX_RULE_BYTES;
-  return { rules: overflow ? ['D/'] : rules, delay: Math.max(0, ...chosen.map(g => g.delay)), expires: now + TTL };
+  const rules = [...new Set(chosen.flatMap(g => g.rules))].slice(0, MAX_RULES);
+  return { rules, delay: Math.max(0, ...chosen.map(g => g.delay)), expires: now + TTL };
 }
 
 function matches(path: string, pattern: string): boolean {
@@ -104,10 +101,11 @@ export async function checkRobots(url: URL, deps: SsrfDeps = {}): Promise<void> 
           articleRequest: false, robotsRequest: true, truncateBody: true, maxBytes: MAX_BYTES,
           timeoutMs: Math.min(deps.timeoutMs ?? 15_000, 15_000) });
         if (response.status === 200) return parseRobots(response.body);
-        if (response.status >= 400 && response.status < 500) return parseRobots('');
+        if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) return parseRobots('');
         return { rules: [], delay: 0, expires: Date.now() + FAILURE_TTL, unavailable: true };
       } catch (error) {
-        if (error instanceof HostDeferredError || error instanceof UnsupportedContentError && error.reason !== 'too large') throw error;
+        if (error instanceof HostDeferredError) throw error;
+        if (error instanceof UnsupportedContentError && error.reason === 'too many redirects') return parseRobots('');
         return { rules: [], delay: 0, expires: Date.now() + FAILURE_TTL, unavailable: true };
       }
     })();

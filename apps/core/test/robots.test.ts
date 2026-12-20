@@ -44,6 +44,12 @@ test('unreachable robots temporarily disallows; oversized files enforce their pr
     resolveFn, fetchFn: async () => new Response(stream),
   }), RobotsDeniedError);
   assert.ok(cancelled, 'oversized response is capped and cancelled');
+  const crStream = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new TextEncoder().encode('User-agent: *\rDisallow: /\r' + '# padding\r'.repeat(60000))); },
+  });
+  await assert.rejects(checkRobots(new URL('https://large-cr-robots.example/article'), {
+    resolveFn, fetchFn: async () => new Response(crStream),
+  }), RobotsDeniedError);
 });
 
 test('wildcards, end anchors, and allow ties match the selected group', { timeout: 3000 }, async () => {
@@ -62,6 +68,67 @@ test('robots 403 allows without marking the host blocked; 5xx temporarily disall
   await assert.rejects(checkRobots(new URL('https://robots-503.example/a'), deps), RobotsUnavailableError);
   await assert.rejects(checkRobots(new URL('https://robots-503.example/b'), deps), RobotsUnavailableError);
   assert.equal(calls, 1);
+});
+
+test('robots failure is cached for one hour then retried', async t => {
+  const realNow = Date.now();
+  let now = realNow;
+  t.mock.method(Date, 'now', () => now);
+  let calls = 0;
+  const deps = { resolveFn, fetchFn: async () => ++calls === 1 ? new Response('', {status:500}) : new Response('') };
+  const url = new URL('https://robots-expiry.example/story');
+  await assert.rejects(checkRobots(url, deps), RobotsUnavailableError);
+  now += 3_599_999;
+  await assert.rejects(checkRobots(url, deps), RobotsUnavailableError);
+  assert.equal(calls, 1);
+  now++;
+  await checkRobots(url, deps);
+  assert.equal(calls, 2);
+});
+
+test('robots 408 and 429 temporarily disallow and pause the host using Retry-After', async () => {
+  const { fetchGuardedRaw } = await import('../src/enrich/ssrf.ts');
+  const { HostDeferredError } = await import('../src/enrich/host-limit.ts');
+  for (const status of [408,429]) {
+    const host = `robots-status-${status}.example`;
+    const started = Date.now();
+    const deps = {resolveFn, fetchFn:async()=>new Response('',{status,headers:{'retry-after':'300'}})};
+    await assert.rejects(checkRobots(new URL(`https://${host}/a`), deps), RobotsUnavailableError);
+    await assert.rejects(fetchGuardedRaw(`https://${host}/feed`, deps), error =>
+      error instanceof HostDeferredError && error.kind === 'paused' &&
+      error.until >= started + 290_000 && error.until <= started + 310_000);
+  }
+});
+
+test('robots redirect loops allow, malformed and private redirects defer', async () => {
+  const loop = {resolveFn, fetchFn:async()=>new Response(null,{status:302,headers:{location:'/robots.txt'}})};
+  await checkRobots(new URL('https://robots-loop.example/story'), loop);
+  const missing = {resolveFn, fetchFn:async()=>new Response(null,{status:302})};
+  await assert.rejects(checkRobots(new URL('https://robots-missing.example/story'), missing), RobotsUnavailableError);
+  const privateHop = {resolveFn, fetchFn:async()=>new Response(null,{status:302,headers:{location:'http://127.0.0.1/robots.txt'}})};
+  await assert.rejects(checkRobots(new URL('https://robots-private.example/story'), privateHop), RobotsUnavailableError);
+});
+
+test('product token matching is exact and case-insensitive, never a substring', async () => {
+  const substrings = {resolveFn, fetchFn:async()=>new Response(
+    'User-agent: e\nDisallow: /\nUser-agent: forest\nDisallow: /\nUser-agent: lightconeforest-extra\nDisallow: /\n' +
+    'User-agent: *\nDisallow: /secret\n')};
+  await checkRobots(new URL('https://robots-token.example/ok'), substrings);
+  await assert.rejects(checkRobots(new URL('https://robots-token.example/secret'), substrings), RobotsDeniedError);
+  const exact = {resolveFn, fetchFn:async()=>new Response(
+    'User-agent: LIGHTCONEFOREST\nDisallow: /only-us\nUser-agent: *\nDisallow: /wildcard\n')};
+  await assert.rejects(checkRobots(new URL('https://robots-token-exact.example/only-us'), exact), RobotsDeniedError);
+  await checkRobots(new URL('https://robots-token-exact.example/wildcard'), exact);
+});
+
+test('more than 5,000 rules apply the retained prefix instead of denying the whole site', async () => {
+  const lines = ['User-agent: *', 'Disallow: /early',
+    ...Array.from({length: 4999}, (_, i) => `Disallow: /fill${i}`), 'Disallow: /late'];
+  const deps = {resolveFn, fetchFn:async()=>new Response(lines.join('\n'))};
+  await assert.rejects(checkRobots(new URL('https://robots-many.example/early'), deps), RobotsDeniedError);
+  await assert.rejects(checkRobots(new URL('https://robots-many.example/fill0'), deps), RobotsDeniedError);
+  await checkRobots(new URL('https://robots-many.example/late'), deps);
+  await checkRobots(new URL('https://robots-many.example/ok'), deps);
 });
 
 test('robots cache evicts least-recently-used origins', { timeout: 15000 }, async () => {

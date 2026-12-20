@@ -172,6 +172,8 @@ export interface SsrfDeps {
   robotsRequest?: boolean;
   /** Only article page responses count towards host-wide refusal evidence. */
   articleRequest?: boolean;
+  /** Stable source identity for independent host-refusal evidence. */
+  articleSourceId?: string;
   /** Robots policy is parsed from the capped prefix rather than discarded. */
   truncateBody?: boolean;
 }
@@ -194,7 +196,7 @@ async function readCapped(res: Response, maxBytes = MAX_BYTES, truncate = false)
       if (truncate) {
         chunks.push(decoder.decode(value.subarray(0, value.byteLength - (total - maxBytes)), { stream: true }), decoder.decode());
         const prefix = chunks.join('');
-        return prefix.slice(0, Math.max(0, prefix.lastIndexOf('\n') + 1));
+        return prefix.slice(0, Math.max(0, Math.max(prefix.lastIndexOf('\n'), prefix.lastIndexOf('\r')) + 1));
       }
       throw new UnsupportedContentError(`body exceeds ${maxBytes} bytes`, 'too large');
     }
@@ -290,7 +292,7 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
       signal,
       headers,
     });
-    if (res.status !== 200) noteHostResponse(parsed.hostname, res.status, res.headers.get('retry-after'), Date.now(), deps.articleRequest ? parsed.pathname : undefined);
+    if (res.status !== 200) noteHostResponse(parsed.hostname, res.status, res.headers.get('retry-after'), Date.now(), deps.articleRequest && !deps.robotsRequest ? parsed.pathname + parsed.search : undefined, deps.articleSourceId);
 
     if ([301, 302, 303, 307, 308].includes(res.status)) {
       await res.body?.cancel();
@@ -306,16 +308,16 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
     const readBody = res.status === 200 || deps.readErrorBody;
     const body = readBody ? await readCapped(res, Math.min(deps.maxBytes ?? MAX_BYTES, MAX_BYTES), deps.truncateBody) : '';
     if (!readBody) await res.body?.cancel();
-    if (deps.articleRequest && res.status === 200 && /text\/html/i.test(contentType) &&
+    if (deps.articleRequest && !deps.robotsRequest && res.status === 200 && /text\/html/i.test(contentType) &&
       res.headers.get('cf-mitigated') === 'challenge' && /<title>\s*just a moment\s*<\/title>/i.test(body.slice(0, 8192))) {
-      noteHostRefusal(parsed.hostname, parsed.pathname, 'the site presented an access challenge');
+      noteHostRefusal(parsed.hostname, parsed.pathname + parsed.search, 'the site presented an access challenge', Date.now(), deps.articleSourceId);
       return { body: '', contentType, finalUrl: current, status: 403, headers: res.headers };
     }
     if (res.status === 200 && !deps.robotsRequest) noteHostResponse(parsed.hostname, 200, null);
     return { body, contentType, finalUrl: current, status: res.status, headers: res.headers };
     } catch (error) {
       // Waiting for the slot is not a refusal by the remote host.
-      if (releaseShared && deps.articleRequest && isTimeout(error)) noteHostTimeout(parsed.hostname, parsed.pathname);
+      if (releaseShared && deps.articleRequest && !deps.robotsRequest && isTimeout(error)) noteHostTimeout(parsed.hostname, parsed.pathname + parsed.search, Date.now(), deps.articleSourceId);
       throw error;
     } finally { try { releaseShared?.(); } finally { release?.(); } }
   }
