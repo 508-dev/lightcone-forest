@@ -369,6 +369,27 @@ The visibility rule, in one place:
 - A personal source is stored with its owning workspace and visible only there.
 - The core decides the scope when a source is added. A reader can force a feed to be personal.
 
+### Account data, export and deletion
+
+`apps/core/src/account/inventory.ts` classifies every table in the `lf` schema: how it links to a user
+or workspace, what account export does with it, and what deletion does with it. A test lists every
+table in a migrated database and fails when one is missing. Adding a table means making that decision
+first.
+
+- **Export** includes the reader's workspace data: filter file with private examples, OPML of every
+  subscription (personal ones too, with credentials removed), editions as HTML and JSON, votes with
+  enough item data to match or recreate them, interests and their history, captured items,
+  newsletters, configured social feeds, settings, schedules and usage. It never includes credentials,
+  password hashes, token hashes, session data or another workspace's rows. The format is versioned in
+  [`docs/export-format.md`](docs/export-format.md).
+- **Deletion is the exception to retiring data.** Most of the app soft-deletes or retires (interests,
+  undoable votes, soft-unsubscribed feeds). Account deletion really removes the account, and each
+  workspace where the reader is the only member with all its personal data. Shared items, their
+  enrichments and shared caches stay because they belong to no one; `llm_usage` keeps its counts with
+  `workspace_id` cleared. In a shared workspace the workspace stays for the other members, the
+  reader's votes and credentials go, and history that named them is anonymised (`on delete set null`).
+  It all happens in one transaction, and the last instance admin cannot delete their account.
+
 ### Secrets
 
 - **Stored encrypted:** the mailbox password, the Bluesky app password, the Mastodon token and
