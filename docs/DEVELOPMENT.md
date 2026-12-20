@@ -922,6 +922,61 @@ lf filter import --workspace W filter.json --mode replace --apply   # makes them
   models, headless Firefox and Chromium) writes them under `var/`; the README's
   come from there.
 
+## Demo data
+
+`pnpm lf demo seed` fills a scratch database with five consecutive days of
+realistic, fictional content (all URLs on `.example` domains), pre-seeded
+enrichments, deterministic embeddings and social digests, then builds every
+edition through the real build code. No model endpoints are called.
+
+It refuses `LF_DB_NAME=gf` outright, and it refuses any database that already
+has workspaces unless it is marked as a demo database (`instance_setting` key
+`demo.seed`). Re-running on a marked demo database resets its tables and seeds
+from scratch.
+
+### Create, seed and browse a demo instance
+
+```sh
+# 1. Create a scratch database on the local dev Postgres.
+PGPASSWORD=postgres psql -h 127.0.0.1 -p 55432 -U postgres -d postgres \
+  -c 'create database lf_demo'
+
+# 2. Bootstrap roles/schemas, migrate and seed (default --today: 2026-12-18).
+export LF_DB_NAME=lf_demo
+export LF_SECRETS_KEY="$(pnpm lf secrets generate-key)"
+pnpm lf bootstrap
+pnpm lf migrate
+pnpm lf demo seed --today 2026-12-18
+
+# 3. Start the core on a spare loopback port. LF_JOBS=off keeps the demo
+#    read-only and preserves the in-progress run shown by running@demo.example.
+LF_PORT=47811 LF_PUBLIC_BASE_URL=http://127.0.0.1:47811 LF_JOBS=off pnpm core
+```
+
+Open `http://127.0.0.1:47811/login` and sign in with any of the demo accounts.
+All active accounts share the fixed demo password `demo-lightcone-2026`:
+
+| Email | Workspace | What it shows |
+|---|---|---|
+| `reader@demo.example` | Morning Desk | Five days of editions across Hacker News, four feed folders, newsletters (including a split link digest) and Reddit; social reactions and topics; healthy, failing, dead and unsubscribed feeds; likes, lesses, theme votes, accepted/retired interests, pending proposals, a muted topic and a text mute; devices and a feed-reader token; hostile title/URL/RTL/HTML cases. |
+| `fresh@demo.example` | Blank Slate | Today with no sources, runs or editions. |
+| `running@demo.example` | Live Build | Today with a run in progress. |
+| `failed@demo.example` | Broken Step | Today with a failed enrichment step. |
+| `admin@demo.example` | Admin Desk | Instance admin, with Settings → Models and Settings → Schedule. |
+
+Seeding also creates a pending invite for `invited@demo.example` with a valid
+one-time setup link at `/setup/demo-setup-lightcone-forest-2026` (opening the
+page does not use the link; setting a password does), and a working Atom/JSON
+feed token `lf_demo_feed_token_morning_desk_2026`.
+
+### Determinism
+
+The same `--today` date produces the same workspaces, item IDs, story groups,
+scores, leads, briefs, social topics and left-out reasons. Values that still
+vary between runs are the scrypt password salts, the `exp` timestamps signed
+into feedback links (60 days from the build time), and the setup token's expiry
+timestamp (30 days from seed time).
+
 ## Environment
 
 | Variable               | Default       |
