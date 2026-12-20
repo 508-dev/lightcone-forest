@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { Hono } from 'hono';
 import type { Kysely } from 'kysely';
 import type { Database } from '../src/db/types.ts';
 import { readConfig } from '../src/config.ts';
@@ -7,22 +8,24 @@ import { createApp } from '../src/server/app.ts';
 import {
   checkRouteCoverage,
   EXCLUDED_ROUTES,
+  extractGetCapableRoutes,
   SCREENSHOT_TARGETS,
   screenshotFilename,
 } from '../src/screenshots/plan.ts';
 import { renderContactSheet, type ScreenshotManifest } from '../src/screenshots/contact-sheet.ts';
+import { extractFeedbackPath } from '../scripts/screenshots.ts';
 
 describe('screenshot harness route coverage (#9)', () => {
-  it('covers every UI GET route or explicitly excludes it with a reason', () => {
+  it('covers every UI GET-capable route (GET, ALL, on, sub-apps) or explicitly excludes it with a reason', () => {
     const config = readConfig();
     const dummyDb = {} as Kysely<Database>;
     const app = createApp({ config, appDb: dummyDb, systemDb: dummyDb });
 
-    const getRoutes = [...new Set(app.routes.filter((r) => r.method === 'GET').map((r) => r.path))].sort();
-    assert.ok(getRoutes.length > 0, 'expected GET routes on the core app');
+    const getRoutes = extractGetCapableRoutes(app.routes);
+    assert.ok(getRoutes.length > 0, 'expected GET-capable routes on the core app');
 
     const report = checkRouteCoverage(getRoutes);
-    assert.deepEqual(report.missing, [], `Uncovered GET routes: ${report.missing.join(', ')}`);
+    assert.deepEqual(report.missing, [], `Uncovered GET-capable routes: ${report.missing.join(', ')}`);
     assert.deepEqual(report.unknownTargets, [], `Screenshot targets for non-existent routes: ${report.unknownTargets.join(', ')}`);
     assert.deepEqual(report.unknownExcluded, [], `Excluded routes that do not exist: ${report.unknownExcluded.join(', ')}`);
     assert.deepEqual(report.overlapping, [], `Routes both captured and excluded: ${report.overlapping.join(', ')}`);
@@ -30,6 +33,19 @@ describe('screenshot harness route coverage (#9)', () => {
     for (const [route, reason] of Object.entries(EXCLUDED_ROUTES)) {
       assert.ok(reason.trim().length >= 10, `Excluded route ${route} needs a clear reason`);
     }
+  });
+
+  it('catches routes registered via app.all, app.on, and mounted sub-apps', () => {
+    const root = new Hono();
+    root.use('*', async (_c, next) => next());
+    root.all('/via-all', (c) => c.text('ok'));
+    root.on(['GET', 'POST'], '/via-on', (c) => c.text('ok'));
+    const sub = new Hono();
+    sub.get('/nested', (c) => c.text('ok'));
+    root.route('/sub', sub);
+
+    const routes = extractGetCapableRoutes(root.routes);
+    assert.deepEqual(routes, ['/sub/nested', '/via-all', '/via-on']);
   });
 
   it('has unique (page, state) slugs, valid filenames, and JS-off coverage for edition, Today, and feedback', () => {
@@ -97,5 +113,22 @@ describe('screenshot harness route coverage (#9)', () => {
     assert.ok(html.includes('today--done-nojs--1280--dark.png'));
     assert.ok(html.includes('JS off'));
     assert.ok(!html.includes('<script>bad</script>'), 'contact sheet must escape labels');
+  });
+
+  it('extracts feedback paths from relative or any loopback-port href, ignoring foreign origins', () => {
+    assert.equal(extractFeedbackPath('<a href="/f/abc_1.def-2">Like</a>'), '/f/abc_1.def-2');
+    assert.equal(
+      extractFeedbackPath('<a href="http://127.0.0.1:47811/f/abc_1.def-2">Like</a>'),
+      '/f/abc_1.def-2',
+    );
+    assert.equal(
+      extractFeedbackPath('<a href="http://localhost:47819/f/abc_1.def-2">Like</a>'),
+      '/f/abc_1.def-2',
+    );
+    assert.equal(
+      extractFeedbackPath('<a href="http://[::1]:47812/f/abc_1.def-2">Like</a>'),
+      '/f/abc_1.def-2',
+    );
+    assert.equal(extractFeedbackPath('<a href="https://other.example/f/abc_1.def-2">Like</a>'), '');
   });
 });
