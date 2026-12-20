@@ -148,8 +148,8 @@ Today shows the next edition's time, or "Schedule off".
   window, scheduled runs start within that many minutes before their slot, spread deterministically
   per workspace, so editions are ready by the slot instead of starting at it. A start never goes
   before the end of the edition day in the workspace's time zone, or for Hacker News subscribers
-  before two hours after that UTC day ends. Catch-up and clock changes work as before, and a local
-  day still runs at most once.
+  before two hours after that UTC day ends, and never later than the slot itself. Catch-up and clock
+  changes work as before, and a local day still runs at most once.
 - `LF_JOBS=off` turns off the job runner and the schedule.
 - `docker compose exec core lf-entrypoint lf schedule status` lists every workspace's schedule
   and next run.
@@ -172,8 +172,9 @@ alone.
   Settings → Models Test uses a small reserved slot so it does not wait behind pipeline calls.
 - Shared items are enriched once: a second workspace that needs the same item waits for the first
   and picks up the stored result, and shared theme caches and grouping answers for shared-item
-  pairs are claimed the same way. Deterministic failures are remembered for about a day; transient
-  failures are retried. Shared feeds and Hacker News days keep their existing fetch claims.
+  pairs are claimed the same way. Item-specific failures (invalid JSON, an empty vector) are
+  remembered for about a day; configuration, network, timeout and server failures are retried.
+  Shared feeds and Hacker News days keep their existing fetch claims.
 
 ## Deleting and exporting an account
 

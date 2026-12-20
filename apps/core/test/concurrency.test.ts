@@ -10,7 +10,9 @@ import { requestProposals } from '../src/interests/jobs.ts';
 import { requestReembed, runReembedJob } from '../src/models/reembed.ts';
 import { pipelineHandlers } from '../src/pipeline/steps.ts';
 import { configureModelConcurrency } from '../src/models/concurrency.ts';
-import { configureJobConcurrency } from '../src/enrich/claim.ts';
+import { configureJobConcurrency, withWorkClaim } from '../src/enrich/claim.ts';
+import { inputHash } from '../src/enrich/hash.ts';
+import { storyEmbeddingInput } from '../src/enrich/embedding.ts';
 import { checkChat } from '../src/models/check.ts';
 import { chatLlm } from '../src/enrich/llm.ts';
 import { embedOnce, ensureThemeEmbeddings } from '../src/enrich/embedding.ts';
@@ -836,24 +838,296 @@ test('an interactive model check uses the reserved slot and does not wait behind
 });
 
 
-test('re-embedding waits for active runs to finish before re-embedding', { timeout: 20_000 }, async () => {
+test('Stop does not store a failed row for aborted shared work', { timeout: 30_000 }, async () => {
+  configureModelConcurrency({ chat: 1, embedding: 1 });
+  let firstCall!: () => void;
+  const firstStarted = new Promise<void>(resolve => { firstCall = resolve; });
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    res.setHeader('content-type', 'application/json');
+    if (req.url?.endsWith('/models')) return res.end('{"data":[]}');
+    if (req.url?.endsWith('/chat/completions')) {
+      firstCall();
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, 5000);
+        res.on('close', () => { clearTimeout(timer); resolve(); });
+      });
+      if (!res.destroyed && !res.writableEnded) res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ summary: 'Late.', one_line: 'Late.', key_points: [] }) } }] }));
+      return;
+    }
+    if (req.url?.endsWith('/embeddings')) return res.end(JSON.stringify({ data: [{ index: 0, embedding: [1, 0, 0] }] }));
+    res.statusCode = 404;
+    res.end('{}');
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
+  const t = await setupTestDb();
+  let jobs: Awaited<ReturnType<typeof startJobs>> | undefined;
+  try {
+    const ws = await createWorkspaceUser(t.systemDb, 'Abort no row', 'reader');
+    const sourceId = (await sql<{ id: string }>`insert into source(kind,platform,key,scope)
+      values('rss','rss','abort-shared','shared') returning id`.execute(t.systemDb)).rows[0]!.id;
+    await sql`insert into subscription(workspace_id,source_id) values(${ws.workspaceId},${sourceId})`.execute(t.systemDb);
+    await ingestSource(t.systemDb, sourceId, [{
+      sourcePlatform: 'rss', sourceId: 'abort-item', type: 'article', title: 'Abort story',
+      url: 'https://article.example.test/abort', published: '2026-03-11T12:00:00.000Z',
+      content: `ABORT-0 ${'A synthetic article paragraph about a small public library change with enough words to stand alone. '.repeat(15)}`,
+    }]);
+    const config = { ...readConfig(), db: t.config };
+    const enrich = enrichFor(`http://127.0.0.1:${port}/v1`);
+    jobs = await startJobs(t.systemPool, t.systemDb, pipelineHandlers(t.systemDb, config, { enrich }), true, enrich, { concurrency: 2 });
+    const run = await requestRun(t.systemDb, ws.workspaceId, ws.userId, '2026-03-11', ['enrich']);
+    await firstStarted;
+    await cancelRun(t.systemDb, ws.workspaceId, run.id);
+    await waitFor(
+      async () => (await sql<{ status: string }>`select status from pipeline_run where id=${run.id}`.execute(t.systemDb)).rows[0]!.status,
+      status => status === 'cancelled',
+      10_000,
+    );
+    const summaryRows = (await sql<{ status: string }>`select status from enrichment where kind='article_summary'`.execute(t.systemDb)).rows;
+    assert.deepEqual(summaryRows, [], 'an aborted model call stores no failed row');
+  } finally {
+    if (jobs) await jobs.stop();
+    await closeServer(server);
+    await teardownTestDb(t);
+    configureJobConcurrency(1);
+    configureModelConcurrency({ chat: 1, embedding: 1 });
+  }
+});
+
+test('a stored transient failed row is retried by a waiter with claims active', { timeout: 30_000 }, async () => {
+  configureModelConcurrency({ chat: 1, embedding: 1 });
+  let chatCalls = 0;
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    res.setHeader('content-type', 'application/json');
+    if (req.url?.endsWith('/models')) return res.end('{"data":[]}');
+    const body = raw ? JSON.parse(raw) as Record<string, unknown> : {};
+    if (req.url?.endsWith('/chat/completions')) {
+      chatCalls++;
+      return res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ summary: 'Recovered summary.', one_line: 'Recovered gist.', key_points: [] }) } }] }));
+    }
+    if (req.url?.endsWith('/embeddings')) {
+      const inputs = (Array.isArray(body.input) ? body.input : [body.input]) as string[];
+      return res.end(JSON.stringify({ data: inputs.map((_text, index) => ({ index, embedding: [1, 0, 0] })) }));
+    }
+    res.statusCode = 404;
+    res.end('{}');
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
+  const t = await setupTestDb();
+  let jobs: Awaited<ReturnType<typeof startJobs>> | undefined;
+  try {
+    const ws = await createWorkspaceUser(t.systemDb, 'Transient row', 'reader');
+    const sourceId = (await sql<{ id: string }>`insert into source(kind,platform,key,scope)
+      values('rss','rss','transient-shared','shared') returning id`.execute(t.systemDb)).rows[0]!.id;
+    await sql`insert into subscription(workspace_id,source_id) values(${ws.workspaceId},${sourceId})`.execute(t.systemDb);
+    const content = `RETRY-0 ${'A synthetic article paragraph about a small public library change with enough words to stand alone. '.repeat(15)}`;
+    await ingestSource(t.systemDb, sourceId, [{
+      sourcePlatform: 'rss', sourceId: 'retry-item', type: 'article', title: 'Retry story',
+      url: 'https://article.example.test/retry', published: '2026-03-12T12:00:00.000Z', content,
+    }]);
+    const itemId = (await sql<{ id: string }>`select id from item where source_item_id='retry-item'`.execute(t.systemDb)).rows[0]!.id;
+    const hash = inputHash('v3', content);
+    await sql`insert into enrichment(item_id, kind, input_hash, prompt_version, model, status, error)
+      values(${itemId}, 'article_summary', ${hash}, 'v3', 'test-chat', 'failed', 'model-http-503')`.execute(t.systemDb);
+    const config = { ...readConfig(), db: t.config };
+    const enrich = enrichFor(`http://127.0.0.1:${port}/v1`);
+    jobs = await startJobs(t.systemPool, t.systemDb, pipelineHandlers(t.systemDb, config, { enrich }), true, enrich, { concurrency: 4 });
+    const run = await requestRun(t.systemDb, ws.workspaceId, ws.userId, '2026-03-12', ['enrich']);
+    await waitFor(
+      async () => (await sql<{ status: string }>`select status from pipeline_run where id=${run.id}`.execute(t.systemDb)).rows[0]!.status,
+      status => status === 'done',
+      15_000,
+    );
+    assert.equal(chatCalls, 1, 'the transient failed row was retried once');
+    const row = (await sql<{ status: string }>`select status from enrichment where item_id=${itemId} and kind='article_summary'`.execute(t.systemDb)).rows[0]!;
+    assert.equal(row.status, 'done');
+  } finally {
+    if (jobs) await jobs.stop();
+    await closeServer(server);
+    await teardownTestDb(t);
+    configureJobConcurrency(1);
+    configureModelConcurrency({ chat: 1, embedding: 1 });
+  }
+});
+
+test('a bad API key failure is not negatively cached: fixing the key lets the next run succeed', { timeout: 20_000 }, async () => {
+  configureModelConcurrency({ chat: 1, embedding: 1 });
+  let badKey = true;
+  let successfulChats = 0;
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    res.setHeader('content-type', 'application/json');
+    if (req.url?.endsWith('/models')) return res.end('{"data":[]}');
+    const body = raw ? JSON.parse(raw) as Record<string, unknown> : {};
+    if (req.url?.endsWith('/chat/completions')) {
+      if (badKey) { res.statusCode = 401; return res.end('{"error":"invalid api key"}'); }
+      successfulChats++;
+      return res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ summary: 'Fixed summary.', one_line: 'Fixed gist.', key_points: [] }) } }] }));
+    }
+    if (req.url?.endsWith('/embeddings')) {
+      const inputs = (Array.isArray(body.input) ? body.input : [body.input]) as string[];
+      return res.end(JSON.stringify({ data: inputs.map((_text, index) => ({ index, embedding: [1, 0, 0] })) }));
+    }
+    res.statusCode = 404;
+    res.end('{}');
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
+  const t = await setupTestDb();
+  let jobs: Awaited<ReturnType<typeof startJobs>> | undefined;
+  try {
+    const ws = await createWorkspaceUser(t.systemDb, 'Bad key workspace', 'reader');
+    const sourceId = (await sql<{ id: string }>`insert into source(kind,platform,key,scope)
+      values('rss','rss','bad-key-shared','shared') returning id`.execute(t.systemDb)).rows[0]!.id;
+    await sql`insert into subscription(workspace_id,source_id) values(${ws.workspaceId},${sourceId})`.execute(t.systemDb);
+    await ingestSource(t.systemDb, sourceId, [{
+      sourcePlatform: 'rss', sourceId: 'bad-key-item', type: 'article', title: 'Bad key story',
+      url: 'https://article.example.test/bad-key', published: '2026-03-13T12:00:00.000Z',
+      content: `KEY-0 ${'A synthetic article paragraph about a small public library change with enough words to stand alone. '.repeat(15)}`,
+    }]);
+    const config = { ...readConfig(), db: t.config };
+    const enrich = enrichFor(`http://127.0.0.1:${port}/v1`);
+    jobs = await startJobs(t.systemPool, t.systemDb, pipelineHandlers(t.systemDb, config, { enrich }), true, enrich, { concurrency: 4 });
+    const first = await requestRun(t.systemDb, ws.workspaceId, ws.userId, '2026-03-13', ['enrich']);
+    await waitFor(
+      async () => (await sql<{ status: string }>`select status from pipeline_run where id=${first.id}`.execute(t.systemDb)).rows[0]!.status,
+      status => status === 'failed',
+      15_000,
+    );
+    const failed = (await sql<{ status: string; error: string }>`select status, error from enrichment where kind='article_summary'`.execute(t.systemDb)).rows[0]!;
+    assert.deepEqual([failed.status, failed.error], ['failed', 'model-http-401']);
+    badKey = false;
+    const second = await requestRun(t.systemDb, ws.workspaceId, ws.userId, '2026-03-13', ['enrich']);
+    await waitFor(
+      async () => (await sql<{ status: string }>`select status from pipeline_run where id=${second.id}`.execute(t.systemDb)).rows[0]!.status,
+      status => status === 'done',
+      15_000,
+    );
+    assert.ok(successfulChats >= 1);
+    const fixed = (await sql<{ status: string }>`select status from enrichment where kind='article_summary'`.execute(t.systemDb)).rows[0]!;
+    assert.equal(fixed.status, 'done');
+  } finally {
+    if (jobs) await jobs.stop();
+    await closeServer(server);
+    await teardownTestDb(t);
+    configureJobConcurrency(1);
+    configureModelConcurrency({ chat: 1, embedding: 1 });
+  }
+});
+
+for (const concurrency of [1, 4]) {
+  test(`re-embedding during a run finishes and leaves no stale-model vector at job concurrency ${concurrency}`, { timeout: 30_000 }, async () => {
+    configureModelConcurrency({ chat: 1, embedding: 2 });
+    let oldModelStarted!: () => void;
+    const oldStarted = new Promise<void>(resolve => { oldModelStarted = resolve; });
+    const requestedModels: string[] = [];
+    const server = createServer(async (req, res) => {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      res.setHeader('content-type', 'application/json');
+      if (req.url?.endsWith('/models')) return res.end('{"data":[]}');
+      if (req.url?.endsWith('/embeddings')) {
+        const body = raw ? JSON.parse(raw) as Record<string, unknown> : {};
+        const model = String(body.model ?? '');
+        requestedModels.push(model);
+        const inputs = (Array.isArray(body.input) ? body.input : [body.input]) as string[];
+        if (model === 'old-run-model') {
+          oldModelStarted();
+          await delay(800);
+          return res.end(JSON.stringify({ data: inputs.map((_text, index) => ({ index, embedding: [0, 1] })) }));
+        }
+        await delay(20);
+        return res.end(JSON.stringify({ data: inputs.map((_text, index) => ({ index, embedding: [1, 0] })) }));
+      }
+      if (req.url?.endsWith('/chat/completions')) {
+        return res.end(JSON.stringify({ choices: [{ message: { content: '{"answer":"yes"}' } }] }));
+      }
+      res.statusCode = 404;
+      res.end('{}');
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const url = `http://127.0.0.1:${port}/v1`;
+    const t = await setupTestDb();
+    let jobs: Awaited<ReturnType<typeof startJobs>> | undefined;
+    try {
+      const ws = await createWorkspaceUser(t.systemDb, `Reembed race ${concurrency}`, 'reader');
+      const sourceId = (await sql<{ id: string }>`insert into source(kind,platform,key,scope,owner_workspace_id,config)
+        values('rss','rss','race-source','personal',${ws.workspaceId},'{}'::jsonb) returning id`.execute(t.systemDb)).rows[0]!.id;
+      await sql`insert into subscription(workspace_id,source_id) values(${ws.workspaceId},${sourceId})`.execute(t.systemDb);
+      const content = `RACE-0 ${'A synthetic article paragraph about a small public library change with enough words to stand alone. '.repeat(15)}`;
+      const title = 'Race story';
+      const raceDay = new Date().toISOString().slice(0, 10);
+      const racePublished = new Date(Date.now() - 60 * 60_000).toISOString();
+      await ingestSource(t.systemDb, sourceId, [{
+        sourcePlatform: 'rss', sourceId: 'race-item', type: 'article', title,
+        url: 'https://article.example.test/race', published: racePublished, content,
+      }]);
+      const itemId = (await sql<{ id: string }>`select id from item where source_item_id='race-item'`.execute(t.systemDb)).rows[0]!.id;
+      const input = storyEmbeddingInput(title, 'Seed gist.', 'Seed summary.');
+      const embeddingHash = inputHash('v1', input);
+      await sql`insert into enrichment(item_id, kind, input_hash, prompt_version, model, status, output)
+        values(${itemId}, 'article_text', ${inputHash('v1', `own-content:race-item:${content}`)}, 'v1', 'readability', 'done',
+          ${JSON.stringify({ text: content })}::jsonb)`.execute(t.systemDb);
+      await sql`insert into enrichment(item_id, kind, input_hash, prompt_version, model, status, output)
+        values(${itemId}, 'article_summary', ${inputHash('v3', content)}, 'v3', 'chat-model', 'done',
+          ${JSON.stringify({ summary: 'Seed summary.', one_line: 'Seed gist.', key_points: [] })}::jsonb)`.execute(t.systemDb);
+      await sql`insert into enrichment(item_id, kind, input_hash, prompt_version, model, status, output)
+        values(${itemId}, 'embedding', ${embeddingHash}, 'v1', 'old-model', 'done', ${JSON.stringify({ embedding: [0, 1] })}::jsonb)`.execute(t.systemDb);
+      const oldCfg = { ...enrichFor(url), embedding: { baseUrl: url, model: 'old-run-model' } };
+      const config = { ...readConfig(), db: t.config };
+      jobs = await startJobs(t.systemPool, t.systemDb, pipelineHandlers(t.systemDb, config, { enrich: oldCfg }), true, oldCfg, { concurrency });
+      const run = await requestRun(t.systemDb, ws.workspaceId, ws.userId, raceDay, ['enrich']);
+      await oldStarted;
+      // The admin saves a new embedding model while the run is still mid-call, then requests a re-embed.
+      await sql`insert into instance_setting(key, value) values('models', ${JSON.stringify({ embedding: { baseUrl: url, model: 'new-model' } })}::jsonb)
+        on conflict (key) do update set value = excluded.value, updated_at = now()`.execute(t.systemDb);
+      const job = await requestReembed(t.systemDb, ws.userId, 'new-model');
+      await waitFor(
+        async () => (await sql<{ status: string }>`select status from embedding_job where id=${job.id}`.execute(t.systemDb)).rows[0]!.status,
+        status => status === 'done' || status === 'failed',
+        20_000,
+      );
+      await waitFor(
+        async () => (await sql<{ status: string }>`select status from pipeline_run where id=${run.id}`.execute(t.systemDb)).rows[0]!.status,
+        status => status === 'done' || status === 'failed' || status === 'cancelled',
+        20_000,
+      );
+      assert.equal((await sql<{ status: string }>`select status from embedding_job where id=${job.id}`.execute(t.systemDb)).rows[0]!.status, 'done');
+      assert.equal((await sql<{ status: string }>`select status from pipeline_run where id=${run.id}`.execute(t.systemDb)).rows[0]!.status, 'done');
+      const vectors = (await sql<{ model: string; output: { embedding?: number[] } }>`select model, output from enrichment
+        where item_id=${itemId} and kind='embedding' and input_hash=${embeddingHash} and prompt_version='v1'`.execute(t.systemDb)).rows;
+      assert.equal(vectors.length, 1);
+      assert.equal(vectors[0]!.model, 'new-model');
+      assert.deepEqual(vectors[0]!.output.embedding, [1, 0]);
+      assert.ok(requestedModels.includes('new-model'));
+    } finally {
+      if (jobs) await jobs.stop();
+      await closeServer(server);
+      await teardownTestDb(t);
+      configureJobConcurrency(1);
+      configureModelConcurrency({ chat: 1, embedding: 1 });
+    }
+  });
+}
+
+test('a caller that loses its lease is told it no longer owns the claim', { timeout: 15_000 }, async () => {
+  configureJobConcurrency(2);
   const t = await setupTestDb();
   try {
-    const ws = await createWorkspaceUser(t.systemDb, 'Reembed wait', 'reader');
-    const run = await requestRun(t.systemDb, ws.workspaceId, ws.userId, '2026-03-10', ['feeds']);
-    const job = await requestReembed(t.systemDb, ws.userId, 'new-model');
-    let done = false;
-    const running = runReembedJob(t.systemDb, enrichFor('http://127.0.0.1:1/v1'), { id: job.id }).then(() => { done = true; });
-    await delay(700);
-    assert.equal(done, false, 're-embedding waits while a run is active');
-    const row = (await sql<{ status: string; message: string }>`select status, message from embedding_job where id=${job.id}`.execute(t.systemDb)).rows[0]!;
-    assert.equal(row.status, 'running');
-    assert.match(row.message, /Waiting for 1 active run/);
-    await sql`update pipeline_run set status='done', finished_at=now() where id=${run.id}`.execute(t.systemDb);
-    await running;
-    assert.equal(done, true);
-    const finished = (await sql<{ status: string }>`select status from embedding_job where id=${job.id}`.execute(t.systemDb)).rows[0]!;
-    assert.equal(finished.status, 'done');
+    const result = await withWorkClaim(t.systemDb, true, ['ownership-test'], { leaseMs: 200 }, async info => {
+      assert.equal(await info.stillOwns(), true);
+      await sql`delete from work_claim where key='ownership-test'`.execute(t.systemDb);
+      assert.equal(await info.stillOwns(), false);
+      return 'checked';
+    });
+    assert.equal(result, 'checked');
   } finally {
     configureJobConcurrency(1);
     await teardownTestDb(t);

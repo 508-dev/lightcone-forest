@@ -1,5 +1,6 @@
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
+import { withLegacyEnv } from '../env.ts';
 
 export interface EnrichmentRow {
   id: string;
@@ -80,7 +81,41 @@ export interface NewEnrichment {
   updated_at?: Date;
 }
 
+/**
+ * The instance's current embedding model, read at write time: saved Settings → Models first, then the
+ * environment, then the latest embedding job. Used to stop a run that still holds old settings from
+ * overwriting a vector written by the current model (for example while re-embedding runs).
+ */
+export async function currentEmbeddingModel(db: Kysely<Database>): Promise<string> {
+  try {
+    const saved = (await sql<{ value: { embedding?: { model?: string } } | null }>`
+      select value from instance_setting where key = 'models'`.execute(db)).rows[0]?.value?.embedding?.model?.trim();
+    if (saved) return saved;
+    const fromEnv = (withLegacyEnv(process.env).LF_EMBEDDING_MODEL ?? '').trim();
+    if (fromEnv) return fromEnv;
+    const job = (await sql<{ model: string }>`select model from embedding_job
+      where status in ('queued','running','done') order by created_at desc, id desc limit 1`.execute(db)).rows[0];
+    return job?.model?.trim() ?? '';
+  } catch {
+    return '';
+  }
+}
+
 export async function insertEnrichment(db: Kysely<Database>, e: NewEnrichment): Promise<void> {
+  if (e.kind === 'embedding' || e.kind === 'embedding_query') {
+    const current = await currentEmbeddingModel(db);
+    await sql`
+      insert into enrichment (item_id, kind, input_hash, prompt_version, model, status, output, error)
+      values (${e.itemId}, ${e.kind}, ${e.inputHash}, ${e.promptVersion}, ${e.model}, ${e.status},
+              ${e.output == null ? null : JSON.stringify(e.output)}, ${e.error})
+      on conflict (item_id, kind, input_hash, prompt_version) do update set
+        model = excluded.model, status = excluded.status, output = excluded.output,
+        error = excluded.error, updated_at = now()
+      where not (enrichment.status = 'done' and ${current} <> '' and enrichment.model = ${current}
+        and excluded.model <> ${current})
+    `.execute(db);
+    return;
+  }
   await sql`
     insert into enrichment (item_id, kind, input_hash, prompt_version, model, status, output, error)
     values (${e.itemId}, ${e.kind}, ${e.inputHash}, ${e.promptVersion}, ${e.model}, ${e.status},

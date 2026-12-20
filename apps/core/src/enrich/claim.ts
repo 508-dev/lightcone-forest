@@ -116,10 +116,20 @@ function startRenewal(db: Kysely<Database>, keys: readonly string[], holder: str
     running = true;
     void sql`update work_claim set expires_at = now() + (${leaseMs} * interval '1 millisecond'), updated_at = now()
       where key = any(${keys}::text[]) and holder = ${holder}`.execute(db)
-      .catch(() => {})
+      .catch(() => { console.warn('Shared-work lease renewal failed; another caller may take over the work.'); })
       .finally(() => { running = false; });
   }, Math.max(50, Math.floor(leaseMs / 3)));
   return () => clearInterval(timer);
+}
+
+export function logLeaseLost(): void {
+  console.warn('Shared-work lease was lost before the result was written; skipping the write.');
+}
+
+export interface ClaimWorkInfo {
+  waited: boolean;
+  /** True while this caller still holds every key of its shared lease (always true without a claim). */
+  stillOwns: () => Promise<boolean>;
 }
 
 /**
@@ -131,19 +141,20 @@ export async function withWorkClaim<T>(
   shared: boolean,
   keys: readonly string[],
   opts: WorkClaimOptions<T>,
-  work: (info: { waited: boolean }) => Promise<T>,
+  work: (info: ClaimWorkInfo) => Promise<T>,
 ): Promise<T> {
   const check = async (): Promise<ClaimAdoption<T> | null> => opts.check ? opts.check(db) : null;
   const noClaim = async (): Promise<T> => {
     const adopted = await check();
     if (adopted) return adopted.value;
-    return work({ waited: false });
+    return work({ waited: false, stillOwns: async () => true });
   };
   if (!shared || keys.length === 0 || !claimsActive() || db.isTransaction) return noClaim();
   const uniqueKeys = [...new Set(keys)].sort();
   const leaseMs = opts.leaseMs ?? DEFAULT_LEASE_MS;
   const pollMs = opts.pollMs ?? DEFAULT_POLL_MS;
   let waited = false;
+  let polls = 0;
   for (;;) {
     throwIfAborted(opts.signal);
     const adoptedBefore = await check();
@@ -154,20 +165,30 @@ export async function withWorkClaim<T>(
       try {
         const adoptedAfter = await check();
         if (adoptedAfter) return adoptedAfter.value;
-        return await work({ waited });
+        const stillOwns = async () => {
+          const rows = (await sql<{ key: string }>`select key from work_claim
+            where key = any(${uniqueKeys}::text[]) and holder = ${holder}`.execute(db)).rows;
+          return rows.length === uniqueKeys.length;
+        };
+        return await work({ waited, stillOwns });
       } finally {
         stopRenewal();
         await releaseKeys(db, uniqueKeys, holder).catch(() => {});
       }
     }
     waited = true;
-    await abortableSleep(pollMs, opts.signal);
+    polls++;
+    const backoff = Math.min(1000, pollMs * 2 ** Math.min(polls - 1, 2));
+    const jitter = 0.75 + Math.random() * 0.5;
+    await abortableSleep(Math.round(backoff * jitter), opts.signal);
   }
 }
 
-const TRANSIENT_ERROR = /^(model-timeout|model-error|model-http-(408|429|5\d\d))$/;
-export function isTransientModelError(error: string | null | undefined): boolean {
-  return typeof error === 'string' && TRANSIENT_ERROR.test(error);
+// Only item-specific failures are negatively cached. Configuration errors (400/401/403/404, no
+// model), timeouts and server errors stay retryable so fixing the setting or endpoint recovers.
+const NEGATIVE_CACHE_ERRORS = new Set(['model-invalid-json', 'model-no-vector', 'model-bad-vectors']);
+export function isNegativeCacheableError(error: string | null | undefined): boolean {
+  return typeof error === 'string' && NEGATIVE_CACHE_ERRORS.has(error);
 }
 
 export function isRecentFailure(row: Pick<EnrichmentRow, 'updated_at'>, now = Date.now()): boolean {
@@ -188,6 +209,6 @@ export function adoptStoredStatus(row: EnrichmentRow | null, opts: { claims: boo
   if (row.status === 'done') return 'skipped';
   if (!opts.claims) return null;
   if (row.status === 'unsupported') return 'unsupported';
-  if (row.status === 'failed' && opts.negativeCache && !isTransientModelError(row.error) && isRecentFailure(row, opts.now)) return 'failed';
+  if (row.status === 'failed' && opts.negativeCache && isNegativeCacheableError(row.error) && isRecentFailure(row, opts.now)) return 'failed';
   return null;
 }
