@@ -17,7 +17,7 @@ import { acquireSharedHost, noteHostResponse } from './host-limit.ts';
  *     (TOCTOU) gap between check and connect.
  */
 
-export type UnsupportedReason = 'blocked: not a public address' | 'too large' | 'too many redirects' | 'unsupported content type' | 'no article text found' | 'unsupported address';
+export type UnsupportedReason = 'blocked: not a public address' | 'blocked by robots.txt' | 'too large' | 'too many redirects' | 'unsupported content type' | 'no article text found' | 'unsupported address';
 export class UnsupportedContentError extends Error {
   readonly reason?: UnsupportedReason;
   constructor(message: string, reason?: UnsupportedReason) { super(message); this.reason = reason; }
@@ -165,6 +165,8 @@ export interface SsrfDeps {
   headers?: Record<string, string>;
   /** Refuse IP-literal hosts on every hop, including redirects (Reddit captures). */
   refuseIpLiterals?: boolean;
+  /** Optional article policy check, repeated for every redirect destination. */
+  beforeHop?: (url: URL) => Promise<void>;
 }
 
 const defaultFetchFn = (input: string, init?: RequestInit): Promise<Response> =>
@@ -231,6 +233,7 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
     if (deps.refuseIpLiterals && isIpLiteralHost(parsed.hostname)) {
       throw new UnsupportedContentError(`blocked IP-literal host ${parsed.hostname}`, 'blocked: not a public address');
     }
+    await deps.beforeHop?.(parsed);
     const releaseShared = await acquireSharedHost(parsed.hostname, signal);
     let release: (() => void) | undefined;
     try {
