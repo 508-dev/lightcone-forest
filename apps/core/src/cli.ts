@@ -35,8 +35,10 @@ import { assertNotGfDatabase, DEMO_DEFAULT_BASE_URL, DEMO_DEFAULT_TODAY, seedDem
 import { getSetting, setSetting, settingDefault, SETTING_KEYS } from './edition/settings.ts';
 import { all, one, parseArgs } from './args.ts';
 import type { Database } from './db/types.ts';
-import { assignPlan, createPlan, editPlan, LIMIT_LABELS, listPlans, validatePlanLimits, workspaceUsage, type LimitKey } from './quotas.ts';
+import { createPlan, editPlan, LIMIT_LABELS, listPlans, validatePlanLimits, workspaceUsage, type LimitKey } from './quotas.ts';
 import { configureFetchPolicyDb, fetchPolicy, normalizeOptOut, saveFetchPolicy } from './instance/fetch-policy.ts';
+import { ACCOUNT_SORTS, accountView, findAccountId, listAccounts, type AccountSort } from './console/queries.ts';
+import { assignWorkspacePlanCli, suspendAccount, unsuspendAccount } from './console/actions.ts';
 
 const USAGE = `Lightcone Forest CLI (lf)
 
@@ -52,7 +54,12 @@ const USAGE = `Lightcone Forest CLI (lf)
   lf users reset-link                --email E
   lf users list                      --workspace W
   lf users promote                   --email E
-  lf users disable                   --email E
+  lf users disable                   --email E (same as accounts suspend)
+  lf accounts list                   [--search Q] [--sort email|created|plan|last-edition|workspaces|suspended|last-sign-in]
+                                     [--dir asc|desc] [--page N] [--page-size N]
+  lf accounts show                   <email-or-id>   account facts, plan usage and recent runs
+  lf accounts suspend                <email-or-id> [--note TEXT]
+  lf accounts unsuspend              <email-or-id> [--note TEXT]
   lf account delete                  <email> [--yes]
                                     permanently delete an account and its personal data
                                     (asks for confirmation unless --yes)
@@ -285,7 +292,7 @@ async function runPlans(
     for (const flag of flags.keys()) if (!['workspace', 'plan'].includes(flag)) throw new Error(`Unknown option: --${flag}`);
     const workspace = one(flags, 'workspace'), plan = one(flags, 'plan');
     if (!workspace || !plan) throw new Error('plans assign requires --workspace W and --plan P');
-    printJson(await assignPlan(db, workspace, plan));
+    printJson(await assignWorkspacePlanCli(db, workspace, plan));
     return;
   }
   if (sub === 'usage') {
@@ -517,6 +524,70 @@ export async function main(): Promise<void> {
     return;
   }
 
+  if (command === 'accounts') {
+    const sub = positional[1];
+    if (!sub) throw new Error(`accounts requires a subcommand\n${USAGE}`);
+    const pool = createPool(config.db, config.db.system);
+    try {
+      const db = createKysely(pool);
+      {
+        if (sub === 'list') {
+          for (const flag of flags.keys()) {
+            if (!['search', 'sort', 'dir', 'page', 'page-size'].includes(flag)) throw new Error(`Unknown option: --${flag}`);
+          }
+          const search = one(flags, 'search');
+          const sortRaw = one(flags, 'sort');
+          const sort = sortRaw ? sortRaw.replace(/-/g, '_') : 'email';
+          if (!(ACCOUNT_SORTS as readonly string[]).includes(sort)) throw new Error(`Unknown sort field: ${sortRaw}`);
+          const dir = one(flags, 'dir') ?? 'asc';
+          if (dir !== 'asc' && dir !== 'desc') throw new Error('Use --dir asc or desc.');
+          const pageRaw = one(flags, 'page') ?? '1';
+          const sizeRaw = one(flags, 'page-size') ?? '25';
+          if (!/^\d+$/.test(pageRaw) || Number(pageRaw) < 1) throw new Error('Use --page with a whole number of 1 or more.');
+          if (!/^\d+$/.test(sizeRaw) || Number(sizeRaw) < 1 || Number(sizeRaw) > 1000) throw new Error('Use --page-size from 1 to 1000.');
+          const page = Number(pageRaw), pageSize = Number(sizeRaw);
+          const result = await listAccounts(db, { search, sort: sort as AccountSort, dir, limit: pageSize, offset: (page - 1) * pageSize });
+          printJson({ accounts: result.rows, total: result.total, page, pageSize });
+          return;
+        }
+        if (sub === 'show' || sub === 'suspend' || sub === 'unsuspend') {
+          for (const flag of flags.keys()) {
+            if (!['email', 'id', 'note'].includes(flag)) throw new Error(`Unknown option: --${flag}`);
+          }
+          const identifier = positional[2] ?? one(flags, 'email') ?? one(flags, 'id');
+          if (!identifier) throw new Error(`accounts ${sub} requires <email-or-id>`);
+          const userId = await findAccountId(db, identifier);
+          if (!userId) throw new Error('Account not found.');
+          if (sub === 'show') {
+            printJson(await accountView(db, userId));
+            return;
+          }
+          const note = one(flags, 'note');
+          if (sub === 'suspend') {
+            const result = await suspendAccount(db, userId, { actorUserId: null, source: 'cli', note });
+            if (!result.ok) {
+              if (result.error === 'last-admin') throw new Error('This is the last active instance admin and cannot be suspended. Make another account the instance admin first.');
+              throw new Error('Account not found.');
+            }
+            printJson({ suspended: true, changed: result.changed });
+            return;
+          }
+          const result = await unsuspendAccount(db, userId, { actorUserId: null, source: 'cli', note });
+          if (!result.ok) {
+            if (result.error === 'not-suspended') throw new Error('Account is not suspended.');
+            throw new Error('Account not found.');
+          }
+          printJson({ suspended: false });
+          return;
+        }
+        throw new Error(`unknown accounts command: ${sub}\n${USAGE}`);
+      }
+    } finally {
+      await pool.end();
+    }
+    return;
+  }
+
   if (command === 'account' && positional[1] === 'delete') {
     const address = positional[2] ?? one(flags, 'email');
     if (!address) throw new Error('account delete requires <email> (or use --email E)');
@@ -602,7 +673,7 @@ export async function main(): Promise<void> {
     if (!sub) throw new Error(`plans requires a subcommand\n${USAGE}`);
     const systemPool = createPool(config.db, config.db.system);
     try {
-      await withSystem(createKysely(systemPool), db => runPlans(db, sub, positional, flags));
+      await runPlans(createKysely(systemPool), sub, positional, flags);
     } finally {
       await systemPool.end();
     }
