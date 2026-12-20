@@ -96,7 +96,6 @@ export async function createFirstAdmin(db: Kysely<Database>, token: string, inpu
     if ((await sql`select 1 from workspace where slug = ${slugify(name)}`.execute(trx)).rows.length)
       return { workspace: 'A workspace with this name already exists. Choose another name.' };
     const ws = (await sql<{ id: string }>`insert into workspace (name, slug) values (${name}, ${slugify(name)}) returning id`.execute(trx)).rows[0]!;
-    await initializeSchedule(trx, ws.id);
     const user = (await sql<{ id: string }>`insert into app_user (workspace_id, handle, is_admin)
       values (${ws.id}, ${`reader-${randomUUID()}`}, true) returning id`.execute(trx)).rows[0]!;
     await sql`insert into membership (workspace_id, user_id, role) values (${ws.id}, ${user.id}, 'owner')`.execute(trx);
@@ -105,6 +104,7 @@ export async function createFirstAdmin(db: Kysely<Database>, token: string, inpu
       values (${user.id}, ${email}, ${normalizeEmail(email)}, ${passwordHash}, now())`.execute(trx);
     await sql`insert into workspace_setting (workspace_id, key, value)
       values (${ws.id}, 'edition.timezone', ${JSON.stringify(input.timezone.trim())}::jsonb)`.execute(trx);
+    await initializeSchedule(trx, ws.id, now);
     await sql`delete from instance_setting where key = ${SETUP_KEY}`.execute(trx);
     return newSession(trx, user.id);
   });
