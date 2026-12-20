@@ -9,6 +9,7 @@ import { parseFeed } from '../src/feeds/parse.ts';
 import { pollSource, feedErrorWords } from '../src/feeds/poll.ts';
 import { fetchGuardedRaw, type SsrfDeps } from '../src/enrich/ssrf.ts';
 import type { FeedConfig } from '../src/feeds/detect.ts';
+import { noteHostResponse } from '../src/enrich/host-limit.ts';
 const rss = '<rss version="2.0"><channel><title>Test</title><item><guid>001</guid><title>Title</title><link>https://example.com/story</link><description><![CDATA[<p>Hello &amp; world</p><script>bad()</script>]]></description></item></channel></rss>';
 let t: TestDb; let server: Server; let port: number;
 let status = 200; let seenHeaders: Record<string, string | string[] | undefined>; let location = 'http://127.0.0.1/private';
@@ -92,6 +93,24 @@ test('conditional GET, idempotent polls, 304, 429, 410 and ten failures', async 
   await sql`update source set config=${JSON.stringify(initial)} where id=${id}`.execute(t.systemDb);
   for(let i=0;i<10;i++) await poll(500,now+(i+1)*172800_000);
   assert.equal((await poll(200,now+30*172800_000)).skipped,true);
+});
+
+test('a paused host defers a feed immediately without counting a failure', {timeout:5000}, async () => {
+  const now = Date.now();
+  noteHostResponse('paused-feed.example', 429, '3600', now);
+  const config:FeedConfig = {url:'https://paused-feed.example/feed',title:'Paused',consecutiveErrors:4};
+  const source = (await sql<{id:string}>`insert into source(kind,platform,key,scope,config)
+    values ('rss','rss','paused-feed-test','shared',${JSON.stringify(config)}::jsonb) returning id`.execute(t.systemDb)).rows[0]!;
+  let sent = false;
+  const started = Date.now();
+  const result = await pollSource(t.systemDb, {...source, config}, {resolveFn:deps.resolveFn,fetchFn:async()=>{sent=true;return new Response(rss);}}, now);
+  assert.equal(result.skipped, true);
+  assert.equal(sent, false);
+  assert.ok(Date.now() - started < 1000);
+  const saved = (await sql<{config:FeedConfig}>`select config from source where id=${source.id}`.execute(t.systemDb)).rows[0]!.config;
+  assert.equal(saved.consecutiveErrors, 4);
+  assert.equal(saved.lastError, undefined);
+  assert.equal(Date.parse(saved.nextPollAt!), now + 3_600_000);
 });
 
 test('local fixture redirects are rechecked, capped; private literals refused', async () => {
