@@ -1,0 +1,258 @@
+/**
+ * Every read query behind the operator console (#29) lives here, so a reviewer can check them in one
+ * place. They return counts, dates, statuses, plan names and accounts' own email addresses only:
+ * never editions, items, titles, URLs, votes, interests, mutes, newsletters, captures or social
+ * handles. A test seeds marker strings into every content table and renders every console page and
+ * CSV to prove none of it can leak through these queries.
+ */
+import { sql, type Kysely } from 'kysely';
+import type { Database } from '../db/types.ts';
+import { normalizeEmail } from '../passwords.ts';
+import { workspaceUsage, type WorkspaceUsage } from '../quotas.ts';
+
+export const ACCOUNT_SORTS = ['email', 'created', 'plan', 'last_edition', 'workspaces', 'suspended', 'last_sign_in'] as const;
+export type AccountSort = typeof ACCOUNT_SORTS[number];
+
+export interface AccountRow {
+  id: string;
+  email: string;
+  created_at: Date;
+  plan: string;
+  /** Reserved for billing (#34); always null until then. */
+  billing_status: string | null;
+  last_edition_at: Date | null;
+  workspaces: number;
+  suspended_at: Date | null;
+  last_sign_in_at: Date | null;
+}
+
+export interface AccountDetailRow extends AccountRow {
+  workspace_id: string;
+  is_admin: boolean;
+}
+
+export interface RunSummary {
+  id: string;
+  status: string;
+  created_at: Date;
+  steps: string[];
+}
+
+export interface ActionRow {
+  id: string;
+  created_at: Date;
+  source: 'console' | 'cli';
+  action: string;
+  note: string | null;
+  detail: unknown;
+  actor_email: string | null;
+  target_email: string | null;
+}
+
+export interface AccountListOptions {
+  search?: string;
+  sort?: AccountSort;
+  dir?: 'asc' | 'desc';
+  limit?: number;
+  offset?: number;
+}
+
+function cleanSearch(value: string | undefined): string | null {
+  const text = value?.trim().toLowerCase() ?? '';
+  return text ? text : null;
+}
+
+/** One row per account that has a sign-in identity (email). */
+export async function listAccounts(
+  db: Kysely<Database>,
+  opts: AccountListOptions = {},
+): Promise<{ rows: AccountRow[]; total: number }> {
+  const search = cleanSearch(opts.search);
+  const sort = opts.sort && (ACCOUNT_SORTS as readonly string[]).includes(opts.sort) ? opts.sort : 'email';
+  const dir = opts.dir === 'desc' ? 'desc' : 'asc';
+  const limit = Math.min(1000, Math.max(1, Math.floor(opts.limit ?? 25)));
+  const offset = Math.max(0, Math.floor(opts.offset ?? 0));
+  const columns = {
+    email: sql`l.normalized_email`,
+    created: sql`l.created_at`,
+    plan: sql`w.plan`,
+    last_edition: sql`last_edition_at`,
+    workspaces: sql`workspaces`,
+    suspended: sql`(l.disabled_at is not null)`,
+    last_sign_in: sql`last_sign_in_at`,
+  } as const;
+  const order = columns[sort as AccountSort];
+  const direction = dir === 'desc' ? sql`desc` : sql`asc`;
+  const rows = (await sql<AccountRow>`
+    select u.id, l.email, l.created_at, w.plan,
+      null::text as billing_status,
+      (select max(e.created_at) from edition e where e.workspace_id = u.workspace_id) as last_edition_at,
+      (select count(*)::int from membership m where m.user_id = u.id) as workspaces,
+      l.disabled_at as suspended_at,
+      (select max(s.created_at) from user_session s where s.user_id = u.id) as last_sign_in_at
+    from app_user u
+    join login_identity l on l.user_id = u.id
+    join workspace w on w.id = u.workspace_id
+    where (${search}::text is null or position(${search} in l.normalized_email) > 0)
+    order by ${order} ${direction} nulls last, l.user_id asc
+    limit ${limit} offset ${offset}
+  `.execute(db)).rows;
+  const total = Number((await sql<{ n: number }>`
+    select count(*)::int as n
+    from app_user u join login_identity l on l.user_id = u.id
+    where (${search}::text is null or position(${search} in l.normalized_email) > 0)
+  `.execute(db)).rows[0]?.n ?? 0);
+  return { rows, total };
+}
+
+/** Resolve an account by id or email, for the CLI. */
+export async function findAccountId(db: Kysely<Database>, identifier: string): Promise<string | null> {
+  const email = normalizeEmail(identifier);
+  const row = (await sql<{ user_id: string }>`
+    select l.user_id from login_identity l
+    where l.normalized_email = ${email} or l.user_id::text = ${identifier}
+    limit 1
+  `.execute(db)).rows[0];
+  return row?.user_id ?? null;
+}
+
+/** The account facts shown on its detail page; no workspace content. */
+export async function getAccount(db: Kysely<Database>, userId: string): Promise<AccountDetailRow | null> {
+  const row = (await sql<AccountDetailRow>`
+    select u.id, l.email, l.created_at, w.plan,
+      null::text as billing_status,
+      (select max(e.created_at) from edition e where e.workspace_id = u.workspace_id) as last_edition_at,
+      (select count(*)::int from membership m where m.user_id = u.id) as workspaces,
+      l.disabled_at as suspended_at,
+      (select max(s.created_at) from user_session s where s.user_id = u.id) as last_sign_in_at,
+      u.workspace_id, u.is_admin
+    from app_user u
+    join login_identity l on l.user_id = u.id
+    join workspace w on w.id = u.workspace_id
+    where u.id::text = ${userId}
+  `.execute(db)).rows[0];
+  return row ?? null;
+}
+
+/** Recent pipeline runs for the account's home workspace: status, date and step names only. */
+export async function recentRuns(db: Kysely<Database>, workspaceId: string, limit = 20): Promise<RunSummary[]> {
+  return (await sql<RunSummary>`
+    select r.id, r.status, r.created_at,
+      coalesce(array_agg(s.name order by s.position) filter (where s.name is not null), array[]::text[]) as steps
+    from pipeline_run r
+    left join pipeline_step s on s.run_id = r.id
+    where r.workspace_id = ${workspaceId}
+    group by r.id, r.status, r.created_at
+    order by r.created_at desc, r.id desc
+    limit ${Math.min(100, Math.max(1, limit))}
+  `.execute(db)).rows;
+}
+
+export interface AccountView {
+  account: AccountDetailRow;
+  usage: WorkspaceUsage;
+  runs: RunSummary[];
+}
+
+/** Account detail plus the same usage numbers Settings -> Usage shows for the home workspace. */
+export async function accountView(db: Kysely<Database>, userId: string, now = new Date()): Promise<AccountView | null> {
+  const account = await getAccount(db, userId);
+  if (!account) return null;
+  const [usage, runs] = await Promise.all([
+    workspaceUsage(db, account.workspace_id, { now }),
+    recentRuns(db, account.workspace_id),
+  ]);
+  return { account, usage, runs };
+}
+
+export interface QueueRow { task: string; waiting: number; oldest_at: Date | null }
+
+/** Waiting graphile-worker jobs by task, and the oldest waiting job overall. */
+export async function queueDepth(db: Kysely<Database>): Promise<{ rows: QueueRow[]; oldest: { task: string; at: Date } | null }> {
+  const rows = (await sql<QueueRow>`
+    select t.identifier as task, count(*)::int as waiting, min(j.created_at) as oldest_at
+    from graphile_worker._private_jobs j
+    join graphile_worker._private_tasks t on t.id = j.task_id
+    where j.locked_at is null and j.attempts < j.max_attempts
+    group by t.identifier
+    order by waiting desc, t.identifier
+  `.execute(db)).rows;
+  let oldest: { task: string; at: Date } | null = null;
+  for (const row of rows) {
+    if (!row.oldest_at) continue;
+    if (!oldest || row.oldest_at.getTime() < oldest.at.getTime()) oldest = { task: row.task, at: row.oldest_at };
+  }
+  return { rows, oldest };
+}
+
+/** Pipeline runs created in the last 24 hours, counted by status. */
+export async function runsLast24h(db: Kysely<Database>): Promise<Array<{ status: string; count: number }>> {
+  return (await sql<{ status: string; count: number }>`
+    select status, count(*)::int as count
+    from pipeline_run
+    where created_at >= now() - interval '24 hours'
+    group by status
+    order by status
+  `.execute(db)).rows;
+}
+
+/** Failing and paused RSS feed counts; counts only cover feeds that are currently subscribed to. */
+export async function feedHealthCounts(db: Kysely<Database>): Promise<{ failing: number; paused: number }> {
+  const row = (await sql<{ failing: number; paused: number }>`
+    select
+      count(*) filter (where coalesce(s.config->>'dead', 'false') = 'true'
+        or (case when (s.config->>'consecutiveErrors') ~ '^[0-9]+$' then (s.config->>'consecutiveErrors')::int else 0 end) > 0)::int as failing,
+      count(*) filter (where coalesce(s.config->>'deferredReason', '') <> '')::int as paused
+    from source s
+    where s.kind = 'rss'
+      and exists (select 1 from subscription sub where sub.source_id = s.id and sub.ended_at is null)
+  `.execute(db)).rows[0];
+  return { failing: Number(row?.failing ?? 0), paused: Number(row?.paused ?? 0) };
+}
+
+/** Hosts of active shared RSS sources only. Personal feed URLs and hosts are never selected. */
+export async function sharedFeedHosts(db: Kysely<Database>): Promise<string[]> {
+  const rows = (await sql<{ host: string | null }>`
+    select distinct lower(substring(
+      split_part(split_part(regexp_replace(s.config->>'url', '^[A-Za-z][A-Za-z0-9+.-]*://', ''), '/', 1), '@', 2)
+      from '^[^:?#]+')) as host
+    from source s
+    where s.kind = 'rss' and s.scope = 'shared' and s.config->>'url' is not null
+      and exists (select 1 from subscription sub where sub.source_id = s.id and sub.ended_at is null)
+  `.execute(db)).rows;
+  return rows.map(row => row.host).filter((host): host is string => Boolean(host)).sort();
+}
+
+/** Model error codes recorded on enrichment rows in the last 24 hours. */
+export async function modelErrors24h(db: Kysely<Database>): Promise<Array<{ code: string; count: number }>> {
+  return (await sql<{ code: string; count: number }>`
+    select error as code, count(*)::int as count
+    from enrichment
+    where error like 'model-%' and updated_at >= now() - interval '24 hours'
+    group by error
+    order by count desc, code asc
+  `.execute(db)).rows;
+}
+
+/** The current database's on-disk size in bytes. */
+export async function databaseSize(db: Kysely<Database>): Promise<number> {
+  const row = (await sql<{ bytes: string }>`select pg_database_size(current_database())::text as bytes`.execute(db)).rows[0];
+  return Number(row?.bytes ?? 0);
+}
+
+/** Recent operator actions with actor and target emails when those accounts still exist. */
+export async function actionLog(db: Kysely<Database>, opts: { limit?: number; offset?: number } = {}): Promise<ActionRow[]> {
+  const limit = Math.min(500, Math.max(1, Math.floor(opts.limit ?? 50)));
+  const offset = Math.max(0, Math.floor(opts.offset ?? 0));
+  return (await sql<ActionRow>`
+    select a.id, a.created_at, a.source, a.action, a.note, a.detail,
+      al.email as actor_email, tl.email as target_email
+    from admin_action a
+    left join app_user au on au.id = a.actor_user_id
+    left join login_identity al on al.user_id = au.id
+    left join app_user tu on tu.id = a.target_user_id
+    left join login_identity tl on tl.user_id = tu.id
+    order by a.created_at desc, a.id desc
+    limit ${limit} offset ${offset}
+  `.execute(db)).rows;
+}
