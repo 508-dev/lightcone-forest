@@ -103,9 +103,9 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           and source_id is null and pipeline_run_id is null`.execute(db)).rows,
       };
     });
-    const [social, mailbox, health, models, notice, schedule, usage] = await Promise.all([ctx.actions.socialList(session), ctx.actions.mailboxInfo(session),
+    const [social, mailbox, health, models, notice, schedule, usage, packs] = await Promise.all([ctx.actions.socialList(session), ctx.actions.mailboxInfo(session),
       ctx.actions.modelHealth(session), ctx.actions.modelConfig(session), ctx.actions.modelNotice(session), ctx.actions.scheduleFor(session),
-      ctx.actions.usageView(session)]);
+      ctx.actions.usageView(session), ctx.actions.listPacks(session)]);
     const near = usage ? nearLimits(usage.entries) : [];
     const shortLabel = (label: string) => label.replace(/^Connected /, '').replace(/^Active /, '').toLowerCase();
     const reached = near.filter(e => e.limit !== null && e.used >= e.limit);
@@ -128,9 +128,11 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       html`<li>${done ? '✓' : '○'} <a href="${href}">${name}</a>: ${done ? ready : todo}</li>`;
     const disabled = enabled ? html`` : html`disabled`;
     const modelsReady = !!(models.llm && models.embedding && health.llm && health.embedding);
+    const packsPointer = !data.sources.some(s => s.kind === 'rss') && packs.length > 0;
     return c.html(page('Today', html`${notices(flash)}
       ${notice ? html`<p class="notice" role="status">${notice.text} ${join(notice.keys.map((k, i) => html`${i ? ', ' : ''}${settingLabels[k] ?? k}`))}${notice.keys.length ? '.' : ''}</p>` : html``}
       ${near.length ? html`<p class="notice" role="status">${quotaNotice} <a href="/settings/usage">See your usage</a>.</p>` : html``}
+      ${packsPointer ? html`<p class="notice" id="starter-packs-empty" role="status">No feeds yet. <a href="/sources#starter-packs">Choose a starter pack</a> to add a set of good feeds and folders in one click.</p>` : html``}
       ${enabled ? html`` : html`<p class="notice" role="status">${jobsMessage(ctx.actions.jobsOff())}</p>`}
       <section aria-labelledby="make"><h2 id="make">Make an edition</h2>
       <form data-swap="#main" method="post" action="/runs">${hiddenCsrf(session)}
@@ -151,7 +153,7 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         ${session.isAdmin ? modelLine('Embedding model', models.embedding, models.embeddingUrl, health.embedding) : html`<li>Embedding model: ${health.embedding ? 'answering.' : 'not answering.'}</li>`}
       </ul><p>Checked at most once a minute. Fetching works without models; enriching and building need both.</p></li>
       <li>Sources<ul>
-        ${item('Feeds', data.sources.some(s => s.kind === 'rss'), '/sources', 'Add a feed or import OPML.', 'Subscribed.')}
+        ${item('Feeds', data.sources.some(s => s.kind === 'rss'), '/sources', packsPointer ? html`<a href="/sources#starter-packs">Choose a starter pack</a> or add a feed.` : 'Add a feed or import OPML.', 'Subscribed.')}
         ${item('Hacker News', data.sources.some(s => s.kind === 'hn'), '/sources#hacker-news', 'Subscribe on Sources & feeds.', 'Subscribed.')}
         ${item('Email newsletters', !!mailbox, '/sources#newsletters', secrets ? 'Enter your mailbox details.' : 'Needs LF_SECRETS_KEY (see Secrets below).', 'Connected.')}
         ${item('Bluesky', connected('bluesky'), '/sources#social', secrets ? 'Connect with an app password.' : 'Needs LF_SECRETS_KEY (see Secrets below).', 'Connected.')}

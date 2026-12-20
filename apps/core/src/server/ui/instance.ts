@@ -7,7 +7,7 @@ import { ExportImportError, MAX_IMPORT_ZIP_BYTES } from '../../account/import.ts
 import { UiForbidden } from './system-actions.ts';
 import { LIMIT_KEYS, LIMIT_LABELS } from '../../quotas.ts';
 
-const labels = { signup: 'Signup', billing: 'Billing', quotas: 'Quotas', reader_schedules: 'Reader schedules' };
+const labels = { signup: 'Signup', billing: 'Billing', quotas: 'Quotas', reader_schedules: 'Reader schedules', packs: 'Starter packs' };
 
 export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
   app.get('/settings/instance', async c => {
@@ -96,16 +96,16 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const view = await ctx.actions.instanceFeatures(session);
     const form = c.get('form');
     const signup = view.environment.includes('signup') ? view.values.signup : formText(form, 'signup');
-    const flag = (key: 'billing' | 'quotas' | 'reader_schedules'): boolean | null => {
+    const flag = (key: 'billing' | 'quotas' | 'reader_schedules' | 'packs'): boolean | null => {
       if (view.environment.includes(key)) return view.values[key];
       const value = formText(form, key);
       return value === 'on' ? true : value === 'off' ? false : null;
     };
-    const billing = flag('billing'), quotas = flag('quotas'), reader_schedules = flag('reader_schedules');
-    if (!['closed', 'waitlist', 'open'].includes(signup) || billing === null || quotas === null || reader_schedules === null) {
+    const billing = flag('billing'), quotas = flag('quotas'), reader_schedules = flag('reader_schedules'), packs = flag('packs');
+    if (!['closed', 'waitlist', 'open'].includes(signup) || billing === null || quotas === null || reader_schedules === null || packs === null) {
       await ctx.auth.flash(session, { message: 'Choose a valid setting.' });
     } else {
-      await ctx.actions.saveInstanceFeatures(session, { signup, billing, quotas, reader_schedules } as Features);
+      await ctx.actions.saveInstanceFeatures(session, { signup, billing, quotas, reader_schedules, packs } as Features);
       await ctx.auth.flash(session, { message: 'Instance settings saved.' });
     }
     return c.redirect('/settings/instance', 303);
