@@ -3,6 +3,9 @@
 For larger instances, `LF_FETCH_HOST_CONCURRENCY` sets the maximum simultaneous guarded requests
 per host (default 1); `LF_FETCH_HOST_GAP_MS` sets the minimum milliseconds between request starts
 to a host (default 0). These limits apply across workspaces and to redirect destinations.
+Set `LF_FETCH_INFO_URL` to an HTTP or HTTPS page describing your service and how site owners can
+opt out. It overrides the information URL saved under Settings → Instance; without either, the
+project repository is used. The same page holds the instance opt-out host list.
 
 Lightcone Forest is one core process and one Postgres database. `compose.yaml` runs both. This page
 covers what you need, the first start, exposing it safely, backups, upgrades, the daily schedule

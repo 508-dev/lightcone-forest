@@ -5,28 +5,38 @@ export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function fetchTextOnce(url: string, timeoutMs: number, signal?: AbortSignal): Promise<string> {
+interface FetchOptions { timeoutMs?: number; signal?: AbortSignal; userAgent?: string; checkUrl?: (url: URL) => Promise<void> }
+async function fetchTextOnce(url: string, timeoutMs: number, signal?: AbortSignal, userAgent = USER_AGENT, checkUrl?: (url: URL) => Promise<void>): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, {
-      headers: { 'User-Agent': USER_AGENT, Accept: '*/*' },
-      signal: signal ? AbortSignal.any([signal,controller.signal]) : controller.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`GET ${url} → HTTP ${res.status}`);
+    let current = url;
+    for (let redirects = 0; ; redirects++) {
+      await checkUrl?.(new URL(current));
+      const res = await fetch(current, {
+        headers: { 'User-Agent': userAgent, Accept: '*/*' }, redirect: 'manual',
+        signal: signal ? AbortSignal.any([signal,controller.signal]) : controller.signal,
+      });
+      if ([301,302,303,307,308].includes(res.status)) {
+        await res.body?.cancel();
+        const location = res.headers.get('location');
+        if (!location || redirects >= 5) throw new Error('Invalid or excessive redirect');
+        current = new URL(location, current).href;
+        continue;
+      }
+      if (!res.ok) throw new Error(`GET ${current} → HTTP ${res.status}`);
+      return await res.text();
     }
-    return await res.text();
   } finally {
     clearTimeout(timer);
   }
 }
 
-export async function fetchText(url: string, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<string> {
-  return fetchTextOnce(url, opts.timeoutMs ?? 15000, opts.signal);
+export async function fetchText(url: string, opts: FetchOptions = {}): Promise<string> {
+  return fetchTextOnce(url, opts.timeoutMs ?? 15000, opts.signal, opts.userAgent, opts.checkUrl);
 }
 
-export async function fetchJson<T>(url: string, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<T> {
+export async function fetchJson<T>(url: string, opts: FetchOptions = {}): Promise<T> {
   const text = await fetchText(url, opts);
   return JSON.parse(text) as T;
 }
@@ -40,6 +50,7 @@ export async function withRetry<T>(fn: () => Promise<T>, retries = 3): Promise<T
     } catch (error) {
       lastError = error;
       if (error instanceof Error && error.name === 'AbortError') throw error;
+      if (typeof error === 'object' && error !== null && 'retryable' in error && error.retryable === false) throw error;
       if (attempt < retries) {
         await sleep(Math.min(30000, 1000 * 2 ** attempt));
       }

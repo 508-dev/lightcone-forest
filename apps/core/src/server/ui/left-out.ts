@@ -48,7 +48,8 @@ const HELD_REASON: Record<string, string> = {
 
 const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
 const num = (v: number | null | undefined) => v == null || !Number.isFinite(Number(v)) ? '' : Number(v).toFixed(2);
-const NOT_READY: Record<string, string> = { failed: 'failed', missing: 'was missing', pending: 'was still pending', skipped: 'was skipped' };
+const NOT_READY: Record<string, string> = { failed: 'failed', missing: 'was missing', pending: 'was still pending', skipped: 'was skipped',
+  'site opted out': 'was not fetched because the site opted out', 'blocked by robots.txt': 'was not fetched because robots.txt disallows it' };
 
 /** The reason a story was left out, in plain words. */
 function reasonText(s: TracedStory): Html {
