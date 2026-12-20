@@ -122,7 +122,8 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
   /** Instance-wide settings belong to the instance admin; checked against the database on every call. */
   const requireAdmin=async(session:Session)=> {
     await scoped(session,db=>authorizeWorkspace(db,session));
-    const row=(await sql<{is_admin:boolean}>`select is_admin from app_user where id=${session.userId}`.execute(systemDb)).rows[0];
+    const row=(await sql<{is_admin:boolean}>`select u.is_admin from app_user u
+      join login_identity l on l.user_id=u.id where u.id=${session.userId} and l.disabled_at is null`.execute(systemDb)).rows[0];
     if(!row?.is_admin) throw new UiForbidden();
   };
   const jobsEnabled=()=>imapDeps.jobsEnabled??process.env.LF_JOBS!=='off';

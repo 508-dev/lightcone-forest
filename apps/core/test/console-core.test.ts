@@ -13,6 +13,7 @@ import { createLoginAuth, disableLogin, inviteUser, SUSPENDED_ERROR } from '../s
 import { withSystem } from '../src/db/scope.ts';
 import { resolveToken } from '../src/auth.ts';
 import { suspendAccount, unsuspendAccount, assignAccountPlan } from '../src/console/actions.ts';
+import { deleteAccount } from '../src/account/delete.ts';
 import { createPlan } from '../src/quotas.ts';
 import { saveSchedule, tick } from '../src/schedule.ts';
 
@@ -147,6 +148,29 @@ test('plan assignment logs the action and uses the home workspace plan', { timeo
   const row = (await sql<{ action: string; detail: { plan: string; previous: string } }>`select action, detail from admin_action where target_user_id=${reader.userId}`.execute(t.systemDb)).rows[0]!;
   assert.equal(row.action, 'plan_assign');
   assert.deepEqual(row.detail, { plan: 'console-trial', previous: 'default' });
+});
+
+test('account deletion anonymises the operator and target links in the action log', { timeout: 30000 }, async () => {
+  await sql`update app_user set is_admin=false`.execute(t.systemDb);
+  const actor = await account('Action log actor', { admin: true });
+  const second = await account('Action log second admin', { admin: true });
+  const target = await account('Action log target');
+  const suspended = await suspendAccount(t.systemDb, target.userId, { actorUserId: actor.userId, source: 'console', note: 'Kept after deletion' });
+  assert.equal(suspended.ok, true);
+  const removedTarget = await deleteAccount(t.systemDb, target.userId);
+  assert.equal(removedTarget.ok, true);
+  let row = (await sql<{ actor_user_id: string | null; target_user_id: string | null; action: string; note: string | null }>`
+    select actor_user_id, target_user_id, action, note from admin_action where note='Kept after deletion'`.execute(t.systemDb)).rows[0]!;
+  assert.equal(row.actor_user_id, actor.userId);
+  assert.equal(row.target_user_id, null, 'the deleted target is anonymised');
+  assert.equal(row.action, 'suspend');
+  const removedActor = await deleteAccount(t.systemDb, actor.userId);
+  assert.equal(removedActor.ok, true, 'the second admin remains');
+  row = (await sql<{ actor_user_id: string | null; target_user_id: string | null; action: string; note: string | null }>`
+    select actor_user_id, target_user_id, action, note from admin_action where note='Kept after deletion'`.execute(t.systemDb)).rows[0]!;
+  assert.equal(row.actor_user_id, null, 'the deleted operator is anonymised');
+  assert.equal(row.action, 'suspend', 'the action and time stay');
+  assert.ok(second.userId);
 });
 
 test('CLI accounts list, show, suspend and unsuspend; plans assign logs as a CLI action', { timeout: 30000 }, async () => {

@@ -26,6 +26,6 @@ export function createApp(ctx: AppContext, uiFeedDeps: SocialDeps = {}, imapDeps
     (c) => feedbackHandler(c, ctx, 'post'),
   );
   app.all('/f/:token', c => { c.header('Allow','GET, HEAD, POST'); return c.text('Method not allowed.',405); });
-  app.route('/', createUi({ config: ctx.config, appDb: ctx.appDb, auth: createLoginAuth(ctx.systemDb), actions: createSystemActions(ctx.appDb,ctx.systemDb,uiFeedDeps,imapDeps) }));
+  app.route('/', createUi({ config: ctx.config, appDb: ctx.appDb, systemDb: ctx.systemDb, auth: createLoginAuth(ctx.systemDb), actions: createSystemActions(ctx.appDb,ctx.systemDb,uiFeedDeps,imapDeps) }));
   return app;
 }
