@@ -21,6 +21,12 @@ for dir in daily weekly; do
 done
 
 find "$TARGET/daily" -type f -name 'lf-*.dump.gpg' -mtime +13 -delete
+# Keep only the newest weekly backup per ISO week.
+for week in $(find "$TARGET/weekly" -type f -name 'lf-*.dump.gpg' -printf '%f\n' \
+  | sed -E 's/^(lf-[0-9]{4}-W[0-9]{2}).*/\1/' | sort -u); do
+  find "$TARGET/weekly" -type f -name "${week}*.dump.gpg" -printf '%T@ %p\n' \
+    | sort -nr | tail -n +2 | cut -d' ' -f2- | while IFS= read -r old; do rm -f "$old"; done
+done
 find "$TARGET/weekly" -type f -name 'lf-*.dump.gpg' -mtime +27 -delete
 if [ -d "$TARGET/ledger" ]; then
   find "$TARGET/ledger" -type f -name 'lf-*.log.gpg' -mtime +34 -delete

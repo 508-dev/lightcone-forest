@@ -582,10 +582,10 @@ first.
   backoff (kept per account, not per address), ingest, feedback, error records and logs store no IP
   address, and no table does. Because none is stored, there is no IP record to purge; anything
   added later must keep addresses no longer than 14 days with a scheduled purge. The hosted stack
-  filters Caddy's default logger (request address, URI and headers removed; IP literals in message
-  text masked with a regexp filter as far as a filter can) and enables no access log; validate the
-  Caddyfile in staging. Docker's `local` log driver caps each service's logs by size (10 MB × 5),
-  not by age.
+  filters Caddy's default logger (request address, URI and headers removed; IPv4 and unambiguous
+  IPv6 literals, including IPv4-mapped forms, masked in `msg` and `error` with a regexp filter as
+  far as a filter can) and enables no access log; validate the Caddyfile in staging. Docker's
+  `local` log driver caps each service's logs by size (10 MB × 5), not by age.
 - **Health.** `GET /healthz` is liveness and only answers `ok`. `GET /readyz` checks the database
   with a short statement timeout and, on an instance that should run jobs (`LF_JOBS` not `off`),
   that a core holds the job runner lease; it returns `{ok:true}` or `{ok:false, reason}` with
@@ -616,13 +616,14 @@ first.
   UTC time and account id (no email or other data) under an exclusive `.lock` file; if that write
   fails the deletion still succeeds and `error_event` records `deletion-ledger-write-failed`. A
   restore re-applies entries newer than the backup with `lf account reapply-deletions` (requiring
-  a ledger unless `--no-ledger` is explicit), so deleted accounts stay deleted even if the backup
+  a ledger unless `--no-ledger` is explicit, merging an off-site ledger copy with the live one
+  under the lock rather than overwriting), so deleted accounts stay deleted even if the backup
   contains them; entries older than 35 days are pruned, and a last-admin deletion that cannot be
   re-applied is a printed warning. Backups copy the ledger encrypted off-site.
 - **Hosted backups.** The hosted deploy kit (`deploy/hosted/`, see `docs/operations.md`) streams
-  `pg_dump` into GPG public-key encryption using a key fingerprint, writes timestamped daily and
-  weekly backups, and keeps 14 daily and 4 weekly backups; the encrypted deletion ledger is copied
-  alongside and kept 35 days. A deleted account survives in backups for at most 28 days, provided
+  `pg_dump` into GPG public-key encryption using a key fingerprint, writes timestamped daily
+  backups and one weekly backup per ISO week (the newest), and keeps 14 daily and 4 weekly backups;
+  the encrypted deletion ledger is copied alongside and kept 35 days. A deleted account survives in backups for at most 28 days, provided
   the backup job and the off-site prune timer keep succeeding; `lf check` alerts after 26 hours
   without a good backup. The backup stamp is what `lf check` reads.
 
