@@ -177,10 +177,25 @@ export async function promoteAdmin(db: Kysely<Database>, email: string): Promise
   if (!row) throw new Error('Active login not found.');
 }
 export async function disableLogin(db: Kysely<Database>, email: string): Promise<void> {
-  const row = (await sql<{user_id: string}>`update login_identity set disabled_at=now(),updated_at=now()
-    where normalized_email=${normalizeEmail(email)} returning user_id`.execute(db)).rows[0];
-  if (!row) throw new Error('Login not found.');
-  await sql`update user_session set revoked_at=now() where user_id=${row.user_id} and revoked_at is null`.execute(db);
+  await sql`select pg_advisory_xact_lock(5151, 7)`.execute(db);
+  const existing = (await sql<{ user_id: string; disabled_at: Date | null }>`
+    select user_id, disabled_at from login_identity where normalized_email=${normalizeEmail(email)} for update
+  `.execute(db)).rows[0];
+  if (!existing) throw new Error('Login not found.');
+  if (!existing.disabled_at) {
+    const admin = (await sql<{ is_admin: boolean; others: string }>`
+      select u.is_admin,
+        (select count(*)::text from app_user a join login_identity l on l.user_id=a.id
+          where a.is_admin and a.id <> u.id and l.disabled_at is null) as others
+      from app_user u where u.id=${existing.user_id}
+    `.execute(db)).rows[0];
+    if (admin?.is_admin && Number(admin.others) === 0) {
+      throw new Error('This is the last active instance admin and cannot be disabled. Make another account the instance admin first.');
+    }
+  }
+  await sql`update login_identity set disabled_at=coalesce(disabled_at,now()),updated_at=now()
+    where user_id=${existing.user_id}`.execute(db);
+  await sql`update user_session set revoked_at=now() where user_id=${existing.user_id} and revoked_at is null`.execute(db);
 }
 export async function listLogins(db: Kysely<Database>, workspace: string) {
   return (await sql`select u.handle,l.email,l.password_changed_at,l.disabled_at from workspace w
