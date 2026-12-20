@@ -1,4 +1,5 @@
 import { withLegacyEnv } from './env.ts';
+import { validFetchInfoUrl } from './instance/fetch-policy.ts';
 
 export interface DbRole {
   user: string;
@@ -56,6 +57,10 @@ export function systemPoolSize(jobConcurrency: number): number {
  */
 export function readConfig(source: NodeJS.ProcessEnv = process.env): Config {
   const env = withLegacyEnv(source);
+  if (env.LF_FETCH_INFO_URL?.trim()) {
+    try { validFetchInfoUrl(env.LF_FETCH_INFO_URL); }
+    catch { throw new Error('LF_FETCH_INFO_URL must be a valid HTTP or HTTPS URL without credentials, query or fragment.'); }
+  }
   return {
     host: env.LF_HOST ?? '127.0.0.1',
     port: Number(env.LF_PORT ?? 47801),

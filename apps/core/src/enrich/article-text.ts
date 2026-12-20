@@ -15,8 +15,8 @@ import { recoverViaWayback } from './wayback.ts';
 import type { EnrichConfig } from './config.ts';
 import { feedErrorWords } from '../feeds/poll.ts';
 import { adoptStoredStatus, claimsActive, enrichmentClaimKey, leaseLost, withWorkClaim } from './claim.ts';
-import { checkRobots, RobotsDeniedError } from './robots.ts';
-import { hostRefusal } from './host-limit.ts';
+import { checkRobots, RobotsDeniedError, RobotsUnavailableError } from './robots.ts';
+import { hostRefusal, HostDeferredError } from './host-limit.ts';
 import { activeFetchPolicy, optedOut } from '../instance/fetch-policy.ts';
 
 export const ARTICLE_TEXT_KIND = 'article_text';
@@ -80,11 +80,13 @@ async function fetchArticleHtml(
   try {
     const host = new URL(url).hostname;
     if (optedOut(host, (await activeFetchPolicy()).optOut)) throw new UnsupportedContentError('site opted out', 'site opted out');
-    if (hostRefusal(host)?.backedOff) throw new HttpStatusError(403);
-    const { html } = await fetchArticleGuarded(url, { ...deps, refuseIpLiterals,
+    const initialBlock = hostRefusal(host);
+    if (initialBlock?.backedOff) throw new HostDeferredError(initialBlock.until, 'blocked');
+    const { html } = await fetchArticleGuarded(url, { ...deps, refuseIpLiterals, articleRequest: true,
       beforeHop: async target => {
         lastHost = target.hostname;
-        if (hostRefusal(lastHost)?.backedOff) throw new HttpStatusError(403);
+        const block = hostRefusal(lastHost);
+        if (block?.backedOff) throw new HostDeferredError(block.until, 'blocked');
         await deps.beforeHop?.(target);
         await checkRobots(target, { ...deps, refuseIpLiterals });
       } });
@@ -94,8 +96,12 @@ async function fetchArticleHtml(
     }
     directFailure = new UnsupportedContentError('readability found no article text', 'no article text found');
   } catch (error) {
-    if (error instanceof RobotsDeniedError || (error instanceof HttpStatusError && WAYBACK_STATUSES.has(error.status)) ||
-        (error instanceof Error && feedErrorWords(null, error) === 'timed out' && hostRefusal(lastHost)?.backedOff)) {
+    const block = hostRefusal(lastHost);
+    if (block?.backedOff && (error instanceof HttpStatusError || feedErrorWords(null, error) === 'timed out')) {
+      directFailure = new HostDeferredError(block.until, 'blocked');
+    } else if (error instanceof RobotsDeniedError || error instanceof RobotsUnavailableError ||
+        error instanceof HostDeferredError && error.kind === 'blocked' ||
+        (error instanceof HttpStatusError && WAYBACK_STATUSES.has(error.status))) {
       directFailure = error;
     } else if (error instanceof Error && /readability could not parse/i.test(error.message)) {
       directFailure = error;
@@ -110,7 +116,8 @@ async function fetchArticleHtml(
   const result = await recoverViaWayback(url, deps);
   if (result.recovered) {
     return { html: result.html, wayback: { url: result.snapshotUrl, timestamp: result.timestamp },
-      ...(directFailure instanceof RobotsDeniedError ? { fetchReason: 'blocked by robots.txt; used archived copy' } : {}) };
+      ...(directFailure instanceof RobotsDeniedError ? { fetchReason: 'blocked by robots.txt; used archived copy' } : {}),
+      ...(directFailure instanceof RobotsUnavailableError ? { fetchReason: 'robots.txt temporarily unavailable; used archived copy' } : {}) };
   }
   throw directFailure;
 }
@@ -197,7 +204,8 @@ export async function runArticleText(
   const isShared = scope === 'shared';
   const check = async (): Promise<{ value: EnrichStatus } | null> => {
     const stored = await getEnrichment(db, itemId, ARTICLE_TEXT_KIND, hash, PROMPT_VERSION);
-    const adopted = adoptStoredStatus(stored, { claims: isShared && claimsActive(), negativeCache: true });
+    const adopted = stored?.status === 'unsupported' && ['site opted out', 'blocked by robots.txt'].includes(stored.error ?? '')
+      ? null : adoptStoredStatus(stored, { claims: isShared && claimsActive(), negativeCache: true });
     return adopted ? { value: adopted } : null;
   };
   return withWorkClaim(db, isShared, [enrichmentClaimKey(itemId, ARTICLE_TEXT_KIND, hash, PROMPT_VERSION, READABILITY_MODEL)],
@@ -234,12 +242,18 @@ export async function runArticleText(
       } catch (error) {
         if (opts.signal?.aborted) throw error;
         if (!(await info.stillOwns())) leaseLost();
-        if (error instanceof RobotsDeniedError && item.content_text?.trim()) {
+        if ((error instanceof RobotsDeniedError || error instanceof RobotsUnavailableError) && item.content_text?.trim()) {
           const text = item.content_text.trim();
           await insertEnrichment(db, { itemId, kind: ARTICLE_TEXT_KIND, inputHash: hash, promptVersion: PROMPT_VERSION,
             model: READABILITY_MODEL, status: 'done', output: { text, title: item.title ?? null,
-              byline: null, excerpt: text.slice(0, 500), fetchReason: 'blocked by robots.txt; used feed content' }, error: null });
+              byline: null, excerpt: text.slice(0, 500), fetchReason: error instanceof RobotsUnavailableError
+                ? 'robots.txt temporarily unavailable; used feed content' : 'blocked by robots.txt; used feed content' }, error: null });
           return 'done';
+        }
+        if (error instanceof HostDeferredError || error instanceof RobotsUnavailableError) {
+          await insertEnrichment(db, { itemId, kind: ARTICLE_TEXT_KIND, inputHash: hash, promptVersion: PROMPT_VERSION,
+            model: READABILITY_MODEL, status: 'failed', output: null, error: error.message });
+          return 'failed';
         }
         if (error instanceof UnsupportedContentError) {
           await insertEnrichment(db, {

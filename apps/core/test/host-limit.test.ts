@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchGuardedRaw } from '../src/enrich/ssrf.ts';
-import { hostRefusal, noteHostTimeout } from '../src/enrich/host-limit.ts';
+import { HostDeferredError, hostRefusal, noteHostResponse, noteHostTimeout, setHostCrawlDelay } from '../src/enrich/host-limit.ts';
 
 const resolveFn = async () => [{ address: '8.8.8.8', family: 4 }];
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -34,10 +34,11 @@ test('a Retry-After response pauses other callers to the host', { timeout: 3000 
       ? new Response(null, { status: 503, headers: { 'retry-after': '0.12' } })
       : new Response('ok');
   };
-  await Promise.all([
-    fetchGuardedRaw('https://pause.example/feed', { resolveFn, fetchFn }),
-    fetchGuardedRaw('https://pause.example/article', { resolveFn, fetchFn }),
-  ]);
+  await fetchGuardedRaw('https://pause.example/feed', { resolveFn, fetchFn });
+  await assert.rejects(fetchGuardedRaw('https://pause.example/article', { resolveFn, fetchFn }), HostDeferredError);
+  assert.equal(starts.length, 1);
+  await delay(130);
+  await fetchGuardedRaw('https://pause.example/article', { resolveFn, fetchFn });
   assert.ok(starts[1]! - starts[0]! >= 100);
 });
 
@@ -148,15 +149,51 @@ test('slow DNS cannot bunch up HTTP request starts', { timeout: 3000 }, async ()
   }
 });
 
-test('challenge pages and repeated timeouts mark a host as blocked', { timeout: 3000 }, async () => {
-  const response = await fetchGuardedRaw('https://challenge.example/story', {
-    resolveFn, fetchFn: async () => new Response('<title>Just a moment</title>', { headers: { 'content-type': 'text/html' } }),
-  });
-  assert.equal(response.status, 403);
+test('repeated challenge pages and timeouts across paths mark a host as blocked', { timeout: 3000 }, async () => {
+  for (const path of ['one', 'one', 'two']) {
+    const response = await fetchGuardedRaw(`https://challenge.example/${path}`, {
+      resolveFn, articleRequest: true, fetchFn: async () => new Response('<title>Just a moment</title>', { headers: { 'content-type': 'text/html', 'cf-mitigated': 'challenge' } }),
+    });
+    assert.equal(response.status, 403);
+  }
   assert.match(hostRefusal('challenge.example')!.reason, /challenge/);
-  noteHostTimeout('timed-out.example');
+  noteHostTimeout('timed-out.example', '/one');
   assert.equal(hostRefusal('timed-out.example'), null);
-  noteHostTimeout('timed-out.example');
+  noteHostTimeout('timed-out.example', '/one');
+  assert.equal(hostRefusal('timed-out.example'), null);
+  noteHostTimeout('timed-out.example', '/two');
   assert.match(hostRefusal('timed-out.example')!.reason, /timed out/);
   assert.equal(hostRefusal('timed-out.example')!.backedOff, true);
+});
+
+test('one feed 403, one article path, and a successful recovery do not block a host', { timeout: 3000 }, async () => {
+  const host = 'recovery.example';
+  const get = (path: string, code: number, articleRequest: boolean) => fetchGuardedRaw(`https://${host}/${path}`, {
+    resolveFn, articleRequest, fetchFn: async () => new Response('', {status:code}),
+  });
+  await get('feed', 403, false);
+  await get('a', 403, true);
+  await get('a', 403, true);
+  assert.equal(hostRefusal(host), null);
+  await get('ok', 200, true);
+  await get('b', 403, true);
+  assert.equal(hostRefusal(host), null, 'a 200 cleared earlier refusals');
+  await get('c', 403, true);
+  await get('d', 403, true);
+  assert.ok(hostRefusal(host)?.backedOff);
+  let sent = false;
+  await assert.rejects(fetchGuardedRaw(`https://${host}/not-sent`, {resolveFn, fetchFn:async()=>{sent=true;return new Response('');}}), HostDeferredError);
+  assert.equal(sent, false);
+});
+
+test('Retry-After is capped and excessive crawl gaps defer immediately', { timeout: 3000 }, async () => {
+  const now = Date.now();
+  noteHostResponse('cap.example', 503, '99999999999', now);
+  await assert.rejects(fetchGuardedRaw('https://cap.example/feed', {resolveFn, fetchFn:async()=>new Response('')}), error =>
+    error instanceof HostDeferredError && error.until <= now + 3_600_000 && error.kind === 'paused');
+  setHostCrawlDelay('long-gap.example', 120_000, now + 86_400_000);
+  let called = false;
+  await assert.rejects(fetchGuardedRaw('https://long-gap.example/article', {resolveFn, timeoutMs:50, fetchFn:async()=>{called=true;return new Response('');}}), error =>
+    error instanceof HostDeferredError && error.kind === 'gap' && error.until <= now + 60_100);
+  assert.equal(called, false);
 });

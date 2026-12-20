@@ -16,6 +16,7 @@ import { readConfig } from '../src/config.ts';
 import { createApp } from '../src/server/app.ts';
 import { fakeModels, enrichFor, waitFor } from './run-fixtures.ts';
 import { fakeHn } from './hn-fixtures.ts';
+import { configureFetchPolicyDb, saveFetchPolicy } from '../src/instance/fetch-policy.ts';
 
 let t: TestDb;
 let hn: Awaited<ReturnType<typeof fakeHn>>;
@@ -42,6 +43,27 @@ test('fetchHnFrontPage reads the front page, Firebase and Algolia from loopback 
   assert.equal(page.items.length, 4, 'two stories and their comments');
   assert.ok(hn.requests.includes('/front?day=2026-02-01'));
   assert.ok(hn.requests.includes('/v0/item/41000001.json') && hn.requests.includes('/api/v1/items/41000002'));
+});
+
+test('the core does not fetch an opted-out HN origin', {timeout:30000}, async () => {
+  const workspace = await createWorkspaceUser(t.systemDb, 'HN opt-out', 'reader');
+  await subscribeHn(workspace.workspaceId);
+  await saveFetchPolicy(t.systemDb, {infoUrl:'https://info.example.test/',optOut:['127.0.0.1']}, null);
+  configureFetchPolicyDb(t.systemDb);
+  let jobs: Awaited<ReturnType<typeof startJobs>> | undefined;
+  try {
+    const before = hn.requests.length;
+    jobs = await startJobs(t.systemPool, t.systemDb, pipelineHandlers(t.systemDb, readConfig(), {hn:hn.deps}));
+    const request = await requestRun(t.systemDb, workspace.workspaceId, workspace.userId, '2026-02-19', ['hn']);
+    await run(request.id);
+    assert.equal((await step(request.id, 'hn')).status, 'failed');
+    assert.match((await step(request.id, 'hn')).message, /opted out/i);
+    assert.equal(hn.requests.length, before);
+  } finally {
+    await jobs?.stop();
+    configureFetchPolicyDb(undefined);
+    await saveFetchPolicy(t.systemDb, {infoUrl:'https://info.example.test/',optOut:[]}, null);
+  }
 });
 
 test('HN listing days: an edition day in a non-UTC zone reads the same-named UTC front page', () => {
