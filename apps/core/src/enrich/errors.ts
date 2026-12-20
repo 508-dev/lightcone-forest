@@ -1,8 +1,12 @@
-import { ModelHttpError } from './llm.ts';
+import { ModelHttpError, ModelNotSetError } from './llm.ts';
+
+export class BatchMismatch extends Error {}
 
 /** Never retain model response text, which may contain private input. */
 export function modelErrorCode(error: unknown): string {
   if (error instanceof ModelHttpError) return `model-http-${error.status}`;
+  if (error instanceof ModelNotSetError) return 'model-not-set';
+  if (error instanceof BatchMismatch) return 'model-bad-vectors';
   const message = error instanceof Error ? error.message : '';
   const name = error instanceof Error ? error.name : '';
   const http = /^(?:LLM|embedding) HTTP ([1-5][0-9]{2})(?::|$)/.exec(message);

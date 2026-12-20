@@ -2,7 +2,7 @@ import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import type { EmbeddingConfig, EnrichConfig, LlmFeatureConfig } from './config.ts';
 import { ModelHttpError, ModelNotSetError } from './llm.ts';
-import { modelErrorCode } from './errors.ts';
+import { BatchMismatch, modelErrorCode } from './errors.ts';
 import { inputHash } from './hash.ts';
 import {
   getDoneEnrichment,
@@ -69,9 +69,6 @@ interface EmbeddingResponse {
   data?: Array<{ embedding?: unknown; index?: unknown }>;
   usage?: { prompt_tokens?: number; total_tokens?: number };
 }
-
-/** The response's vectors were not one per input. */
-class BatchMismatch extends Error {}
 
 /**
  * Ask an OpenAI-compatible `/embeddings` endpoint for vectors. Entries are put back in input order by
@@ -255,7 +252,7 @@ export async function runStoryEmbeddings(
         itemId: entry.itemId, kind: EMBEDDING_KIND, inputHash: entry.hash,
         promptVersion: EMBEDDING_VERSION, model: config.embedding.model, status,
         output: status === 'done' ? { embedding: vector } : null,
-        error: status === 'done' ? null : modelErrorCode(itemFailure),
+        error: status === 'done' ? null : vector && !vector.length ? 'model-no-vector' : modelErrorCode(itemFailure),
       });
       statuses.push(status);
       await hooks.progress?.(entry.itemId, status);
