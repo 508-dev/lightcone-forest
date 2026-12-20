@@ -255,6 +255,24 @@ test('provider quirks: temperature, max_completion_tokens, code fences and reaso
   } finally { await server.close(); }
 });
 
+test('embedding usage records the reported token count for each batch', async () => {
+  let calls = 0;
+  const server = await fakeServer((_path, body) => {
+    calls++;
+    const reply = embeddingReply(body);
+    const usage = calls === 1 ? { prompt_tokens: 17, total_tokens: 19 } : calls === 2 ? { total_tokens: 23 } : undefined;
+    return { json: { ...(reply.json as object), usage } };
+  });
+  try {
+    await embedMany(t.systemDb, { baseUrl: server.url, model: 'usage-test' }, ['a', 'b', 'c', 'd', 'e'], 2);
+    const rows = (await sql<{ input_tokens: number; output_tokens: number }>`
+      select input_tokens, output_tokens from llm_usage where model = 'usage-test' order by created_at, id
+    `.execute(t.systemDb)).rows;
+    assert.deepEqual(rows.map(r => r.input_tokens), [17, 23, 0]);
+    assert.deepEqual(rows.map(r => r.output_tokens), [0, 0, 0]);
+  } finally { await server.close(); }
+});
+
 test('provider quirks: embeddings out of order, and endpoints that take one input at a time', async () => {
   const server = await fakeServer((_path, body) => {
     const inputs = Array.isArray(body.input) ? body.input as string[] : [body.input as string];
