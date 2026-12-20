@@ -80,7 +80,8 @@ export function latestPastSlot(now: Date, time: string, timezone: string): strin
 /**
  * When a slot's run actually starts: the slot minus the workspace's deterministic lead offset, but
  * never before the edition day has ended in the workspace's time zone, and for workspaces that
- * subscribe to Hacker News never before that UTC day has settled (two hours after it ended).
+ * subscribe to Hacker News never before that UTC day has settled (two hours after it ended). The
+ * lead window only limits how early a run may start: the result is never later than the slot.
  */
 export function scheduledStart(date: string, localTime: string, timezone: string, workspaceId: string,
   lead: number, hnSubscribed: boolean): Date {
