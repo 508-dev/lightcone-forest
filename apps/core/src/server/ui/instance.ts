@@ -3,6 +3,7 @@ import { FEATURE_ENV, FEATURE_KEYS, type Features } from '../../instance/feature
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
 import { html, join, notices, page } from './html.ts';
 import { localTime } from './time.ts';
+import { ExportImportError, MAX_IMPORT_ZIP_BYTES } from '../../account/import.ts';
 
 const labels = { signup: 'Signup', billing: 'Billing', quotas: 'Quotas', reader_schedules: 'Reader schedules' };
 
@@ -22,7 +23,36 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           ${join(options.map(option => html`<option value="${option}" ${value === option ? html`selected` : html``}>${option}</option>`))}</select>
           ${overridden ? html`<p>Set by the environment (${FEATURE_ENV[key]}).</p>` : html``}`;
       }))}<button>Save</button></form>
-      <section><h2>Recent changes</h2><ul>${join(view.history.map(change => html`<li>${localTime(change.created_at, 'UTC')} (UTC): ${change.key} ${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}</li>`))}</ul></section>`, session));
+      <section><h2>Recent changes</h2><ul>${join(view.history.map(change => html`<li>${localTime(change.created_at, 'UTC')} (UTC): ${change.key} ${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}</li>`))}</ul></section>
+      <section id="import"><h2>Import an export</h2>
+        <p>Restore a Lightcone Forest export (version 1 zip) into your own workspace: filter file, subscriptions, votes and editions.
+          Credentials, passwords and other workspaces are never imported. Files must be at most ${Math.floor(MAX_IMPORT_ZIP_BYTES / (1024 * 1024))} MB.</p>
+        <form method="post" action="/settings/instance/import" enctype="multipart/form-data">${hiddenCsrf(session)}
+          <label for="export">Export archive (.zip)</label><input type="file" id="export" name="export" accept=".zip,application/zip" required>
+          <button>Import export</button></form>
+      </section>`, session));
+  });
+  app.post('/settings/instance/import', async c => {
+    const session = c.get('session');
+    const upload = c.get('form').export;
+    if (!(upload instanceof File) || upload.size === 0) {
+      await ctx.auth.flash(session, { errors: { import: 'Choose an export archive (.zip) to import.' } });
+      return c.redirect('/settings/instance', 303);
+    }
+    if (upload.size > MAX_IMPORT_ZIP_BYTES) {
+      await ctx.auth.flash(session, { errors: { import: `Export archives must be no larger than ${Math.floor(MAX_IMPORT_ZIP_BYTES / (1024 * 1024))} MB.` } });
+      return c.redirect('/settings/instance', 303);
+    }
+    try {
+      const summary = await ctx.actions.importAccountData(session, Buffer.from(await upload.arrayBuffer()));
+      await ctx.auth.flash(session, { message: `Import complete: ${summary.restored.filterInterests} interests and ${summary.restored.filterMutes} mutes, ` +
+        `${summary.restored.feeds} feeds, ${summary.restored.votes} votes, ${summary.restored.editions} editions, ${summary.restored.settings} settings restored` +
+        `${summary.ignored.length ? `; ignored ${summary.ignored.slice(0, 3).join(', ')}${summary.ignored.length > 3 ? ' …' : ''}` : ''}.` });
+    } catch (error) {
+      if (!(error instanceof ExportImportError)) throw error;
+      await ctx.auth.flash(session, { errors: { import: error.message } });
+    }
+    return c.redirect('/settings/instance', 303);
   });
   app.post('/settings/instance', async c => {
     const session = c.get('session');

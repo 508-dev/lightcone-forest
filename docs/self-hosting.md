@@ -176,6 +176,19 @@ docker compose exec core lf-entrypoint lf account delete reader@example.org
 docker compose exec core lf-entrypoint lf account delete reader@example.org --yes
 ```
 
+A reader can download everything as a zip from **Settings → Export your data**
+(`/settings/export`). It is generated while streaming and no copy is kept on the server. The
+operator can export or import the same archive:
+
+```sh
+docker compose exec core lf-entrypoint lf account export reader@example.org > reader-export.zip
+docker compose exec core lf-entrypoint lf account import reader-export.zip --email reader@example.org
+```
+
+The instance admin also has **Settings → Instance → Import an export** to restore an archive into
+their own workspace. See [export-format.md](export-format.md) for what the version 1 archive contains
+and what import restores.
+
 ## Logs
 
 ```sh

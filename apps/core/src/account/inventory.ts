@@ -28,7 +28,7 @@ export const ACCOUNT_INVENTORY: Readonly<Record<string, TableInventory>> = {
   // Tenancy and credentials.
   api_token: {
     link: 'workspace and user',
-    export: { mode: 'include', omit: ['token_hash'], note: 'Device and feed-reader metadata without the token hash.' },
+    export: { mode: 'exclude', reason: 'Stores token hashes; devices and feed readers are paired again on another install.' },
     delete: 'delete',
     note: 'Belongs to the user and their workspace; removed by cascade.',
   },
