@@ -38,20 +38,27 @@ export function makePipelineTasks(db: Kysely<Database>, handlers: Handlers, shut
     const controller = new AbortController();
     const abort = () => controller.abort();
     shutdown.addEventListener('abort',abort,{once:true});
-    const check = async () => {
+    // Per-item Stop checks reuse a status read less than 250 ms old; the timer below forces a fresh
+    // read at that rate, so a run still notices Stop within one timer tick without a query per item.
+    let lastCheckAt = 0;
+    const check = async (force = false) => {
       if (shutdown.aborted) abort();
-      const current = (await sql<{status:string}>`select status from pipeline_run where id=${row.id}`.execute(db)).rows[0];
-      if (current?.status !== 'running') abort();
+      const now = Date.now();
+      if (force || now - lastCheckAt >= 250) {
+        lastCheckAt = now;
+        const current = (await sql<{status:string}>`select status from pipeline_run where id=${row.id}`.execute(db)).rows[0];
+        if (current?.status !== 'running') abort();
+      }
       controller.signal.throwIfAborted();
     };
     // Also interrupt a child process while it is waiting on I/O.
     let checking = false;
     const timer = setInterval(()=> {
-      if (!checking) { checking=true; void check().catch(abort).finally(()=>{checking=false;}); }
+      if (!checking) { checking=true; void check(true).catch(abort).finally(()=>{checking=false;}); }
     },250);
     let result: StepResult;
     try {
-      await check();
+      await check(true);
       const handler = handlers[name];
       if (!handler) throw new StepFailure('This step is not available.');
       result = await handler({run:row,signal:controller.signal,check,
