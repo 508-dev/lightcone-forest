@@ -14,6 +14,10 @@ interface HostState {
   lastStart: number;
   crawlDelay: number;
   crawlUntil: number;
+  refusedUntil: number;
+  refusedReason?: string;
+  timeouts: number;
+  lastTimeout: number;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -32,13 +36,13 @@ function stateFor(host: string): HostState {
   const now = Date.now();
   if (++lookups % 256 === 0) {
     for (const [name, state] of hosts) {
-      if (!state.active && !state.waiters.length && Math.max(state.blockedUntil, state.nextStart, state.crawlUntil) <= now) hosts.delete(name);
+      if (!state.active && !state.waiters.length && Math.max(state.blockedUntil, state.nextStart, state.crawlUntil, state.refusedUntil) <= now) hosts.delete(name);
     }
   }
   const name = key(host);
   let state = hosts.get(name);
   if (!state) {
-    state = { active: 0, waiters: [], blockedUntil: 0, nextStart: 0, lastStart: 0, crawlDelay: 0, crawlUntil: 0 };
+    state = { active: 0, waiters: [], blockedUntil: 0, nextStart: 0, lastStart: 0, crawlDelay: 0, crawlUntil: 0, refusedUntil: 0, timeouts: 0, lastTimeout: 0 };
     hosts.set(name, state);
   }
   return state;
@@ -64,7 +68,7 @@ function pump(host: string, state: HostState): void {
       released = true;
       state.active--;
       pump(host, state);
-      if (!state.active && !state.waiters.length && Math.max(state.blockedUntil, state.nextStart, state.crawlUntil) <= Date.now() && hosts.get(key(host)) === state) hosts.delete(key(host));
+      if (!state.active && !state.waiters.length && Math.max(state.blockedUntil, state.nextStart, state.crawlUntil, state.refusedUntil) <= Date.now() && hosts.get(key(host)) === state) hosts.delete(key(host));
     });
   }
 }
@@ -73,8 +77,9 @@ function pump(host: string, state: HostState): void {
 export function setHostCrawlDelay(host: string, delayMs: number, expiresAt: number): void {
   const state = stateFor(host);
   const newPolicy = state.crawlUntil !== expiresAt;
-  state.crawlDelay = Math.max(0, delayMs);
-  state.crawlUntil = expiresAt;
+  const previous = state.crawlUntil > Date.now() ? state.crawlDelay : 0;
+  state.crawlDelay = Math.max(previous, delayMs, 0);
+  state.crawlUntil = Math.max(state.crawlUntil, expiresAt);
   // The robots request may already have released its slot and been discarded.
   // Waiting from policy receipt is conservative and also covers that case.
   if (newPolicy && state.crawlDelay) state.nextStart = Math.max(state.nextStart, Date.now() + state.crawlDelay);
@@ -100,12 +105,43 @@ export function acquireSharedHost(host: string, signal: AbortSignal): Promise<()
 
 /** A 429 or 503 tells all callers to give the host time to recover. */
 export function noteHostResponse(host: string, status: number, retryAfter: string | null, now = Date.now()): void {
-  if (status !== 429 && status !== 503) return;
+  if (status === 403) { noteHostRefusal(host, 'access was denied', now); return; }
+  if (status !== 429 && status !== 503) {
+    if (status === 200) {
+      const state = hosts.get(key(host));
+      if (state) { state.timeouts = 0; if (state.blockedUntil <= now) { state.refusedUntil = 0; state.refusedReason = undefined; } }
+    }
+    return;
+  }
   const seconds = retryAfter === null || retryAfter.trim() === '' ? NaN : Number(retryAfter);
   const date = retryAfter === null ? NaN : Date.parse(retryAfter);
   const until = Number.isFinite(seconds) ? now + Math.max(0, seconds) * 1000
     : Number.isFinite(date) ? Math.max(now, date) : now + 60_000;
   const state = stateFor(host);
   state.blockedUntil = Math.max(state.blockedUntil, until);
+  if (status === 429) { state.refusedUntil = Math.max(state.refusedUntil, now + 3_600_000); state.refusedReason = 'requests were rate limited'; }
   pump(host, state);
+}
+
+export function noteHostRefusal(host: string, reason: string, now = Date.now()): void {
+  const state = stateFor(host);
+  state.refusedReason = reason;
+  state.refusedUntil = now + 3_600_000;
+  state.blockedUntil = Math.max(state.blockedUntil, now + 300_000);
+  pump(host, state);
+}
+
+export function noteHostTimeout(host: string, now = Date.now()): void {
+  const state = stateFor(host);
+  if (state.refusedUntil <= now) state.refusedReason = undefined;
+  state.timeouts = now - state.lastTimeout < 3_600_000 ? state.timeouts + 1 : 1;
+  state.lastTimeout = now;
+  if (state.timeouts >= 2) noteHostRefusal(host, 'requests repeatedly timed out', now);
+  else state.refusedUntil = Math.max(state.refusedUntil, now + 3_600_000);
+}
+
+export function hostRefusal(host: string, now = Date.now()): { reason: string; backedOff: boolean } | null {
+  const state = hosts.get(key(host));
+  if (!state?.refusedReason || state.refusedUntil <= now) return null;
+  return { reason: state.refusedReason, backedOff: state.blockedUntil > now };
 }

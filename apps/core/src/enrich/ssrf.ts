@@ -2,7 +2,7 @@ import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { Agent, fetch as undiciFetch } from 'undici';
 import { REDDIT_DOMAINS, USER_AGENT, isIpLiteralHost } from '@lightcone-forest/schema';
-import { acquireSharedHost, noteHostResponse } from './host-limit.ts';
+import { acquireSharedHost, noteHostRefusal, noteHostResponse, noteHostTimeout } from './host-limit.ts';
 import { activeFetchPolicy, optedOut } from '../instance/fetch-policy.ts';
 
 /**
@@ -168,6 +168,8 @@ export interface SsrfDeps {
   refuseIpLiterals?: boolean;
   /** Optional article policy check, repeated for every redirect destination. */
   beforeHop?: (url: URL) => Promise<void>;
+  /** A robots.txt 403 means an unavailable robots file, not a blocked article host. */
+  robotsRequest?: boolean;
 }
 
 const defaultFetchFn = (input: string, init?: RequestInit): Promise<Response> =>
@@ -191,6 +193,16 @@ async function readCapped(res: Response, maxBytes = MAX_BYTES): Promise<string> 
   }
   chunks.push(decoder.decode());
   return chunks.join('');
+}
+
+function isTimeout(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  for (let current: unknown = error; current && typeof current === 'object' && !seen.has(current); current = (current as {cause?:unknown}).cause) {
+    seen.add(current);
+    const { name, code } = current as {name?:unknown;code?:unknown};
+    if (name === 'TimeoutError' || ['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT'].includes(String(code))) return true;
+  }
+  return false;
 }
 
 /** Bound preliminary DNS work as well as the network request to the same deadline. */
@@ -262,7 +274,7 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
       signal,
       headers,
     });
-    noteHostResponse(parsed.hostname, res.status, res.headers.get('retry-after'));
+    if (!(deps.robotsRequest && res.status === 403)) noteHostResponse(parsed.hostname, res.status, res.headers.get('retry-after'));
 
     if ([301, 302, 303, 307, 308].includes(res.status)) {
       await res.body?.cancel();
@@ -278,7 +290,15 @@ export async function fetchGuardedRaw(url: string, deps: SsrfDeps = {}): Promise
     const readBody = res.status === 200 || deps.readErrorBody;
     const body = readBody ? await readCapped(res, Math.min(deps.maxBytes ?? MAX_BYTES, MAX_BYTES)) : '';
     if (!readBody) await res.body?.cancel();
+    if (res.status === 200 && /text\/html/i.test(contentType) &&
+      /(?:<title>\s*just a moment\s*<\/title>|cf-chl-(?:challenge|widget)|checking your browser before accessing)/i.test(body)) {
+      noteHostRefusal(parsed.hostname, 'the site presented an access challenge');
+      return { body: '', contentType, finalUrl: current, status: 403, headers: res.headers };
+    }
     return { body, contentType, finalUrl: current, status: res.status, headers: res.headers };
+    } catch (error) {
+      if (isTimeout(error)) noteHostTimeout(parsed.hostname);
+      throw error;
     } finally { try { release?.(); } finally { releaseShared(); } }
   }
 }

@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
 import { setupTestDb, teardownTestDb } from './helpers.ts';
 import { configureFetchPolicyDb, fetchPolicy, normalizeOptOut, optedOut, saveFetchPolicy, validFetchInfoUrl } from '../src/instance/fetch-policy.ts';
@@ -19,6 +22,7 @@ test('operator policy blocks hosts and subdomains before requests and records fe
       values('rss','rss','opt-out-test','shared',${JSON.stringify(config)}::jsonb) returning id`.execute(t.systemDb)).rows[0]!;
     const result = await pollSource(t.systemDb, { id: source.id, config }, deps);
     assert.equal(result.error, 'site opted out');
+    assert.equal(result.skipped, true);
     assert.equal(calls, 0);
     const stored = (await sql<{config:{lastError:string}}>`select config from source where id=${source.id}`.execute(t.systemDb)).rows[0]!;
     assert.equal(stored.config.lastError, 'site opted out');
@@ -28,6 +32,12 @@ test('operator policy blocks hosts and subdomains before requests and records fe
       return new Response('ok');
     } });
     assert.match(userAgent, /\(\+https:\/\/info\.example\.test\/owners\)/);
+    assert.deepEqual((await fetchPolicy(t.systemDb)).optOut, ['example.test']);
+    const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
+    const run = promisify(execFile);
+    await run(process.execPath, [cli, 'fetch-policy', 'add', 'other.example.test'], { env: { ...process.env, LF_DB_NAME: t.name }, timeout: 5000 });
+    assert.deepEqual((await fetchPolicy(t.systemDb)).optOut, ['example.test', 'other.example.test']);
+    await run(process.execPath, [cli, 'fetch-policy', 'remove', 'other.example.test'], { env: { ...process.env, LF_DB_NAME: t.name }, timeout: 5000 });
     assert.deepEqual((await fetchPolicy(t.systemDb)).optOut, ['example.test']);
   } finally {
     configureFetchPolicyDb(undefined);
