@@ -307,6 +307,10 @@ export const EXCLUDED_ROUTES: Readonly<Record<string, string>> = {
   '/sources/import': 'Transient post-upload OPML import results page that requires a prior POST upload.',
   '/social/:id/lists': 'Queries a live Bluesky or Mastodon API endpoint, which is blocked in the offline harness.',
   '/settings/usage': 'Shown only when quotas are enabled (hosted mode); it returns 404 on the default self-hosted demo.',
+  '/admin': 'Operator console for the instance admin, not part of the reader demo.',
+  '/admin/accounts': 'Operator console account list for the instance admin, with operator-only account data.',
+  '/admin/accounts/:id': 'Operator console account detail for a dynamic account id not in the reader demo.',
+  '/admin/accounts.csv': 'CSV download attachment from the operator console, not an HTML UI page.',
 };
 
 /** Exact filename format required by #9: `page--state--width--scheme.png`. */

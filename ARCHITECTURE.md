@@ -442,6 +442,35 @@ version 1).
 | `lf_app` | web and API request handlers | applies; no `BYPASSRLS` |
 | `lf_system` | background jobs, shared-source writes, sign-in | `BYPASSRLS` |
 
+### Operator console
+
+The instance admin has a server-rendered console at `/admin`, linked from Settings. It is for the
+hosted operator and works without JavaScript; the rest of the reader UI is unchanged.
+
+- **What it can see:** account emails, creation dates, plan names, suspension state, workspace
+  counts, last edition dates, last recorded sign-in dates (from existing session rows), usage
+  against plan limits (the same numbers as Settings → Usage), recent run status, date and step
+  names, instance health counts (waiting jobs by task and the oldest waiting job, runs by status in
+  the last 24 hours, failing and paused feed counts, model error codes, currently blocked hosts,
+  disk free and database size), the hosts of shared feeds only, and the operator action log.
+- **What it can never see:** editions, items, titles, URLs of personal sources (or their hosts),
+  votes, interests, mutes, newsletters, captures or social handles. All console read queries live
+  in one module, `apps/core/src/console/queries.ts`, so that can be checked in one place. A test
+  seeds marker strings into every content table and renders every console page and CSV to prove no
+  marker appears. The console runs on `lf_system` only after checking the signed-in account is an
+  active instance admin; `lf_app` gains no bypass of row-level security.
+- **Actions:** suspending and unsuspending reuse the sign-in identity's `disabled_at` state, the
+  same mechanism as `lf users disable`. Suspending revokes sessions, refuses sign-in with a plain
+  message, rejects API tokens and ingest, and makes the scheduler skip a workspace whose members
+  are all suspended (a shared workspace still runs for its active members). The last active admin
+  cannot be suspended, nothing is deleted, and unsuspending restores access. Plan assignment calls
+  the same quotas code as `lf plans assign`; CSV export uses the accounts list columns.
+- **Action log:** every console action (suspend, unsuspend, plan assignment, CSV export) inserts
+  into `admin_action` with actor and target user links (`on delete set null`), action, optional
+  note, detail and time. The account inventory classifies it as anonymised on deletion, as
+  `instance_setting_change` is. The CLI has matching `lf accounts list|show|suspend|unsuspend`
+  commands that write the same log with source `cli`.
+
 ### Row-level security
 
 Request handlers get only one database handle: `withUserScope`, a transaction on `lf_app` with

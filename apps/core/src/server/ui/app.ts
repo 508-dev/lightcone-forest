@@ -7,7 +7,7 @@ import { Hono } from 'hono';
 import { readFileSync } from 'node:fs';
 import { getCookie } from 'hono/cookie';
 import { bodyLimit } from 'hono/body-limit';
-import { LOGIN_ERROR } from '../../login-auth.ts';
+import { LOGIN_ERROR, SUSPENDED_ERROR } from '../../login-auth.ts';
 import { type UiEnv, type UiContext, formText, hiddenCsrf } from './context.ts';
 import { sourcesRoutes } from './sources.ts';
 import { interestsRoutes } from './interests.ts';
@@ -19,6 +19,7 @@ import { modelsRoutes } from './models.ts';
 import { scheduleRoutes } from './schedule.ts';
 import { instanceRoutes } from './instance.ts';
 import { usageRoutes } from './usage.ts';
+import { consoleRoutes } from './console.ts';
 import { html, page, notices, invalid, fieldError } from './html.ts';
 import { setupPages } from './setup.ts';
 import { AddressLimiter, anonymousCsrf, assertUiOrigin, clientAddress as address, cookieName, csrfToken, CSP, equal, safeNext, sameOrigin, sessionCookie } from './protection.ts';
@@ -28,7 +29,7 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
   assertUiOrigin(config);
   const app = new Hono<UiEnv>();
   const limiter = new AddressLimiter();
-  const errors = new Map<string, number>();
+  const errors = new Map<string, { expires: number; message: string }>();
   const script = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
   const css = readFileSync(new URL('./app.css', import.meta.url), 'utf8');
   app.use('*', async (c, next) => {
@@ -48,33 +49,42 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
   app.use('*', (c, next) => c.req.path === '/settings/instance/import' ? importBody(c, next) : smallBody(c, next));
   app.get('/login', async c => {
     const csrf = anonymousCsrf(c, config, true);
-    const failed = (errors.get(csrf) ?? 0) > Date.now(); errors.delete(csrf);
+    const entry = errors.get(csrf);
+    const failed = entry && entry.expires > Date.now() ? entry.message : null;
+    errors.delete(csrf);
     const fresh = !await ctx.actions.firstRun.hasAccounts();
     return c.html(page('Sign in', html`
       ${fresh ? html`<p class="notice" role="status">No account exists yet. Open the one-time setup link printed in the core's log (it starts with <code>/setup?token=</code>).</p>` : html``}
-      ${notices(failed ? {errors: {email: LOGIN_ERROR, password: LOGIN_ERROR}} : {})}
+      ${notices(failed ? {errors: {email: failed, password: failed}} : {})}
       <form method="post" action="/login"><input type="hidden" name="csrf" value="${csrf}">
       <input type="hidden" name="next" value="${safeNext(c.req.query('next'))}">
-      <label for="email">Email</label><input type="email" id="email" name="email" autocomplete="username" required maxlength="320" ${invalid('email', failed ? {email: LOGIN_ERROR} : {})}>${fieldError('email', failed ? {email: LOGIN_ERROR} : {})}
-      <label for="password">Password</label><input type="password" id="password" name="password" autocomplete="current-password" required maxlength="256" ${invalid('password', failed ? {password: LOGIN_ERROR} : {})}>${fieldError('password', failed ? {password: LOGIN_ERROR} : {})}
+      <label for="email">Email</label><input type="email" id="email" name="email" autocomplete="username" required maxlength="320" ${invalid('email', failed ? {email: failed} : {})}>${fieldError('email', failed ? {email: failed} : {})}
+      <label for="password">Password</label><input type="password" id="password" name="password" autocomplete="current-password" required maxlength="256" ${invalid('password', failed ? {password: failed} : {})}>${fieldError('password', failed ? {password: failed} : {})}
       <button>Sign in</button></form><p>Need a setup or reset link? Ask your administrator.</p>`));
   });
   app.post('/login', async c => {
     const form = await c.req.parseBody(); const csrf = anonymousCsrf(c, config, false);
     if (!sameOrigin(c, config) || !csrf || !equal(formText(form, 'csrf'), csrf)) return c.html(page('Request refused', html`<p>Reload the form and try again.</p>`), 403);
-    const session = limiter.allow(address(c)) ? await auth.login(formText(form, 'email'), formText(form, 'password')) : null;
-    if (!session) {
-      for (const [key, expires] of errors) if (expires <= Date.now()) errors.delete(key);
-      if (errors.size < 10_000) errors.set(csrf, Date.now() + 1800_000);
+    const outcome = limiter.allow(address(c)) ? await auth.loginAttempt(formText(form, 'email'), formText(form, 'password')) : null;
+    if (!outcome || !outcome.ok) {
+      const message = outcome && !outcome.ok && outcome.reason === 'suspended' ? SUSPENDED_ERROR : LOGIN_ERROR;
+      for (const [key, value] of errors) if (value.expires <= Date.now()) errors.delete(key);
+      if (errors.size < 10_000) errors.set(csrf, { expires: Date.now() + 1800_000, message });
       return c.redirect('/login', 303);
     }
-    sessionCookie(c, config, session.token);
+    sessionCookie(c, config, outcome.session.token);
     return c.redirect(safeNext(formText(form, 'next')), 303);
   });
   app.use('*', async (c, next) => {
     if (c.req.path.startsWith('/static/')) return next();
-    const session = await auth.resolve(getCookie(c, cookieName(config)));
+    const token = getCookie(c, cookieName(config));
+    const session = await auth.resolve(token);
     if (!session) {
+      if (c.req.path === '/admin' || c.req.path.startsWith('/admin/')) {
+        if (await auth.isSuspendedSession(token)) {
+          return c.html(page('Not allowed', html`<p>Only the instance admin can open this page.</p>`), 403);
+        }
+      }
       if (c.req.method === 'POST') return c.html(page('Request refused', html`<p>Your session has expired. Sign in and try again.</p>`), 403);
       return c.redirect(`/login?next=${encodeURIComponent(safeNext(c.req.path))}`, 303);
     }
@@ -129,6 +139,7 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
   scheduleRoutes(app,ctx);
   instanceRoutes(app,ctx);
   usageRoutes(app,ctx);
+  consoleRoutes(app,ctx);
   interestsRoutes(app,ctx);
   devicesRoutes(app,ctx);
   socialRoutes(app,ctx);

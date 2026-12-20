@@ -213,9 +213,11 @@ export async function feedHealthCounts(db: Kysely<Database>): Promise<{ failing:
 /** Hosts of active shared RSS sources only. Personal feed URLs and hosts are never selected. */
 export async function sharedFeedHosts(db: Kysely<Database>): Promise<string[]> {
   const rows = (await sql<{ host: string | null }>`
-    select distinct lower(substring(
-      split_part(split_part(regexp_replace(s.config->>'url', '^[A-Za-z][A-Za-z0-9+.-]*://', ''), '/', 1), '@', 2)
-      from '^[^:?#]+')) as host
+    select distinct lower(split_part(
+      regexp_replace(
+        split_part(regexp_replace(s.config->>'url', '^[A-Za-z][A-Za-z0-9+.-]*://', ''), '/', 1),
+        '^.*@', ''),
+      ':', 1)) as host
     from source s
     where s.kind = 'rss' and s.scope = 'shared' and s.config->>'url' is not null
       and exists (select 1 from subscription sub where sub.source_id = s.id and sub.ended_at is null)
