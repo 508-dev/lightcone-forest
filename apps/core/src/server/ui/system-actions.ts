@@ -44,6 +44,8 @@ import { SocialError, SocialInputError, type SocialDeps } from '../../social/htt
 import { secretsAvailable } from '../../social/crypto.ts';
 import { features, saveFeatures, type Features } from '../../instance/features.ts';
 import { deleteAccount as deleteAccountInDb, isLastInstanceAdmin } from '../../account/delete.ts';
+import { exportAccount } from '../../account/export.ts';
+import { importAccountExport } from '../../account/import.ts';
 
 export class UiNotFound extends Error {}
 /** The signed-in reader isn't the instance admin. */
@@ -206,6 +208,14 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
     async deleteAccount(session:Session,password:string) {
       await scoped(session,db=>authorizeWorkspace(db,session));
       return deleteAccountInDb(systemDb, session.userId, {password});
+    },
+    async exportAccountData(session:Session) {
+      await scoped(session,db=>authorizeWorkspace(db,session));
+      return exportAccount(systemDb, session.workspaceId);
+    },
+    async importAccountData(session:Session, zip:Buffer) {
+      await requireAdmin(session);
+      return importAccountExport(systemDb, session.workspaceId, session.userId, zip, await models());
     },
     async readerSchedulesEnabled(session:Session) {
       await scoped(session,db=>authorizeWorkspace(db,session));

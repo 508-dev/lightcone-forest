@@ -3,7 +3,7 @@ import type { Database } from '../db/types.ts';
 import { parseXml } from './parse.ts';
 import { addFeed } from './admin.ts';
 import { isPersonalFeed } from './detect.ts';
-export interface OpmlFeed { url: string; title: string; folder: string | null; folderOrder: number; siteUrl?: string }
+export interface OpmlFeed { url: string; title: string; folder: string | null; folderOrder: number; siteUrl?: string; personal?: boolean }
 export function parseOpml(xml: string): OpmlFeed[] {
   const doc = parseXml(xml) as {opml?: {body?: {outline?: unknown}}};
   if (!doc.opml?.body) throw new Error('invalid OPML');
@@ -16,7 +16,8 @@ export function parseOpml(xml: string): OpmlFeed[] {
       const path = typeof url === 'string' ? parents : [...parents,title].filter(Boolean);
       const folder = path.join(' / ') || null;
       if (!folders.has(folder ?? '')) folders.set(folder ?? '',folders.size);
-      if (typeof url === 'string') feeds.push({url,title,folder,folderOrder:folders.get(folder ?? '')!,siteUrl:typeof o['@_htmlUrl'] === 'string' ? o['@_htmlUrl'] : undefined});
+      if (typeof url === 'string') feeds.push({url,title,folder,folderOrder:folders.get(folder ?? '')!,siteUrl:typeof o['@_htmlUrl'] === 'string' ? o['@_htmlUrl'] : undefined,
+        ...(o['@_lfPersonal'] === 'true' || o['@_lfPersonal'] === true ? { personal: true } : {})});
       walk(o.outline,path);
     }
   }
@@ -25,7 +26,7 @@ export function parseOpml(xml: string): OpmlFeed[] {
 }
 export async function importOpml(db: Kysely<Database>, workspace: string, xml: string, personal = false): Promise<{imported:number}> {
   const feeds = parseOpml(xml);
-  for (const feed of feeds) await addFeed(db,workspace,feed.url,{...feed,personal});
+  for (const feed of feeds) await addFeed(db,workspace,feed.url,{...feed,personal:personal || Boolean(feed.personal)});
   return {imported:feeds.length};
 }
 
@@ -51,15 +52,28 @@ const httpOnly = (value: unknown): string | null => {
   if (typeof value !== 'string') return null;
   try { const url = new URL(value); return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : null; } catch { return null; }
 };
+/** Remove credentials from a feed URL: user info and token-like query parameters. */
+export function stripFeedCredentials(value: string): string {
+  const url = new URL(value);
+  url.username = '';
+  url.password = '';
+  url.hash = '';
+  for (const key of [...url.searchParams.keys()]) {
+    if (/token|key|auth|secret|sig|session|uid|user|pass/i.test(key)) url.searchParams.delete(key);
+  }
+  return url.href;
+}
 export interface OpmlExport { xml: string; feeds: number; skipped: number }
 /**
  * The workspace's subscribed RSS and Atom feeds as OPML 2.0, with their folders and titles. Newsletters, Reddit
  * captures, social accounts and Hacker News are not feeds and never appear. Feeds the reader marked personal stay out
  * unless they ask (`includePersonal`): a personal feed's URL may hold a secret no heuristic can see. Even then, a feed
  * whose URL carries a credential (user info, or a token-like query parameter, by the same test that marks such feeds
- * personal) is left out and counted, because an OPML file is meant to be shared.
+ * personal) is left out and counted, because an OPML file is meant to be shared. Account export sets
+ * `removeCredentials` instead: personal feeds are included and credentials are stripped from their URLs.
  */
-export async function exportOpml(db: Kysely<Database>, workspace: string, opts: { includePersonal?: boolean; now?: Date } = {}): Promise<OpmlExport> {
+export async function exportOpml(db: Kysely<Database>, workspace: string,
+  opts: { includePersonal?: boolean; removeCredentials?: boolean; now?: Date } = {}): Promise<OpmlExport> {
   const now = opts.now ?? new Date();
   const rows = (await sql<{ config: { url?: unknown; title?: unknown; siteUrl?: unknown }; folder: string | null; scope: string }>`
     select s.config, sub.folder, s.scope from subscription sub join source s on s.id=sub.source_id
@@ -70,10 +84,15 @@ export async function exportOpml(db: Kysely<Database>, workspace: string, opts: 
   let feeds = 0, skipped = 0;
   for (const row of rows) {
     const url = httpOnly(row.config.url);
-    if (!url || isPersonalFeed(url) || (row.scope !== 'shared' && !opts.includePersonal)) { skipped++; continue; }
+    if (!url) { skipped++; continue; }
+    if (!opts.removeCredentials && (isPersonalFeed(url) || (row.scope !== 'shared' && !opts.includePersonal))) { skipped++; continue; }
+    if (opts.removeCredentials && row.scope !== 'shared' && !opts.includePersonal) { skipped++; continue; }
+    const exportUrl = opts.removeCredentials ? stripFeedCredentials(url) : url;
     const title = xmlAttr(typeof row.config.title === 'string' && row.config.title.trim() ? row.config.title : new URL(url).hostname);
-    const site = httpOnly(row.config.siteUrl);
-    const line = `<outline type="rss" text="${title}" title="${title}" xmlUrl="${xmlAttr(url)}"${site ? ` htmlUrl="${xmlAttr(site)}"` : ''}/>`;
+    const rawSite = httpOnly(row.config.siteUrl);
+    const site = rawSite && opts.removeCredentials ? httpOnly(stripFeedCredentials(rawSite)) : rawSite;
+    const personalAttr = row.scope === 'personal' ? ' lfPersonal="true"' : '';
+    const line = `<outline type="rss" text="${title}" title="${title}" xmlUrl="${xmlAttr(exportUrl)}"${site ? ` htmlUrl="${xmlAttr(site)}"` : ''}${personalAttr}/>`;
     const folder = row.folder?.trim() ? row.folder : '';
     groups.set(folder, [...groups.get(folder) ?? [], line]);
     feeds++;

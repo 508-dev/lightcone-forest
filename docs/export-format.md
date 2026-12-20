@@ -1,0 +1,72 @@
+# Export format, version 1
+
+An account export is one zip archive (`lightcone-forest-export-<YYYY-MM-DD>.zip`) with a workspace's
+data. It is streamed while it is generated and no copy is kept on the server. The format name and
+version are in `manifest.json`; this document describes version 1.
+
+Any workspace member can export it, with no billing check: it stays available after a subscription
+lapses. Nothing in the archive is secret: there are no passwords, password hashes, API token hashes,
+session data, mailbox or social credentials, or encrypted secret values. Feed URLs and site URLs in
+the OPML and sources file have user info and token-like query parameters removed. Shared items and
+shared caches belong to no one and are not included, and neither is data from another workspace.
+
+## Files
+
+| File | Contents |
+|---|---|
+| `manifest.json` | `format` (`lightcone-forest-export`), `version` (`1`), `exportedAt` (ISO date-time), optional `workspace.name`. |
+| `filter.json` | The filter file, `lightcone-forest-filter` version 1, including private example titles. See `docs/DEVELOPMENT.md`. |
+| `subscriptions.opml` | OPML 2.0 of every active RSS or Atom subscription, shared and personal. Personal feeds carry `lfPersonal="true"`. |
+| `editions/<kind>-<period>.html` | Each edition's rendered HTML. |
+| `editions/<kind>-<period>.json` | Each edition as JSON: `kind`, `period`, `title`, `html`, `trace`, `createdAt`, `updatedAt`. |
+| `votes.json` | `{ "votes": [...] }`: every vote, theme/topic feedback and click, with undone state, origin, theme text, topic vector and model, absorbed interest id, and for story votes the item's URL, canonical URL, title, platform, source id, type and publication time. |
+| `interests.json` | `{ "interests": [...], "proposals": [...], "textMutes": [...] }`: every interest in every state, every proposal with its supporting clicks, and text mutes. Internal user and workspace ids are left out. |
+| `captures.json` | `{ "items": [...], "appearances": [...] }`: personal non-email items owned by the workspace (Reddit captures, social posts, personal feed items) and their social appearances. |
+| `newsletters.json` | `{ "connection": { "settings", "updatedAt" } \| null, "items": [...] }`: mailbox settings without the mailbox secret, and newsletter items. |
+| `social.json` | `{ "accounts": [...], "feeds": [...] }`: connected account metadata and configured social feeds, without secrets, session tokens or fetch cursors. |
+| `settings.json` | `{ "settings": { key: value }, "history": [...] }`: stored workspace settings and setting history without user ids. |
+| `schedules.json` | `{ "schedule": { "enabled", "localTime", ... } \| null }`: the workspace edition schedule. |
+| `sources.json` | `{ "subscriptions": [...] }`: active subscription metadata (kind, platform, source key, scope, title, sanitised URL, folder, order). |
+| `usage.json` | `{ "usage": [...] }`: model usage counts for the workspace, without a workspace link. |
+
+The exact shapes are the zod schemas in `apps/core/src/account/export-schema.ts`.
+
+## Import limits and validation
+
+The importer treats an archive as untrusted input:
+
+- the zip is at most 64 MB; at most 5,000 files; one file at most 32 MB; unpacked total at most 256 MB;
+- paths must be relative, use only ASCII letters, digits, `.`, `_`, `-` and `/`, with no `..`, no
+  absolute paths and no backslashes;
+- encrypted zips, data descriptors and unsupported compression methods are refused;
+- every JSON file, the filter, and the OPML are validated with zod and bounded counts and lengths;
+- corrupt CRCs or sizes, malformed zips, unknown versions and unknown files are refused with a plain
+  message;
+- imported edition HTML is sanitised to the inert tags and attributes the edition renderer uses.
+
+## What import restores
+
+`lf account import <zip> --email <email>` and, for the instance admin, **Settings → Instance →
+Import an export** restore into one workspace:
+
+- the filter file: accepted interests, text mutes, and its portable edition and social settings
+  (merged, not replacing existing data);
+- RSS and Atom subscriptions from the OPML, with their folders, titles and personal flag;
+  a Hacker News subscription from `sources.json` when present;
+- votes: story votes are matched to an existing visible item by canonical URL, or the item is
+  recreated in a personal `import:votes` source from the item data stored in the export. Theme votes
+  are restored from their text; topic votes with a stored vector stay topic votes, otherwise they
+  become theme votes. Undone votes keep their undone time;
+- editions from their JSON files (sanitised HTML and the stored trace);
+- stored workspace settings (known keys only) and the schedule's enabled state and time.
+
+## What import does not restore
+
+- Connected devices, API tokens, sessions, login identity and account profile.
+- Social credentials and feeds, and the mailbox connection's password: credentials never leave the
+  original server, so those connections stay unconfigured.
+- Captured items, newsletter items, social post items and personal feed items (the export includes
+  them; import does not copy them into the new workspace yet).
+- Retired interests, proposal history and click history beyond the active filter and votes.
+- Usage counts and setting history beyond what the filter and settings restore.
+- Shared workspace membership, instance settings, model API keys and other workspaces.
