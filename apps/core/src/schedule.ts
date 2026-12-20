@@ -93,7 +93,9 @@ export function scheduledStart(date: string, localTime: string, timezone: string
     const hnReady = Date.parse(`${editionDay}T00:00:00.000Z`) + 86_400_000 + HN_SETTLE_MS;
     earliest = Math.max(earliest, hnReady);
   }
-  return new Date(Math.max(slot.getTime() - offset * MINUTE, earliest));
+  // The clamp only limits how early a lead window may start: never move a run later than its slot.
+  const start = Math.max(slot.getTime() - offset * MINUTE, earliest);
+  return new Date(Math.min(slot.getTime(), start));
 }
 
 /**

@@ -5,7 +5,7 @@ import type { EnrichmentRow } from '../enrich/db.ts';
 import type { LlmFeatureConfig } from '../enrich/config.ts';
 import type { ChatMessage } from '../enrich/llm.ts';
 import { completeJson } from '../enrich/complete.ts';
-import { pairAnswerClaimKey, withWorkClaim } from '../enrich/claim.ts';
+import { logLeaseLost, pairAnswerClaimKey, withWorkClaim } from '../enrich/claim.ts';
 import { groupStories, pairKey, type GroupCandidate, type GroupingResult, type GroupingSettings } from './group.ts';
 
 /** What the shared grouping step needs of a candidate row (the HN listing and the window both provide it). */
@@ -107,8 +107,9 @@ export async function groupDay(db: Kysely<Database>, workspaceId: string, candid
       return row ? { value: row.answer } : null;
     };
     return withWorkClaim(db, true, [pairAnswerClaimKey(itemA, itemB, SAME_STORY_PROMPT)],
-      { signal: opts.signal, check }, async () => {
+      { signal: opts.signal, check }, async info => {
         const answer = await opts.judge!(a, b);
+        if (!(await info.stillOwns())) { logLeaseLost(); return answer; }
         if (opts.record) await sql`insert into story_pair_answer_shared(item_a, item_b, prompt_version, answer, similarity, model)
           values (${itemA}, ${itemB}, ${SAME_STORY_PROMPT}, ${answer}, null, ${opts.model ?? ''})
           on conflict (item_a, item_b, prompt_version) do update set answer=excluded.answer,

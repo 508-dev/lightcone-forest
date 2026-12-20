@@ -5,7 +5,7 @@ import type { EnrichConfig } from './config.ts';
 import { inputHash } from './hash.ts';
 import { getDoneEnrichment, getEnrichment, insertEnrichment, loadItem } from './db.ts';
 import { completeJson } from './complete.ts';
-import { adoptStoredStatus, claimsActive, enrichmentClaimKey, withWorkClaim } from './claim.ts';
+import { adoptStoredStatus, claimsActive, enrichmentClaimKey, logLeaseLost, withWorkClaim } from './claim.ts';
 
 export const ARTICLE_SUMMARY_KIND = 'article_summary';
 /** The "model" recorded for a summary taken verbatim from a newsletter's own blurb. */
@@ -89,7 +89,7 @@ export async function runArticleSummary(
     return adopted ? { value: adopted } : null;
   };
   return withWorkClaim(db, shared, [enrichmentClaimKey(itemId, ARTICLE_SUMMARY_KIND, hash, PROMPT_VERSION, model)],
-    { signal: opts.signal, check }, async () => {
+    { signal: opts.signal, check }, async info => {
       const input = text.slice(0, config.articleSummaryMaxInput);
       try {
         const output = await completeJson(
@@ -103,6 +103,7 @@ export async function runArticleSummary(
           articleSummarySchema,
           { signal: opts.signal },
         );
+        if (!(await info.stillOwns())) { logLeaseLost(); return 'failed'; }
         await insertEnrichment(db, {
           itemId,
           kind: ARTICLE_SUMMARY_KIND,
@@ -116,6 +117,7 @@ export async function runArticleSummary(
         return 'done';
       } catch (error) {
         if (opts.signal?.aborted) throw error;
+        if (!(await info.stillOwns())) { logLeaseLost(); return 'failed'; }
         await insertEnrichment(db, {
           itemId,
           kind: ARTICLE_SUMMARY_KIND,
