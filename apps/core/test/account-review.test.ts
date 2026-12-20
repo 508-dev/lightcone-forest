@@ -118,7 +118,12 @@ test('B1: edition traces are structurally validated, deep JSON is rejected, and 
     values (${reader.workspaceId}, 'daily', '2026-12-17', 'String trace', '<p>ok</p>', '"x"'::jsonb) returning id`.execute(t.systemDb)).rows[0]!.id;
   const two = (await sql<{ id: string }>`insert into edition(workspace_id, kind, period, title, html, trace)
     values (${reader.workspaceId}, 'daily', '2026-12-16', 'Bad stories trace', '<p>ok</p>', '{"stories":"not-an-array"}'::jsonb) returning id`.execute(t.systemDb)).rows[0]!.id;
-  for (const path of ['/editions', `/editions/${one}`, `/editions/${two}`, `/editions/${one}/left-out`, `/editions/${two}/left-out`]) {
+  const nested = (await sql<{ id: string }>`insert into edition(workspace_id, kind, period, title, html, trace)
+    values (${reader.workspaceId}, 'daily', '2026-12-15', 'Nested nulls', '<p>ok</p>',
+      '{"stories":[{"title":"x","reasons":[null],"group":{"members":[null]},"social":{"networks":[null],"matches":[null],"reactions":[null]}},{"title":"y","leftOut":{"reason":"lowered","preferences":null,"cut":1,"score":2}}],"social":{"feeds":[null],"topics":[null],"clusters":[null],"muted":[null],"summary":{"sentences":[null]}},"grouping":{"questions":[null],"errors":[null]}}'::jsonb)
+    returning id`.execute(t.systemDb)).rows[0]!.id;
+  for (const path of ['/editions', `/editions/${one}`, `/editions/${two}`, `/editions/${nested}`,
+    `/editions/${one}/left-out`, `/editions/${two}/left-out`, `/editions/${nested}/left-out`]) {
     assert.equal((await reader.browser.request(path)).status, 200, path);
   }
 });
@@ -193,7 +198,7 @@ test('B3: disabled and login-less admins do not protect the last active admin, a
   assert.equal(refused.status, 303);
   assert.equal((await sql`select 1 from app_user where id=${active.userId}`.execute(t.systemDb)).rows.length, 1);
   assert.equal(((await deleteAccount(t.systemDb, active.userId, { password: PASSWORD })).error), 'last-admin');
-  await assert.rejects(withSystem(t.systemDb, db => disableLogin(db, active.email)), /last active instance admin/);
+  await assert.rejects(disableLogin(t.systemDb, active.email), /last active instance admin/);
   assert.equal((await sql<{ disabled_at: Date | null }>`select disabled_at from login_identity where user_id=${active.userId}`.execute(t.systemDb)).rows[0]!.disabled_at, null);
 
   // With a second active admin, deletion succeeds.
@@ -303,8 +308,12 @@ test('S3: high-ratio and lying-size zips are rejected, unused edition HTML is sk
   const attempt = (zip: Buffer) => importAccountExport(t.systemDb, target.workspaceId, target.userId, zip, CONFIG);
 
   const big = Buffer.alloc(2 * 1024 * 1024);
-  const highRatio = await makeArchive({ extra: [{ name: 'captures.json', data: big }] });
+  // Exactly 1 MiB: the old ratio guard skipped the boundary; the new >= 256 KiB threshold catches it.
+  const highRatio = await makeArchive({ extra: [{ name: 'captures.json', data: Buffer.alloc(1024 * 1024) }] });
   await assert.rejects(attempt(highRatio), error => error instanceof ExportImportError && /too large/.test(error.message));
+  // Unknown nested paths are not skipped, so they reach the unknown-file check.
+  const nestedUnknown = await makeArchive({ extra: [{ name: 'editions/sub/evil.html', data: 'x' }] });
+  await assert.rejects(attempt(nestedUnknown), error => error instanceof ExportImportError && /unknown file/.test(error.message));
 
   const lying = await makeArchive({ extra: [{ name: 'captures.json', data: big }] });
   // Patch central and local declared uncompressed sizes to 10 bytes while the deflate stream expands to 2 MB.
@@ -321,8 +330,8 @@ test('S3: high-ratio and lying-size zips are rejected, unused edition HTML is sk
   }
   await assert.rejects(attempt(lying), error => error instanceof ExportImportError && /invalid or oversized|corrupt/.test(error.message));
 
-  // An unused edition HTML entry is skipped without inflating even when it is large and repetitive.
-  const skipped = await makeArchive({ extra: [{ name: 'editions/big.html', data: Buffer.alloc(2 * 1024 * 1024) }] });
+  // An unused edition HTML entry is skipped without inflating even when it is repetitive.
+  const skipped = await makeArchive({ extra: [{ name: 'editions/big.html', data: Buffer.alloc(900 * 1024) }] });
   const result = await attempt(skipped);
   assert.equal(result.restored.editions, 0);
 

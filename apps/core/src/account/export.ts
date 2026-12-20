@@ -108,25 +108,28 @@ async function* exportEntries(db: Kysely<Database>, workspaceId: string, userId:
   yield {
     name: 'votes.json',
     data: jsonFile({
-      votes: voteRows.map(row => ({
-        kind: row.kind,
-        origin: row.origin,
-        createdAt: iso(row.created_at),
-        undoneAt: iso(row.undone_at),
-        themeText: row.theme_text,
-        topicEmbedding: row.topic_embedding,
-        embeddingModel: row.embedding_model,
-        interestId: row.interest_id,
-        item: row.item_id ? {
-          url: row.url,
-          canonicalUrl: canonicalUrl(row.url),
-          title: row.title,
-          sourcePlatform: row.source_platform,
-          sourceItemId: row.source_item_id,
-          type: row.type,
-          publishedAt: iso(row.published_at),
-        } : null,
-      })),
+      votes: voteRows.map(row => {
+        const safeUrl = safeHttpUrl(row.url);
+        return {
+          kind: row.kind,
+          origin: row.origin,
+          createdAt: iso(row.created_at),
+          undoneAt: iso(row.undone_at),
+          themeText: row.theme_text,
+          topicEmbedding: row.topic_embedding,
+          embeddingModel: row.embedding_model,
+          interestId: row.interest_id,
+          item: row.item_id ? {
+            url: safeUrl,
+            canonicalUrl: canonicalUrl(safeUrl),
+            title: row.title,
+            sourcePlatform: row.source_platform,
+            sourceItemId: row.source_item_id,
+            type: row.type,
+            publishedAt: iso(row.published_at),
+          } : null,
+        };
+      }),
     }),
   };
 
@@ -199,7 +202,7 @@ async function* exportEntries(db: Kysely<Database>, workspaceId: string, userId:
     sourceTitle: row.source_title,
     sourceItemId: row.source_item_id,
     type: row.type,
-    url: row.url,
+    url: safeHttpUrl(row.url),
     title: row.title,
     contentText: row.content_text,
     contentHtml: row.content_html,
