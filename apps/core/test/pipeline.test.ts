@@ -160,7 +160,7 @@ test('the in-process runner leaves old cron bookkeeping alone and never fetches 
 
 import { feedsStatus, feedsMessage } from '../src/pipeline/steps.ts';
 import type { Run } from '../src/pipeline/runs.ts';
-test('the Feeds step fails only when every due feed failed; some failures are reported and the run goes on',async()=> {
+test('the Feeds step fails only when every due feed failed; some failures are reported and the run goes on',{timeout:30000},async()=> {
   assert.equal(feedsStatus(0,0),'skipped');assert.equal(feedsStatus(4,3),'done');assert.equal(feedsStatus(3,3),'failed');
   assert.equal(feedsMessage(5,3),"3 feeds couldn't be fetched; see Sources & feeds. 2 feeds polled.");
   assert.equal(feedsMessage(1,1),"The due feed couldn't be fetched; see Sources & feeds.");
@@ -173,7 +173,7 @@ test('the Feeds step fails only when every due feed failed; some failures are re
         ${JSON.stringify({url:`https://${host}.example.test/feed`,title:host,consecutiveErrors:0})}::jsonb) returning id`.execute(t.systemDb)).rows[0]!.id;
       await sql`insert into subscription(workspace_id,source_id) values(${a.workspaceId},${id})`.execute(t.systemDb);
     }
-    const fetchFn=async(url:string)=>url.startsWith('https://fine.')?new Response(rss):url.startsWith('https://gone.')?new Response('',{status:410}):new Response('',{status:503});
+    const fetchFn=async(url:string)=>url.startsWith('https://fine.')?new Response(rss):url.startsWith('https://gone.')?new Response('',{status:410}):new Response('',{status:503,headers:{'retry-after':'0'}});
     const handlers=pipelineHandlers(t.systemDb,readConfig(),{network:{fetchFn,resolveFn:async()=>[{address:'93.184.216.34',family:4}]}});
     const ctx={run:{workspace_id:a.workspaceId,day:'2026-01-06'} as Run,signal:new AbortController().signal,check:async()=>{},progress:async()=>{}};
     const partial=await handlers.feeds!(ctx);

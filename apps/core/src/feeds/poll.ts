@@ -1,4 +1,3 @@
-import { USER_AGENT } from '@lightcone-forest/schema';
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import { fetchGuardedRaw, UnsupportedContentError, type SsrfDeps } from '../enrich/ssrf.ts';
@@ -58,7 +57,7 @@ export async function pollSource(db: Kysely<Database>, source: FeedRow, deps: Ss
   config.lastPollAt = new Date(now).toISOString();
   let stage: 'fetch' | 'parse' | 'store' = 'fetch';
   try {
-    const headers: Record<string, string> = { 'User-Agent': USER_AGENT, Accept: 'application/atom+xml,application/rss+xml,application/feed+json,application/xml,text/xml,*/*;q=0.1' };
+    const headers: Record<string, string> = { Accept: 'application/atom+xml,application/rss+xml,application/feed+json,application/xml,text/xml,*/*;q=0.1' };
     if (config.etag) headers['If-None-Match'] = config.etag;
     if (config.lastModified) headers['If-Modified-Since'] = config.lastModified;
     const response = await fetchGuardedRaw(config.url, { ...deps, timeoutMs: 20_000, headers });

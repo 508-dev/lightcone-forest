@@ -13,6 +13,7 @@ import { startJobs } from './pipeline/runner.ts';
 import { startScheduler } from './schedule.ts';
 import { createApp } from './server/app.ts';
 import type { JobsOff } from './server/ui/system-actions.ts';
+import { configureFetchPolicyDb } from './instance/fetch-policy.ts';
 
 export async function main(): Promise<void> {
   applyLegacyEnv();
@@ -28,6 +29,7 @@ export async function main(): Promise<void> {
   const linkWarning = await linkSecretWarning(systemPool, process.env);
   if (linkWarning) console.warn(linkWarning);
   const jobsOff: JobsOff | undefined = process.env.LF_JOBS === 'off' ? 'LF_JOBS' : await migrationsPending(systemDb) ? 'migrations' : undefined;
+  if (jobsOff !== 'migrations') configureFetchPolicyDb(systemDb);
   // The environment may name another embedding model than last time: if so, reset the absolute thresholds.
   if (jobsOff !== 'migrations') {
     const change = await noteEmbeddingModel(systemDb, (await resolveEnrichConfig(systemDb)).embedding.model, null);
@@ -59,6 +61,7 @@ export async function main(): Promise<void> {
     await scheduler.stop();
     await jobs.stop();
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    configureFetchPolicyDb(undefined);
     await Promise.all([appPool.end(), systemPool.end()]);
   };
   process.once('SIGINT', () => { void stop(); });

@@ -36,6 +36,7 @@ import { getSetting, setSetting, settingDefault, SETTING_KEYS } from './edition/
 import { all, one, parseArgs } from './args.ts';
 import type { Database } from './db/types.ts';
 import { assignPlan, createPlan, editPlan, LIMIT_LABELS, listPlans, validatePlanLimits, workspaceUsage, type LimitKey } from './quotas.ts';
+import { configureFetchPolicyDb, fetchPolicy, normalizeOptOut, saveFetchPolicy } from './instance/fetch-policy.ts';
 
 const USAGE = `Lightcone Forest CLI (lf)
 
@@ -74,6 +75,9 @@ const USAGE = `Lightcone Forest CLI (lf)
   lf feeds add                       --workspace W <url> [--folder F] [--personal]
   lf feeds list                      --workspace W
   lf feeds unsubscribe               --workspace W <source ID>
+  lf fetch-policy list                list the information URL and opt-out hosts
+  lf fetch-policy add <host>          never fetch a host or its subdomains
+  lf fetch-policy remove <host>       remove a host from the opt-out list
   lf bootstrap                       create roles/schemas (superuser; idempotent)
   lf upgrade-names                   [--rename-existing-roles SUFFIX | --replace-unused-roles]
                                     one-time rename of a database from before the rename:
@@ -364,7 +368,25 @@ export async function main(): Promise<void> {
     const pool=createPool(config.db,config.db.system);
     try {
       const db=createKysely(pool),id=await resolveWorkspace(db,workspace);
+      configureFetchPolicyDb(db);
       printJson(positional[1]==='list'?await listSocial(db,id):await fetchSocial(db,id,{feedId:one(flags,'feed')}));
+    } finally { configureFetchPolicyDb(undefined); await pool.end(); }
+    return;
+  }
+
+  if (command === 'fetch-policy') {
+    const pool = createPool(config.db, config.db.system);
+    try {
+      const db = createKysely(pool);
+      const policy = await fetchPolicy(db);
+      const action = positional[1];
+      if (action === 'list') printJson(policy);
+      else if ((action === 'add' || action === 'remove') && positional[2]) {
+        const domain = normalizeOptOut(positional[2]);
+        const optOut = action === 'add' ? [...policy.optOut, domain] : policy.optOut.filter(item => item !== domain);
+        await saveFetchPolicy(db, { ...policy, optOut }, null);
+        printJson(await fetchPolicy(db));
+      } else throw new Error('Use fetch-policy list, add <host> or remove <host>.');
     } finally { await pool.end(); }
     return;
   }
@@ -663,6 +685,7 @@ export async function main(): Promise<void> {
     const pool = createPool(config.db, config.db.system);
     try {
       const db = createKysely(pool);
+      configureFetchPolicyDb(db);
       const slug = one(flags, 'workspace');
       let workspaceId: string | undefined;
       if (slug) {
@@ -670,7 +693,7 @@ export async function main(): Promise<void> {
         if (!workspaceId) throw new Error('workspace not found');
       }
       printJson(await pollFeeds(db, { workspaceId, sourceId: one(flags, 'source') }));
-    } finally { await pool.end(); }
+    } finally { configureFetchPolicyDb(undefined); await pool.end(); }
     return;
   }
 
@@ -680,8 +703,9 @@ export async function main(): Promise<void> {
     const pool = createPool(config.db,config.db.system);
     try {
       const db = createKysely(pool);
+      configureFetchPolicyDb(db);
       printJson(await enrichWindow(db,await resolveWorkspace(db,workspace),one(flags,'day')!,await resolveEnrichConfig(db)));
-    } finally { await pool.end(); }
+    } finally { configureFetchPolicyDb(undefined); await pool.end(); }
     return;
   }
 

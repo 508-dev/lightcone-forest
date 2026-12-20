@@ -1,4 +1,5 @@
 import { USER_AGENT } from '@lightcone-forest/schema';
+import { DEFAULT_FETCH_INFO_URL } from '../src/instance/fetch-policy.ts';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
@@ -73,7 +74,7 @@ test('conditional GET, idempotent polls, 304, 429, 410 and ten failures', async 
   assert.equal((await poll(200)).accepted,1);
   assert.equal((await poll(200,Date.now()+172800_000)).updated,1);
   assert.equal(seenHeaders['if-none-match'],'"v1"');
-  assert.equal(seenHeaders['user-agent'],USER_AGENT);
+  assert.equal(seenHeaders['user-agent'],`${USER_AGENT} (+${DEFAULT_FETCH_INFO_URL})`);
   assert.equal((await poll(304,Date.now()+259200_000)).status,304);
   const now = Date.now()+345600_000;
   // The feed clock below is simulated; host backoff uses wall time. Give this
