@@ -13,7 +13,7 @@ import { runDiscussionSummary } from '../src/enrich/discussion-summary.ts';
 import { runStoryEmbeddings } from '../src/enrich/embedding.ts';
 import { BatchMismatch, modelErrorCode } from '../src/enrich/errors.ts';
 import { ModelNotSetError } from '../src/enrich/llm.ts';
-import { insertEnrichment } from '../src/enrich/db.ts';
+import { insertEnrichment, type EnrichmentRow } from '../src/enrich/db.ts';
 import type { EnrichConfig } from '../src/enrich/config.ts';
 
 const AS_OF = '2026-12-10T00:00:00.000Z';
@@ -276,6 +276,34 @@ test('a paused article is retryable with shared-work claims enabled', { timeout:
     await new Promise<void>(resolve=>setTimeout(resolve,1050));
     assert.equal(await runArticleText(t.systemDb,id,makeConfig(1),deps),'done');
     assert.equal(calls,2);
+  } finally { configureJobConcurrency(1); }
+});
+
+test('a blocked shared article without an archive stays retryable with claims enabled', {timeout:10000}, async () => {
+  const { noteHostRefusal } = await import('../src/enrich/host-limit.ts');
+  const { adoptStoredStatus, configureJobConcurrency } = await import('../src/enrich/claim.ts');
+  const host = 'blocked-no-archive.example';
+  noteHostRefusal(host, '/one', 'access was denied');
+  noteHostRefusal(host, '/one', 'access was denied');
+  noteHostRefusal(host, '/two', 'access was denied');
+  await ingestShared({systemDb:t.systemDb,sourceId,sourcePlatform:'hacker-news',items:[{
+    sourcePlatform:'hacker-news',sourceId:'blocked-no-archive',type:'article',title:'Story',url:`https://${host}/story`,
+    engagement:{points:1,comments:0,asOf:AS_OF},
+  }]});
+  const id=await itemIdBySourceItemId(t.systemDb,'blocked-no-archive');
+  const cfg=makeConfig(1); cfg.waybackFallback=true;
+  const calls:string[]=[];
+  configureJobConcurrency(2);
+  try {
+    assert.equal(await runArticleText(t.systemDb,id,cfg,{resolveFn:async()=>[{address:'8.8.8.8',family:4}],
+      fetchFn:async url=>{calls.push(url);return new Response('{}');}}),'failed');
+    assert.equal(calls.length,1);
+    assert.ok(calls[0]!.startsWith('https://archive.org/'));
+    const row=(await sql<EnrichmentRow>`select id,item_id,kind,input_hash,prompt_version,model,status,output,error,updated_at from enrichment
+      where item_id=${id} and kind='article_text'`.execute(t.systemDb)).rows[0]!;
+    assert.equal(row.status,'failed');
+    assert.equal(row.error,'host temporarily blocked');
+    assert.equal(adoptStoredStatus(row,{claims:true,negativeCache:true}),null);
   } finally { configureJobConcurrency(1); }
 });
 
