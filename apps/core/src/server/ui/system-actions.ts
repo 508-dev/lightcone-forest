@@ -140,10 +140,6 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
   const pending=async()=> { if(migrated)return false; migrated=!await migrationsPending(systemDb); return !migrated; };
   return {
     add,
-    async packsEnabled(session: Session): Promise<boolean> {
-      await scoped(session, db => authorizeWorkspace(db, session));
-      return (await features(systemDb)).values.packs;
-    },
     async listPacks(session: Session) {
       await scoped(session, db => authorizeWorkspace(db, session));
       if (!(await features(systemDb)).values.packs) return [];

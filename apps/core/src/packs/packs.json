@@ -3,7 +3,7 @@
     {
       "id": "tech-news",
       "name": "Tech news",
-      "description": "Daily technology reporting, product news and analysis from independent and established outlets.",
+      "description": "Daily technology reporting, product news and analysis from established newsrooms and specialist publications.",
       "language": "en",
       "feeds": [
         {
@@ -19,11 +19,6 @@
         {
           "url": "https://www.theregister.com/headlines.atom",
           "title": "The Register",
-          "folder": "Technology"
-        },
-        {
-          "url": "https://techcrunch.com/feed/",
-          "title": "TechCrunch",
           "folder": "Technology"
         },
         {
@@ -52,8 +47,8 @@
           "folder": "Technology"
         },
         {
-          "url": "https://lobste.rs/rss",
-          "title": "Lobsters",
+          "url": "https://themarkup.org/feeds/rss.xml",
+          "title": "The Markup",
           "folder": "Technology"
         }
       ]
@@ -61,7 +56,7 @@
     {
       "id": "science",
       "name": "Science",
-      "description": "Research news and plain-language science writing from non-profit and independent publications.",
+      "description": "Research news and plain-language science writing across biology, physics, space and the environment.",
       "language": "en",
       "feeds": [
         {
@@ -72,11 +67,6 @@
         {
           "url": "https://www.sciencenews.org/feed",
           "title": "Science News",
-          "folder": "Science"
-        },
-        {
-          "url": "https://www.nature.com/nature.rss",
-          "title": "Nature",
           "folder": "Science"
         },
         {
@@ -113,6 +103,11 @@
           "url": "https://feeds.npr.org/1007/rss.xml",
           "title": "NPR Science",
           "folder": "Science"
+        },
+        {
+          "url": "https://undark.org/feed/",
+          "title": "Undark",
+          "folder": "Science"
         }
       ]
     },
@@ -135,11 +130,6 @@
         {
           "url": "https://changelog.com/feed",
           "title": "The Changelog",
-          "folder": "Open source"
-        },
-        {
-          "url": "https://blog.github.com/feed/",
-          "title": "GitHub Blog",
           "folder": "Open source"
         },
         {
@@ -166,13 +156,18 @@
           "url": "https://sfconservancy.org/feeds/news/",
           "title": "Software Freedom Conservancy",
           "folder": "Open source"
+        },
+        {
+          "url": "https://planet.debian.org/atom.xml",
+          "title": "Planet Debian",
+          "folder": "Open source"
         }
       ]
     },
     {
       "id": "ai-policy",
       "name": "AI policy",
-      "description": "Analysis and commentary on artificial intelligence governance, rights and public policy.",
+      "description": "Research, journalism and advocacy on artificial intelligence governance, rights and public policy.",
       "language": "en",
       "feeds": [
         {
@@ -182,7 +177,7 @@
         },
         {
           "url": "https://www.normaltech.ai/feed",
-          "title": "AI Snake Oil",
+          "title": "AI as Normal Technology",
           "folder": "AI policy"
         },
         {
@@ -209,13 +204,23 @@
           "url": "https://ainowinstitute.org/feed",
           "title": "AI Now Institute",
           "folder": "AI policy"
+        },
+        {
+          "url": "https://cset.georgetown.edu/feed/",
+          "title": "CSET",
+          "folder": "AI policy"
+        },
+        {
+          "url": "https://www.transformernews.ai/feed",
+          "title": "Transformer",
+          "folder": "AI policy"
         }
       ]
     },
     {
       "id": "climate",
       "name": "Climate",
-      "description": "Climate science, policy and clean energy reporting from non-profit and public-interest outlets.",
+      "description": "Climate science, policy and clean energy reporting from public-interest and non-profit outlets.",
       "language": "en",
       "feeds": [
         {
@@ -263,7 +268,7 @@
     {
       "id": "cybersecurity",
       "name": "Cybersecurity",
-      "description": "Security research, incident reporting and practical defense writing from independent experts.",
+      "description": "Security research, incident reporting and practical defense writing from researchers, newsrooms and practitioners.",
       "language": "en",
       "feeds": [
         {
@@ -289,11 +294,6 @@
         {
           "url": "https://citizenlab.ca/feed/",
           "title": "Citizen Lab",
-          "folder": "Cybersecurity"
-        },
-        {
-          "url": "https://www.cisa.gov/cybersecurity-advisories/all.xml",
-          "title": "CISA Cybersecurity Advisories",
           "folder": "Cybersecurity"
         },
         {
@@ -331,7 +331,7 @@
     {
       "id": "world-news",
       "name": "World news",
-      "description": "International reporting from public broadcasters and independent outlets around the world.",
+      "description": "International reporting from public broadcasters and newsrooms around the world.",
       "language": "en",
       "feeds": [
         {
@@ -370,13 +370,23 @@
           "folder": "World news"
         },
         {
-          "url": "https://feeds.skynews.com/feeds/rss/world.xml",
-          "title": "Sky News World",
+          "url": "https://globalnews.ca/world/feed/",
+          "title": "Global News World",
           "folder": "World news"
         },
         {
-          "url": "https://globalnews.ca/world/feed/",
-          "title": "Global News World",
+          "url": "https://globalvoices.org/feed/",
+          "title": "Global Voices",
+          "folder": "World news"
+        },
+        {
+          "url": "https://www.abc.net.au/news/feed/45910/rss.xml",
+          "title": "ABC Australia",
+          "folder": "World news"
+        },
+        {
+          "url": "https://www.batimes.com.ar/feed",
+          "title": "Buenos Aires Times",
           "folder": "World news"
         }
       ]
