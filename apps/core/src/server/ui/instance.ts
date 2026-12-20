@@ -5,6 +5,7 @@ import { html, join, notices, page } from './html.ts';
 import { localTime } from './time.ts';
 import { ExportImportError, MAX_IMPORT_ZIP_BYTES } from '../../account/import.ts';
 import { UiForbidden } from './system-actions.ts';
+import { LIMIT_KEYS, LIMIT_LABELS } from '../../quotas.ts';
 
 const labels = { signup: 'Signup', billing: 'Billing', quotas: 'Quotas', reader_schedules: 'Reader schedules' };
 
@@ -14,7 +15,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const view = await ctx.actions.instanceFeatures(session);
     const flash = await ctx.auth.takeFlash(session);
     return c.html(page('Instance', html`${notices(flash)}
-      <p>These settings apply to the whole instance. Signup, billing and quotas are reserved for future features.</p>
+      <p>These settings apply to the whole instance. Signup and billing are reserved for future features.</p>
       <form method="post">${hiddenCsrf(session)}
       ${join(FEATURE_KEYS.map(key => {
         const overridden = view.environment.includes(key);
@@ -25,6 +26,12 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           ${overridden ? html`<p>Set by the environment (${FEATURE_ENV[key]}).</p>` : html``}`;
       }))}<button>Save</button></form>
       <section><h2>Recent changes</h2><ul>${join(view.history.map(change => html`<li>${localTime(change.created_at, 'UTC')} (UTC): ${change.key} ${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}</li>`))}</ul></section>
+      ${view.values.quotas ? html`<section id="plans"><h2>Quota plans</h2>
+        <p>Read-only. Manage plans and assignments with <code>pnpm lf plans</code>; each workspace counts only, with no reader content here.</p>
+        <div class="table-wrap"><table><caption>Plans and workspaces using them</caption>
+        <thead><tr><th scope="col">Plan</th><th scope="col">Workspaces</th>${join(LIMIT_KEYS.map(key => html`<th scope="col">${LIMIT_LABELS[key]}</th>`))}</tr></thead>
+        <tbody>${join(view.plans.map(plan => html`<tr><th scope="row">${plan.name}</th><td>${plan.workspaces}</td>
+          ${join(LIMIT_KEYS.map(key => html`<td>${plan.limits[key] ?? 'Unlimited'}</td>`))}</tr>`))}</tbody></table></div></section>` : html``}
       <section id="import"><h2>Import an export</h2>
         <p>Restore a Lightcone Forest export (version 1 zip) into your own workspace: filter file, subscriptions, votes and editions.
           Credentials, passwords and other workspaces are never imported. Files must be at most ${Math.floor(MAX_IMPORT_ZIP_BYTES / (1024 * 1024))} MB.</p>

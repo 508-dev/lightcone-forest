@@ -18,6 +18,7 @@ import { UiForbidden, UiNotFound } from './system-actions.ts';
 import { modelsRoutes } from './models.ts';
 import { scheduleRoutes } from './schedule.ts';
 import { instanceRoutes } from './instance.ts';
+import { usageRoutes } from './usage.ts';
 import { html, page, notices, invalid, fieldError } from './html.ts';
 import { setupPages } from './setup.ts';
 import { AddressLimiter, anonymousCsrf, assertUiOrigin, clientAddress as address, cookieName, csrfToken, CSP, equal, safeNext, sameOrigin, sessionCookie } from './protection.ts';
@@ -127,6 +128,7 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
   modelsRoutes(app,ctx);
   scheduleRoutes(app,ctx);
   instanceRoutes(app,ctx);
+  usageRoutes(app,ctx);
   interestsRoutes(app,ctx);
   devicesRoutes(app,ctx);
   socialRoutes(app,ctx);

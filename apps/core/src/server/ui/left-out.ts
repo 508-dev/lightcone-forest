@@ -27,14 +27,24 @@ interface TracedGrouped {
   itemId: string; title?: string; url?: string; gist?: string | null; source?: string; section?: string; score?: number;
   groupedInto: string; groupedIntoTitle?: string; groupedIntoShown?: boolean; tier?: string | null;
 }
+interface TracedHeld {
+  itemId?: string; title?: string; sender?: string; section?: string; reason?: string;
+}
 interface LeftOutTrace {
-  stories?: TracedStory[]; grouped?: TracedGrouped[]; leftOutCount?: number; sectionOrder?: string[];
+  stories?: TracedStory[]; grouped?: TracedGrouped[]; heldBack?: TracedHeld[]; leftOutCount?: number; sectionOrder?: string[];
   social?: { muted?: Array<{ title: string; mute: string; similarity: number }> } | null;
 }
 interface Entry {
   itemId: string; title: string; url: string; gist: string; source: string; section: string; score: number | null;
   why: Html;
+  /** Held over a daily quota: shown as title and sender only, with the reason, and no votes. */
+  held?: boolean;
 }
+const HELD_REASON: Record<string, string> = {
+  over_newsletter_limit: "Over today's newsletter limit.",
+  over_capture_limit: "Over today's capture limit.",
+  over_model_token_limit: "Over today's model token limit.",
+};
 
 const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
 const num = (v: number | null | undefined) => v == null || !Number.isFinite(Number(v)) ? '' : Number(v).toFixed(2);
@@ -79,7 +89,14 @@ function entriesOf(trace: LeftOutTrace, editionId: string): Entry[] {
     return { itemId: g.itemId, title: g.title || '(untitled)', url: g.url ?? '', gist: g.gist ?? '', source: g.source ?? '', section: g.section || 'Stories',
       score: g.score ?? null, why: html`<strong>Grouped with</strong> <a href="${target}">${g.groupedIntoTitle || 'another story'}</a>${g.tier && TIER_WORDS[g.tier] ? ` (${TIER_WORDS[g.tier]})` : ''}, shown as one story.` };
   });
-  return [...omitted, ...grouped];
+  const heldRows = Array.isArray(trace.heldBack) ? trace.heldBack.filter(h => !!h && typeof h === 'object') : [];
+  const held: Entry[] = heldRows.map(h => ({
+    itemId: h.itemId ?? '', title: h.title || '(untitled)', url: '', gist: '', source: h.sender ?? '',
+    section: h.section || 'Stories', score: null,
+    why: html`<strong>${HELD_REASON[h.reason ?? ''] ?? 'Over today’s limit.'}</strong> Saved, but not included in this edition.`,
+    held: true,
+  }));
+  return [...omitted, ...grouped, ...held];
 }
 
 export function leftOutRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
@@ -110,13 +127,13 @@ export function leftOutRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       from preference_event where workspace_id=${session.workspaceId} and kind='mute_topic' and undone_at is null
       order by theme_text, created_at desc`.execute(db))).rows.map(r => [r.title, r.id])) : new Map<string, string>();
     const item = (e: Entry) => html`<li id="left-${e.itemId}">${safeHref(e.url, '') ? html`<a href="${safeHref(e.url, '')}" rel="noopener noreferrer">${e.title}</a>` : e.title}${e.source ? html` · ${e.source}` : html``}${e.gist && e.gist !== e.title ? html` — ${e.gist}` : html``}
-      <br>${e.why}<span class="votes"><a class="vote" href="${vote('like_story', e.itemId)}">Like</a><span class="sep"> · </span><a class="vote" href="${vote('less_story', e.itemId)}">Less like this</a></span></li>`;
+      <br>${e.why}${e.held ? html`` : html`<span class="votes"><a class="vote" href="${vote('like_story', e.itemId)}">Like</a><span class="sep"> · </span><a class="vote" href="${vote('less_story', e.itemId)}">Less like this</a></span>`}</li>`;
     const body = html`${notices(flash)}<p>Everything <a href="/editions/${row.id}">this edition</a> considered and didn't show, by section, highest score first.
       Like or Less like this teaches the filter what it missed; it counts the same as a vote in the edition.</p>
       ${entries.length ? html`<div id="left-out" data-votes>${join([...sections].map(([name, list]) => html`<details ${list.length <= OPEN_UP_TO ? html`open` : html``}>
         <summary>${name} (${list.length})</summary><ul>${join(list.slice(0, LEFT_OUT_PER_SECTION).map(item))}</ul>
         ${list.length > LEFT_OUT_PER_SECTION ? html`<p>and ${list.length - LEFT_OUT_PER_SECTION} more with lower scores, not listed here.</p>` : html``}</details>`))}</div>`
-        : html`<p>${trace.stories ? 'Nothing was left out of this edition.' : 'This edition has no record of what it considered.'}</p>`}
+        : html`<p>${trace.stories || trace.heldBack?.length ? 'Nothing was left out of this edition.' : 'This edition has no record of what it considered.'}</p>`}
       ${muted.length ? html`<section id="muted-topics-left-out"><h2>Muted social topics (${muted.length})</h2><ul>${join(muted.map(m => html`<li>${m.title}: hidden by your mute “${m.mute}” (closeness ${num(m.similarity)})
         ${muteIds.get(m.mute) ? html`<form data-swap="#main" method="post" action="/settings/edition/mutes/${muteIds.get(m.mute)!}/unmute">${hiddenCsrf(session)}
           <input type="hidden" name="back" value="/editions/${row.id}/left-out"><button>Unmute ${m.mute}</button></form>` : html` · unmuted since`}</li>`))}</ul></section>` : html``}

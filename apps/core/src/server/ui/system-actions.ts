@@ -43,6 +43,7 @@ import { fetchSocial } from '../../social/poll.ts';
 import { SocialError, SocialInputError, type SocialDeps } from '../../social/http.ts';
 import { secretsAvailable } from '../../social/crypto.ts';
 import { features, saveFeatures, type Features } from '../../instance/features.ts';
+import { checkFeedAllowed, checkSocialAccountAllowed, listPlans, workspaceUsage, type WorkspaceUsage } from '../../quotas.ts';
 import { deleteAccount as deleteAccountInDb, isLastInstanceAdmin } from '../../account/delete.ts';
 import { exportAccount } from '../../account/export.ts';
 import { importAccountExport } from '../../account/import.ts';
@@ -195,7 +196,13 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       const history = (await sql<{key:string;old_value:unknown;new_value:unknown;created_at:Date}>`
         select key,old_value,new_value,created_at from instance_setting_change where key like 'feature.%'
         order by created_at desc,id desc limit 12`.execute(systemDb)).rows;
-      return {...view, history};
+      const plans = view.values.quotas ? await listPlans(systemDb) : [];
+      return {...view, history, plans};
+    },
+    async usageView(session:Session): Promise<WorkspaceUsage | null> {
+      await scoped(session,db=>authorizeWorkspace(db,session));
+      if (!(await features(systemDb)).values.quotas) return null;
+      return workspaceUsage(systemDb, session.workspaceId);
     },
     async saveInstanceFeatures(session:Session, input:Features) {
       await requireAdmin(session);
@@ -336,6 +343,7 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
     },
     async socialConnect(session:Session,network:string,identity:string,secret:string) {
       await scoped(session,db=>authorizeWorkspace(db,session));
+      await checkSocialAccountAllowed(systemDb,session.workspaceId);
       if(network==='bluesky') return new Bluesky(socialDeps).connect(systemDb,session.workspaceId,session.userId,identity,secret);
       if(network==='mastodon') return new Mastodon(socialDeps).connect(systemDb,session.workspaceId,session.userId,identity,secret);
       throw new SocialError();
@@ -365,6 +373,17 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
         if(account.network==='bluesky'&&['custom','list'].includes(kind) || account.network==='mastodon'&&['hashtag','list'].includes(kind))
           return client.addFeed(systemDb,account,input,kind==='list');
         throw new SocialError();
+      });
+    },
+    async resubscribe(session:Session, id:string) {
+      const authorized = await scoped(session,async db=> {
+        await authorizeWorkspace(db,session);
+        return authorizeFeed(db,session,id,true);
+      });
+      await withSystem(systemDb,async db=> {
+        await checkFeedAllowed(db,session.workspaceId);
+        await sql`update subscription set ended_at=null,added_at=now() where id=${authorized.id}
+          and workspace_id=${session.workspaceId}`.execute(db);
       });
     },
     async createFeedToken(session: Session, name: string): Promise<string> {
