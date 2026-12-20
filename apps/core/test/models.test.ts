@@ -23,6 +23,7 @@ import { z } from 'zod';
 import { runStoryEmbeddings } from '../src/enrich/embedding.ts';
 import { insertLlmUsage } from '../src/enrich/db.ts';
 import { usageTotals } from '../src/models/usage.ts';
+import { loadPreferenceVectors } from '../src/edition/preferences.ts';
 
 let t: TestDb;
 const savedKey = process.env.LF_SECRETS_KEY;
@@ -269,9 +270,9 @@ test('embedding usage records the reported token count for each batch', async ()
   try {
     await embedMany(t.systemDb, { baseUrl: server.url, model: 'usage-test' }, ['a', 'b', 'c', 'd', 'e'], 2);
     const rows = (await sql<{ input_tokens: number; output_tokens: number }>`
-      select input_tokens, output_tokens from llm_usage where model = 'usage-test' order by created_at, id
+      select input_tokens, output_tokens from llm_usage where model = 'usage-test'
     `.execute(t.systemDb)).rows;
-    assert.deepEqual(rows.map(r => r.input_tokens), [17, 23, 0]);
+    assert.deepEqual(rows.map(r => r.input_tokens).sort((a,b) => a-b), [0, 17, 23]);
     assert.deepEqual(rows.map(r => r.output_tokens), [0, 0, 0]);
   } finally { await server.close(); }
 });
@@ -292,8 +293,9 @@ test('prices apply at write time and usage totals keep unpriced calls distinct',
     await embedMany(t.systemDb, env.embedding, ['b'], 2, ws.workspaceId);
     await insertLlmUsage(t.systemDb, { feature: 'price-test', model: 'priced-chat', inputTokens: 3, outputTokens: 2, workspaceId: ws.workspaceId });
     const rows = (await sql<{ feature: string; cost_usd: string | null; workspace_id: string | null }>`select feature,cost_usd,workspace_id from llm_usage
-      where model in ('priced-chat','priced-embed') order by created_at,id`.execute(t.systemDb)).rows;
-    assert.deepEqual(rows.map(row => row.cost_usd === null ? null : Number(row.cost_usd)), [null, null, 0.000014, 0.0005, 0.000014]);
+      where model in ('priced-chat','priced-embed')`.execute(t.systemDb)).rows;
+    assert.deepEqual(rows.map(row => `${row.feature}:${row.workspace_id ? 'personal' : 'shared'}:${row.cost_usd === null ? 'null' : Number(row.cost_usd)}`).sort(),
+      ['embedding:personal:0.0005', 'embedding:shared:null', 'price-test:personal:0.000014', 'price-test:shared:0.000014', 'price-test:shared:null']);
     await saveEndpoint(t.systemDb, 'chat', { baseUrl: server.url, model: 'priced-chat', inputPrice: '7', outputPrice: '4' }, admin.session.userId, env);
     assert.equal(Number((await sql<{ cost_usd:string }>`select cost_usd from llm_usage where workspace_id=${ws.workspaceId} and feature='price-test'`.execute(t.systemDb)).rows[0]!.cost_usd), 0.000014);
     const totals = await usageTotals(t.systemDb);
@@ -317,6 +319,58 @@ test('prices apply at write time and usage totals keep unpriced calls distinct',
     assert.match(await admin.browser.get('/settings/models'), /name="input_price"[^>]*value="9"/);
     await assert.rejects(saveEndpoint(t.systemDb, 'embedding', { baseUrl: server.url, model: 'priced-embed', inputPrice: '-1' }, null, env), ModelSettingsError);
   } finally { await server.close(); }
+});
+
+test('model changes do not silently carry prices to a different model', async () => {
+  const admin = await asAdmin();
+  const base = readEnrichConfig({});
+  await saveEndpoint(t.systemDb, 'chat', { baseUrl: 'https://models.example.test/v1', model: 'model-a', inputPrice: '2', outputPrice: '4' }, admin.session.userId, base);
+  const form = formData(await admin.browser.get('/settings/models'), 'form#chat');
+  assert.equal(form.input_price, '2'); assert.equal(form.output_price, '4');
+  await admin.browser.post('/settings/models', { ...form, model: 'model-b', action: 'save' }, form.csrf!);
+  let view = await describeModels(t.systemDb, base);
+  assert.equal(view.chat.model.value, 'model-b');
+  assert.equal(view.chat.inputPrice, ''); assert.equal(view.chat.outputPrice, '');
+  await insertLlmUsage(t.systemDb, {feature:'price-model-change',model:'model-b',inputTokens:10,outputTokens:1});
+  assert.equal((await sql<{cost_usd:string|null}>`select cost_usd from llm_usage where feature='price-model-change'`.execute(t.systemDb)).rows[0]!.cost_usd, null);
+
+  await saveEndpoint(t.systemDb, 'chat', { baseUrl: 'https://models.example.test/v1', model: 'model-a', inputPrice: '2', outputPrice: '4' }, admin.session.userId, base);
+  const again = formData(await admin.browser.get('/settings/models'), 'form#chat');
+  await admin.browser.post('/settings/models', { ...again, model: 'model-b', confirm_prices: '1', action: 'save' }, again.csrf!);
+  view = await describeModels(t.systemDb, base);
+  assert.equal(view.chat.inputPrice, '2'); assert.equal(view.chat.outputPrice, '4');
+
+  const envA = readEnrichConfig({LF_LLM_BASE_URL:'https://models.example.test/v1', LF_LLM_MODEL:'env-a'});
+  const envB = readEnrichConfig({LF_LLM_BASE_URL:'https://models.example.test/v1', LF_LLM_MODEL:'env-b'});
+  await saveEndpoint(t.systemDb, 'chat', { baseUrl: envA.articleSummary.baseUrl, model: 'env-a', inputPrice: '6', outputPrice: '8' }, admin.session.userId, envA);
+  view = await describeModels(t.systemDb, envB);
+  assert.equal(view.chat.model.value, 'env-b');
+  assert.equal(view.chat.inputPrice, ''); assert.equal(view.chat.outputPrice, '');
+  const previousUrl = process.env.LF_LLM_BASE_URL, previousModel = process.env.LF_LLM_MODEL;
+  try {
+    process.env.LF_LLM_BASE_URL = envB.articleSummary.baseUrl;
+    process.env.LF_LLM_MODEL = 'env-b';
+    const staleForm = formData(await admin.browser.get('/settings/models'), 'form#chat');
+    assert.equal(staleForm.model, 'env-b'); assert.equal(staleForm.input_price, ''); assert.equal(staleForm.output_price, '');
+    await admin.browser.post('/settings/models', { ...staleForm, action: 'save' }, staleForm.csrf!);
+  } finally {
+    if (previousUrl === undefined) delete process.env.LF_LLM_BASE_URL; else process.env.LF_LLM_BASE_URL = previousUrl;
+    if (previousModel === undefined) delete process.env.LF_LLM_MODEL; else process.env.LF_LLM_MODEL = previousModel;
+  }
+  await insertLlmUsage(t.systemDb, {feature:'price-env-change',model:'env-b',inputTokens:10,outputTokens:1});
+  assert.equal((await sql<{cost_usd:string|null}>`select cost_usd from llm_usage where feature='price-env-change'`.execute(t.systemDb)).rows[0]!.cost_usd, null);
+});
+
+test('the usage table distinguishes free calls from mixed unpriced calls', async () => {
+  const admin = await asAdmin();
+  const base = readEnrichConfig({});
+  await saveEndpoint(t.systemDb, 'chat', {baseUrl:'https://models.example.test/v1',model:'free-model',inputPrice:'0',outputPrice:'0'}, admin.session.userId, base);
+  await insertLlmUsage(t.systemDb, {feature:'free-feature',model:'free-model',inputTokens:5,outputTokens:0});
+  await insertLlmUsage(t.systemDb, {feature:'mixed-feature',model:'free-model',inputTokens:5,outputTokens:0});
+  await sql`insert into llm_usage(feature,model,input_tokens,output_tokens,cost_usd) values ('mixed-feature','free-model',1,0,null)`.execute(t.systemDb);
+  const page = await admin.browser.get('/settings/models');
+  assert.match(page, /<td>free-feature<\/td><td>free-model<\/td>(?:<td>\d+<\/td>){3}<td>\$0<\/td>/);
+  assert.match(page, /<td>mixed-feature<\/td><td>free-model<\/td>(?:<td>\d+<\/td>){3}<td>no price set<\/td>/);
 });
 
 test('provider quirks: embeddings out of order, and endpoints that take one input at a time', async () => {
@@ -392,6 +446,49 @@ async function sharedStory(title: string, url: string): Promise<string> {
   return (await sql<{ id: string }>`select id from item where source_item_id=${id}`.execute(t.systemDb)).rows[0]!.id;
 }
 
+test('private query embeddings and re-embedding stay attributed to each workspace', async () => {
+  const server = await fakeServer((_path, body) => embeddingReply(body));
+  try {
+    const owners = [await createWorkspaceUser(t.systemDb, 'Query owner A', 'reader'), await createWorkspaceUser(t.systemDb, 'Query owner B', 'reader')];
+    const ids: string[] = [];
+    for (const [i, owner] of owners.entries()) {
+      const feed = await addFeed(t.systemDb, owner.workspaceId, `https://feeds.example.test/private-query-${i}`, {personal:true});
+      await ingestSource(t.systemDb, feed, [{sourcePlatform:'rss',sourceId:`private-query-${i}`,type:'article',title:`Private query ${i}`}]);
+      const id = (await sql<{id:string}>`select id from item where source_id=${feed}`.execute(t.systemDb)).rows[0]!.id;
+      ids.push(id);
+      await sql`insert into preference_event(workspace_id,user_id,kind,item_id) values (${owner.workspaceId},${owner.userId},'like_story',${id})`.execute(t.systemDb);
+      await sql`insert into preference_event(workspace_id,user_id,kind,theme_text) values (${owner.workspaceId},${owner.userId},'like_theme',${`Private theme ${i}`})`.execute(t.systemDb);
+    }
+    const first = config(server.url, {embeddingModel:'private-query-first'});
+    for (const owner of owners) await loadPreferenceVectors(t.systemDb, owner.workspaceId, first);
+    const usage = async (model:string) => (await sql<{workspace_id:string|null;n:number}>`select workspace_id,count(*)::int as n from llm_usage
+      where model=${model} group by workspace_id`.execute(t.systemDb)).rows;
+    for (const owner of owners) assert.equal((await usage(first.embedding.model)).find(row=>row.workspace_id===owner.workspaceId)?.n, 2);
+    assert.equal((await usage(first.embedding.model)).some(row=>row.workspace_id===null), false);
+
+    const second = config(server.url, {embeddingModel:'private-query-second'});
+    const before = server.seen.length;
+    const job = await requestReembed(t.systemDb, owners[0]!.userId, second.embedding.model);
+    await runReembedJob(t.systemDb, second, {id:job.id});
+    assert.equal((await latestEmbeddingJob(t.systemDb))!.status, 'done');
+    for (const owner of owners) assert.equal((await usage(second.embedding.model)).find(row=>row.workspace_id===owner.workspaceId)?.n, 2);
+    for (const request of server.seen.slice(before)) {
+      const texts = (Array.isArray(request.body.input) ? request.body.input : [request.body.input]) as string[];
+      assert.ok(!(texts.some(text=>text.includes('Private query 0') || text.includes('Private theme 0')) &&
+        texts.some(text=>text.includes('Private query 1') || text.includes('Private theme 1'))));
+    }
+    assert.equal((await ensureStoryQueryEmbeddings(t.systemDb, [ids[1]!], second, false, owners[0]!.workspaceId)).size, 0);
+    const shared = await sharedStory('Shared query', 'https://news.example.test/shared-query');
+    const third = config(server.url, {embeddingModel:'private-query-mixed'});
+    const beforeMixed = server.seen.length;
+    assert.equal((await ensureStoryQueryEmbeddings(t.systemDb, [ids[0]!,shared,ids[1]!], third)).size, 3);
+    const grouped = await usage(third.embedding.model);
+    assert.equal(grouped.find(row=>row.workspace_id===null)?.n, 1);
+    for (const owner of owners) assert.equal(grouped.find(row=>row.workspace_id===owner.workspaceId)?.n, 1);
+    assert.ok(server.seen.slice(beforeMixed).every(row => typeof row.body.input === 'string'));
+  } finally { await server.close(); }
+});
+
 test('story embeddings batch requests and stop between batches', async () => {
   const server = await fakeServer((_path, body) => embeddingReply(body));
   try {
@@ -423,6 +520,36 @@ test('a failed embedding batch does not fail other batches', async () => {
     cfg.embeddingBatchSize = 2;
     assert.deepEqual(await runStoryEmbeddings(t.systemDb, items, cfg), ['done', 'done', 'failed', 'failed', 'done']);
     assert.equal(calls, 3);
+  } finally { await server.close(); }
+});
+
+test('single-input fallback preserves successes around an input error', async () => {
+  const server = await fakeServer((_path, body) => {
+    if (Array.isArray(body.input)) return { status: 400 };
+    if (body.input === 'Fallback B') return { status: body.model === 'fallback-fatal' ? 401 : 400 };
+    return embeddingReply(body);
+  });
+  try {
+    const items = [];
+    for (const name of ['A', 'B', 'C']) items.push(await sharedStory(`Fallback ${name}`, `https://news.example.test/fallback-${name}`));
+    const cfg = config(server.url, { embeddingModel: 'fallback-partial' });
+    cfg.embeddingBatchSize = 3;
+    assert.deepEqual(await runStoryEmbeddings(t.systemDb, items, cfg), ['done', 'failed', 'done']);
+    assert.deepEqual(server.seen.map(s => s.body.input), [['Fallback A', 'Fallback B', 'Fallback C'], 'Fallback A', 'Fallback B', 'Fallback C']);
+    const rows = (await sql<{item_id:string;status:string;output:{embedding:number[]}|null}>`
+      select item_id,status,output from enrichment where item_id=any(${items}::uuid[]) and kind='embedding'`.execute(t.systemDb)).rows;
+    const byItem = new Map(rows.map(row => [row.item_id,row]));
+    assert.deepEqual(items.map(id => byItem.get(id)!.status), ['done', 'failed', 'done']);
+    assert.deepEqual(byItem.get(items[0]!)!.output?.embedding, vectorFor('Fallback A'));
+    assert.deepEqual(byItem.get(items[2]!)!.output?.embedding, vectorFor('Fallback C'));
+    const usage = await sql<{n:number}>`select count(*)::int as n from llm_usage where model='fallback-partial'`.execute(t.systemDb);
+    assert.equal(usage.rows[0]!.n, 2);
+    const fatal = config(server.url, { embeddingModel: 'fallback-fatal' });
+    fatal.embeddingBatchSize = 3;
+    const before = server.seen.length;
+    assert.deepEqual(await runStoryEmbeddings(t.systemDb, items, fatal), ['done', 'failed', 'failed']);
+    assert.deepEqual(server.seen.slice(before).map(s => s.body.input), [['Fallback A', 'Fallback B', 'Fallback C'], 'Fallback A', 'Fallback B']);
+    assert.equal((await sql<{n:number}>`select count(*)::int as n from llm_usage where model='fallback-fatal'`.execute(t.systemDb)).rows[0]!.n, 1);
   } finally { await server.close(); }
 });
 

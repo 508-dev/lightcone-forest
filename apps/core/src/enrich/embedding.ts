@@ -126,14 +126,17 @@ async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
  * client error, or comes back with the wrong number of vectors, the endpoint is asked one input at a time
  * from then on.
  */
-export async function embedMany(
+type EmbeddingOutcome = { vector: number[] } | { error: unknown };
+
+async function embedManyOutcomes(
   db: Kysely<Database>,
   cfg: LlmFeatureConfig,
   inputs: string[],
   batchSize: number,
   workspaceId?: string | null,
-): Promise<number[][]> {
-  const vectors: number[][] = [];
+  continueOnInputError = false,
+): Promise<EmbeddingOutcome[]> {
+  const outcomes: EmbeddingOutcome[] = [];
   const key = JSON.stringify([cfg.baseUrl, cfg.model]);
   for (let i = 0; i < inputs.length;) {
     const size = oneAtATime.has(key) ? 1 : Math.max(1, batchSize);
@@ -145,10 +148,19 @@ export async function embedMany(
       const batchProblem = error instanceof BatchMismatch || (error instanceof ModelHttpError && error.status >= 400 && error.status < 500
         && ![401, 403, 404, 408, 429].includes(error.status));
       if (chunk.length > 1 && batchProblem) { oneAtATime.add(key); continue; }
+      if (continueOnInputError) {
+        if (chunk.length === 1 && oneAtATime.has(key) && batchProblem) {
+          outcomes.push({ error });
+          i++;
+          continue;
+        }
+        while (i++ < inputs.length) outcomes.push({ error });
+        break;
+      }
       throw error;
     }
     i += chunk.length;
-    vectors.push(...result.vectors);
+    outcomes.push(...result.vectors.map(vector => ({ vector })));
     await insertLlmUsage(db, {
       feature: EMBEDDING_KIND,
       workspaceId,
@@ -157,7 +169,17 @@ export async function embedMany(
       outputTokens: 0,
     });
   }
-  return vectors;
+  return outcomes;
+}
+
+export async function embedMany(
+  db: Kysely<Database>, cfg: LlmFeatureConfig, inputs: string[], batchSize: number, workspaceId?: string | null,
+): Promise<number[][]> {
+  const outcomes = await embedManyOutcomes(db, cfg, inputs, batchSize, workspaceId);
+  return outcomes.map(outcome => {
+    if ('error' in outcome) throw outcome.error;
+    return outcome.vector;
+  });
 }
 
 /**
@@ -217,20 +239,22 @@ export async function runStoryEmbeddings(
     await hooks.check?.();
     const batch = pending;
     pending = [];
-    let vectors: number[][] | undefined;
+    let outcomes: EmbeddingOutcome[] | undefined;
     let failure: unknown;
     try {
-      vectors = await embedMany(db, config.embedding, batch.map(p => p.input), config.embeddingBatchSize, batch[0]!.workspaceId);
+      outcomes = await embedManyOutcomes(db, config.embedding, batch.map(p => p.input), config.embeddingBatchSize, batch[0]!.workspaceId, true);
     } catch (error) { failure = error; }
     for (let i = 0; i < batch.length; i++) {
       const entry = batch[i]!;
-      const vector = vectors?.[i];
+      const outcome = outcomes?.[i];
+      const vector = outcome && 'vector' in outcome ? outcome.vector : undefined;
+      const itemFailure = outcome && 'error' in outcome ? outcome.error : failure;
       const status: EnrichStatus = vector?.length ? 'done' : 'failed';
       await insertEnrichment(db, {
         itemId: entry.itemId, kind: EMBEDDING_KIND, inputHash: entry.hash,
         promptVersion: EMBEDDING_VERSION, model: config.embedding.model, status,
         output: status === 'done' ? { embedding: vector } : null,
-        error: status === 'done' ? null : failure instanceof Error ? failure.message : 'embedding service returned no vector',
+        error: status === 'done' ? null : itemFailure instanceof Error ? itemFailure.message : 'embedding service returned no vector',
       });
       statuses.push(status);
       await hooks.progress?.(entry.itemId, status);
@@ -460,24 +484,26 @@ export async function ensureStoryQueryEmbeddings(
   itemIds: string[],
   config: EnrichConfig,
   cacheOnly = false,
+  workspaceId?: string,
 ): Promise<Map<string, number[]>> {
   const result = new Map<string, number[]>();
   const unique = [...new Set(itemIds)];
   if (unique.length === 0) return result;
 
-  const inputs: Array<{ itemId: string; text: string }> = [];
+  const inputs: Array<{ itemId: string; text: string; owner: string | null }> = [];
   for (const itemId of unique) {
     const item = await loadItem(db, itemId);
+    if (!item || (workspaceId && item.owner_workspace_id && item.owner_workspace_id !== workspaceId)) continue;
     const articleSummary = await getDoneEnrichment(db, itemId, 'article_summary');
     const output = articleSummary?.output as { summary?: string; one_line?: string } | null | undefined;
     const summary = typeof output?.summary === 'string' ? output.summary : '';
     const oneLine = typeof output?.one_line === 'string' ? output.one_line : '';
     const docText = storyEmbeddingInput(item?.title ?? '', oneLine, summary);
     if (!docText) continue;
-    inputs.push({ itemId, text: queryEmbeddingInput(docText, config.embedding.queryTemplate) });
+    inputs.push({ itemId, text: queryEmbeddingInput(docText, config.embedding.queryTemplate), owner: item.owner_workspace_id });
   }
 
-  const missing: Array<{ itemId: string; text: string }> = [];
+  const missing: typeof inputs = [];
   for (const input of inputs) {
     const hash = inputHash(EMBEDDING_QUERY_VERSION, input.text);
     const existing = await getEnrichment(db, input.itemId, EMBEDDING_QUERY_KIND, hash, EMBEDDING_QUERY_VERSION);
@@ -494,27 +520,26 @@ export async function ensureStoryQueryEmbeddings(
 
   if (cacheOnly || missing.length === 0) return result;
 
-  const vectors = await embedMany(
-    db,
-    config.embedding,
-    missing.map((m) => m.text),
-    config.embeddingBatchSize,
-  );
-  for (let i = 0; i < missing.length; i++) {
-    const { itemId, text } = missing[i]!;
-    const embedding = vectors[i];
-    if (!embedding || embedding.length === 0) continue;
-    await insertEnrichment(db, {
-      itemId,
-      kind: EMBEDDING_QUERY_KIND,
-      inputHash: inputHash(EMBEDDING_QUERY_VERSION, text),
-      promptVersion: EMBEDDING_QUERY_VERSION,
-      model: config.embedding.model,
-      status: 'done',
-      output: { embedding },
-      error: null,
-    });
-    result.set(itemId, embedding);
+  const byOwner = new Map<string | null, typeof inputs>();
+  for (const entry of missing) byOwner.set(entry.owner, [...(byOwner.get(entry.owner) ?? []), entry]);
+  for (const [owner, entries] of byOwner) {
+    const vectors = await embedMany(db, config.embedding, entries.map(entry => entry.text), config.embeddingBatchSize, owner);
+    for (let i = 0; i < entries.length; i++) {
+      const { itemId, text } = entries[i]!;
+      const embedding = vectors[i];
+      if (!embedding || embedding.length === 0) continue;
+      await insertEnrichment(db, {
+        itemId,
+        kind: EMBEDDING_QUERY_KIND,
+        inputHash: inputHash(EMBEDDING_QUERY_VERSION, text),
+        promptVersion: EMBEDDING_QUERY_VERSION,
+        model: config.embedding.model,
+        status: 'done',
+        output: { embedding },
+        error: null,
+      });
+      result.set(itemId, embedding);
+    }
   }
   return result;
 }
