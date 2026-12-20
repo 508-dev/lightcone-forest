@@ -51,6 +51,20 @@ test('a host pause respects the waiting request deadline', { timeout: 3000 }, as
   assert.equal(called, false);
 });
 
+test('an invalid negative Retry-After uses the default host pause', { timeout: 3000 }, async () => {
+  await fetchGuardedRaw('https://invalid-retry.example/feed', {
+    resolveFn, fetchFn: async () => new Response(null, { status: 503, headers: { 'retry-after': '-1' } }),
+  });
+  let called = false;
+  const timer = setTimeout(() => {}, 1000);
+  try {
+    await assert.rejects(fetchGuardedRaw('https://invalid-retry.example/article', {
+      resolveFn, timeoutMs: 30, fetchFn: async () => { called = true; return new Response('unexpected'); },
+    }));
+    assert.equal(called, false);
+  } finally { clearTimeout(timer); }
+});
+
 test('a timed-out waiter cannot let another request pass an active host request', { timeout: 3000 }, async () => {
   let finish!: () => void;
   let started!: () => void;
