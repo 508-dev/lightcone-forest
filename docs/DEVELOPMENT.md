@@ -546,10 +546,14 @@ tests do not touch your own database's data.
 
 `pnpm loadtest` is a separate load test for many workspaces at once: it creates
 a scratch database, loopback fake feed and model servers, and runs the real
-pipeline at `--concurrency 1,4,16` (200 workspaces by default). It reports the
-time until every edition is ready, model calls per item and kind, peak
-concurrent model requests and peak database connections, then drops the scratch
-database. It is not part of `pnpm test`.
+pipeline with 200 workspaces by default at job concurrency 16, four chat slots
+and two embedding slots, with realistic latency (1.5 s chat, 0.3 s embedding).
+It includes shared Hacker News items with themes, uncertain shared pairs, one
+item that always fails and one that returns a 503 first. It reports the time
+until every edition is ready, model calls per item and kind, peak concurrent
+model requests and server-side Postgres sessions, then drops the scratch
+database. Flags change the concurrency, slot counts and latencies, and `--fast`
+uses short latencies for quick development runs. It is not part of `pnpm test`.
 
 **The tests share the cluster's roles.** Postgres roles belong to the whole
 server, not to one database, so the test databases are owned by and granted to
