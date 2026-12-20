@@ -7,7 +7,7 @@ import type { FeedConfig } from './detect.ts';
 import { HostDeferredError } from '../enrich/host-limit.ts';
 
 interface FeedRow { id: string; config: FeedConfig }
-export interface PollResult { sourceId: string; status: number | null; fetched: number; accepted: number; updated: number; rejected: number; error?: string; skipped?: boolean }
+export interface PollResult { sourceId: string; status: number | null; fetched: number; accepted: number; updated: number; rejected: number; error?: string; skipped?: boolean; deferred?: { reason: string; until: string } }
 export function retryAfter(value: string | null, now: number): number {
   if (!value) return now + 60_000;
   const seconds = Number(value);
@@ -57,13 +57,15 @@ export async function pollSource(db: Kysely<Database>, source: FeedRow, deps: Ss
   const config = { ...source.config };
   const out: PollResult = { sourceId: source.id, status: null, fetched: 0, accepted: 0, updated: 0, rejected: 0 };
   if (config.dead || Date.parse(config.nextPollAt ?? '') > now) return { ...out, skipped: true };
+  const previousPollAt = config.lastPollAt;
   config.lastPollAt = new Date(now).toISOString();
+  config.deferredReason = undefined;
   let stage: 'fetch' | 'parse' | 'store' = 'fetch';
   try {
     const headers: Record<string, string> = { Accept: 'application/atom+xml,application/rss+xml,application/feed+json,application/xml,text/xml,*/*;q=0.1' };
     if (config.etag) headers['If-None-Match'] = config.etag;
     if (config.lastModified) headers['If-Modified-Since'] = config.lastModified;
-    const response = await fetchGuardedRaw(config.url, { ...deps, timeoutMs: 20_000, headers });
+    const response = await fetchGuardedRaw(config.url, { ...deps, timeoutMs: deps.timeoutMs ?? 20_000, headers });
     out.status = response.status;
     config.lastStatus = response.status;
     if (response.status !== 200 && response.status !== 304) {
@@ -90,7 +92,10 @@ export async function pollSource(db: Kysely<Database>, source: FeedRow, deps: Ss
   } catch (error) {
     if (error instanceof HostDeferredError) {
       out.skipped = true;
+      config.lastPollAt = previousPollAt;
       config.nextPollAt = new Date(error.until).toISOString();
+      config.deferredReason = error.kind === 'busy' ? 'host is busy' : error.kind === 'gap' ? 'waiting between requests' : error.kind === 'blocked' ? 'host temporarily blocked' : 'host temporarily paused';
+      out.deferred = { reason: config.deferredReason, until: config.nextPollAt };
       await sql`update source set config = ${JSON.stringify(config)}::jsonb, updated_at = now() where id = ${source.id}`.execute(db);
       return out;
     }

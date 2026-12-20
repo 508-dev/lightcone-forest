@@ -9,7 +9,7 @@ import { parseFeed } from '../src/feeds/parse.ts';
 import { pollSource, feedErrorWords } from '../src/feeds/poll.ts';
 import { fetchGuardedRaw, type SsrfDeps } from '../src/enrich/ssrf.ts';
 import type { FeedConfig } from '../src/feeds/detect.ts';
-import { noteHostResponse } from '../src/enrich/host-limit.ts';
+import { acquireSharedHost, noteHostResponse } from '../src/enrich/host-limit.ts';
 const rss = '<rss version="2.0"><channel><title>Test</title><item><guid>001</guid><title>Title</title><link>https://example.com/story</link><description><![CDATA[<p>Hello &amp; world</p><script>bad()</script>]]></description></item></channel></rss>';
 let t: TestDb; let server: Server; let port: number;
 let status = 200; let seenHeaders: Record<string, string | string[] | undefined>; let location = 'http://127.0.0.1/private';
@@ -110,7 +110,37 @@ test('a paused host defers a feed immediately without counting a failure', {time
   const saved = (await sql<{config:FeedConfig}>`select config from source where id=${source.id}`.execute(t.systemDb)).rows[0]!.config;
   assert.equal(saved.consecutiveErrors, 4);
   assert.equal(saved.lastError, undefined);
+  assert.equal(saved.lastPollAt, undefined);
+  assert.equal(saved.deferredReason, 'host temporarily paused');
+  assert.deepEqual(result.deferred, { reason: 'host temporarily paused', until: saved.nextPollAt });
+  const { feedHealth } = await import('../src/server/ui/sources.ts');
+  assert.match(feedHealth(saved, 'UTC').value, /Deferred.*host temporarily paused.*Next try/);
   assert.equal(Date.parse(saved.nextPollAt!), now + 3_600_000);
+});
+
+test('a feed queued behind a slow holder defers as busy without counting a failure', {timeout:5000}, async () => {
+  const now = Date.now();
+  const release = await acquireSharedHost('busy-feed.example', new AbortController().signal);
+  const config:FeedConfig = {url:'https://busy-feed.example/feed',title:'Busy',consecutiveErrors:4,lastPollAt:'2026-12-10T00:00:00.000Z'};
+  const source = (await sql<{id:string}>`insert into source(kind,platform,key,scope,config)
+    values ('rss','rss','busy-feed-test','shared',${JSON.stringify(config)}::jsonb) returning id`.execute(t.systemDb)).rows[0]!;
+  let sent = false;
+  try {
+    const result = await pollSource(t.systemDb, {...source, config}, {resolveFn:deps.resolveFn,timeoutMs:40,
+      fetchFn:async()=>{sent=true;return new Response(rss);}}, now);
+    assert.equal(result.skipped, true);
+    assert.equal(result.error, undefined);
+    assert.equal(result.deferred?.reason, 'host is busy');
+    assert.equal(sent, false);
+    const saved = (await sql<{config:FeedConfig}>`select config from source where id=${source.id}`.execute(t.systemDb)).rows[0]!.config;
+    assert.equal(saved.consecutiveErrors, 4);
+    assert.equal(saved.lastError, undefined);
+    assert.equal(saved.lastPollAt, config.lastPollAt);
+    assert.equal(saved.deferredReason, 'host is busy');
+    assert.equal(result.deferred?.until, saved.nextPollAt);
+    const until = Date.parse(saved.nextPollAt!);
+    assert.ok(until > now && until <= now + 6000);
+  } finally { release(); }
 });
 
 test('local fixture redirects are rechecked, capped; private literals refused', async () => {

@@ -452,6 +452,10 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       // No transaction or row lock spans the poll. The existing poller uses
       // short statements for ingest/status writes on this one claimed source.
       const result = await pollSource(systemDb,{id:claim.id,config:{...claim.config,nextPollAt:undefined,dead:false}},deps);
+      if (result.deferred) {
+        await sql`update source set ui_last_fetch_at=null where id=${claim.id}`.execute(systemDb);
+        return `Fetch deferred: ${result.deferred.reason}. Next try ${result.deferred.until}.`;
+      }
       return result.error ? `The fetch failed: ${result.error}. Check the address or try again later.` :
         `Fetch complete: ${result.accepted} new items, ${result.updated} updated.`;
     },

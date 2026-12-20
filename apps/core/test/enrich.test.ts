@@ -20,6 +20,7 @@ const AS_OF = '2026-12-10T00:00:00.000Z';
 
 let t: TestDb;
 let sourceId: string;
+let secondSourceId: string;
 
 before(async () => {
   t = await setupTestDb();
@@ -27,6 +28,7 @@ before(async () => {
     admin.createSharedSource(db, { kind: 'hn', platform: 'hacker-news', key: 'hn:enrich' }),
   );
   sourceId = source.id;
+  secondSourceId = (await withSystem(t.systemDb, db => admin.createSharedSource(db, { kind: 'hn', platform: 'hacker-news', key: 'hn:enrich-second' }))).id;
 });
 after(async () => {
   await teardownTestDb(t);
@@ -233,9 +235,9 @@ test('personal robots refusals and blocked hosts never disclose URLs to the arch
   const ws = await createWorkspaceUser(t.systemDb, 'Archive privacy', 'reader');
   const feed = await addFeed(t.systemDb, ws.workspaceId, 'https://personal-feed.example/rss', {personal:true});
   const { noteHostRefusal } = await import('../src/enrich/host-limit.ts');
-  noteHostRefusal('personal-block.example', '/a', 'access was denied');
-  noteHostRefusal('personal-block.example', '/a', 'access was denied');
-  noteHostRefusal('personal-block.example', '/b', 'access was denied');
+  noteHostRefusal('personal-block.example', '/a', 'access was denied', Date.now(), 'one');
+  noteHostRefusal('personal-block.example', '/a', 'access was denied', Date.now(), 'one');
+  noteHostRefusal('personal-block.example', '/b', 'access was denied', Date.now(), 'two');
   const cfg=makeConfig(1); cfg.waybackFallback=true;
   const calls: string[] = [];
   const deps = { resolveFn: async () => [{address:'8.8.8.8',family:4}], fetchFn: async (url:string) => {
@@ -247,9 +249,77 @@ test('personal robots refusals and blocked hosts never disclose URLs to the arch
     {sourcePlatform:'rss',sourceId:'personal-robots',type:'article',title:'Story',url:'https://personal-robots.example/story'},
     {sourcePlatform:'rss',sourceId:'personal-block',type:'article',title:'Story',url:'https://personal-block.example/story'},
   ]);
-  assert.equal(await runArticleText(t.systemDb, await itemIdBySourceItemId(t.systemDb,'personal-robots'), cfg, deps), 'unsupported');
+  assert.equal(await runArticleText(t.systemDb, await itemIdBySourceItemId(t.systemDb,'personal-robots'), cfg, deps), 'failed');
   assert.equal(await runArticleText(t.systemDb, await itemIdBySourceItemId(t.systemDb,'personal-block'), cfg, deps), 'failed');
   assert.deepEqual(calls, ['https://personal-robots.example/robots.txt']);
+});
+
+test('robots outages leave shared and personal snippets retryable until the real article is fetched', {timeout:10000}, async ctx => {
+  const ws = await createWorkspaceUser(t.systemDb, 'Robots recovery', 'reader');
+  const feed = await addFeed(t.systemDb, ws.workspaceId, 'https://outage-feed.example/rss', {personal:true});
+  await ingestSource(t.systemDb, feed, [{sourcePlatform:'rss',sourceId:'outage-personal',type:'article',title:'Story',
+    url:'https://outage-personal.example/story',content:'Personal feed snippet.'}]);
+  await ingestShared({systemDb:t.systemDb,sourceId,sourcePlatform:'hacker-news',items:[{sourcePlatform:'hacker-news',sourceId:'outage-shared',
+    type:'article',title:'Story',url:'https://outage-shared.example/story',content:'Shared feed snippet.',engagement:{points:1,comments:0,asOf:AS_OF}}]});
+  let now = Date.now();
+  ctx.mock.method(Date, 'now', () => now);
+  let recovered = false;
+  const calls:string[] = [];
+  const html = `<html><body><article><h1>Recovered</h1><p>${'Real article content. '.repeat(50)}</p></article></body></html>`;
+  const deps = {resolveFn:async()=>[{address:'8.8.8.8',family:4}],fetchFn:async(url:string)=>{
+    calls.push(url);
+    if (url.endsWith('/robots.txt')) return new Response('',{status:recovered ? 200 : 500});
+    if (url.endsWith('/story')) return new Response(html,{headers:{'content-type':'text/html'}});
+    throw new Error('unexpected archive request');
+  }};
+  const cfg=makeConfig(1); cfg.waybackFallback=true;
+  const ids = await Promise.all(['outage-personal','outage-shared'].map(key=>itemIdBySourceItemId(t.systemDb,key)));
+  for (const id of ids) {
+    assert.equal(await runArticleText(t.systemDb,id,cfg,deps),'failed');
+    const row=(await sql<{status:string;output:unknown}>`select status,output from enrichment where item_id=${id} and kind='article_text'`.execute(t.systemDb)).rows[0]!;
+    assert.equal(row.status,'failed');
+    assert.equal(row.output,null);
+  }
+  recovered = true; now += 3_600_001;
+  for (const id of ids) assert.equal(await runArticleText(t.systemDb,id,cfg,deps),'done');
+  assert.equal(calls.filter(url=>url.endsWith('/story')).length,2);
+});
+
+test('robots redirect loops allow the article and other robots redirect errors stay retryable', {timeout:10000}, async () => {
+  const html = `<html><body><article><h1>Story</h1><p>${'Real article content. '.repeat(50)}</p></article></body></html>`;
+  for (const kind of ['loop','missing','private']) {
+    await ingestShared({systemDb:t.systemDb,sourceId,sourcePlatform:'hacker-news',items:[{sourcePlatform:'hacker-news',sourceId:`robots-${kind}-item`,
+      type:'article',title:'Story',url:`https://robots-${kind}-item.example/story`,engagement:{points:1,comments:0,asOf:AS_OF}}]});
+    const id=await itemIdBySourceItemId(t.systemDb,`robots-${kind}-item`);
+    const deps={resolveFn:async()=>[{address:'8.8.8.8',family:4}],fetchFn:async(url:string)=>url.endsWith('/story')
+      ? new Response(html,{headers:{'content-type':'text/html'}})
+      : kind === 'loop' ? new Response(null,{status:302,headers:{location:'/robots.txt'}})
+      : kind === 'missing' ? new Response(null,{status:302})
+      : new Response(null,{status:302,headers:{location:'http://127.0.0.1/robots.txt'}})};
+    assert.equal(await runArticleText(t.systemDb,id,makeConfig(1),deps),kind === 'loop' ? 'done' : 'failed');
+    const row=(await sql<{status:string,error:string|null}>`select status,error from enrichment where item_id=${id} and kind='article_text'`.execute(t.systemDb)).rows[0]!;
+    assert.notEqual(row.status,'unsupported');
+  }
+});
+
+test('a legacy robots outage feed-content row is replaced once robots.txt recovers', {timeout:10000}, async () => {
+  const { inputHash } = await import('../src/enrich/hash.ts');
+  const url = 'https://legacy-outage.example/story';
+  await ingestShared({systemDb:t.systemDb,sourceId,sourcePlatform:'hacker-news',items:[{sourcePlatform:'hacker-news',sourceId:'legacy-outage',
+    type:'article',title:'Story',url,engagement:{points:1,comments:0,asOf:AS_OF}}]});
+  const id = await itemIdBySourceItemId(t.systemDb,'legacy-outage');
+  const legacyText = 'Legacy snippet stored during a robots outage.';
+  await insertEnrichment(t.systemDb, { itemId:id, kind:'article_text', inputHash:inputHash('v1',url), promptVersion:'v1',
+    model:'readability', status:'done', output:{ text:legacyText, title:'Story', byline:null, excerpt:legacyText,
+      fetchReason:'robots.txt temporarily unavailable; used feed content' }, error:null });
+  const html = `<html><body><article><h1>Recovered</h1><p>${'Real article content after recovery. '.repeat(50)}</p></article></body></html>`;
+  assert.equal(await runArticleText(t.systemDb, id, makeConfig(1), {
+    resolveFn:async()=>[{address:'8.8.8.8',family:4}],
+    fetchFn:async url => url.endsWith('/robots.txt') ? new Response('') : new Response(html,{headers:{'content-type':'text/html'}}),
+  }), 'done');
+  const row = (await sql<{output:{text:string;fetchReason?:string}}>`select output from enrichment where item_id=${id} and kind='article_text'`.execute(t.systemDb)).rows[0]!;
+  assert.match(row.output.text, /Real article content after recovery/);
+  assert.equal(row.output.fetchReason, undefined);
 });
 
 test('a paused article is retryable with shared-work claims enabled', { timeout: 10000 }, async () => {
@@ -283,9 +353,9 @@ test('a blocked shared article without an archive stays retryable with claims en
   const { noteHostRefusal } = await import('../src/enrich/host-limit.ts');
   const { adoptStoredStatus, configureJobConcurrency } = await import('../src/enrich/claim.ts');
   const host = 'blocked-no-archive.example';
-  noteHostRefusal(host, '/one', 'access was denied');
-  noteHostRefusal(host, '/one', 'access was denied');
-  noteHostRefusal(host, '/two', 'access was denied');
+  noteHostRefusal(host, '/one', 'access was denied', Date.now(), 'one');
+  noteHostRefusal(host, '/one', 'access was denied', Date.now(), 'one');
+  noteHostRefusal(host, '/two', 'access was denied', Date.now(), 'two');
   await ingestShared({systemDb:t.systemDb,sourceId,sourcePlatform:'hacker-news',items:[{
     sourcePlatform:'hacker-news',sourceId:'blocked-no-archive',type:'article',title:'Story',url:`https://${host}/story`,
     engagement:{points:1,comments:0,asOf:AS_OF},
@@ -325,8 +395,8 @@ test('blocked article hosts use the archive and appear in feed health', { timeou
     },
   };
   const cfg = makeConfig(1); cfg.waybackFallback = true;
-  for (const key of ['blocked-fallback-one', 'blocked-fallback-two', 'blocked-fallback-three', 'blocked-fallback-four']) {
-    await ingestShared({ systemDb: t.systemDb, sourceId, sourcePlatform: 'hacker-news', items: [{
+  for (const [index, key] of ['blocked-fallback-one', 'blocked-fallback-two', 'blocked-fallback-three', 'blocked-fallback-four'].entries()) {
+    await ingestShared({ systemDb: t.systemDb, sourceId: index === 2 ? secondSourceId : sourceId, sourcePlatform: 'hacker-news', items: [{
       sourcePlatform: 'hacker-news', sourceId: key, type: 'article', title: 'Story',
       url: `https://blocked-article.example/${key}`, engagement: { points: 1, comments: 0, asOf: AS_OF },
     }] });
@@ -356,7 +426,7 @@ test('the timeout that marks a shared article host blocked uses the archive', { 
   };
   const cfg = makeConfig(1); cfg.waybackFallback = true;
   for (const [index, key] of ['timeout-one', 'timeout-two', 'timeout-three'].entries()) {
-    await ingestShared({ systemDb: t.systemDb, sourceId, sourcePlatform: 'hacker-news', items: [{
+    await ingestShared({ systemDb: t.systemDb, sourceId: index === 2 ? secondSourceId : sourceId, sourcePlatform: 'hacker-news', items: [{
       sourcePlatform: 'hacker-news', sourceId: key, type: 'article', title: 'Story',
       url: `https://timeout-article.example/${key}`, engagement: { points: 1, comments: 0, asOf: AS_OF },
     }] });
@@ -386,8 +456,8 @@ test('a blocked redirect destination is backed off and shared articles use the a
     },
   };
   const cfg = makeConfig(1); cfg.waybackFallback = true;
-  for (const key of ['redirect-blocked-one', 'redirect-blocked-two', 'redirect-blocked-three', 'redirect-blocked-four']) {
-    await ingestShared({ systemDb: t.systemDb, sourceId, sourcePlatform: 'hacker-news', items: [{
+  for (const [index, key] of ['redirect-blocked-one', 'redirect-blocked-two', 'redirect-blocked-three', 'redirect-blocked-four'].entries()) {
+    await ingestShared({ systemDb: t.systemDb, sourceId: index === 2 ? secondSourceId : sourceId, sourcePlatform: 'hacker-news', items: [{
       sourcePlatform: 'hacker-news', sourceId: key, type: 'article', title: 'Story',
       url: `https://redirect-origin.example/${key}`, engagement: { points: 1, comments: 0, asOf: AS_OF },
     }] });

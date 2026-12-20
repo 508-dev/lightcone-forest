@@ -4,8 +4,8 @@ import { createHash } from 'node:crypto';
 /** No request was sent. The caller can retry after this time. */
 export class HostDeferredError extends Error {
   readonly until: number;
-  readonly kind: 'blocked' | 'paused' | 'gap';
-  constructor(until: number, kind: 'blocked' | 'paused' | 'gap') {
+  readonly kind: 'blocked' | 'paused' | 'gap' | 'busy';
+  constructor(until: number, kind: 'blocked' | 'paused' | 'gap' | 'busy') {
     super(kind === 'blocked' ? 'host temporarily blocked' : kind === 'paused' ? 'host temporarily paused' : 'host request deferred');
     this.until = until;
     this.kind = kind;
@@ -31,7 +31,7 @@ interface HostState {
   refusedReason?: string;
   timeouts: number;
   lastTimeout: number;
-  refusals: Array<{ path: string; at: number }>;
+  refusals: Array<{ path: string; source: string; at: number }>;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -84,7 +84,7 @@ function pump(host: string, state: HostState): void {
     }
     state.waiters.shift();
     waiter.signal.removeEventListener('abort', waiter.abort);
-    if (waiter.signal.aborted) { waiter.reject(waiter.signal.reason); continue; }
+    if (waiter.signal.aborted) { waiter.reject(signalError(waiter.signal)); continue; }
     state.active++;
     state.lastStart = Date.now();
     state.nextStart = state.lastStart + Math.max(minimumGap(), state.crawlUntil > Date.now() ? state.crawlDelay : 0);
@@ -122,15 +122,20 @@ export function forgetHostCrawlDelay(host: string, expiresAt: number): void {
   if (!state.active && !state.waiters.length && Math.max(state.blockedUntil, state.nextStart, state.refusedUntil, state.lastTimeout + 600_000) <= Date.now()) hosts.delete(key(host));
 }
 
+function signalError(signal: AbortSignal): unknown {
+  return (signal.reason as { name?: unknown } | undefined)?.name === 'TimeoutError'
+    ? new HostDeferredError(Date.now() + 5000, 'busy') : signal.reason;
+}
+
 /** A process-wide host slot; queueing and rate-limit waits count towards the request deadline. */
 export function acquireSharedHost(host: string, signal: AbortSignal, maxGap = Infinity): Promise<() => void> {
-  if (signal.aborted) return Promise.reject(signal.reason);
+  if (signal.aborted) return Promise.reject(signalError(signal));
   const state = stateFor(host);
   return new Promise((resolve, reject) => {
     const waiter: Waiter = { signal, resolve, reject, deadline: Date.now() + maxGap, abort: () => {
       const index = state.waiters.indexOf(waiter);
       if (index >= 0) state.waiters.splice(index, 1);
-      reject(signal.reason);
+      reject(signalError(signal));
       pump(host, state);
     } };
     signal.addEventListener('abort', waiter.abort, { once: true });
@@ -139,10 +144,10 @@ export function acquireSharedHost(host: string, signal: AbortSignal, maxGap = In
   });
 }
 
-/** A 429 or 503 tells all callers to give the host time to recover. */
-export function noteHostResponse(host: string, status: number, retryAfter: string | null, now = Date.now(), articlePath?: string): void {
-  if (status === 403 && articlePath !== undefined) { noteHostRefusal(host, articlePath, 'access was denied', now); return; }
-  if (status !== 429 && status !== 503) {
+/** A 408, 429 or 503 tells all callers to give the host time to recover. */
+export function noteHostResponse(host: string, status: number, retryAfter: string | null, now = Date.now(), articlePath?: string, source?: string): void {
+  if (status === 403 && articlePath !== undefined && source !== undefined) { noteHostRefusal(host, articlePath, 'access was denied', now, source); return; }
+  if (status !== 408 && status !== 429 && status !== 503) {
     if (status === 200) {
       const state = hosts.get(key(host));
       if (state) { state.timeouts = 0; state.refusals = []; if (state.blockedUntil <= now) { state.refusedUntil = 0; state.refusedReason = undefined; } }
@@ -158,25 +163,27 @@ export function noteHostResponse(host: string, status: number, retryAfter: strin
   pump(host, state);
 }
 
-export function noteHostRefusal(host: string, path: string, reason: string, now = Date.now()): void {
+export function noteHostRefusal(host: string, path: string, reason: string, now = Date.now(), source?: string): void {
+  if (!source) return;
   const state = stateFor(host);
   // Keep only short opaque path identifiers, never URLs or credentials.
   const id = createHash('sha256').update(path).digest('hex').slice(0, 16);
-  state.refusals = [...state.refusals.filter(entry => now - entry.at < 600_000), { path: id, at: now }].slice(-3);
+  const sourceId = createHash('sha256').update(source).digest('hex').slice(0, 16);
+  state.refusals = [...state.refusals.filter(entry => now - entry.at < 600_000), { path: id, source: sourceId, at: now }].slice(-100);
   state.lastTimeout = now;
-  if (state.refusals.length < 3 || new Set(state.refusals.map(entry => entry.path)).size < 2) return;
+  if (state.refusals.length < 3 || new Set(state.refusals.map(entry => entry.path)).size < 2 || new Set(state.refusals.map(entry => entry.source)).size < 2) return;
   state.refusedReason = reason;
   state.refusedUntil = now + 300_000;
   state.blockedUntil = Math.max(state.blockedUntil, now + 300_000);
   pump(host, state);
 }
 
-export function noteHostTimeout(host: string, path: string, now = Date.now()): void {
+export function noteHostTimeout(host: string, path: string, now = Date.now(), source?: string): void {
   const state = stateFor(host);
   if (state.refusedUntil <= now) state.refusedReason = undefined;
   state.timeouts = now - state.lastTimeout < 3_600_000 ? state.timeouts + 1 : 1;
   state.lastTimeout = now;
-  noteHostRefusal(host, path, 'requests repeatedly timed out', now);
+  noteHostRefusal(host, path, 'requests repeatedly timed out', now, source);
 }
 
 export function hostRefusal(host: string, now = Date.now()): { reason: string; backedOff: boolean; until: number } | null {
