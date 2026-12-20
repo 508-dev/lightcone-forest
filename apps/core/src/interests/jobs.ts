@@ -1,6 +1,7 @@
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import type { EnrichConfig } from '../enrich/config.ts';
+import { workspaceQueue } from '../pipeline/runs.ts';
 import { proposeInterests } from './proposals.ts';
 export interface InterestJob { id:string;workspace_id:string;user_id:string;status:string;message:string;created_at:Date;finished_at:Date|null }
 export async function requestProposals(db:Kysely<Database>,workspace:string,user:string):Promise<InterestJob> {
@@ -9,7 +10,8 @@ export async function requestProposals(db:Kysely<Database>,workspace:string,user
     const active=(await sql<InterestJob>`select * from interest_job where workspace_id=${workspace} and status in ('queued','running')`.execute(trx)).rows[0];
     if(active)return active;
     const job=(await sql<InterestJob>`insert into interest_job(workspace_id,user_id) values(${workspace},${user}) returning *`.execute(trx)).rows[0]!;
-    await sql`select graphile_worker.add_job('interest_proposals',${JSON.stringify({id:job.id})}::json,max_attempts:=1,job_key:=${`interests:${job.id}`})`.execute(trx);
+    await sql`select graphile_worker.add_job('interest_proposals',${JSON.stringify({id:job.id})}::json,
+      queue_name:=${workspaceQueue(workspace)},max_attempts:=1,job_key:=${`interests:${job.id}`})`.execute(trx);
     return job;
   });
 }

@@ -14,6 +14,7 @@
  *   the same day.
  * Times are always passed in, so tests drive it with a fake clock.
  */
+import { createHash } from 'node:crypto';
 import { sql, type Kysely } from 'kysely';
 import type { Database } from './db/types.ts';
 import { requestRun } from './pipeline/runs.ts';
@@ -21,6 +22,9 @@ import { requestRun } from './pipeline/runs.ts';
 export const DEFAULT_TIME = '06:00';
 export const CATCH_UP_KEY = 'schedule.catch_up_hours';
 export const DEFAULT_CATCH_UP_HOURS = 12;
+export const LEAD_KEY = 'schedule.lead_minutes';
+export const DEFAULT_LEAD_MINUTES = 0;
+export const MAX_LEAD_MINUTES = 1440;
 const MINUTE = 60_000;
 
 export interface ScheduleRow {
@@ -100,6 +104,29 @@ export async function setCatchUpHours(db: Kysely<Database>, hours: number): Prom
     on conflict (key) do update set value = excluded.value, updated_at = now()`.execute(db);
 }
 
+export async function leadMinutes(db: Kysely<Database>): Promise<number> {
+  const value = (await sql<{ value: unknown }>`select value from instance_setting where key = ${LEAD_KEY}`.execute(db)).rows[0]?.value;
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_LEAD_MINUTES ? value : DEFAULT_LEAD_MINUTES;
+}
+export async function setLeadMinutes(db: Kysely<Database>, minutes: number): Promise<void> {
+  if (!Number.isInteger(minutes) || minutes < 0 || minutes > MAX_LEAD_MINUTES) {
+    throw new Error(`Use a whole number of minutes from 0 to ${MAX_LEAD_MINUTES}.`);
+  }
+  await sql`insert into instance_setting (key, value) values (${LEAD_KEY}, ${JSON.stringify(minutes)}::jsonb)
+    on conflict (key) do update set value = excluded.value, updated_at = now()`.execute(db);
+}
+
+/**
+ * How many minutes before its slot a workspace starts, spread deterministically over the lead
+ * window by workspace id. With no window every workspace starts at its slot (0).
+ */
+export function leadOffsetMinutes(workspaceId: string, lead: number): number {
+  if (!Number.isInteger(lead) || lead <= 0) return 0;
+  const digest = createHash('sha256').update(workspaceId).digest();
+  const value = digest.readUIntBE(0, 6); // 48 bits, exact in a JavaScript number
+  return value % (lead + 1);
+}
+
 /** Every workspace with its schedule, off when none was ever saved. */
 export async function listSchedules(db: Kysely<Database>, workspaceId?: string): Promise<WorkspaceSchedule[]> {
   return (await sql<WorkspaceSchedule>`select w.id as workspace_id, w.name, w.slug,
@@ -134,14 +161,16 @@ export interface TickOutcome { workspaceId: string; day: string; outcome: 'queue
 
 /** One check: queue the due slots, record the missed ones. Runs only in the core that holds the job runner. */
 export async function tick(db: Kysely<Database>, now: Date, log: (message: string) => void = () => {}): Promise<TickOutcome[]> {
-  const hours = await catchUpHours(db);
+  const [hours, lead] = await Promise.all([catchUpHours(db), leadMinutes(db)]);
   const outcomes: TickOutcome[] = [];
   for (const ws of (await listSchedules(db)).filter((s) => s.enabled)) {
     const today = wallClock(now, ws.timezone).date;
+    const offset = leadOffsetMinutes(ws.workspace_id, lead);
     let last = ws.last_day;
-    for (const day of [addDays(today, -1), today]) {
+    for (const day of [addDays(today, -1), today, addDays(today, 1)]) {
       if (last && day <= last) continue;
-      const at = slotInstant(day, ws.local_time, ws.timezone);
+      const slotAt = slotInstant(day, ws.local_time, ws.timezone);
+      const at = new Date(slotAt.getTime() - offset * MINUTE);
       if (at.getTime() > now.getTime()) continue;
       const editionDay = addDays(day, -1);
       const record = async (outcome: TickOutcome['outcome'], message: string, runId: string | null = null) => {
@@ -151,7 +180,7 @@ export async function tick(db: Kysely<Database>, now: Date, log: (message: strin
         last = day;
         outcomes.push({ workspaceId: ws.workspace_id, day, outcome, ...(runId ? { runId } : {}) });
       };
-      if (now.getTime() - at.getTime() > hours * 3600_000) {
+      if (now.getTime() - slotAt.getTime() > hours * 3600_000) {
         const message = `Missed the ${ws.local_time} edition of ${day}: the core was not running within ${hours} hours of it.`;
         await record('missed', message);
         log(`Schedule: ${ws.slug}: ${message}`);

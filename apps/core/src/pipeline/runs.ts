@@ -14,9 +14,13 @@ export interface Step {
   run_id: string; name: StepName; position: number; status: string; counts: Record<string,number>;
   message: string; started_at: Date | null; finished_at: Date | null;
 }
-export async function enqueueStep(db: Kysely<Database>, id: string, name: StepName): Promise<void> {
+/** One graphile-worker queue per workspace: jobs in a queue run one at a time, in order. */
+export const workspaceQueue = (workspaceId: string) => `workspace:${workspaceId}`;
+/** Re-embedding is instance-wide, so it has one dedicated serial queue. */
+export const REEMBED_QUEUE = 'reembed';
+export async function enqueueStep(db: Kysely<Database>, id: string, name: StepName, workspaceId: string): Promise<void> {
   await sql`select graphile_worker.add_job(${`pipeline_${name}`}, ${JSON.stringify({runId:id})}::json,
-    max_attempts := 1, job_key := ${`pipeline:${id}:${name}`})`.execute(db);
+    queue_name := ${workspaceQueue(workspaceId)}, max_attempts := 1, job_key := ${`pipeline:${id}:${name}`})`.execute(db);
 }
 /** Called only after session authorization. Creation and enqueue commit together. */
 export async function requestRun(db: Kysely<Database>, workspace: string, user: string, day: string,
@@ -32,7 +36,7 @@ export async function requestRun(db: Kysely<Database>, workspace: string, user: 
       values(${workspace},${user},${day},${[...steps]}::text[],${refreshHn}) returning *`.execute(trx)).rows[0]!;
     for (const [position,name] of steps.entries()) await sql`insert into pipeline_step(run_id,workspace_id,name,position)
       values(${run.id},${workspace},${name},${position})`.execute(trx);
-    await enqueueStep(trx,run.id,steps[0]!);
+    await enqueueStep(trx,run.id,steps[0]!,workspace);
     return run;
   });
 }

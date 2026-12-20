@@ -20,9 +20,30 @@ export interface Config {
   port: number;
   maxBodyBytes: number;
   maxItems: number;
+  /** How many pipeline jobs one core runs at once (LF_JOB_CONCURRENCY, default 1). */
+  jobConcurrency: number;
+  /** Process-wide limits on concurrent model requests (default 1 each). */
+  modelConcurrencyChat: number;
+  modelConcurrencyEmbedding: number;
   db: DbConfig;
   linkSecret: string;
   publicBaseUrl: string;
+}
+
+/** Parse a positive whole number from the environment, falling back when unset or invalid. */
+export function parsePositiveInt(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1 ? n : fallback;
+}
+
+/**
+ * Connection limit for the background (`lf_system`) pool. At the default job concurrency of 1 it
+ * stays 10, as before. Higher concurrency adds one connection per running job plus headroom for the
+ * runner lease, graphile-worker's LISTEN connection, housekeeping and short concurrent queries.
+ */
+export function systemPoolSize(jobConcurrency: number): number {
+  return Math.max(10, Math.max(1, Math.trunc(jobConcurrency)) + 6);
 }
 
 /**
@@ -39,6 +60,9 @@ export function readConfig(source: NodeJS.ProcessEnv = process.env): Config {
     port: Number(env.LF_PORT ?? 47801),
     maxBodyBytes: Number(env.LF_MAX_BODY_BYTES ?? 5 * 1024 * 1024),
     maxItems: Number(env.LF_MAX_ITEMS ?? 500),
+    jobConcurrency: parsePositiveInt(env.LF_JOB_CONCURRENCY, 1),
+    modelConcurrencyChat: parsePositiveInt(env.LF_MODEL_CONCURRENCY_CHAT, 1),
+    modelConcurrencyEmbedding: parsePositiveInt(env.LF_MODEL_CONCURRENCY_EMBEDDING, 1),
     db: {
       host: env.LF_DB_HOST ?? '127.0.0.1',
       port: Number(env.LF_DB_PORT ?? 55432),
