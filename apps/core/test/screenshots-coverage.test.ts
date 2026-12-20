@@ -1,0 +1,101 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import type { Kysely } from 'kysely';
+import type { Database } from '../src/db/types.ts';
+import { readConfig } from '../src/config.ts';
+import { createApp } from '../src/server/app.ts';
+import {
+  checkRouteCoverage,
+  EXCLUDED_ROUTES,
+  SCREENSHOT_TARGETS,
+  screenshotFilename,
+} from '../src/screenshots/plan.ts';
+import { renderContactSheet, type ScreenshotManifest } from '../src/screenshots/contact-sheet.ts';
+
+describe('screenshot harness route coverage (#9)', () => {
+  it('covers every UI GET route or explicitly excludes it with a reason', () => {
+    const config = readConfig();
+    const dummyDb = {} as Kysely<Database>;
+    const app = createApp({ config, appDb: dummyDb, systemDb: dummyDb });
+
+    const getRoutes = [...new Set(app.routes.filter((r) => r.method === 'GET').map((r) => r.path))].sort();
+    assert.ok(getRoutes.length > 0, 'expected GET routes on the core app');
+
+    const report = checkRouteCoverage(getRoutes);
+    assert.deepEqual(report.missing, [], `Uncovered GET routes: ${report.missing.join(', ')}`);
+    assert.deepEqual(report.unknownTargets, [], `Screenshot targets for non-existent routes: ${report.unknownTargets.join(', ')}`);
+    assert.deepEqual(report.unknownExcluded, [], `Excluded routes that do not exist: ${report.unknownExcluded.join(', ')}`);
+    assert.deepEqual(report.overlapping, [], `Routes both captured and excluded: ${report.overlapping.join(', ')}`);
+
+    for (const [route, reason] of Object.entries(EXCLUDED_ROUTES)) {
+      assert.ok(reason.trim().length >= 10, `Excluded route ${route} needs a clear reason`);
+    }
+  });
+
+  it('has unique (page, state) slugs, valid filenames, and JS-off coverage for edition, Today, and feedback', () => {
+    const seen = new Set<string>();
+    for (const target of SCREENSHOT_TARGETS) {
+      const key = `${target.page}--${target.state}`;
+      assert.ok(!seen.has(key), `Duplicate screenshot target: ${key}`);
+      seen.add(key);
+      assert.match(screenshotFilename(target.page, target.state, 360, 'light'), /^[a-z0-9-]+--[a-z0-9-]+--360--light\.png$/);
+    }
+
+    const jsOffPages = new Set(SCREENSHOT_TARGETS.filter((t) => t.jsOff).map((t) => t.page));
+    assert.ok(jsOffPages.has('edition'), 'JS-off pass must cover edition');
+    assert.ok(jsOffPages.has('today'), 'JS-off pass must cover today');
+    assert.ok(jsOffPages.has('feedback'), 'JS-off pass must cover feedback confirmation');
+  });
+
+  it('renders an escaped, grouped contact sheet with jump links', () => {
+    const manifest: ScreenshotManifest = {
+      run: '2026-12-20T18-00-00Z',
+      startedAt: '2026-12-20T18:00:00.000Z',
+      finishedAt: '2026-12-20T18:00:15.000Z',
+      durationMs: 15000,
+      baseUrl: 'http://127.0.0.1:47811',
+      widths: [360, 768, 1280],
+      schemes: ['light', 'dark'],
+      firefoxBin: '/usr/bin/firefox',
+      shots: [
+        {
+          page: 'edition',
+          state: 'default',
+          label: 'Daily edition <script>bad</script>',
+          route: '/editions/:id',
+          path: '/editions/123',
+          account: 'reader',
+          width: 360,
+          scheme: 'light',
+          js: true,
+          file: 'edition--default--360--light.png',
+          bytes: 42000,
+          overflow: false,
+          durationMs: 110,
+        },
+        {
+          page: 'today',
+          state: 'done-nojs',
+          label: 'Today (JavaScript off)',
+          route: '/today',
+          path: '/today',
+          account: 'reader',
+          width: 1280,
+          scheme: 'dark',
+          js: false,
+          file: 'today--done-nojs--1280--dark.png',
+          bytes: 61000,
+          overflow: null,
+          durationMs: 95,
+        },
+      ],
+    };
+    const html = renderContactSheet(manifest);
+    assert.ok(html.includes('href="#page-edition"'));
+    assert.ok(html.includes('href="#page-today"'));
+    assert.ok(html.includes('edition--default--360--light.png'));
+    assert.ok(html.includes('today--done-nojs--1280--dark.png'));
+    assert.ok(html.includes('JS off'));
+    assert.ok(!html.includes('<script>bad</script>'), 'contact sheet must escape labels');
+  });
+});
