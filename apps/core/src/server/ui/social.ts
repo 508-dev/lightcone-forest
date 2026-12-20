@@ -7,6 +7,7 @@ import { html, join, page, invalid, fieldError, type Html } from './html.ts';
 import { AddressLimiter, clientAddress } from './protection.ts';
 import { UiNotFound } from './system-actions.ts';
 import { SocialInputError } from '../../social/http.ts';
+import { QuotaError } from '../../quotas.ts';
 
 export function socialSection(accounts:AccountSummary[],feeds:FeedSummary[],session:Session,available:boolean,errors?:Record<string,string>,zone = 'UTC'):Html {
   return html`<section id="social"><h2>Social accounts</h2><p>Social posts are saved as signals for a future edition summary. They do not appear as edition stories.</p>
@@ -47,8 +48,9 @@ export function socialRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
     try {
       await ctx.actions.socialConnect(session,network,formText(form,'identity'),formText(form,'secret'));
       await ctx.auth.flash(session,{message:'Account connected. Choose feeds, then Fetch now.'});
-    } catch {
-      await ctx.auth.flash(session,{errors:{[network==='bluesky'?'bluesky-handle':'mastodon-server']:
+    } catch(error) {
+      if (error instanceof QuotaError) await ctx.auth.flash(session,{message:error.message});
+      else await ctx.auth.flash(session,{errors:{[network==='bluesky'?'bluesky-handle':'mastodon-server']:
         ctx.actions.socialAvailable()?'Could not connect. Check the account, credentials and public HTTPS server, or try again later.':'Set LF_SECRETS_KEY to connect accounts'}});
     }
     return c.redirect('/sources',303);

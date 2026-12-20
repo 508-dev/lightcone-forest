@@ -239,13 +239,78 @@ the containers but keeps the volumes. Only `docker compose down --volumes` delet
 # Instance features
 
 The instance admin can open Settings → Instance to configure features for this installation.
-Signup defaults to closed; waitlist and open are reserved for future signup pages. Billing and
-quotas are off and are reserved for future work. Reader schedules are off by default. When enabled,
-workspace members can change their own daily schedule, and new workspaces start with it on at
-06:00 in their time zone. Existing schedules do not change. The admin keeps the instance-wide view.
-The first run is at the next scheduled time, not a slot before the workspace was created.
+Signup defaults to closed; waitlist and open are reserved for future signup pages. Billing is off
+and reserved for future work. Quotas are off by default; see [Quotas and plans](#quotas-and-plans).
+Reader schedules are off by default. When enabled, workspace members can change their own daily
+schedule, and new workspaces start with it on at 06:00 in their time zone. Existing schedules do
+not change. The admin keeps the instance-wide view. The first run is at the next scheduled time,
+not a slot before the workspace was created.
 
 Environment variables override the saved settings: `LF_SIGNUP` is `closed`, `waitlist`, or `open`;
 `LF_BILLING`, `LF_QUOTAS`, and `LF_READER_SCHEDULES` are `on` or `off`. Invalid values fail closed.
 The settings page identifies environment overrides. Changes to saved settings are recorded in the
 instance setting history.
+
+## Quotas and plans
+
+Quotas are off unless the instance admin turns them on under **Settings → Instance** (or sets
+`LF_QUOTAS=on`). With them off, plans and assignments exist but none of their limits apply, and no
+quota pages or links appear.
+
+A **plan** is a named set of limits. Every workspace has one, `default` unless assigned another.
+The `default` plan starts with:
+
+| Limit | Default |
+|---|---|
+| Active feeds (shared and personal RSS together) | 200 |
+| New feeds added per day | 50 |
+| Connected social accounts | 5 |
+| Newsletter messages per day | 50 |
+| Captured items per day | 100 |
+| Model tokens per day (the workspace's own personal work only) | 200,000 |
+| Manual edition builds per day | 3 |
+
+A limit left unset in a plan is unlimited, and the operator can change any limit or remove it.
+A day is the workspace's local day in its time zone; daily limits reset at local midnight.
+Scheduled editions do not count against manual builds. Shared work (shared feeds and items,
+shared caches and background jobs with no workspace) is never charged to a workspace.
+
+How limits behave when they apply:
+
+- **Feeds:** adding or resubscribing beyond a limit is refused with a plain message, including
+  Sources, OPML import and account import. Bulk imports add what fits and report the rest by name.
+- **Social accounts:** connecting another account beyond the limit is refused.
+- **Newsletters and captures:** items over the daily limit are still accepted and stored, but are
+  not enriched or included in that day's edition. The edition's **What was left out** lists them
+  by title and sender with the reason. The browser extension's capture response and pop-up say
+  when a capture is over the limit.
+- **Model tokens:** before a model call for a personal item, the workspace's usage for the day is
+  checked against a token estimate. When the limit is reached the item is left out with the reason
+  in **What was left out** and the run carries on; shared work still proceeds. A call can overshoot
+  the limit, but the next call is checked again, so at most one call overshoots.
+- **Manual builds:** **Make edition** / **Make another edition** beyond the daily limit are
+  refused with a message saying when the daily limit resets.
+
+Every limit that bites leaves a visible trace: a message at the moment it happens, a line in the
+edition's **What was left out**, and a note in the run's step messages.
+
+Readers see each plan limit, today's usage and when it resets under **Settings → Usage**, and
+Today shows a short notice when a limit is at 80% or more. Under **Settings → Instance** the
+instance admin sees plans read-only with a count of workspaces on each plan, never reader content.
+
+The operator manages plans and assignments from the command line:
+
+```sh
+docker compose exec core lf-entrypoint lf plans list
+docker compose exec core lf-entrypoint lf plans create trial \
+  --active-feeds 50 --model-tokens-per-day 100000 --social-accounts 3
+docker compose exec core lf-entrypoint lf plans edit trial --active-feeds unlimited
+docker compose exec core lf-entrypoint lf plans assign --workspace reader --plan trial
+docker compose exec core lf-entrypoint lf plans usage --workspace reader
+```
+
+Limit options for `create` and `edit` are `--active-feeds`, `--new-feeds-per-day`,
+`--social-accounts`, `--newsletters-per-day`, `--captures-per-day`,
+`--model-tokens-per-day`, and `--manual-builds-per-day`. Limits are whole numbers of 0 or more;
+pass `unlimited` to remove one. Invalid values and unknown plan names are refused with a plain
+message.
