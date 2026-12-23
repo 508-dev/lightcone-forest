@@ -1,4 +1,5 @@
 import { todayRoutes } from './today.ts';
+import { startRoutes } from './start.ts';
 import { accountDataRoutes } from './account.ts';
 import { MAX_IMPORT_REQUEST_BYTES } from '../../account/import.ts';
 import { editionsRoutes } from './editions.ts';
@@ -182,6 +183,7 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
   forwardingRoutes(app,ctx);
   editionsRoutes(app,ctx);
   todayRoutes(app,ctx);
+  startRoutes(app,ctx);
   accountDataRoutes(app,ctx,limiter);
   app.onError((error, c) => {
     if (error instanceof UiForbidden) return c.html(page('Not allowed',html`<p>Only the instance admin can open this page.</p><p><a href="/today">Today</a></p>`,c.get('session')),403);
