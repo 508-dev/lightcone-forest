@@ -49,19 +49,19 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           ? 'Writes the summaries and answers yes/no questions. Any server with an OpenAI-compatible chat completions API.'
           : 'Turns text into vectors for preferences, grouping and social signals. Any server with an OpenAI-compatible embeddings API.'}</p>
         <div class="field"><label for="${id('preset')}">Preset</label>
-        <select id="${id('preset')}" name="preset" data-preset-for="${id('base_url')}">
+        <select id="${id('preset')}" name="preset" data-preset-for="${id('base_url')}" ${invalid(id('preset'), {}, id('preset-hint'))}>
           <option value="">Choose a preset…</option>
           ${join(PRESETS.map((p) => html`<option value="${p.id}" ${p.baseUrl ? html`data-url="${p.baseUrl}"` : html``} ${presetFor(formValue('base_url', v.baseUrl)) === p.id ? html`selected` : html``}>${p.label}</option>`))}
         </select>
-        <p class="hint">A preset fills in the base URL only. Choosing one replaces the base URL when you save or test.</p></div>
+        <p class="hint" id="${id('preset-hint')}">A preset fills in the base URL only. Choosing one replaces the base URL when you save or test.</p></div>
         <div class="field"><label for="${id('base_url')}">Base URL</label>
         <input id="${id('base_url')}" name="base_url" type="url" inputmode="url" autocomplete="off" spellcheck="false" maxlength="500"
-          value="${formValue('base_url', v.baseUrl)}" placeholder="https://…/v1" ${invalid(id('base_url'), errors)}>
-        ${fieldError(id('base_url'), errors)}<p class="hint">${sourceText(v.baseUrl.source, names.baseUrl)} It usually ends in <code>/v1</code>. From inside Docker, a server on the host is at <code>host.docker.internal</code>.</p></div>
+          value="${formValue('base_url', v.baseUrl)}" placeholder="https://…/v1" ${invalid(id('base_url'), errors, id('base_url-hint'))}>
+        ${fieldError(id('base_url'), errors)}<p class="hint" id="${id('base_url-hint')}">${sourceText(v.baseUrl.source, names.baseUrl)} It usually ends in <code>/v1</code>. From inside Docker, a server on the host is at <code>host.docker.internal</code>.</p></div>
         <div class="field"><label for="${id('model')}">Model</label>
         <input id="${id('model')}" name="model" autocomplete="off" spellcheck="false" maxlength="200"
-          value="${formValue('model', v.model)}" ${invalid(id('model'), errors)}>
-        ${fieldError(id('model'), errors)}<p class="hint">${sourceText(v.model.source, names.model)}</p></div>
+          value="${formValue('model', v.model)}" ${invalid(id('model'), errors, id('model-hint'))}>
+        ${fieldError(id('model'), errors)}<p class="hint" id="${id('model-hint')}">${sourceText(v.model.source, names.model)}</p></div>
         <p id="${id('key-status')}">API key: ${keyStatus}${key.unreadable ? html` <strong>The saved key can't be unlocked: LF_SECRETS_KEY changed. Replace it.</strong>` : html``}</p>
         <div class="field"><label for="${id('api_key')}">${key.set ? 'Replace the key' : 'API key'}</label>
         <input id="${id('api_key')}" name="api_key" type="password" autocomplete="off" spellcheck="false" maxlength="1000"
@@ -71,8 +71,8 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           : html`Saving a key here needs <code>LF_SECRETS_KEY</code>. You can set <code>${names.apiKey}</code> in the environment instead.`}</p></div>
         ${key.source === 'saved' ? html`<label class="choice"><input type="checkbox" name="clear_key" value="1"><span class="choice__title">Forget the saved key</span></label>` : html``}
         <div class="field"><label for="${id('input_price')}">Input price (USD per million tokens)</label>
-        <input id="${id('input_price')}" name="input_price" type="number" min="0" max="1000000" step="any" value="${values[id('input_price')] ?? v.inputPrice}" ${invalid(id('input_price'), errors)}>
-        ${fieldError(id('input_price'), errors)}<p class="hint">Leave blank if the price is unknown. When changing models, unchanged prices are cleared unless confirmed below.</p></div>
+        <input id="${id('input_price')}" name="input_price" type="number" min="0" max="1000000" step="any" value="${values[id('input_price')] ?? v.inputPrice}" ${invalid(id('input_price'), errors, id('input_price-hint'))}>
+        ${fieldError(id('input_price'), errors)}<p class="hint" id="${id('input_price-hint')}">Leave blank if the price is unknown. When changing models, unchanged prices are cleared unless confirmed below.</p></div>
         ${endpoint === 'chat' ? html`<div class="field"><label for="${id('output_price')}">Output price (USD per million tokens)</label>
         <input id="${id('output_price')}" name="output_price" type="number" min="0" max="1000000" step="any" value="${values[id('output_price')] ?? v.outputPrice}" ${invalid(id('output_price'), errors)}>
         ${fieldError(id('output_price'), errors)}</div>` : html``}
@@ -85,8 +85,8 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <label class="choice" for="embedding-template-on"><input type="radio" id="embedding-template-on" name="template_mode" value="template" ${templateMode === 'template' ? html`checked` : html``}>
             <span class="choice__title">An instruction template</span></label></div>
           <div class="field"><label for="embedding-query_template">Template</label>
-          <textarea id="embedding-query_template" name="query_template" rows="3" maxlength="1000" spellcheck="false" ${invalid('embedding-query_template', errors)}>${templateValue}</textarea>
-          ${fieldError('embedding-query_template', errors)}<p class="hint">${sourceText(template.queryTemplate.source, 'LF_EMBEDDING_QUERY_TEMPLATE')} Put <code>{text}</code> where the text goes.</p></div>
+          <textarea id="embedding-query_template" name="query_template" rows="3" maxlength="1000" spellcheck="false" ${invalid('embedding-query_template', errors, 'embedding-query_template-hint')}>${templateValue}</textarea>
+          ${fieldError('embedding-query_template', errors)}<p class="hint" id="embedding-query_template-hint">${sourceText(template.queryTemplate.source, 'LF_EMBEDDING_QUERY_TEMPLATE')} Put <code>{text}</code> where the text goes.</p></div>
           ${template.suggestedTemplate && templateValue !== template.suggestedTemplate ? html`<div class="notice" role="note">
             <p>${v.model.value} looks like a Qwen3-Embedding model. These models expect an instruction on the query side. Suggested template:</p>
             <pre><code>${template.suggestedTemplate}</code></pre>

@@ -45,25 +45,31 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         const overridden = view.environment.includes(key);
         const value = key === 'signup' ? view.values[key] : view.values[key] ? 'on' : 'off';
         const options = key === 'signup' ? ['closed', 'waitlist', 'open'] : ['off', 'on'];
-        return html`<div class="field"><label for="${key}">${labels[key]}</label><select id="${key}" name="${key}" ${overridden ? html`disabled` : html``}>
+        const hintIds = [
+          ...(key === 'signup' && !signupSettings.mailConfigured ? ['signup-mail-note'] : []),
+          ...(overridden ? [`${key}-env-hint`] : []),
+        ];
+        return html`<div class="field"><label for="${key}">${labels[key]}</label><select id="${key}" name="${key}" ${invalid(key, flash.errors, hintIds)} ${overridden ? html`disabled` : html``}>
           ${join(options.map(option => html`<option value="${option}" ${value === option ? html`selected` : html``}>${option}</option>`))}</select>
+          ${fieldError(key, flash.errors)}
           ${key === 'signup' && !signupSettings.mailConfigured ? html`<p class="hint" id="signup-mail-note">Mail is not set up, so signup and the waitlist can't be opened. Set up mail below first.</p>` : html``}
-          ${overridden ? html`<p class="hint">Set by the environment (${FEATURE_ENV[key]}).</p>` : html``}</div>`;
+          ${overridden ? html`<p class="hint" id="${key}-env-hint">Set by the environment (${FEATURE_ENV[key]}).</p>` : html``}</div>`;
       }))}
       <div class="field"><label for="signup-global-limit">Signups allowed per hour (all addresses)</label>
-      <input id="signup-global-limit" name="signupGlobalHourlyLimit" type="number" min="0" max="${MAX_SIGNUP_GLOBAL_HOURLY_LIMIT}" value="${signupSettings.globalLimit.value}" aria-describedby="signup-global-limit-hint" ${signupSettings.globalLimit.environment ? html`disabled` : html``}>
+      <input id="signup-global-limit" name="signupGlobalHourlyLimit" type="number" min="0" max="${MAX_SIGNUP_GLOBAL_HOURLY_LIMIT}" value="${signupSettings.globalLimit.value}" ${invalid('signup-global-limit', flash.errors, 'signup-global-limit-hint')} ${signupSettings.globalLimit.environment ? html`disabled` : html``}>
+      ${fieldError('signup-global-limit', flash.errors)}
       <p class="hint" id="signup-global-limit-hint">${signupSettings.globalLimit.environment ? html`Set by the environment (${SIGNUP_GLOBAL_LIMIT_ENV}).` : html`A brake for a signup flood; 0 pauses new signups. Self-serve accounts only.`}</p></div>
-      <p class="hint">Terms and privacy links for the signup page are set from the environment (${TERMS_ENV}, ${PRIVACY_ENV}); leave both unset to hide the checkbox.</p>
+      <p class="small muted">Terms and privacy links for the signup page are set from the environment (${TERMS_ENV}, ${PRIVACY_ENV}); leave both unset to hide the checkbox.</p>
       <div class="actions"><button class="btn btn--primary">Save</button></div></form>
       <p>Search indexing is off by default: the core serves a deny-all <code>/robots.txt</code>, sends <code>X-Robots-Tag: noindex, nofollow</code> on every response and adds a robots meta tag to pages. Turn it on only if you want search engines to index this instance.</p>
       <section class="section"><h2>Fetching</h2>
         <form method="post" action="/settings/instance/fetching">${hiddenCsrf(session)}
           <div class="field"><label for="fetch-info">Information URL for site owners</label>
-          <input id="fetch-info" name="infoUrl" type="url" maxlength="512" value="${fetching.infoUrl}" ${fetching.environment ? html`disabled` : html`required`}>
-          ${fetching.environment ? html`<p>Set by LF_FETCH_INFO_URL.</p>` : html``}</div>
+          <input id="fetch-info" name="infoUrl" type="url" maxlength="512" value="${fetching.infoUrl}" ${invalid('fetch-info', flash.errors)} ${fetching.environment ? html`disabled` : html`required`}>
+          ${fieldError('fetch-info', flash.errors)}${fetching.environment ? html`<p>Set by LF_FETCH_INFO_URL.</p>` : html``}</div>
           <div class="field"><label for="fetch-opt-out">Hosts that opted out (one per line)</label>
-          <textarea id="fetch-opt-out" name="optOut" rows="6">${fetching.optOut.join('\n')}</textarea>
-          <p class="hint">Each entry includes its subdomains. Guarded feed, article, social and manual requests skip those hosts.</p></div>
+          <textarea id="fetch-opt-out" name="optOut" rows="6" ${invalid('fetch-opt-out', flash.errors, 'fetch-opt-out-hint')}>${fetching.optOut.join('\n')}</textarea>
+          ${fieldError('fetch-opt-out', flash.errors)}<p class="hint" id="fetch-opt-out-hint">Each entry includes its subdomains. Guarded feed, article, social and manual requests skip those hosts.</p></div>
           <button>Save fetching settings</button>
         </form>
       </section>
@@ -123,19 +129,19 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <input id="mail-port" name="port" type="number" min="1" max="65535" value="${mailValue('port', mail.port.value || '587')}" ${invalid('mail-port', mailErrors)} ${disabledField('port')}>
           ${fieldError('mail-port', mailErrors)}${envNote('port')}</div>
           <div class="field"><label for="mail-security">Security</label>
-          <select id="mail-security" name="security" ${invalid('mail-security', mailErrors)} ${disabledField('security')}>
+          <select id="mail-security" name="security" ${invalid('mail-security', mailErrors, 'mail-security-hint')} ${disabledField('security')}>
             ${join(([['tls', 'Implicit TLS'], ['starttls', 'STARTTLS required'], ['none', 'None (loopback host only)']] as const).map(([value, label]) => html`<option value="${value}" ${(mailValue('security', mail.security.value || 'starttls') === value) ? html`selected` : html``}>${label}</option>`))}
           </select>
           ${fieldError('mail-security', mailErrors)}${envNote('security')}
-          <p class="hint">“None” is allowed only for a loopback host. Certificates are verified, and TLS is required for every other host.</p></div>
+          <p class="hint" id="mail-security-hint">“None” is allowed only for a loopback host. Certificates are verified, and TLS is required for every other host.</p></div>
           <div class="field"><label for="mail-username">Username</label>
           <input id="mail-username" name="username" maxlength="200" autocomplete="off" spellcheck="false" value="${mailValue('username', mail.username.value)}" ${invalid('mail-username', mailErrors)} ${disabledField('username')}>
           ${fieldError('mail-username', mailErrors)}${envNote('username')}</div>
           <p id="mail-password-status">Password: ${passwordStatus}${mail.password.unreadable ? html` <strong>The saved password can't be unlocked: LF_SECRETS_KEY changed. Replace it.</strong>` : html``}</p>
           <div class="field"><label for="mail-password">${mail.password.set ? 'Replace the password' : 'Password'}</label>
-          <input id="mail-password" name="password" type="password" autocomplete="off" spellcheck="false" maxlength="1000" value="" ${invalid('mail-password', mailErrors)} ${disabledField('password')}>
+          <input id="mail-password" name="password" type="password" autocomplete="off" spellcheck="false" maxlength="1000" value="" ${invalid('mail-password', mailErrors, 'mail-password-hint')} ${disabledField('password')}>
           ${fieldError('mail-password', mailErrors)}${envNote('password')}
-          <p class="hint">Leave blank to keep the current password. A saved password is stored encrypted and never shown again.</p></div>
+          <p class="hint" id="mail-password-hint">Leave blank to keep the current password. A saved password is stored encrypted and never shown again.</p></div>
           ${mail.password.source === 'saved' ? html`<label class="choice"><input type="checkbox" name="clearPassword" value="1"><span class="choice__title">Remove the saved password</span></label>` : html``}
           <div class="field"><label for="mail-from-address">From address</label>
           <input id="mail-from-address" name="fromAddress" type="email" maxlength="320" autocomplete="off" spellcheck="false" value="${mailValue('fromAddress', mail.fromAddress.value)}" ${invalid('mail-from-address', mailErrors)} ${disabledField('fromAddress')}>
@@ -147,18 +153,18 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <input id="mail-reply-to" name="replyTo" type="email" maxlength="320" autocomplete="off" spellcheck="false" value="${mailValue('replyTo', mail.replyTo.value)}" ${invalid('mail-reply-to', mailErrors)} ${disabledField('replyTo')}>
           ${fieldError('mail-reply-to', mailErrors)}${envNote('replyTo')}</div>
           <div class="field"><label for="mail-globalHourlyLimit">Hourly message cap per kind (all addresses)</label>
-          <input id="mail-globalHourlyLimit" name="globalHourlyLimit" type="number" min="1" max="1000000" value="${mailValue('globalHourlyLimit', mail.globalHourlyLimit.value || '100')}" ${invalid('mail-globalHourlyLimit', mailErrors)} ${disabledField('globalHourlyLimit')}>
+          <input id="mail-globalHourlyLimit" name="globalHourlyLimit" type="number" min="1" max="1000000" value="${mailValue('globalHourlyLimit', mail.globalHourlyLimit.value || '100')}" ${invalid('mail-globalHourlyLimit', mailErrors, 'mail-globalHourlyLimit-hint')} ${disabledField('globalHourlyLimit')}>
           ${fieldError('mail-globalHourlyLimit', mailErrors)}${envNote('globalHourlyLimit')}
-          <p class="hint">At most five messages of one kind to one address are allowed per hour regardless; this caps all addresses together for one kind.</p></div>
+          <p class="hint" id="mail-globalHourlyLimit-hint">At most five messages of one kind to one address are allowed per hour regardless; this caps all addresses together for one kind.</p></div>
           <div class="field"><label for="mail-editionHourlyLimit">Hourly edition mail cap (all addresses)</label>
-          <input id="mail-editionHourlyLimit" name="editionHourlyLimit" type="number" min="1" max="1000000" value="${mailValue('editionHourlyLimit', mail.editionHourlyLimit.value || '1000')}" ${invalid('mail-editionHourlyLimit', mailErrors)} ${disabledField('editionHourlyLimit')}>
+          <input id="mail-editionHourlyLimit" name="editionHourlyLimit" type="number" min="1" max="1000000" value="${mailValue('editionHourlyLimit', mail.editionHourlyLimit.value || '1000')}" ${invalid('mail-editionHourlyLimit', mailErrors, 'mail-editionHourlyLimit-hint')} ${disabledField('editionHourlyLimit')}>
           ${fieldError('mail-editionHourlyLimit', mailErrors)}${envNote('editionHourlyLimit')}
-          <p class="hint">Edition mail has its own hourly cap, sized for the whole user base sending once a day. Readers over the cap are deferred to the next hourly window until they are sent or the retry window below expires. The per-recipient limit above still applies.</p></div>
+          <p class="hint" id="mail-editionHourlyLimit-hint">Edition mail has its own hourly cap, sized for the whole user base sending once a day. Readers over the cap are deferred to the next hourly window until they are sent or the retry window below expires. The per-recipient limit above still applies.</p></div>
           <div class="field"><label for="mail-editionMaxAgeHours">Edition mail retry window (hours)</label>
-          <input id="mail-editionMaxAgeHours" name="editionMaxAgeHours" type="number" min="1" max="${MAX_EDITION_MAIL_MAX_AGE_HOURS}" value="${mailValue('editionMaxAgeHours', mail.editionMaxAgeHours.value || '12')}" ${invalid('mail-editionMaxAgeHours', mailErrors)} ${disabledField('editionMaxAgeHours')}>
+          <input id="mail-editionMaxAgeHours" name="editionMaxAgeHours" type="number" min="1" max="${MAX_EDITION_MAIL_MAX_AGE_HOURS}" value="${mailValue('editionMaxAgeHours', mail.editionMaxAgeHours.value || '12')}" ${invalid('mail-editionMaxAgeHours', mailErrors, 'mail-editionMaxAgeHours-hint')} ${disabledField('editionMaxAgeHours')}>
           ${fieldError('mail-editionMaxAgeHours', mailErrors)}${envNote('editionMaxAgeHours')}
-          <p class="hint">Deferred edition sends give up after this many hours and are recorded as skipped.</p></div>
-          <label class="choice"><input id="mail-allowSelfSigned" type="checkbox" name="allowSelfSigned" value="1" ${mailValue('allowSelfSigned', mail.allowSelfSigned.value) === 'true' ? html`checked` : html``} ${disabledField('allowSelfSigned')}><span class="choice__title">Allow a self-signed certificate (loopback hosts only)</span></label>
+          <p class="hint" id="mail-editionMaxAgeHours-hint">Deferred edition sends give up after this many hours and are recorded as skipped.</p></div>
+          <label class="choice"><input id="mail-allowSelfSigned" type="checkbox" name="allowSelfSigned" value="1" ${mailValue('allowSelfSigned', mail.allowSelfSigned.value) === 'true' ? html`checked` : html``} ${invalid('mail-allowSelfSigned', mailErrors)} ${disabledField('allowSelfSigned')}><span class="choice__title">Allow a self-signed certificate (loopback hosts only)</span></label>
           ${fieldError('mail-allowSelfSigned', mailErrors)}${envNote('allowSelfSigned')}
           <button>Save mail settings</button>
         </form>
@@ -186,7 +192,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <p>Restore a Lightcone Forest export (version 1 zip) into your own workspace: filter file, subscriptions, votes and editions.
           Credentials, passwords and other workspaces are never imported. Files must be at most ${Math.floor(MAX_IMPORT_ZIP_BYTES / (1024 * 1024))} MB.</p>
         <form method="post" action="/settings/instance/import" enctype="multipart/form-data">${hiddenCsrf(session)}
-          <div class="field"><label for="export">Export archive (.zip)</label><input type="file" id="export" name="export" accept=".zip,application/zip" required></div>
+          <div class="field"><label for="export">Export archive (.zip)</label><input type="file" id="export" name="export" accept=".zip,application/zip" required ${invalid('export', flash.errors)}>${fieldError('export', flash.errors)}</div>
           <button>Import export</button></form>
       </section>`, session));
   });
@@ -268,7 +274,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       });
       await ctx.auth.flash(session, { message: 'Fetching settings saved.' });
     } catch {
-      await ctx.auth.flash(session, { errors: { fetching: 'Check the information URL and enter valid hostnames, one per line.' } });
+      await ctx.auth.flash(session, { errors: { 'fetch-opt-out': 'Check the information URL and enter valid hostnames, one per line.' } });
     }
     return c.redirect('/settings/instance', 303);
   });
@@ -302,11 +308,11 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     if (!(await ctx.actions.isAdmin(session))) throw new UiForbidden();
     const upload = c.get('form').export;
     if (!(upload instanceof File) || upload.size === 0) {
-      await ctx.auth.flash(session, { errors: { import: 'Choose an export archive (.zip) to import.' } });
+      await ctx.auth.flash(session, { errors: { export: 'Choose an export archive (.zip) to import.' } });
       return c.redirect('/settings/instance', 303);
     }
     if (upload.size > MAX_IMPORT_ZIP_BYTES) {
-      await ctx.auth.flash(session, { errors: { import: `Export archives must be no larger than ${Math.floor(MAX_IMPORT_ZIP_BYTES / (1024 * 1024))} MB.` } });
+      await ctx.auth.flash(session, { errors: { export: `Export archives must be no larger than ${Math.floor(MAX_IMPORT_ZIP_BYTES / (1024 * 1024))} MB.` } });
       return c.redirect('/settings/instance', 303);
     }
     try {
@@ -316,7 +322,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         `${summary.ignored.length ? `; ignored ${summary.ignored.slice(0, 3).join(', ')}${summary.ignored.length > 3 ? ' …' : ''}` : ''}.` });
     } catch (error) {
       if (!(error instanceof ExportImportError)) throw error;
-      await ctx.auth.flash(session, { errors: { import: error.message } });
+      await ctx.auth.flash(session, { errors: { export: error.message } });
     }
     return c.redirect('/settings/instance', 303);
   });
