@@ -69,17 +69,17 @@ function messageList(messages: RecentMessage[], zone: string): Html {
       <pre>${m.confirmationText}</pre></details>`))}`;
 }
 
-/** The forwarding block of the Email newsletters section. Shown only when the instance has an inbound domain. */
+/** The forwarding block of the Newsletters page. Shown only when the instance has an inbound domain. */
 export function forwardingBlock(view: ForwardingView, session: Session, zone: string): Html {
   return html`<div id="forwarding"><h3>Forward newsletters to a private address</h3>
     <p>This needs no mailbox password. You get a private address, and a filter in your own mail forwards newsletters to it. They appear in your next edition like any other newsletter.</p>
     ${view.address === null ? html`
-    <div class="actions"><form data-swap="#main" method="post" action="/newsletters/forwarding/create">${hiddenCsrf(session)}<button class="btn">Create a forwarding address</button></form></div>` : html`
-    <dl class="kv"><div><dt>Your forwarding address</dt><dd><code id="forwarding-address">${view.address}</code></dd><button class="btn btn--text btn--sm" type="button" data-copy="#forwarding-address" data-copy-announce="Forwarding address copied." aria-label="Copy forwarding address" hidden>Copy</button></div></dl>
+    <div class="actions"><form data-swap="#main" method="post" action="/newsletters/forwarding/create">${hiddenCsrf(session)}<button class="btn btn--primary">Create a forwarding address</button></form></div>` : html`
+    <dl class="kv"><div><dt>Your forwarding address</dt><dd><code id="forwarding-address">${view.address}</code> <button class="btn btn--text btn--sm" type="button" data-copy="#forwarding-address" data-copy-announce="Forwarding address copied." aria-label="Copy forwarding address" hidden>Copy</button></dd></div></dl>
     <p class="small muted">Anyone who has this address can send mail into your workspace, so keep it private. If it leaks, make a new one.</p>
     <div class="actions">
     <a class="btn btn--text btn--sm" href="/newsletters/forwarding/rotate" data-confirm>Make a new address</a>
-    <a class="btn btn--text btn--sm" href="/newsletters/forwarding/disable" data-confirm>Turn off forwarding</a>
+    <a class="btn btn--danger btn--sm" href="/newsletters/forwarding/disable" data-confirm>Turn off forwarding</a>
     </div>
     <p class="small muted">A new address stops the old one at once, so update your forwarding filter. Turning forwarding off deletes the address and its recent messages.</p>
     <h4>Recent messages</h4>

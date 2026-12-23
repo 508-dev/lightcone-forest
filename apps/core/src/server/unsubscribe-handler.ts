@@ -24,7 +24,7 @@ const invalid = () => page('Unsubscribe link not valid', html`<div class="confir
 
 function resultPage(): Response {
   return page('Editions by email are off', html`<div class="confirm">
-    ${callout('ok', html`<p>You won’t receive future editions by email for this account. You can turn them back on later under Settings → Edition settings.</p>`, 'status')}
+    ${callout('ok', html`<p>You won’t receive future editions by email for this account. You can turn them back on later under Settings → Delivery.</p>`, 'status')}
     <a class="btn btn--primary" href="/">Go to Today</a></div>`);
 }
 
@@ -45,7 +45,7 @@ export async function editionUnsubscribeHandler(
   if (method === 'get') {
     if (!account.edition_mail_enabled) return resultPage();
     return page('Turn off editions by email?', html`<div class="confirm">
-      <p>This turns off editions by email for this account. You can turn them back on later under Settings → Edition settings.</p>
+      <p>This turns off editions by email for this account. You can turn them back on later under Settings → Delivery.</p>
       <form method="post" action="/unsubscribe/edition/${token}"><button class="btn btn--primary" type="submit">Turn off edition emails</button></form>
       <a class="btn btn--text" href="/">Keep edition emails</a></div>`);
   }

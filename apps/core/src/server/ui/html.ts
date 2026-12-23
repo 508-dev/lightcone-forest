@@ -99,7 +99,7 @@ export function callout(kind: keyof typeof NOTICE_KINDS, body: Html, role?: 'sta
 /** Saved confirmation and the form-level error summary, from the flash. */
 export function notices(flash: Flash): Html {
   const errors = Object.entries(flash.errors ?? {});
-  return html`${flash.message ? html`<div class="notice notice--ok" role="status" data-announce="${flash.message}"><p>${flash.message}</p></div>` : html``}
+  return html`${flash.message ? html`<div class="notice notice--ok" data-announce="${flash.message}"><p>${flash.message}</p></div>` : html``}
     ${errors.length ? html`<section class="notice notice--err" role="alert" aria-labelledby="error-heading"><h2 id="error-heading">Please check the form</h2><ul>${join(errors.map(([field, message]) => html`<li><a href="#${field}">${message}</a></li>`))}</ul></section>` : html``}`;
 }
 /** aria-invalid and aria-describedby for a control. Pass the hint's id or ids so one attribute lists the error and every hint. */

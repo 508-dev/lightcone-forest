@@ -439,7 +439,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     state: 'populated',
     route: '/sources',
     account: 'reader',
-    label: 'Sources & feeds (full)',
+    label: 'Feeds (full)',
     resolvePath: () => '/sources',
   },
   {
@@ -447,7 +447,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     state: 'empty',
     route: '/sources',
     account: 'fresh',
-    label: 'Sources & feeds (empty)',
+    label: 'Feeds (empty)',
     resolvePath: () => '/sources',
   },
   {
@@ -471,7 +471,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     state: 'populated',
     route: '/sources/newsletters',
     account: 'reader',
-    label: 'Email newsletters and forwarding',
+    label: 'Newsletters and forwarding',
     resolvePath: () => '/sources/newsletters',
   },
   {
@@ -479,7 +479,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     state: 'empty',
     route: '/sources/newsletters',
     account: 'fresh',
-    label: 'Email newsletters (empty)',
+    label: 'Newsletters (empty)',
     resolvePath: () => '/sources/newsletters',
   },
   // Newsletter forwarding. The harness gives the instance an inbound domain and seeds an address for two accounts:
@@ -545,7 +545,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     state: 'default',
     route: '/settings/edition',
     account: 'reader',
-    label: 'Edition settings',
+    label: 'Edition',
     resolvePath: () => '/settings/edition',
   },
   {
@@ -553,7 +553,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     state: 'preview-open',
     route: '/settings/edition',
     account: 'reader',
-    label: 'Edition settings — preview open',
+    label: 'Edition — preview open',
     resolvePath: () => '/settings/edition',
     prepareJs: `(()=>{const d=[...document.querySelectorAll('details.disclosure')].find(x=>x.querySelector('summary')?.textContent?.includes('Preview an edition')); if(d) d.open=true; return true})()`,
   },
@@ -562,7 +562,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     state: 'empty',
     route: '/settings/edition',
     account: 'fresh',
-    label: 'Edition settings (empty workspace)',
+    label: 'Edition (empty workspace)',
     resolvePath: () => '/settings/edition',
   },
   {
@@ -692,7 +692,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     state: 'default',
     route: '/sources/devices',
     account: 'reader',
-    label: 'Connected devices',
+    label: 'Devices',
     resolvePath: () => '/sources/devices',
   },
   {
@@ -700,7 +700,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     state: 'empty',
     route: '/sources/devices',
     account: 'fresh',
-    label: 'Connected devices (empty)',
+    label: 'Devices (empty)',
     resolvePath: () => '/sources/devices',
   },
   {

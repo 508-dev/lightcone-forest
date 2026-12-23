@@ -167,7 +167,7 @@ export function leftOutRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     for (const e of rest) sections.set(e.section, [...(sections.get(e.section) ?? []), e]);
     for (const list of sections.values()) list.sort((a, b) => Number(b.held ?? false) - Number(a.held ?? false) || byScore(a, b));
     const muted = Array.isArray(trace.social?.muted) ? trace.social.muted.filter(m => !!m && typeof m === 'object') : [];
-    // Unmute names a mute event; mutes are listed by title, as in Edition settings.
+    // Unmute names a mute event; mutes are listed by title, as on the Edition page.
     const muteIds = muted.length ? new Map((await scoped(session, db => sql<{ id: string; title: string }>`select distinct on (theme_text) id::text as id, theme_text as title
       from preference_event where workspace_id=${session.workspaceId} and kind='mute_topic' and undone_at is null
       order by theme_text, created_at desc`.execute(db))).rows.map(r => [r.title, r.id])) : new Map<string, string>();

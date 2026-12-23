@@ -83,11 +83,12 @@ export function deliveryRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       await ctx.actions.saveOwnSchedule(session, { enabled: formText(form, 'enabled') === '1', time: formText(form, 'time') });
       await ctx.auth.flash(session, { message: 'Schedule saved.' });
     } catch (error) {
+      if (error instanceof UiForbidden) throw error;
       if (!(error instanceof Error) || /^Enter a time such as/.test(error.message)) {
-        if (error instanceof UiForbidden) throw error;
-        await ctx.auth.flash(session, { errors: { time: (error as Error).message }, values: { time: formText(form, 'time') } });
-      } else if (error instanceof UiForbidden) throw error;
-      else throw error;
+        const entered = formText(form, 'time');
+        const message = entered ? `“${entered}” is not a valid time. Enter a time such as 06:00.` : (error instanceof Error ? error.message : 'Enter a time such as 06:00.');
+        await ctx.auth.flash(session, { errors: { time: message }, values: { time: entered } });
+      } else throw error;
     }
     return c.redirect('/settings/delivery#my-schedule', 303);
   };

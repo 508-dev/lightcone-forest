@@ -223,12 +223,12 @@ changing it under Account, signs out every other session.
   `/newsletters` and `/devices` addresses redirect to those pages, so the extension, old
   bookmarks and links in past editions continue to work. Under **Settings**, the index at
   `/settings` and the second-level navigation list Edition (`/settings/edition`), Interests
-  (`/settings/interests`), **Delivery** (`/settings/delivery`: My schedule, editions by email
+  (`/settings/interests`), **Delivery** (`/settings/delivery`: schedule, editions by email
   and feed reader links), Usage when quotas are on, and the administrator pages Models,
   Schedule, Instance and the operator console. The old `/settings/my-schedule`,
   `/sources/feed-reader` and `/feed-reader` addresses redirect into Delivery. Readers never see
   model settings, hosted or self-hosted.
-- **Sources & feeds:** **Add a feed** at the top takes a feed or website URL
+- **Sources → Feeds:** **Add a feed** at the top takes a feed or website URL
   and offers the feeds the site advertises; pick or type a folder; personal is
   forced on when the address looks like it carries a secret. The feed is
   fetched once on add. Feeds that need attention are summarised at the top with
@@ -242,7 +242,7 @@ changing it under Account, signs out every other session.
   Bluesky, Mastodon, Hacker News, feeds marked personal (unless "Include my
   personal feeds" is ticked) and any feed whose URL carries a credential, and
   it re-imports to the same feeds and folders.
-- **Edition settings:** every workspace `edition.*` and `scoring.*` setting in
+- **Settings → Edition:** every workspace `edition.*` and `scoring.*` setting in
   one form, with per-field "Reset to default", per-section weights and a quiet
   Up/Down order control, a time zone list, the ranking weights under "Ranking
   (advanced)", and a folded "Recent changes" list. "Build preview" builds the edition for a date in dry-run
@@ -254,12 +254,12 @@ changing it under Account, signs out every other session.
   forms folded under "Connect an account". `Newsletters` holds the forwarding
   address and its recent messages, and the mailbox connection under "Connect a
   mailbox". Both pages show their own saved notices and errors.
-- **Connected devices:** under **Sources**, `Devices` lists your API tokens
+- **Sources → Devices:** under **Sources**, `Devices` lists your API tokens
   (name, scopes, created, last used, revoked). "Add a device" creates an
   ingest-only token for the browser extension and shows it once; only its hash
   is stored. "Revoke" asks for confirmation, then the token stops working
   (nothing is deleted).
-- **Delivery:** under **Settings**, `Delivery` holds My schedule when reader
+ - **Delivery:** under **Settings**, `Delivery` holds the schedule when reader
   schedules are on, the editions-by-email setting, and feed reader links. Feed
   reader links create and revoke Atom and JSON Feed links; each is shown once.
 - **Forms:** every field has a visible label. Help text and inline errors are
@@ -503,7 +503,7 @@ temporary add-on, so nothing is uploaded to Mozilla.
 ### Install and pair
 
 1. Start the core (`pnpm lf migrate` first if the database is behind, then
-   `pnpm core`), sign in, open **Connected devices** and add a device, for
+   `pnpm core`), sign in, open **Sources → Devices** and add a device, for
    example "Firefox on desktop". Copy the token now; it is shown only once.
 2. In Firefox 140 or newer, open `about:debugging#/runtime/this-firefox`,
    choose **Load Temporary Add-on** and pick `apps/browser-extension/manifest.json`.
@@ -516,7 +516,7 @@ temporary add-on, so nothing is uploaded to Mozilla.
    **Test connection** checks the token without sending anything.
 4. Browse Reddit. The toolbar badge shows `on`, `off` (paused) or an amber `!`.
    The popup shows today's post and comment counts, the queue, drops, server
-   rejections and the last sync. Captures appear on **Sources & feeds** under
+   rejections and the last sync. Captures appear on **Sources → Feeds** under
    Reddit and in the settings page's preview.
 
 If Firefox does not run the add-on on Reddit, check that **Access your data
@@ -552,7 +552,7 @@ author data.
 - **Pause** (options page or popup) stops capturing and syncing; queued
   items wait. **Clear queue** discards items not yet sent.
 - **Unpair** removes the token and the queue from the browser. Also revoke
-  the device on **Connected devices**, which stops the token at the server.
+  the device on **Sources → Devices**, which stops the token at the server.
   Unpair before removing the add-on in `about:debugging` so the token is
   certainly gone from the browser.
 
@@ -641,7 +641,7 @@ default `postgres`) to create and drop the test databases.
 ## Bluesky and Mastodon (v5)
 
 Social posts are stored as signals for v6 (story clustering and reaction
-summaries). In v5 they appear on **Sources & feeds** with counts, but never as
+summaries). In v5 they appear on **Sources → Feeds** with counts, but never as
 edition stories.
 
 ### The secrets key
@@ -681,7 +681,7 @@ task; don't replace the key while connected accounts depend on it.
 ### Connect and add feeds
 
 1. Run `pnpm lf migrate`, set `LF_SECRETS_KEY` as above, then start `pnpm core`
-   and sign in to **Sources & feeds**.
+   and sign in to **Sources → Feeds**.
 2. Under **Social accounts → Connect Bluesky**, enter your handle (for example
    `alice.example.test`) and the app password. The handle is resolved to its DID
    and PDS, so accounts on self-hosted PDSes work too, as long as the PDS is a
@@ -878,7 +878,7 @@ calls.
 
 ### Settings
 
-All are on Edition settings under **Social signals** (with reset and history),
+All are on **Settings → Edition** under **Social signals** (with reset and history),
 or via `pnpm lf settings set`:
 
 | Key | Default | What it does |
@@ -937,7 +937,7 @@ database.
 
 ## Interests and the filter file (M9)
 
-**Edition settings → Interests** holds the reader's taste as plain-language
+**Settings → Interests** holds the reader's taste as plain-language
 lines ("more: orchard irrigation sensors"), each with a weight. Accepted
 interests act as weighted theme preferences; a click an interest absorbed stops
 counting on its own. **Make proposals** (or `lf interests propose --workspace W`)
