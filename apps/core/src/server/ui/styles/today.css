@@ -5,7 +5,7 @@
 
 /* Primary state card */
 .today-hero { display: grid; gap: var(--s-3); padding: var(--s-5) var(--s-6); background: var(--paper); border: 1px solid var(--hairline); border-block-start: 3px solid var(--rule); border-inline-start: 5px solid var(--accent); border-radius: var(--radius); }
-.today-hero--ready, .today-hero--fresh, .today-hero--onboarding { border-inline-start-color: var(--accent); }
+.today-hero--ready, .today-hero--fresh, .today-hero--onboarding, .today-hero--empty { border-inline-start-color: var(--accent); }
 .today-hero--stale, .today-hero--stopped { border-inline-start-color: var(--muted); }
 .today-hero--partial { border-inline-start-color: var(--warn); }
 .today-hero--running { border-inline-start-color: var(--run); }
@@ -101,3 +101,11 @@ form:has(.field, fieldset, .choice) > .flow-actions { padding-block-start: var(-
   .addon { grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
   .addon > .btn { justify-self: end; }
 }
+
+/* Hosted onboarding extras cards and "While you wait" list (#20) */
+.flow-extras { display: grid; gap: var(--s-3); }
+.flow-extra-forms { display: grid; gap: var(--s-5); margin-block-start: var(--s-2); }
+.flow-tips { display: grid; gap: 0; counter-reset: tip; list-style: none; padding: 0; border-block-start: 1px solid var(--hairline); }
+.flow-tips li { counter-increment: tip; position: relative; padding-block: var(--s-3); padding-inline-start: 2.25rem; border-block-end: 1px solid var(--hairline); font-size: var(--fs-small); color: var(--ink-2); line-height: var(--lh-body); }
+.flow-tips li::before { content: counter(tip); position: absolute; inset-inline-start: 0; inset-block-start: var(--s-3); font-family: var(--font-display); font-weight: 700; font-size: 1.25rem; line-height: 1.2; color: var(--accent); font-variant-numeric: lining-nums; }
+.flow-tips li strong { color: var(--ink); font-weight: 650; }

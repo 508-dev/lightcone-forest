@@ -164,6 +164,7 @@ async function discoverDynamicRoutes(
   let latestEditionId = '';
   let emptyEditionId = '';
   let legacyEditionId = '';
+  let thinEditionId = '';
   let whyHref = '';
   let feedbackPath = '';
   let sourceUnsubscribePath = '';
@@ -207,10 +208,17 @@ async function discoverDynamicRoutes(
     runningRunProgressPath = /data-poll="(\/runs\/[0-9a-f-]{36}\/progress)"/.exec(todayHtml)?.[1] ?? '';
   }
 
+  const thin = cookies.get('thin');
+  if (thin) {
+    const editionsHtml = await fetchPageHtml(baseUrl, '/editions', thin);
+    thinEditionId = /href="\/editions\/([0-9a-f-]{36})"/.exec(editionsHtml)?.[1] ?? '';
+  }
+
   return {
     latestEditionId,
     emptyEditionId,
     legacyEditionId,
+    thinEditionId,
     whyHref,
     feedbackPath,
     runningRunProgressPath,
@@ -726,6 +734,7 @@ async function main(): Promise<void> {
             latestEditionId: '',
             emptyEditionId: '',
             legacyEditionId: '',
+            thinEditionId: '',
             whyHref: '',
             feedbackPath: '',
             runningRunProgressPath: '',
@@ -815,6 +824,12 @@ async function main(): Promise<void> {
       running: DEMO_ACCOUNTS.running.email,
       failed: DEMO_ACCOUNTS.failed.email,
       stopped: DEMO_ACCOUNTS.stopped.email,
+      hostedTimezone: DEMO_ACCOUNTS.hostedTimezone.email,
+      hostedExtras: DEMO_ACCOUNTS.hostedExtras.email,
+      hostedReady: DEMO_ACCOUNTS.hostedReady.email,
+      hostedBuilding: DEMO_ACCOUNTS.hostedBuilding.email,
+      hostedEmpty: DEMO_ACCOUNTS.hostedEmpty.email,
+      thin: DEMO_ACCOUNTS.thin.email,
       admin: DEMO_ACCOUNTS.admin.email,
     };
     const loginAccounts = async (accounts: Iterable<DemoAccountKey>): Promise<Map<DemoAccountKey, SessionCookie>> => {

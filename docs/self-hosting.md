@@ -629,6 +629,19 @@ Accounts made by the CLI, first-run setup or invitations count as verified (an i
 marks the new account verified without a second verification mail). Self-serve accounts that
 never verify are deleted after 7 days by the hourly housekeeping job.
 
+**Hosted onboarding.** When quotas are on, a verified non-admin reader with no sources and no
+edition goes from `/start` through a guided sequence: choose sources (starter packs, an OPML
+file or one feed URL), set a time zone, optionally connect Bluesky or Mastodon, create a
+newsletter forwarding address or set up the Reddit extension, then build the first edition.
+Returning to `/start`, signing in again or opening Today mid-way lands on the next incomplete
+step until setup is finished. Hosted readers never see model settings,
+model names or environment variables; the instance admin keeps the self-hosted first-run
+sequence. When reader schedules are on, choosing a time zone creates the default 06:00 local
+schedule; the reader can change it later under Settings → Delivery. A new workspace's first
+edition build is allowed even when the plan's manual-build limit is 0, still counts as a manual
+build, and later manual builds keep the plan's limit. A thin edition from one or two quiet
+sources explains the quiet day and suggests adding a starter pack.
+
 **Waitlist** mode shows an email-only form at `/signup` and `/waitlist`. Joining sends a
 confirmation mail (double opt-in); the entry is not confirmed until the link is used. The
 confirmation link lasts 7 days and works once. Unconfirmed entries are deleted after 7 days;

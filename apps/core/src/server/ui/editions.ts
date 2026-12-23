@@ -155,14 +155,30 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
   });
   app.get('/editions/:id',async c=> {
     const session=c.get('session'); const zone=await workspaceZone(ctx,session);
-    const row=(await scoped(session,db=>sql<EditionRow>`select * from edition where id::text=${c.req.param('id')}
-      and workspace_id=${session.workspaceId}`.execute(db))).rows[0];
+    const [row, previous, activeSourceCount, packs] = await Promise.all([
+      scoped(session,db=>sql<EditionRow>`select * from edition where id::text=${c.req.param('id')}
+        and workspace_id=${session.workspaceId}`.execute(db)).then(r => r.rows[0]),
+      scoped(session,db=>sql<{id:string;period:string}>`select id,period from edition where workspace_id=${session.workspaceId}
+        and kind=(select kind from edition where id::text=${c.req.param('id')} and workspace_id=${session.workspaceId})
+        and period<(select period from edition where id::text=${c.req.param('id')} and workspace_id=${session.workspaceId})
+        order by period desc limit 1`.execute(db)).then(r => r.rows[0]),
+      scoped(session,db=>sql<{n:number}>`select count(*)::int as n from subscription
+        where workspace_id=${session.workspaceId} and ended_at is null`.execute(db)).then(r => r.rows[0]?.n ?? 0),
+      ctx.actions.listPacks(session),
+    ]);
     if(!row)throw new UiNotFound();
-    const previous=(await scoped(session,db=>sql<{id:string;period:string}>`select id,period from edition where workspace_id=${session.workspaceId}
-      and kind=${row.kind} and period<${row.period} order by period desc limit 1`.execute(db))).rows[0];
     const stories=editionStories(row.trace) as unknown as WhyStory[];
     const why=whyContextOf(row.trace);
     const content=editionContent(row.html??'',new URL(ctx.config.publicBaseUrl).href.replace(/\/+$/,'')+'/f/',stories,why,sectionOrderOf(row.trace));
+    const shownCount = stories.filter(s => s.decision === 'lead' || s.decision === 'brief').length;
+    const leftOutCount = typeof objectOf(row.trace)?.leftOutCount === 'number' ? Number(objectOf(row.trace)!.leftOutCount) : 0;
+    // Thin-edition state for a reader with only one or two quiet sources: explain what happened and offer one next step.
+    const showThinNote = content.modern && shownCount > 0 && shownCount <= 2 && leftOutCount === 0 && activeSourceCount > 0 && activeSourceCount <= 2;
+    const thinNote = showThinNote ? html`<aside class="edition-thin notice notice--info" aria-labelledby="thin-edition-h">
+      <h2 id="thin-edition-h">A quiet day for your sources</h2>
+      <p>Only ${plural(shownCount, 'story', 'stories')} came in from your ${plural(activeSourceCount, 'source', 'sources')} for this day. ${packs.length ? 'Add a starter pack to bring in more active feeds.' : 'Add a few more feeds under Sources for a fuller edition.'}</p>
+      <p class="actions"><a class="btn btn--primary" href="${packs.length ? '/sources#starter-packs' : '/sources'}">${packs.length ? 'Add a starter pack' : 'Add more sources'}</a></p>
+    </aside>` : html``;
     const name=editionName(row.kind,row.period,row.title);
     const notes=html`${groupingSection(editionGrouping(row.trace))}${editionHasSocial(row.trace)?socialSection(editionSocial(row.trace),zone):html``}`;
     const built=timeInZone(row.updated_at,zone);
@@ -172,7 +188,8 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
       <div class="dateline"><p class="dateline__prev">${previous?html`<a href="/editions/${previous.id}"><span aria-hidden="true">←</span>&nbsp;${shortDayInWords(previous.period)}</a>`:html``}</p>
       <h1><span class="sr">${row.kind==='daily'?'Daily edition':name}, </span>${dayInWords(row.period)}</h1>
       <p class="dateline__stats">Built <time datetime="${new Date(row.updated_at).toISOString()}">${built}</time></p></div></div>`;
-    return c.html(page(name,html`${masthead}<article class="edition${content.modern?'':' edition--legacy'}" id="edition">${raw(content.html)}</article>
+    return c.html(page(name,html`${masthead}${thinNote}
+      <article class="edition${content.modern?'':' edition--legacy'}" id="edition">${raw(content.html)}</article>
       ${content.index.length?html`<section id="why" class="why-index" aria-labelledby="why-h"><h2 id="why-h" class="section-title"><span>Why these stories?</span>
         <span class="label">${content.modern?'One entry for each story in brief. Lead stories carry theirs.':'One entry for each story shown.'}</span></h2>
         ${join(indexGroups(content.index).map(([name,list])=>html`<details class="why-group"${openWhy&&list.some(story=>story.itemId===openWhy)?raw(' open'):raw('')}><summary><span dir="auto">${name}</span> <span class="muted">(${list.length})</span></summary>${join(list.map(story=>whyEntry(story,why,story.itemId===openWhy)))}</details>`))}</section>`:html``}

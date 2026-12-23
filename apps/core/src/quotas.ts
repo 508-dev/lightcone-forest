@@ -334,6 +334,16 @@ export async function checkManualBuildAllowed(db: Kysely<Database>, workspaceId:
     where workspace_id = ${workspaceId} and origin = 'manual' and 'build' = any(requested_steps)
       and created_at >= ${bounds.start} and created_at < ${bounds.end}`.execute(db)).rows[0]?.n ?? 0);
   if (count >= quota.limits.manual_builds_per_day) {
+    // A brand-new workspace's first edition build is never refused by the manual-build quota
+    // (even on a plan with manual_builds_per_day: 0). Failed, stopped and empty attempts do not
+    // count as that first edition, so the reader can try again. Once an edition exists (or a
+    // build finished), later manual builds are held to the plan's limit.
+    const hasPrior = Boolean((await sql<{ ok: boolean }>`select (
+      exists (select 1 from edition where workspace_id = ${workspaceId})
+      or exists (select 1 from pipeline_run where workspace_id = ${workspaceId}
+        and origin = 'manual' and 'build' = any(requested_steps) and status = 'done')
+    ) as ok`.execute(db)).rows[0]?.ok);
+    if (!hasPrior) return;
     const reset = resetText(quota.timezone, now);
     throw new QuotaError('manual_builds_per_day',
       `You've reached today's limit of ${quota.limits.manual_builds_per_day} manual editions. It resets at ${reset.text}.`,

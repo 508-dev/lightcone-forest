@@ -36,7 +36,7 @@ import { momentInWords } from '../../edition/day.ts';
 import { describeModels, dismissNotice, ModelSettingsError, modelNotice, resetEndpoint, resolveEnrichConfig, saveEndpoint, validBaseUrl, type Endpoint, type EndpointInput } from '../../models/settings.ts';
 import { priceHistory, usageTotals } from '../../models/usage.ts';
 import { checkChat, checkEmbedding } from '../../models/check.ts';
-import { catchUpHours, leadMinutes, listSchedules, nextSlot, saveSchedule as saveWorkspaceSchedule, setCatchUpHours, setLeadMinutes } from '../../schedule.ts';
+import { catchUpHours, DEFAULT_TIME, latestPastSlot, leadMinutes, listSchedules, nextSlot, saveSchedule as saveWorkspaceSchedule, setCatchUpHours, setLeadMinutes } from '../../schedule.ts';
 import { createFirstAdmin, firstRunState, hasAccounts, type FirstRunInput } from '../../first-run.ts';
 import { latestEmbeddingJob, requestReembed, staleRecentCount } from '../../models/reembed.ts';
 import { generateToken, hashToken } from '../../tokens.ts';
@@ -231,6 +231,53 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       await scoped(session, db => authorizeWorkspace(db, session));
       const f = (await features(systemDb)).values;
       return f.billing || f.quotas;
+    },
+    /** Whether quotas are on (hosted onboarding gate per #20). */
+    async quotasOn(session: Session) {
+      await scoped(session, db => authorizeWorkspace(db, session));
+      return (await features(systemDb)).values.quotas;
+    },
+    /**
+     * Ensure a default morning schedule (06:00 local) exists and aligns with the reader's
+     * chosen time zone when reader_schedules is enabled. Never overrides an already-run or
+     * manually customized schedule.
+     */
+    async ensureOnboardingSchedule(session: Session, timezone: string) {
+      await scoped(session, db => authorizeWorkspace(db, session));
+      if (!(await features(systemDb)).values.reader_schedules) return;
+      const currentNow = now();
+      await systemDb.transaction().execute(async trx => {
+        const existing = (await sql<{ enabled: boolean; local_time: string; last_outcome: string | null }>`
+          select enabled, local_time, last_outcome from edition_schedule
+          where workspace_id = ${session.workspaceId} for update
+        `.execute(trx)).rows[0];
+        if (!existing) {
+          const last = latestPastSlot(currentNow, DEFAULT_TIME, timezone);
+          await sql`insert into edition_schedule(workspace_id, enabled, local_time, last_day)
+            values (${session.workspaceId}, true, ${DEFAULT_TIME}, ${last})`.execute(trx);
+        } else if (existing.enabled && existing.last_outcome === null) {
+          const last = latestPastSlot(currentNow, existing.local_time, timezone);
+          await sql`update edition_schedule set last_day = ${last}, updated_at = now()
+            where workspace_id = ${session.workspaceId}`.execute(trx);
+        }
+      });
+    },
+    /** Whether a newly signed-in verified hosted reader should continue hosted onboarding (#20). */
+    async shouldEnterHostedOnboarding(session: Session): Promise<boolean> {
+      if (session.emailVerified === false) return false;
+      if (await this.isAdmin(session)) return false;
+      if (!(await features(systemDb)).values.quotas) return false;
+      const row = (await sql<{ has_sources: boolean; has_edition: boolean; timezone_set: boolean; extras_done: boolean }>`select
+        (exists (select 1 from subscription where workspace_id = ${session.workspaceId} and ended_at is null)
+          or exists (select 1 from source_credential where workspace_id = ${session.workspaceId} and disconnected_at is null)
+          or exists (select 1 from newsletter_connection where workspace_id = ${session.workspaceId})
+          or exists (select 1 from forwarding_address where workspace_id = ${session.workspaceId})) as has_sources,
+        exists (select 1 from edition where workspace_id = ${session.workspaceId}) as has_edition,
+        exists (select 1 from workspace_setting where workspace_id = ${session.workspaceId} and key = 'edition.timezone') as timezone_set,
+        exists (select 1 from workspace_setting where workspace_id = ${session.workspaceId} and key = 'onboarding.extras_done' and value = 'true'::jsonb) as extras_done
+      `.execute(systemDb)).rows[0];
+      if (!row || row.has_edition) return false;
+      return !row.has_sources || !row.timezone_set || !row.extras_done;
     },
     async modelConfig(session:Session) {
       await scoped(session,db=>authorizeWorkspace(db,session));
