@@ -56,6 +56,20 @@ export async function up(db: Kysely<Database>): Promise<void> {
   await sql`alter table admin_action drop constraint if exists admin_action_action_check`.execute(db);
   await sql`alter table admin_action add constraint admin_action_action_check
     check (action in ('suspend','unsuspend','plan_assign','export','waitlist_invite','waitlist_remove'))`.execute(db);
+
+  // Hourly cap-hit counters shown on the operator console (no addresses or reader data).
+  await sql`create table limit_hit (
+    kind text not null check (kind ~ '^[a-z0-9:-]{1,64}$'),
+    hour timestamptz not null default date_trunc('hour', now()),
+    count integer not null default 1 check (count > 0),
+    last_at timestamptz not null default now(),
+    primary key (kind, hour)
+  )`.execute(db);
+  await sql`create index limit_hit_last_idx on limit_hit (last_at desc)`.execute(db);
+  await sql`revoke all on limit_hit from public, lf_app`.execute(db);
+  await sql`grant select, insert, update, delete on limit_hit to lf_system`.execute(db);
+  await sql`alter table limit_hit enable row level security`.execute(db);
+  await sql`alter table limit_hit force row level security`.execute(db);
 }
 
 export async function down(): Promise<void> {

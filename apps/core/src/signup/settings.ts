@@ -13,12 +13,13 @@ export const ADDRESS_LIMIT_ENV = {
   signup: 'LF_SIGNUP_ADDRESS_HOURLY_LIMIT',
   waitlist: 'LF_WAITLIST_ADDRESS_HOURLY_LIMIT',
   reset: 'LF_RESET_ADDRESS_HOURLY_LIMIT',
+  resend: 'LF_RESEND_ADDRESS_HOURLY_LIMIT',
 } as const;
 export type AddressLimitKind = keyof typeof ADDRESS_LIMIT_ENV;
 export const DEFAULT_ADDRESS_HOURLY_LIMIT = 10;
 
 export const VERIFICATION_RESEND_COOLDOWN_MS = 60_000;
-export const UNVERIFIED_ACCOUNT_PURGE_DAYS = 30;
+export const UNVERIFIED_ACCOUNT_PURGE_DAYS = 7;
 
 export const TERMS_ENV = 'LF_TERMS_URL';
 export const PRIVACY_ENV = 'LF_PRIVACY_URL';
@@ -99,11 +100,24 @@ export function signupLegal(env: NodeJS.ProcessEnv = process.env): SignupLegal {
   return { termsUrl: httpUrl(merged[TERMS_ENV]), privacyUrl: httpUrl(merged[PRIVACY_ENV]) };
 }
 
+export class InstanceNotSetUpError extends Error {
+  constructor() {
+    super('This instance is not set up yet. Open the one-time setup link printed in the core log first.');
+    this.name = 'InstanceNotSetUpError';
+  }
+}
+
+/** Whether any instance admin exists. The first-run setup link and CLI create the first admin. */
+export async function instanceHasAdmin(db: Kysely<Database>): Promise<boolean> {
+  const row = (await sql<{ ok: boolean }>`select exists (select 1 from app_user where is_admin) as ok`.execute(db)).rows[0];
+  return row?.ok === true;
+}
+
 export interface SignupAvailability {
   mode: 'closed' | 'waitlist' | 'open';
   mailConfigured: boolean;
-  /** Closed by configuration, or requested but mail is not set up. */
-  unavailableReason: 'closed' | 'mail' | null;
+  /** Closed by configuration, requested before setup, or requested without mail. */
+  unavailableReason: 'closed' | 'setup' | 'mail' | null;
 }
 
 export async function signupAvailability(db: Kysely<Database>, env: NodeJS.ProcessEnv = process.env): Promise<SignupAvailability> {
@@ -111,5 +125,6 @@ export async function signupAvailability(db: Kysely<Database>, env: NodeJS.Proce
   if (mode === 'closed') return { mode, mailConfigured: false, unavailableReason: 'closed' };
   const mail = await resolveMailSettings(db, env);
   const configured = mail.config !== null;
+  if (!await instanceHasAdmin(db)) return { mode, mailConfigured: configured, unavailableReason: 'setup' };
   return { mode, mailConfigured: configured, unavailableReason: configured ? null : 'mail' };
 }

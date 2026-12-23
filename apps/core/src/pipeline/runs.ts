@@ -32,7 +32,7 @@ export async function requestRun(db: Kysely<Database>, workspace: string, user: 
   const origin = opts.origin ?? 'manual';
   return db.transaction().execute(async trx => {
     await sql`select pg_advisory_xact_lock(hashtextextended(${workspace},51))`.execute(trx);
-    if (steps.includes('build') && !await workspaceEmailVerified(trx, workspace)) throw new EmailNotVerifiedError();
+    if (!await workspaceEmailVerified(trx, workspace)) throw new EmailNotVerifiedError();
     const existing = (await sql<Run>`select * from pipeline_run where workspace_id=${workspace}
       and status in ('queued','running','cancelling')`.execute(trx)).rows[0];
     if (existing) return {...existing, existing: true};

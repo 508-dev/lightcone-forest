@@ -6,23 +6,26 @@ import { getCookie } from 'hono/cookie';
 import { type AddressLimiter, anonymousCsrf, clientAddress, cookieName, csrfToken, equal, sameOrigin, sessionCookie } from './protection.ts';
 import { validMailAddress, resolveMailSettings } from '../../mail/settings.ts';
 import { MailNotConfiguredError } from '../../mail/send.ts';
-import { signupAvailability, signupLegal, type SignupLegal } from '../../signup/settings.ts';
+import { instanceHasAdmin, InstanceNotSetUpError, signupAvailability, signupLegal, type SignupLegal } from '../../signup/settings.ts';
 import {
   RESET_RESPONSE, SIGNUP_RESPONSE, WAITLIST_RESPONSE, SignupFieldError, SignupLimitError,
-  requestPasswordReset, requestVerificationByEmail, resendVerificationEmail, signUpAccount,
+  resendVerificationEmail, signUpAccount,
 } from '../../signup/accounts.ts';
+import { enqueueSignupRequest } from '../../signup/requests.ts';
 import {
-  WaitlistInputError, finishWaitlistConfirm, joinWaitlist, removeWaitlistByToken,
-  waitlistConfirmInfo, waitlistInviteInfo, waitlistRemovalInfo,
+  finishWaitlistConfirm, removeWaitlistByToken, waitlistConfirmInfo, waitlistInviteInfo, waitlistRemovalInfo,
 } from '../../signup/waitlist.ts';
 
-export interface SignupLimiters { signup: AddressLimiter; waitlist: AddressLimiter; reset: AddressLimiter }
+export interface SignupLimiters { signup: AddressLimiter; waitlist: AddressLimiter; reset: AddressLimiter; resend: AddressLimiter }
 
 const notFound = () => page('Not found', html`<p>This page is not available.</p>`);
+const setupRequired = () => page('Instance not set up', html`<p>This instance is not set up yet. Open the one-time setup link printed in the core log first.</p>
+  <p><a href="/login">Back to sign in</a></p>`);
 const mailUnavailable = () => page('Signup unavailable', html`<p>Signup and the waitlist are not available because mail is not set up on this instance.</p>
   <p>An administrator needs to configure mail under Settings → Instance before signup can be opened.</p>`);
 const linkUnavailable = (title: string, message: string) => page(title, html`<p>${message}</p>`);
 const INVALID_LINK = 'This link is invalid, expired or used.';
+const RESEND_RESPONSE = 'If that address has an unverified account, we’ve sent a new link.';
 
 function retryText(ms: number): string {
   const minutes = Math.max(1, Math.ceil(ms / 60_000));
@@ -109,75 +112,88 @@ function passwordFormPage(opts: { title: string; csrf: string; action: string; e
 export function publicSignupRoutes(app: Hono<UiEnv>, ctx: UiContext, scryptLimiter: AddressLimiter, limiters: SignupLimiters): void {
   const db = ctx.systemDb;
   const config = ctx.config;
+  const publicNotices = new Map<string, { message: string; expires: number }>();
+  const stashNotice = (csrf: string, message: string): void => {
+    for (const [key, value] of publicNotices) if (value.expires <= Date.now()) publicNotices.delete(key);
+    if (publicNotices.size >= 1000) {
+      const oldest = publicNotices.keys().next().value as string | undefined;
+      if (oldest) publicNotices.delete(oldest);
+    }
+    publicNotices.set(csrf, { message, expires: Date.now() + 1800_000 });
+  };
+  const takeNotice = (csrf: string): string | undefined => {
+    const entry = publicNotices.get(csrf);
+    if (!entry) return undefined;
+    publicNotices.delete(csrf);
+    return entry.expires > Date.now() ? entry.message : undefined;
+  };
 
-  const joinWaitlistRequest = async (c: Context<UiEnv>, form: Record<string, string | File>) => {
+  const joinWaitlistRequest = async (c: Context<UiEnv>, form: Record<string, string | File>, csrf: string) => {
     const address = clientAddress(c);
     if (!limiters.waitlist.allow(address)) return tooMany(c, 'Too many waitlist requests from this address in the last hour.', limiters.waitlist);
-    try {
-      await joinWaitlist(db, formText(form, 'email'));
-    } catch (error) {
-      if (error instanceof WaitlistInputError) {
-        const fresh = anonymousCsrf(c, config, true);
-        const errors = { email: error.message };
-        return c.html(waitlistFormPage({ csrf: fresh, errors, values: { email: formText(form, 'email').slice(0, 320) } }));
-      }
-      if (error instanceof MailNotConfiguredError) return c.html(mailUnavailable(), 403);
-      throw error;
+    const email = formText(form, 'email').trim();
+    if (!validMailAddress(email)) {
+      const fresh = anonymousCsrf(c, config, true);
+      const errors = { email: 'Enter a valid email address.' };
+      return c.html(waitlistFormPage({ csrf: fresh, errors, values: { email: email.slice(0, 320) } }));
     }
-    return redirectMessage(c, '/waitlist?sent=1', WAITLIST_RESPONSE);
+    await enqueueSignupRequest(db, 'waitlist-join', email);
+    stashNotice(csrf, WAITLIST_RESPONSE);
+    return redirectMessage(c, '/waitlist', WAITLIST_RESPONSE);
   };
 
   app.get('/signup', async c => {
     const availability = await signupAvailability(db);
     if (availability.unavailableReason === 'closed') return c.html(notFound(), 404);
+    if (availability.unavailableReason === 'setup') return c.html(setupRequired(), 403);
     if (availability.unavailableReason === 'mail') return c.html(mailUnavailable());
-    const sent = c.req.query('sent');
     const invite = c.req.query('invite')?.trim() ?? '';
+    const csrf = anonymousCsrf(c, config, true);
+    const message = takeNotice(csrf);
     if (invite) {
       const info = await waitlistInviteInfo(db, invite);
       if (!info) return c.html(linkUnavailable('Invitation unavailable', 'This invitation link is invalid, expired or already used.'), 400);
-      const csrf = anonymousCsrf(c, config, true);
       return c.html(signupFormPage({ csrf, legal: signupLegal(), inviteToken: invite,
-        values: { email: info.email }, message: sent === 'account' ? SIGNUP_RESPONSE : undefined }));
+        values: { email: info.email }, message }));
     }
     if (availability.mode === 'waitlist') {
-      const csrf = anonymousCsrf(c, config, true);
-      const message = sent === 'account' ? SIGNUP_RESPONSE : (sent === 'waitlist' || sent === '1' ? WAITLIST_RESPONSE : undefined);
       return c.html(waitlistFormPage({ csrf, message }));
     }
-    const csrf = anonymousCsrf(c, config, true);
-    return c.html(signupFormPage({ csrf, legal: signupLegal(), message: sent === 'account' || sent === '1' ? SIGNUP_RESPONSE : undefined }));
+    return c.html(signupFormPage({ csrf, legal: signupLegal(), message }));
   });
 
   app.get('/waitlist', async c => {
     const availability = await signupAvailability(db);
     if (availability.unavailableReason === 'closed' || availability.mode !== 'waitlist') return c.html(notFound(), 404);
+    if (availability.unavailableReason === 'setup') return c.html(setupRequired(), 403);
     if (availability.unavailableReason === 'mail') return c.html(mailUnavailable());
     const csrf = anonymousCsrf(c, config, true);
-    return c.html(waitlistFormPage({ csrf, message: c.req.query('sent') === '1' ? WAITLIST_RESPONSE : undefined }));
+    return c.html(waitlistFormPage({ csrf, message: takeNotice(csrf) }));
   });
 
   app.post('/waitlist', async c => {
     const availability = await signupAvailability(db);
     if (availability.unavailableReason === 'closed' || availability.mode !== 'waitlist') return c.html(notFound(), 404);
+    if (availability.unavailableReason === 'setup') return c.html(setupRequired(), 403);
     if (availability.unavailableReason === 'mail') return c.html(mailUnavailable(), 403);
     const form = await c.req.parseBody(); const csrf = anonymousCsrf(c, config, false);
     if (!sameOrigin(c, config) || !csrf || !equal(formText(form, 'csrf'), csrf)) {
       return c.html(page('Request refused', html`<p>Reload the form and try again.</p>`), 403);
     }
-    return joinWaitlistRequest(c, form);
+    return joinWaitlistRequest(c, form, csrf);
   });
 
   app.post('/signup', async c => {
     const availability = await signupAvailability(db);
     if (availability.unavailableReason === 'closed') return c.html(notFound(), 404);
+    if (availability.unavailableReason === 'setup') return c.html(setupRequired(), 403);
     if (availability.unavailableReason === 'mail') return c.html(mailUnavailable(), 403);
     const form = await c.req.parseBody(); const csrf = anonymousCsrf(c, config, false);
     if (!sameOrigin(c, config) || !csrf || !equal(formText(form, 'csrf'), csrf)) {
       return c.html(page('Request refused', html`<p>Reload the form and try again.</p>`), 403);
     }
     const inviteToken = (formText(form, 'invite') || c.req.query('invite') || '').trim();
-    if (availability.mode === 'waitlist' && !inviteToken) return joinWaitlistRequest(c, form);
+    if (availability.mode === 'waitlist' && !inviteToken) return joinWaitlistRequest(c, form, csrf);
     const address = clientAddress(c);
     if (!limiters.signup.allow(address)) return tooMany(c, 'Too many signup attempts from this address in the last hour.', limiters.signup);
     if (!scryptLimiter.allow(address)) {
@@ -191,6 +207,7 @@ export function publicSignupRoutes(app: Hono<UiEnv>, ctx: UiContext, scryptLimit
         accept: formText(form, 'accept') === '1', legalRequired: !!(legal.termsUrl || legal.privacyUrl),
       });
     } catch (error) {
+      if (error instanceof InstanceNotSetUpError) return c.html(setupRequired(), 403);
       if (error instanceof SignupLimitError) {
         c.header('Retry-After', '3600');
         return c.html(page('Signup temporarily limited', html`<p>${error.message}</p>`), 429);
@@ -209,7 +226,8 @@ export function publicSignupRoutes(app: Hono<UiEnv>, ctx: UiContext, scryptLimit
       if (error instanceof MailNotConfiguredError) return c.html(mailUnavailable(), 403);
       throw error;
     }
-    return redirectMessage(c, '/signup?sent=account', SIGNUP_RESPONSE);
+    stashNotice(csrf, SIGNUP_RESPONSE);
+    return redirectMessage(c, '/signup', SIGNUP_RESPONSE);
   });
 
   app.get('/forgot-password', async c => {
@@ -217,7 +235,7 @@ export function publicSignupRoutes(app: Hono<UiEnv>, ctx: UiContext, scryptLimit
     if (!mail.config) return c.html(page('Forgot password', html`<p>Password reset by email is not available because mail is not set up on this instance.</p><p><a href="/login">Back to sign in</a></p>`));
     const csrf = anonymousCsrf(c, config, true);
     return c.html(page('Forgot password', html`
-      ${notices({ message: c.req.query('sent') === '1' ? RESET_RESPONSE : undefined })}
+      ${notices({ message: takeNotice(csrf) })}
       <p>Enter the email address for your account and we’ll send a link to set a new password.</p>
       <form method="post" action="/forgot-password">
         <input type="hidden" name="csrf" value="${csrf}">
@@ -246,9 +264,9 @@ export function publicSignupRoutes(app: Hono<UiEnv>, ctx: UiContext, scryptLimit
         <label for="email">Email</label><input id="email" name="email" type="email" required maxlength="320" value="${email.slice(0, 320)}">
         ${fieldError('email', errors)}<button>Send reset link</button></form>`));
     }
-    try { await requestPasswordReset(db, email); }
-    catch (error) { if (error instanceof MailNotConfiguredError) return c.html(page('Forgot password', html`<p>Password reset by email is not available because mail is not set up on this instance.</p>`), 403); throw error; }
-    return redirectMessage(c, '/forgot-password?sent=1', RESET_RESPONSE);
+    await enqueueSignupRequest(db, 'password-reset', email);
+    stashNotice(csrf, RESET_RESPONSE);
+    return redirectMessage(c, '/forgot-password', RESET_RESPONSE);
   });
 
   app.get('/reset/:token', async c => {
@@ -295,7 +313,6 @@ export function publicSignupRoutes(app: Hono<UiEnv>, ctx: UiContext, scryptLimit
     if (session) {
       const csrf = csrfToken(session);
       return c.html(page('Resend verification email', html`
-        ${notices({ message: c.req.query('sent') === '1' ? 'If that address has an unverified account, we’ve sent a new link.' : undefined })}
         ${session.emailVerified ? html`<p>Your email address is already verified.</p>` : html`
         <p>We’ll send a new verification link to the address for your account.</p>
         <form method="post" action="/verify/resend">
@@ -305,7 +322,7 @@ export function publicSignupRoutes(app: Hono<UiEnv>, ctx: UiContext, scryptLimit
     }
     const csrf = anonymousCsrf(c, config, true);
     return c.html(page('Resend verification email', html`
-      ${notices({ message: c.req.query('sent') === '1' ? 'If that address has an unverified account, we’ve sent a new link.' : undefined })}
+      ${notices({ message: takeNotice(csrf) })}
       <p>Enter your email address and we’ll send a new verification link if the account is unverified.</p>
       <form method="post" action="/verify/resend">
         <input type="hidden" name="csrf" value="${csrf}">
@@ -338,6 +355,8 @@ export function publicSignupRoutes(app: Hono<UiEnv>, ctx: UiContext, scryptLimit
     }
     const mail = await resolveMailSettings(db);
     if (!mail.config) return c.html(page('Resend verification email', html`<p>Mail is not set up on this instance, so verification emails can’t be sent.</p>`), 403);
+    const address = clientAddress(c);
+    if (!limiters.resend.allow(address)) return tooMany(c, 'Too many verification resend requests from this address in the last hour.', limiters.resend);
     const email = formText(form, 'email').trim();
     if (!validMailAddress(email)) {
       const fresh = anonymousCsrf(c, config, true);
@@ -347,10 +366,11 @@ export function publicSignupRoutes(app: Hono<UiEnv>, ctx: UiContext, scryptLimit
         <label for="email">Email</label><input id="email" name="email" type="email" required maxlength="320" value="${email.slice(0, 320)}">
         ${fieldError('email', errors)}<button>Resend verification email</button></form>`));
     }
-    try { await requestVerificationByEmail(db, email); }
-    catch (error) { if (error instanceof MailNotConfiguredError) return c.html(page('Resend verification email', html`<p>Mail is not set up on this instance, so verification emails can’t be sent.</p>`), 403); throw error; }
-    return redirectMessage(c, '/verify/resend?sent=1', 'If that address has an unverified account, we’ve sent a new link.');
+    await enqueueSignupRequest(db, 'verify-resend', email);
+    stashNotice(csrf, RESEND_RESPONSE);
+    return redirectMessage(c, '/verify/resend', RESEND_RESPONSE);
   });
+
   app.get('/verify/:token', async c => {
     const token = c.req.param('token');
     const info = await ctx.auth.verifyEmailInfo(token);
@@ -423,5 +443,4 @@ export function publicSignupRoutes(app: Hono<UiEnv>, ctx: UiContext, scryptLimit
     if (!ok) return c.html(linkUnavailable('Waitlist removal', 'This address is not on the waitlist.'), 400);
     return c.html(page('Removed from waitlist', html`<p>This address has been removed from the waitlist.</p>`));
   });
-
 }

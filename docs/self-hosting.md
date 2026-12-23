@@ -395,11 +395,15 @@ prompts and responses. A run's progress and errors are on Today, in plain words.
 
 The core logs no IP addresses and does not store them. The socket address is used only for
 in-memory rate limits (about 10 requests a minute for sign-in and password forms, and hourly
-limits for signup, waitlist joins and password reset requests), never logged or written to the
-database. If a reverse proxy runs on the same machine, list its CIDR in `LF_TRUSTED_PROXIES` so
-the core can use the rightmost untrusted `X-Forwarded-For` hop for that in-memory limit only;
-forwarded headers from any other peer are ignored. Also configure your proxy so it does not log
-request addresses, URIs or headers. Unexpected errors are stored in `error_event` for 14 days,
+limits for signup, waitlist joins, password reset requests and signed-out resends), never logged
+or written to the database. IPv6 addresses are counted by their /64 prefix. If a reverse proxy
+runs in front of the core, list its CIDRs in `LF_TRUSTED_PROXIES` so the core can use the
+rightmost untrusted `X-Forwarded-For` hop for those in-memory limits only; forwarded headers from
+any other peer are ignored. **If `LF_TRUSTED_PROXIES` is empty behind a proxy, every client shares
+the proxy address and one rate-limit bucket**, so ten reset requests from one person can exhaust
+the hourly limit for everyone; the core logs a warning at startup when `LF_PUBLIC_BASE_URL` is
+HTTPS and `LF_TRUSTED_PROXIES` is empty. Also configure your proxy so it does not log request
+addresses, URIs or headers. Unexpected errors are stored in `error_event` for 14 days,
 grouped per minute by place, code and stack hash with a count, with no message text, shown on
 `/admin` and with `lf errors`. A deletion ledger is opt-in: set `LF_DELETION_LEDGER_FILE` to keep
 only UTC times and account ids (no emails) so a restore keeps deleted accounts deleted; entries are
@@ -464,9 +468,12 @@ are recorded in the instance setting history.
 
 **Signup modes.** Signup is `closed` by default: `/signup` and `/waitlist` are 404 and their
 routes refuse requests. **Settings → Instance** sets it to `closed`, `waitlist` or `open`, or
-`LF_SIGNUP` overrides it. Opening signup or the waitlist requires mail to be set up: without
-mail the settings page says why, refuses to open them, and the pages explain that mail is not set
-up. The first-run setup link and the CLI's one-time setup links keep working without mail.
+`LF_SIGNUP` overrides it. Opening signup or the waitlist requires an instance admin and mail to
+be set up. On a fresh instance the first-run setup link (or the CLI) creates the first admin;
+until then signup and waitlist pages, settings or environment overrides are refused and say the
+instance is not set up yet. Without mail the settings page says why, refuses to open them, and
+the pages explain that mail is not set up. The first-run setup link and the CLI's one-time setup
+links keep working without mail.
 
 **Open signup** at `/signup` asks only for an email address and a password. Passwords follow the
 existing rules (12–256 characters, not the email address) and are stored with scrypt. Each new
@@ -474,8 +481,9 @@ account gets its own personal workspace on the `default` quota plan. The reader 
 once, but no edition is built, by schedule or by hand, until the address is verified. Today says
 so and has a **Resend verification email** button; resends have a 60-second per-account cooldown
 and count against the mail rate limit. The verification link lasts 24 hours and works once.
-Accounts made by the CLI, first-run setup or invitations count as verified. Self-serve accounts
-that never verify are deleted after 30 days by the hourly housekeeping job.
+Accounts made by the CLI, first-run setup or invitations count as verified (an invitation also
+marks the new account verified without a second verification mail). Self-serve accounts that
+never verify are deleted after 7 days by the hourly housekeeping job.
 
 **Waitlist** mode shows an email-only form at `/signup` and `/waitlist`. Joining sends a
 confirmation mail (double opt-in); the entry is not confirmed until the link is used. The
@@ -495,9 +503,11 @@ docker compose exec core lf-entrypoint lf waitlist remove --email reader@example
 ```
 
 An invitation is a one-time link to the signup page (7 days) that works while signup is set to
-`waitlist`. The signup email must match the invited address, and the waitlist entry is deleted
-when the invitation is used. A waitlist entry stores only the email address, a hash of its
-removal token (and the nonce used to derive it), and those dates; it is not an account.
+`waitlist`, and skips the global signup cap. The signup email must match the invited address, and
+the waitlist entry is deleted when the invitation is used. A waitlist entry stores only the email
+address, a hash of its removal token (and the nonce used to derive it), and those dates; it is
+not an account. A waitlist join keeps its unconfirmed entry even when a mail limit suppresses the
+confirmation, so the reader can join again later and have it resent.
 
 **Password reset** works for every account, self-hosted included, once mail is set up:
 **Forgot your password?** on the sign-in page takes an address and always answers "If that
@@ -518,20 +528,26 @@ limits are:
 
 | Limit | Default | Setting or where enforced |
 |---|---|---|
-| Signups per client address per hour | 10 | In memory, using `LF_TRUSTED_PROXIES`; `LF_SIGNUP_ADDRESS_HOURLY_LIMIT` |
-| Waitlist joins per client address per hour | 10 | In memory, using `LF_TRUSTED_PROXIES`; `LF_WAITLIST_ADDRESS_HOURLY_LIMIT` |
-| Password reset requests per client address per hour | 10 | In memory, using `LF_TRUSTED_PROXIES`; `LF_RESET_ADDRESS_HOURLY_LIMIT` |
+| Signups per client address per hour | 10 | In memory, per IPv4 address or IPv6 /64; `LF_SIGNUP_ADDRESS_HOURLY_LIMIT` |
+| Waitlist joins per client address per hour | 10 | In memory, per IPv4 address or IPv6 /64; `LF_WAITLIST_ADDRESS_HOURLY_LIMIT` |
+| Password reset requests per client address per hour | 10 | In memory, per IPv4 address or IPv6 /64; `LF_RESET_ADDRESS_HOURLY_LIMIT` |
+| Signed-out verification resends per client address per hour | 10 | In memory, per IPv4 address or IPv6 /64; `LF_RESEND_ADDRESS_HOURLY_LIMIT` |
 | Messages of one kind to one normalised address per hour | 5 | Stored in `mail_send` with an advisory lock (the mail module's limit) |
 | Verification resends per account | 60-second cooldown | Stored on `login_identity.last_verification_mail_at` |
 | Global signups per hour, all addresses | 100 | **Settings → Instance** or `LF_SIGNUP_GLOBAL_HOURLY_LIMIT`; 0 pauses signups |
 | Messages of one kind per hour, all addresses | 100 | Mail settings under **Settings → Instance** or `LF_MAIL_GLOBAL_HOURLY_LIMIT` |
 
-A client-address limit answers with a plain page saying to try again later and when. Per-email
-mail limits give the same answer as an accepted request on the public signup, waitlist and
-password-reset pages, so they never show which addresses have accounts; resend from Today says
-plainly when the cooldown or mail limit applies. A reset flood delays more reset mails but never
-blocks password sign-in. Signup also checks the global cap inside the creating transaction, so
-parallel requests cannot exceed it.
+A client-address limit answers with a plain page saying to try again later and when. IPv6 clients
+are keyed by their /64 prefix. The in-memory map drops expired entries and then the oldest entry
+when it is full, so filling it never blocks a new address. The reset, verification-resend and
+waitlist-join HTTP paths only enqueue a small job for the account lookup and any mail send, so a
+known and an unknown address take the same request work. Per-email mail limits give the same
+answer as an accepted request on the public signup, waitlist and password-reset pages, so they
+never show which addresses have accounts; resend from Today says plainly when the cooldown or
+mail limit applies. A reset flood delays more reset mails but never blocks password sign-in.
+Signup also checks the global cap inside the creating transaction, so parallel requests cannot
+exceed it; a valid invitation skips the cap. The console overview shows signup-cap hits and
+global mail-cap hits per kind for the last 24 hours, with counts and no addresses.
 
 **Terms and privacy (#32).** If `LF_TERMS_URL` and/or `LF_PRIVACY_URL` are set, the signup page
 renders links to them and a required checkbox in one marked section; the form refuses without

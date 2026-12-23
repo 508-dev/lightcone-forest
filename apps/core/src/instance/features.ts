@@ -114,8 +114,10 @@ export async function features(db: Kysely<Database>, env: NodeJS.ProcessEnv = pr
 export async function saveFeatures(db: Kysely<Database>, input: Features, userId: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const normalized = { ...FEATURE_DEFAULTS, ...input };
   for (const key of FEATURE_KEYS) if (!valid(key, normalized[key])) throw new Error('Choose a valid setting.');
-  // Opening signup or the waitlist needs mail: verification and confirmation links go by email.
+  // Opening signup or the waitlist needs an instance admin and mail.
   if (env[FEATURE_ENV.signup] === undefined && normalized.signup !== 'closed') {
+    const admin = (await sql<{ ok: boolean }>`select exists (select 1 from app_user where is_admin) as ok`.execute(db)).rows[0]?.ok === true;
+    if (!admin) throw new Error('Set up the first instance admin before opening signup or the waitlist.');
     const mail = await resolveMailSettings(db, env);
     if (!mail.config) throw new Error('Set up mail before opening signup or the waitlist.');
   }

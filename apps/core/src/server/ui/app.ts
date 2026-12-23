@@ -37,6 +37,7 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
     signup: new AddressLimiter({ limit: addressHourlyLimit('signup'), windowMs: 3600_000 }),
     waitlist: new AddressLimiter({ limit: addressHourlyLimit('waitlist'), windowMs: 3600_000 }),
     reset: new AddressLimiter({ limit: addressHourlyLimit('reset'), windowMs: 3600_000 }),
+    resend: new AddressLimiter({ limit: addressHourlyLimit('resend'), windowMs: 3600_000 }),
   };
   const errors = new Map<string, { expires: number; message: string }>();
   const script = readFileSync(new URL('./app.js', import.meta.url), 'utf8');

@@ -220,6 +220,13 @@ export interface WaitlistEntry {
   updated_at: Date;
 }
 
+export interface LimitHit {
+  kind: string;
+  hour: Date;
+  count: number;
+  last_at: Date;
+}
+
 export interface MailSend {
   id: string;
   workspace_id: string | null;
@@ -260,4 +267,5 @@ export interface Database {
   error_event: ErrorEvent;
   mail_send: MailSend;
   waitlist_entry: WaitlistEntry;
+  limit_hit: LimitHit;
 }

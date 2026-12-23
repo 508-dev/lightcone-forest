@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { sql } from 'kysely';
 import { createApp } from '../src/server/app.ts';
 import { readConfig } from '../src/config.ts';
-import { createLoginAuth, inviteUser } from '../src/login-auth.ts';
+import { createLoginAuth, inviteUser, resetLink } from '../src/login-auth.ts';
 import { withSystem } from '../src/db/scope.ts';
 import { setupTestDb, teardownTestDb, createWorkspaceUser, type TestDb } from './helpers.ts';
 import { FakeSmtp } from './fake-smtp.ts';
@@ -34,6 +34,13 @@ import { readEnrichConfig } from '../src/enrich/config.ts';
 import { EmailNotVerifiedError } from '../src/signup/verification.ts';
 import { tick } from '../src/schedule.ts';
 import { runMaintenance } from '../src/operations/maintenance.ts';
+import { assertCsrf } from './run-fixtures.ts';
+import { enqueueSignupRequest, runSignupRequestJob } from '../src/signup/requests.ts';
+import { AddressLimiter, addressKey, trustedProxyWarning } from '../src/server/ui/protection.ts';
+import { instanceHasAdmin, InstanceNotSetUpError } from '../src/signup/settings.ts';
+import { workspaceEmailVerified } from '../src/signup/verification.ts';
+import { issueFirstRunToken } from '../src/first-run.ts';
+import { limitHits24h } from '../src/console/queries.ts';
 
 const PASSWORD = 'a synthetic signup password';
 const NEW_PASSWORD = 'a synthetic new password 42';
@@ -98,6 +105,14 @@ beforeEach(async () => {
   await sql`update login_identity set created_at = created_at - interval '2 days' where self_registered`.execute(t.systemDb);
   for (const key of EMAIL_ENV) delete process.env[key];
   await configureMail();
+  const hasAdmin = (await sql<{ ok: boolean }>`select exists (select 1 from app_user where is_admin) as ok`.execute(t.systemDb)).rows[0]!.ok;
+  if (!hasAdmin) {
+    const ws = await createWorkspaceUser(t.systemDb, `Base admin ${++seq}`, 'reader');
+    const token = await withSystem(t.systemDb, db => inviteUser(db, ws.slug, `base-admin-${seq}@example.test`));
+    const session = await createLoginAuth(t.systemDb).finishSetup(token, PASSWORD);
+    if (typeof session === 'string') throw new Error(session);
+    await sql`update app_user set is_admin = true where id = ${ws.userId}`.execute(t.systemDb);
+  }
 });
 
 function app() {
@@ -128,11 +143,26 @@ function newBrowser(application: ReturnType<typeof app>, address?: string): Brow
   return browser;
 }
 
-async function drainMail(): Promise<void> {
+async function drainRequests(): Promise<void> {
+  for (;;) {
+    const jobs = (await sql<{ payload: unknown }>`
+      delete from graphile_worker._private_jobs where key like 'signup-request:%' returning payload
+    `.execute(t.systemDb)).rows;
+    if (!jobs.length) return;
+    for (const job of jobs) await runSignupRequestJob(t.systemDb, job.payload);
+  }
+}
+
+async function drainMailJobs(): Promise<void> {
   const jobs = (await sql<{ payload: unknown }>`
     select payload from graphile_worker._private_jobs where key like 'mail:%' order by id
   `.execute(t.systemDb)).rows;
   for (const job of jobs) await runMailJob(t.systemDb, job.payload, { attempt: 1, maxAttempts: 8 });
+}
+
+async function drainMail(): Promise<void> {
+  await drainRequests();
+  await drainMailJobs();
 }
 
 function mailTo(email: string) {
@@ -203,7 +233,7 @@ test('the full path: sign up, verify, sign in, reset the password and revoke old
   const csrf = field(landing, 'csrf');
   const signup = await browser.post('/signup', { email, password: PASSWORD }, csrf);
   assert.equal(signup.status, 303);
-  assert.equal(signup.headers.get('location'), '/signup?sent=account');
+  assert.equal(signup.headers.get('location'), '/signup');
   const identity = (await sql<{ user_id: string; email_verified_at: Date | null; self_registered: boolean }>`
     select l.user_id, l.email_verified_at, l.self_registered from login_identity l where l.normalized_email = ${email}
   `.execute(t.systemDb)).rows[0]!;
@@ -261,8 +291,8 @@ test('the full path: sign up, verify, sign in, reset the password and revoke old
   await clearMail();
   const forgotPost = await forgotBrowser.post('/forgot-password', { email }, forgotCsrf);
   assert.equal(forgotPost.status, 303);
-  assert.equal(forgotPost.headers.get('location'), '/forgot-password?sent=1');
-  const sentReset = await forgotBrowser.get('/forgot-password?sent=1');
+  assert.equal(forgotPost.headers.get('location'), '/forgot-password');
+  const sentReset = await forgotBrowser.get('/forgot-password');
   assert.match(sentReset, /If that address has an account/);
   assert.match(sentReset, /sent a link/);
   await drainMail();
@@ -387,6 +417,8 @@ test('unverified accounts build no edition by schedule or by hand, and verifying
   assert.equal(firstTick.find(o => o.workspaceId === workspaceId)?.outcome, 'unverified');
   assert.equal((await sql`select 1 from pipeline_run where workspace_id = ${workspaceId}`.execute(t.systemDb)).rows.length, 0);
   await assert.rejects(requestRun(t.systemDb, workspaceId, identity.user_id, '2026-12-09', ['build']), EmailNotVerifiedError);
+  await assert.rejects(requestRun(t.systemDb, workspaceId, identity.user_id, '2026-12-09', ['enrich']), EmailNotVerifiedError);
+  await assert.rejects(requestRun(t.systemDb, workspaceId, identity.user_id, '2026-12-09', ['feeds']), EmailNotVerifiedError);
   assert.equal(await buildEditionForWorkspace(t.systemDb, workspaceId, '2026-12-09', buildOpts), null);
 
   await drainMail();
@@ -459,7 +491,8 @@ test('waitlist: double opt-in, invitation while waitlist mode, deletion after us
   const csrf = field(page, 'csrf');
   const join = await browser.post('/waitlist', { email }, csrf);
   assert.equal(join.status, 303);
-  assert.equal(join.headers.get('location'), '/waitlist?sent=1');
+  assert.equal(join.headers.get('location'), '/waitlist');
+  await drainRequests();
   const entry = (await sql<{ id: string; confirmed_at: Date | null }>`select id, confirmed_at from waitlist_entry where email = ${email}`.execute(t.systemDb)).rows[0]!;
   assert.ok(entry);
   assert.equal(entry.confirmed_at, null);
@@ -496,6 +529,7 @@ test('waitlist: double opt-in, invitation while waitlist mode, deletion after us
   const againPost = await again.post('/waitlist', { email }, againCsrf);
   assert.equal(againPost.status, 303);
   assert.equal(againPost.headers.get('location'), join.headers.get('location'));
+  await drainRequests();
   assert.equal((await sql`select 1 from mail_send where recipient = ${email}`.execute(t.systemDb)).rows.length, 0);
 
   // Admin invites from the console.
@@ -540,13 +574,13 @@ test('waitlist: double opt-in, invitation while waitlist mode, deletion after us
     select user_id, email_verified_at from login_identity where normalized_email = ${email}
   `.execute(t.systemDb)).rows[0]!;
   assert.ok(created);
-  assert.equal(created.email_verified_at, null);
+  assert.ok(created.email_verified_at, 'a used invitation marks the address verified');
   assert.equal((await sql`select 1 from waitlist_entry where email = ${email}`.execute(t.systemDb)).rows.length, 0, 'the entry is deleted after the invitation is used');
   assert.equal((await newBrowser(application).request(`/signup?invite=${inviteToken}`)).status, 400, 'the invitation works once');
   resetSmtp();
-  await drainMail();
-  assert.equal(mailTo(email).length, 1);
-  assert.match(mailTo(email)[0]!.text, /Verify your email address/);
+  await drainRequests();
+  await drainMailJobs();
+  assert.equal(mailTo(email).length, 0, 'no redundant verification mail is sent');
 });
 
 test('waitlist cleanup, removal links, operator removal, CLI and console actions', { timeout: 60000 }, async () => {
@@ -631,14 +665,18 @@ test('waitlist cleanup, removal links, operator removal, CLI and console actions
   `.execute(t.systemDb)).rows[0]!;
   assert.deepEqual(cliRemoveAction, { source: 'cli', action: 'waitlist_remove' });
 
-  // Unverified accounts are purged after 30 days; verified ones stay.
+  // Unverified accounts are purged after 7 days; verified and newer unverified ones stay.
   const unverifiedEmail = `stale-account-${++seq}@example.test`;
+  const freshUnverifiedEmail = `fresh-unverified-${++seq}@example.test`;
   const verified = await makeAccount('Old verified reader');
   await signUpAccount(t.systemDb, { email: unverifiedEmail, password: PASSWORD, env: {} });
-  await sql`update login_identity set created_at = ${now}::timestamptz - interval '31 days' where normalized_email in (${unverifiedEmail}, ${verified.email})`.execute(t.systemDb);
+  await signUpAccount(t.systemDb, { email: freshUnverifiedEmail, password: PASSWORD, env: {} });
+  await sql`update login_identity set created_at = ${now}::timestamptz - interval '8 days' where normalized_email in (${unverifiedEmail}, ${verified.email})`.execute(t.systemDb);
+  await sql`update login_identity set created_at = ${now}::timestamptz - interval '6 days' where normalized_email = ${freshUnverifiedEmail}`.execute(t.systemDb);
   const purged = await purgeUnverifiedAccounts(t.systemDb, now);
   assert.ok(purged >= 1);
   assert.equal((await sql`select 1 from login_identity where normalized_email = ${unverifiedEmail}`.execute(t.systemDb)).rows.length, 0);
+  assert.equal((await sql`select 1 from login_identity where normalized_email = ${freshUnverifiedEmail}`.execute(t.systemDb)).rows.length, 1);
   assert.equal((await sql`select 1 from login_identity where normalized_email = ${verified.email}`.execute(t.systemDb)).rows.length, 1);
 });
 
@@ -705,8 +743,9 @@ test('abuse limits: per address, per email and global', { timeout: 60000 }, asyn
   for (let i = 0; i < 6; i++) {
     const response = await floodBrowser.post('/forgot-password', { email: victim.email }, floodCsrf);
     assert.equal(response.status, 303);
-    assert.equal(response.headers.get('location'), '/forgot-password?sent=1');
+    assert.equal(response.headers.get('location'), '/forgot-password');
   }
+  await drainRequests();
   assert.equal((await sql<{ n: number }>`select count(*)::int as n from mail_send where recipient = ${victim.email} and kind = 'password-reset'`.execute(t.systemDb)).rows[0]!.n, 5);
   assert.ok(await victim.auth.login(victim.email, PASSWORD), 'a reset flood never locks password sign-in');
 
@@ -721,8 +760,9 @@ test('abuse limits: per address, per email and global', { timeout: 60000 }, asyn
     const csrf = field(await b.get('/waitlist'), 'csrf');
     waitPost = await b.post('/waitlist', { email: waitListEmail }, csrf);
     assert.equal(waitPost.status, 303);
-    assert.equal(waitPost.headers.get('location'), '/waitlist?sent=1');
+    assert.equal(waitPost.headers.get('location'), '/waitlist');
   }
+  await drainRequests();
   assert.equal((await sql<{ n: number }>`select count(*)::int as n from mail_send where recipient = ${waitListEmail} and kind = 'waitlist-confirm'`.execute(t.systemDb)).rows[0]!.n, 5);
   assert.ok(waitPost);
 
@@ -867,4 +907,435 @@ test('signup closed refuses pages and routes; mail not configured explains why; 
   }
   const plainPage = await newBrowser(app(), '203.0.113.94').get('/signup');
   assert.doesNotMatch(plainPage, /id="legal"|name="accept"/);
+});
+
+
+test('fresh instance: no admin means signup and waitlist refuse and first-run setup still works', { timeout: 60000 }, async () => {
+  const fresh = await setupTestDb();
+  const savedSignup = process.env.LF_SIGNUP;
+  try {
+    await saveMailSettings(fresh.systemDb, {
+      host: '127.0.0.1', port: String(smtp.port), security: 'none', username: '', password: '',
+      fromAddress: 'noreply@forest.example.test', fromName: 'Lightcone Forest', replyTo: '', allowSelfSigned: false,
+    }, null, {});
+    process.env.LF_SIGNUP = 'open';
+    const config = readConfig();
+    const freshApp = createApp({ config: { ...config, db: fresh.config }, appDb: fresh.appDb, systemDb: fresh.systemDb }, {}, {}, { expectsJobs: false });
+    const token = (await issueFirstRunToken(fresh.systemDb))!;
+    const signupRes = await newBrowser(freshApp, '203.0.113.201').request('/signup');
+    assert.equal(signupRes.status, 403);
+    const signupBody = await signupRes.text();
+    assert.match(signupBody, /not set up yet/i);
+    assert.doesNotMatch(signupBody, /name="password"/);
+    const loginBrowser = newBrowser(freshApp, '203.0.113.202');
+    const loginCsrf = field(await loginBrowser.get('/login'), 'csrf');
+    const postRes = await loginBrowser.post('/signup', { email: 'stranger@example.test', password: PASSWORD }, loginCsrf);
+    assert.equal(postRes.status, 403);
+    assert.match(await postRes.text(), /not set up yet/i);
+    assert.equal((await sql`select 1 from login_identity`.execute(fresh.systemDb)).rows.length, 0);
+    assert.equal(await instanceHasAdmin(fresh.systemDb), false);
+    await assert.rejects(signUpAccount(fresh.systemDb, { email: 'direct@example.test', password: PASSWORD, env: {} }), InstanceNotSetUpError);
+    await assert.rejects(joinWaitlist(fresh.systemDb, 'direct-wait@example.test', { env: {} }), InstanceNotSetUpError);
+    const setupRes = await newBrowser(freshApp, '203.0.113.203').request(`/setup?token=${encodeURIComponent(token)}`);
+    assert.equal(setupRes.status, 200);
+    assert.match(await setupRes.text(), /Set up Lightcone Forest/);
+    process.env.LF_SIGNUP = 'waitlist';
+    const waitRes = await newBrowser(freshApp, '203.0.113.204').request('/waitlist');
+    assert.equal(waitRes.status, 403);
+    assert.match(await waitRes.text(), /not set up yet/i);
+    const waitPost = await newBrowser(freshApp, '203.0.113.205').post('/waitlist', { email: 'stranger@example.test' }, loginCsrf);
+    assert.equal(waitPost.status, 403);
+  } finally {
+    if (savedSignup === undefined) delete process.env.LF_SIGNUP; else process.env.LF_SIGNUP = savedSignup;
+    await teardownTestDb(fresh);
+  }
+});
+
+test('per-address limiter: IPv6 /64 keys, map eviction, truthful retry text and proxy warning', { timeout: 60000 }, async () => {
+  assert.equal(addressKey('2001:db8:1:2:aaaa::1'), addressKey('2001:db8:1:2:bbbb:cccc:dddd:eeee'));
+  assert.notEqual(addressKey('2001:db8:1:2::1'), addressKey('2001:db8:1:3::1'));
+  assert.equal(addressKey('203.0.113.5'), '203.0.113.5');
+  const limiter = new AddressLimiter({ limit: 2, windowMs: 3600_000 });
+  assert.equal(limiter.allow('2001:db8:1:2:aaaa::1', 1000), true);
+  assert.equal(limiter.allow('2001:db8:1:2:bbbb::2', 1000), true);
+  assert.equal(limiter.allow('2001:db8:1:2:cccc::3', 1000), false, 'two addresses in one /64 share a budget');
+  assert.equal(limiter.allow('2001:db8:1:3::1', 1000), true);
+
+  const full = new AddressLimiter({ limit: 1, windowMs: 3600_000, maxEntries: 2 });
+  assert.equal(full.allow('198.51.100.1', 1000), true);
+  assert.equal(full.allow('198.51.100.2', 1000), true);
+  assert.equal(full.allow('198.51.100.3', 1000), true, 'a full map evicts the oldest and never blocks a new address');
+  assert.equal(full.allow('198.51.100.2', 1000), false, 'existing key still limited');
+  const expiry = new AddressLimiter({ limit: 1, windowMs: 1000, maxEntries: 2 });
+  assert.equal(expiry.allow('198.51.100.1', 0), true);
+  assert.equal(expiry.allow('198.51.100.2', 0), true);
+  assert.equal(expiry.allow('198.51.100.3', 2000), true, 'expired entries are dropped before evicting');
+  const big = new AddressLimiter({ limit: 1, windowMs: 3600_000 });
+  for (let i = 0; i < 10_000; i++) assert.equal(big.allow(`10.0.${Math.floor(i / 256)}.${i % 256}`, 1000), true);
+  assert.equal(big.allow('203.0.113.250', 1000), true, 'the default full map still accepts a new address');
+
+  assert.match(trustedProxyWarning('https://forest.example.test', {}) ?? '', /LF_TRUSTED_PROXIES/);
+  assert.equal(trustedProxyWarning('https://forest.example.test', { LF_TRUSTED_PROXIES: '10.0.0.0/8' }), null);
+  assert.equal(trustedProxyWarning('http://127.0.0.1:47801', {}), null);
+
+  await setSignup('open');
+  process.env.LF_RESET_ADDRESS_HOURLY_LIMIT = '1';
+  try {
+    const application = app();
+    const one = newBrowser(application, '2001:db8:1:2::1');
+    const oneCsrf = field(await one.get('/forgot-password'), 'csrf');
+    assert.equal((await one.post('/forgot-password', { email: `v6-a-${++seq}@example.test` }, oneCsrf)).status, 303);
+    const two = newBrowser(application, '2001:db8:1:2:ffff::2');
+    const twoCsrf = field(await two.get('/forgot-password'), 'csrf');
+    const shared = await two.post('/forgot-password', { email: `v6-b-${++seq}@example.test` }, twoCsrf);
+    assert.equal(shared.status, 429);
+    assert.match(await shared.text(), /Try again in (?:[1-9]\d?) minutes?/);
+    const three = newBrowser(application, '2001:db8:1:3::1');
+    const threeCsrf = field(await three.get('/forgot-password'), 'csrf');
+    assert.equal((await three.post('/forgot-password', { email: `v6-c-${++seq}@example.test` }, threeCsrf)).status, 303);
+  } finally {
+    delete process.env.LF_RESET_ADDRESS_HOURLY_LIMIT;
+  }
+});
+
+test('CLI-issued setup and reset links revoke older operator links again', { timeout: 60000 }, async () => {
+  const ws = await createWorkspaceUser(t.systemDb, `CLI revoke workspace ${++seq}`, 'reader');
+  const email = `cli-revoke-${++seq}@example.test`;
+  const setup = await withSystem(t.systemDb, db => inviteUser(db, ws.slug, email));
+  const auth = createLoginAuth(t.systemDb);
+  assert.ok(await auth.setupInfo(setup));
+  const firstReset = await withSystem(t.systemDb, db => resetLink(db, email));
+  assert.equal(await auth.setupInfo(setup), null, 'a CLI reset link revokes older setup/reset links');
+  assert.ok(await auth.setupInfo(firstReset));
+  const secondReset = await withSystem(t.systemDb, db => resetLink(db, email));
+  assert.equal(await auth.setupInfo(firstReset), null);
+  assert.ok(await auth.setupInfo(secondReset));
+});
+
+test('public request forms enqueue a job, signup hashes before lookup, and issued reset links do not revoke each other', { timeout: 60000 }, async () => {
+  await setSignup('open');
+  const application = app();
+  const known = await makeAccount('Signup timing known');
+  const unknown = `timing-unknown-${++seq}@example.test`;
+  const knownBrowser = newBrowser(application, '203.0.113.211');
+  const knownCsrf = field(await knownBrowser.get('/signup'), 'csrf');
+  const unknownBrowser = newBrowser(application, '203.0.113.212');
+  const unknownCsrf = field(await unknownBrowser.get('/signup'), 'csrf');
+  const knownStart = Date.now();
+  const knownPost = await knownBrowser.post('/signup', { email: known.email, password: PASSWORD }, knownCsrf);
+  const knownMs = Date.now() - knownStart;
+  const unknownStart = Date.now();
+  const unknownPost = await unknownBrowser.post('/signup', { email: unknown, password: PASSWORD }, unknownCsrf);
+  const unknownMs = Date.now() - unknownStart;
+  assert.equal(knownPost.status, 303);
+  assert.equal(unknownPost.status, 303);
+  assert.ok(knownMs >= 30, `known signup hashes before lookup (${knownMs} ms)`);
+  assert.ok(unknownMs >= 30, `unknown signup hashes before lookup (${unknownMs} ms)`);
+
+  // Reset, resend and waitlist joins queue the lookup/send work instead of doing it in the request.
+  await clearMail();
+  const resetBrowser = newBrowser(application, '203.0.113.213');
+  const resetCsrf = field(await resetBrowser.get('/forgot-password'), 'csrf');
+  const resetPost = await resetBrowser.post('/forgot-password', { email: known.email }, resetCsrf);
+  assert.equal(resetPost.status, 303);
+  assert.equal((await sql`select 1 from mail_send where recipient = ${known.email} and kind = 'password-reset'`.execute(t.systemDb)).rows.length, 0);
+  assert.equal((await sql`select 1 from graphile_worker._private_jobs where key like 'signup-request:%'`.execute(t.systemDb)).rows.length, 1);
+  await drainRequests();
+  assert.equal((await sql`select 1 from mail_send where recipient = ${known.email} and kind = 'password-reset'`.execute(t.systemDb)).rows.length, 1);
+
+  // Issuing a second reset mail leaves the first link working; using the second invalidates the first.
+  await clearMail();
+  await enqueueSignupRequest(t.systemDb, 'password-reset', known.email);
+  await drainRequests();
+  await drainMailJobs();
+  const firstMail = mailTo(known.email).at(-1)!;
+  const firstToken = tokenFrom(firstMail.text, '/reset/');
+  await enqueueSignupRequest(t.systemDb, 'password-reset', known.email);
+  await drainRequests();
+  await drainMailJobs();
+  const secondMail = mailTo(known.email).at(-1)!;
+  const secondToken = tokenFrom(secondMail.text, '/reset/');
+  assert.notEqual(firstToken, secondToken);
+  const firstPage = await newBrowser(application).request(`/reset/${firstToken}`);
+  assert.equal(firstPage.status, 200, 'the first link still works after the second mail is sent');
+  assert.equal((await newBrowser(application).request(`/reset/${secondToken}`)).status, 200);
+  const useBrowser = newBrowser(application, '203.0.113.214');
+  const useCsrf = field(await useBrowser.get(`/reset/${secondToken}`), 'csrf');
+  const used = await useBrowser.post(`/reset/${secondToken}`, { password: NEW_PASSWORD }, useCsrf);
+  assert.equal(used.status, 303);
+  assert.equal((await newBrowser(application).request(`/reset/${firstToken}`)).status, 400, 'using one invalidates other reset links');
+});
+
+test('parallel token submissions have exactly one winner, and expiry is checked at finish', { timeout: 60000 }, async () => {
+  await setSignup('open');
+  const application = app();
+  const auth = createLoginAuth(t.systemDb);
+
+  // Verify token: two parallel POSTs, one wins.
+  const verifyEmail = `parallel-verify-${++seq}@example.test`;
+  await signUpAccount(t.systemDb, { email: verifyEmail, password: PASSWORD, env: {} });
+  resetSmtp();
+  await drainMail();
+  await drainRequests();
+  const verifyToken = tokenFrom(mailTo(verifyEmail)[0]!.text, '/verify/');
+  const verifyBrowsers = [newBrowser(application, '203.0.113.221'), newBrowser(application, '203.0.113.222')];
+  const verifyCsrfs: string[] = [];
+  for (const b of verifyBrowsers) verifyCsrfs.push(field(await b.get(`/verify/${verifyToken}`), 'csrf'));
+  const verifyResults = await Promise.all(verifyBrowsers.map((b, i) => b.post(`/verify/${verifyToken}`, {}, verifyCsrfs[i]!)));
+  assert.deepEqual(verifyResults.map(r => r.status).sort(), [200, 400]);
+  assert.equal((await sql`select 1 from login_identity where normalized_email = ${verifyEmail} and email_verified_at is not null`.execute(t.systemDb)).rows.length, 1);
+
+  // Reset token: two parallel POSTs, one wins and only its password works.
+  const resetEmail = `parallel-reset-${++seq}@example.test`;
+  const resetAccount = await makeAccount('Parallel reset', { email: resetEmail });
+  await clearMail();
+  await enqueueSignupRequest(t.systemDb, 'password-reset', resetEmail);
+  await drainRequests();
+  await drainMailJobs();
+  const resetToken = tokenFrom(mailTo(resetEmail)[0]!.text, '/reset/');
+  const resetBrowsers = [newBrowser(application, '203.0.113.223'), newBrowser(application, '203.0.113.224')];
+  const resetCsrfs: string[] = [];
+  for (const b of resetBrowsers) resetCsrfs.push(field(await b.get(`/reset/${resetToken}`), 'csrf'));
+  const passwords = ['first parallel password', 'second parallel password'];
+  const resetResults = await Promise.all(resetBrowsers.map((b, i) => b.post(`/reset/${resetToken}`, { password: passwords[i]! }, resetCsrfs[i]!)));
+  assert.deepEqual(resetResults.map(r => r.status).sort(), [303, 400]);
+  const winnerPassword = resetResults[0]!.status === 303 ? passwords[0]! : passwords[1]!;
+  assert.ok(await auth.login(resetEmail, winnerPassword));
+  assert.equal(await resetAccount.auth.login(resetEmail, PASSWORD), null);
+  assert.equal(typeof await auth.finishPasswordReset(resetToken, 'third synthetic password'), 'string');
+
+  // Direct finish checks reject expired tokens even without the GET page check.
+  const expiredEmail = `expired-finish-${++seq}@example.test`;
+  await signUpAccount(t.systemDb, { email: expiredEmail, password: PASSWORD, env: {} });
+  const expiredIdentity = (await sql<{ user_id: string }>`select user_id from login_identity where normalized_email = ${expiredEmail}`.execute(t.systemDb)).rows[0]!;
+  await clearMail();
+  await queueMail(t.systemDb, { kind: 'verification', userId: expiredIdentity.user_id }, { env: {} });
+  await drainMail();
+  const expiredVerifyToken = tokenFrom(mailTo(expiredEmail)[0]!.text, '/verify/');
+  await sql`update setup_token set expires_at = now() - interval '1 second' where user_id = ${expiredIdentity.user_id} and purpose = 'verify'`.execute(t.systemDb);
+  const expiredVerifyResult = await auth.finishEmailVerification(expiredVerifyToken);
+  assert.notEqual(expiredVerifyResult, 'ok');
+  assert.match(String(expiredVerifyResult), /invalid, expired or already used/);
+  await clearMail();
+  const resetAccount2 = await makeAccount('Expired finish reset');
+  await queueMail(t.systemDb, { kind: 'password-reset', userId: resetAccount2.userId }, { env: {} });
+  await drainMail();
+  const expiredResetToken = tokenFrom(mailTo(resetAccount2.email)[0]!.text, '/reset/');
+  await sql`update setup_token set expires_at = now() - interval '1 second' where user_id = ${resetAccount2.userId} and purpose = 'password_reset'`.execute(t.systemDb);
+  assert.equal(typeof await auth.finishPasswordReset(expiredResetToken, NEW_PASSWORD), 'string');
+});
+
+test('CSRF 403 on every new POST route', { timeout: 60000 }, async () => {
+  const admin = await makeAccount('CSRF admin', { admin: true });
+  await setSignup('open');
+  const application = app();
+
+  const signupBrowser = newBrowser(application, '203.0.113.231');
+  const signupCsrf = field(await signupBrowser.get('/signup'), 'csrf');
+  await assertCsrf(signupBrowser, signupCsrf, ['/signup'], { email: `csrf-signup-${++seq}@example.test`, password: PASSWORD });
+
+  const forgotBrowser = newBrowser(application, '203.0.113.232');
+  const forgotCsrf = field(await forgotBrowser.get('/forgot-password'), 'csrf');
+  await assertCsrf(forgotBrowser, forgotCsrf, ['/forgot-password'], { email: `csrf-forgot-${++seq}@example.test` });
+
+  const resendBrowser = newBrowser(application, '203.0.113.233');
+  const resendCsrf = field(await resendBrowser.get('/verify/resend'), 'csrf');
+  await assertCsrf(resendBrowser, resendCsrf, ['/verify/resend'], { email: `csrf-resend-${++seq}@example.test` });
+
+  const verifyEmail = `csrf-verify-${++seq}@example.test`;
+  await signUpAccount(t.systemDb, { email: verifyEmail, password: PASSWORD, env: {} });
+  resetSmtp();
+  await drainMail();
+  await drainRequests();
+  const verifyToken = tokenFrom(mailTo(verifyEmail)[0]!.text, '/verify/');
+  const verifyBrowser = newBrowser(application, '203.0.113.234');
+  const verifyCsrf = field(await verifyBrowser.get(`/verify/${verifyToken}`), 'csrf');
+  await assertCsrf(verifyBrowser, verifyCsrf, [`/verify/${verifyToken}`], {});
+  const verifySession = await createLoginAuth(t.systemDb).login(verifyEmail, PASSWORD);
+  assert.ok(verifySession);
+  const verifySessionBrowser = newBrowser(application, '203.0.113.235');
+  verifySessionBrowser.cookies.set('lf_session', verifySession.token);
+  const verifySessionCsrf = field(await verifySessionBrowser.get('/today'), 'csrf');
+  await assertCsrf(verifySessionBrowser, verifySessionCsrf, ['/verify/resend'], {});
+
+  const resetEmail = `csrf-reset-${++seq}@example.test`;
+  const resetAccount = await makeAccount('CSRF reset', { email: resetEmail });
+  assert.ok(resetAccount);
+  await clearMail();
+  await enqueueSignupRequest(t.systemDb, 'password-reset', resetEmail);
+  await drainRequests();
+  await drainMailJobs();
+  const resetToken = tokenFrom(mailTo(resetEmail)[0]!.text, '/reset/');
+  const resetBrowser = newBrowser(application, '203.0.113.236');
+  const resetCsrf = field(await resetBrowser.get(`/reset/${resetToken}`), 'csrf');
+  await assertCsrf(resetBrowser, resetCsrf, [`/reset/${resetToken}`], { password: NEW_PASSWORD });
+
+  await setSignup('waitlist');
+  const waitlistBrowser = newBrowser(application, '203.0.113.237');
+  const waitlistCsrf = field(await waitlistBrowser.get('/waitlist'), 'csrf');
+  await assertCsrf(waitlistBrowser, waitlistCsrf, ['/waitlist'], { email: `csrf-wait-${++seq}@example.test` });
+
+  const confirmEmail = `csrf-confirm-${++seq}@example.test`;
+  await clearMail();
+  await enqueueSignupRequest(t.systemDb, 'waitlist-join', confirmEmail);
+  await drainRequests();
+  await drainMail();
+  const confirmMail = mailTo(confirmEmail).at(-1)!;
+  const confirmToken = tokenFrom(confirmMail.text, '/waitlist/confirm/');
+  const confirmBrowser = newBrowser(application, '203.0.113.238');
+  const confirmCsrf = field(await confirmBrowser.get(`/waitlist/confirm/${confirmToken}`), 'csrf');
+  await assertCsrf(confirmBrowser, confirmCsrf, [`/waitlist/confirm/${confirmToken}`], {});
+  const removeToken = tokenFrom(confirmMail.text, '/waitlist/remove/');
+  const removeBrowser = newBrowser(application, '203.0.113.239');
+  const removeCsrf = field(await removeBrowser.get(`/waitlist/remove/${removeToken}`), 'csrf');
+  await assertCsrf(removeBrowser, removeCsrf, [`/waitlist/remove/${removeToken}`], {});
+
+  const adminBrowser = newBrowser(application, '203.0.113.240');
+  adminBrowser.cookies.set('lf_session', admin.sessionToken);
+  const adminCsrf = field(await adminBrowser.get('/admin/waitlist'), 'csrf');
+  const entry = await insertWaitlist(`csrf-console-${++seq}@example.test`, { confirmed: true });
+  await assertCsrf(adminBrowser, adminCsrf, ['/admin/waitlist/invite', '/admin/waitlist/remove'], { mode: 'oldest', oldest: '1', id: entry.id });
+});
+
+test('invite is bound to its email, and waitlist entries are removed when an account is created', { timeout: 60000 }, async () => {
+  await setSignup('waitlist');
+  const application = app();
+  const invitedEmail = `invite-bound-${++seq}@example.test`;
+  const otherEmail = `other-email-${++seq}@example.test`;
+  const entry = await insertWaitlist(invitedEmail, { confirmed: true });
+  const admin = await makeAccount('Invite binding admin', { admin: true });
+  const inviteResult = await inviteWaitlist(t.systemDb, { oldest: 1, actorUserId: admin.userId, source: 'console', env: {} });
+  assert.equal(inviteResult.invited, 1);
+  await drainMail();
+  const inviteToken = tokenFrom(mailTo(invitedEmail).at(-1)!.text, '/signup?invite=');
+  const inviteBrowser = newBrowser(application, '203.0.113.251');
+  const invitePage = await inviteBrowser.get(`/signup?invite=${inviteToken}`);
+  const csrf = field(invitePage, 'csrf');
+  const wrong = await inviteBrowser.post('/signup', { email: otherEmail, password: PASSWORD, invite: inviteToken }, csrf);
+  assert.equal(wrong.status, 200);
+  assert.match(await wrong.text(), /Use the address this invitation was sent to/);
+  assert.equal((await sql`select 1 from login_identity where normalized_email = ${otherEmail}`.execute(t.systemDb)).rows.length, 0);
+  assert.equal((await sql`select 1 from waitlist_entry where id = ${entry.id}`.execute(t.systemDb)).rows.length, 1);
+  assert.notEqual((await newBrowser(application).request(`/signup?invite=${inviteToken}`)).status, 400);
+
+  // Open signup for an address already on the waitlist deletes that waitlist entry.
+  await setSignup('open');
+  const openEmail = `waitlist-open-${++seq}@example.test`;
+  await insertWaitlist(openEmail, { confirmed: true });
+  const open = await signupUi(application, { email: openEmail, address: '203.0.113.252' });
+  assert.equal(open.response.status, 303);
+  assert.equal((await sql`select 1 from waitlist_entry where email = ${openEmail}`.execute(t.systemDb)).rows.length, 0);
+});
+
+test('global cap is skipped by invites, the console shows cap hits, and waitlist entries survive suppressed mail', { timeout: 60000 }, async () => {
+  await setSignup('open');
+  await sql`update login_identity set self_registered = false where self_registered`.execute(t.systemDb);
+  const admin = await makeAccount('Cap console admin', { admin: true });
+  assert.equal(await saveSignupGlobalLimit(t.systemDb, '0', admin.userId, {}), 0);
+  const application = app();
+  const blockedEmail = `cap-blocked-${++seq}@example.test`;
+  const blocked = await signupUi(application, { email: blockedEmail, address: '203.0.113.261' });
+  assert.equal(blocked.response.status, 429);
+  const hits = await limitHits24h(t.systemDb);
+  assert.ok((hits.find(hit => hit.kind === 'signup-cap')?.count ?? 0) >= 1);
+  const adminBrowser = newBrowser(application, '203.0.113.262');
+  adminBrowser.cookies.set('lf_session', admin.sessionToken);
+  const overview = await adminBrowser.get('/admin');
+  assert.match(overview, /Signup cap/);
+  assert.match(overview, /Sign up|Signup cap<\/th><td>[1-9]/);
+
+  // A valid invitation skips the global cap.
+  const invitedEmail = `cap-invited-${++seq}@example.test`;
+  await insertWaitlist(invitedEmail, { confirmed: true });
+  const inviteResult = await inviteWaitlist(t.systemDb, { oldest: 1, actorUserId: admin.userId, source: 'console', env: {} });
+  assert.equal(inviteResult.invited, 1);
+  await drainMail();
+  const inviteToken = tokenFrom(mailTo(invitedEmail).at(-1)!.text, '/signup?invite=');
+  const invited = await signupUi(application, { email: invitedEmail, invite: inviteToken, address: '203.0.113.263' });
+  assert.equal(invited.response.status, 303);
+  assert.equal((await sql`select 1 from login_identity where normalized_email = ${invitedEmail}`.execute(t.systemDb)).rows.length, 1);
+  assert.equal(await saveSignupGlobalLimit(t.systemDb, '100', admin.userId, {}), 100);
+
+  // Waitlist join keeps its unconfirmed entry when the global mail cap suppresses the confirmation.
+  await saveMailSettings(t.systemDb, {
+    host: '127.0.0.1', port: String(smtp.port), security: 'none', username: '', password: '',
+    fromAddress: 'noreply@forest.example.test', fromName: 'Lightcone Forest', replyTo: '', allowSelfSigned: false,
+    globalHourlyLimit: '1',
+  }, null, {});
+  await sql`insert into mail_send(recipient, kind, status, attempts) values ('cap-blocker@example.test', 'waitlist-confirm', 'sent', 1)`.execute(t.systemDb);
+  await setSignup('waitlist');
+  const suppressedEmail = `suppressed-${++seq}@example.test`;
+  const suppressedBrowser = newBrowser(application, '203.0.113.264');
+  const suppressedCsrf = field(await suppressedBrowser.get('/waitlist'), 'csrf');
+  const suppressedPost = await suppressedBrowser.post('/waitlist', { email: suppressedEmail }, suppressedCsrf);
+  assert.equal(suppressedPost.status, 303);
+  await drainRequests();
+  assert.equal((await sql`select 1 from waitlist_entry where email = ${suppressedEmail} and confirmed_at is null`.execute(t.systemDb)).rows.length, 1);
+  assert.equal((await sql`select 1 from mail_send where recipient = ${suppressedEmail} and kind = 'waitlist-confirm'`.execute(t.systemDb)).rows.length, 0);
+  const mailHits = await limitHits24h(t.systemDb);
+  assert.ok((mailHits.find(hit => hit.kind === 'mail-cap:waitlist-confirm')?.count ?? 0) >= 1);
+  const mailOverview = await adminBrowser.get('/admin');
+  assert.match(mailOverview, /Global mail cap: waitlist-confirm/);
+  await sql`delete from mail_send where recipient = 'cap-blocker@example.test'`.execute(t.systemDb);
+  await clearMail();
+  const retryBrowser = newBrowser(application, '203.0.113.265');
+  const retryCsrf = field(await retryBrowser.get('/waitlist'), 'csrf');
+  assert.equal((await retryBrowser.post('/waitlist', { email: suppressedEmail }, retryCsrf)).status, 303);
+  await drainRequests();
+  assert.equal((await sql`select 1 from mail_send where recipient = ${suppressedEmail} and kind = 'waitlist-confirm'`.execute(t.systemDb)).rows.length, 1, 'the kept entry can be resent');
+  assert.equal((await sql`select 1 from waitlist_entry where email = ${suppressedEmail} and confirmed_at is null`.execute(t.systemDb)).rows.length, 1);
+});
+
+test('remaining review fixes: reset verifies, suspended unverified gate, resend IP limit and cosmetic query messages', { timeout: 60000 }, async () => {
+  await setSignup('open');
+  const application = app();
+  const email = `reset-verifies-${++seq}@example.test`;
+  const result = await signUpAccount(t.systemDb, { email, password: PASSWORD, env: {} });
+  assert.ok(result.userId);
+  const identity = (await sql<{ user_id: string; email_verified_at: Date | null }>`
+    select user_id, email_verified_at from login_identity where normalized_email = ${email}
+  `.execute(t.systemDb)).rows[0]!;
+  assert.equal(identity.email_verified_at, null);
+  const workspaceId = (await sql<{ workspace_id: string }>`select workspace_id from app_user where id = ${identity.user_id}`.execute(t.systemDb)).rows[0]!.workspace_id;
+  await sql`update login_identity set disabled_at = now() where user_id = ${identity.user_id}`.execute(t.systemDb);
+  assert.equal(await workspaceEmailVerified(t.systemDb, workspaceId), false, 'suspended unverified members do not count as verified');
+  await sql`update login_identity set disabled_at = null where user_id = ${identity.user_id}`.execute(t.systemDb);
+  assert.equal(await workspaceEmailVerified(t.systemDb, workspaceId), false);
+  await clearMail();
+  await enqueueSignupRequest(t.systemDb, 'password-reset', email);
+  await drainRequests();
+  await drainMailJobs();
+  const resetToken = tokenFrom(mailTo(email)[0]!.text, '/reset/');
+  const resetBrowser = newBrowser(application, '203.0.113.271');
+  const resetCsrf = field(await resetBrowser.get(`/reset/${resetToken}`), 'csrf');
+  const resetPost = await resetBrowser.post(`/reset/${resetToken}`, { password: NEW_PASSWORD }, resetCsrf);
+  assert.equal(resetPost.status, 303);
+  const afterReset = (await sql<{ email_verified_at: Date | null }>`select email_verified_at from login_identity where user_id = ${identity.user_id}`.execute(t.systemDb)).rows[0]!;
+  assert.ok(afterReset.email_verified_at, 'a completed reset proves mailbox ownership');
+
+  // Signed-out resend has its own per-IP limit.
+  process.env.LF_RESEND_ADDRESS_HOURLY_LIMIT = '1';
+  try {
+    const resendApp = app();
+    const browser = newBrowser(resendApp, '203.0.113.272');
+    const csrf = field(await browser.get('/verify/resend'), 'csrf');
+    assert.equal((await browser.post('/verify/resend', { email: `resend-ip-a-${++seq}@example.test` }, csrf)).status, 303);
+    const blocked = await browser.post('/verify/resend', { email: `resend-ip-b-${++seq}@example.test` }, csrf);
+    assert.equal(blocked.status, 429);
+    const body = await blocked.text();
+    assert.match(body, /Too many verification resend requests/);
+    assert.match(body, /Try again in/);
+  } finally {
+    delete process.env.LF_RESEND_ADDRESS_HOURLY_LIMIT;
+  }
+
+  // A bare ?sent= query no longer shows a message with no request behind it.
+  for (const [path, needle] of [
+    ['/signup?sent=account', /Check your inbox/],
+    ['/verify/resend?sent=1', /If that address has an unverified account/],
+    ['/forgot-password?sent=1', /If that address has an account/],
+  ] as const) {
+    const page = await newBrowser(application).get(path);
+    assert.doesNotMatch(page, needle);
+  }
 });

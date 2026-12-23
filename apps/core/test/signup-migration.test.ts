@@ -78,6 +78,9 @@ test('0040 migrates a database with rows, backfills verified accounts, and prote
       values (null,$1,'verify')`, ['d'.repeat(64)]), /setup_token_subject_check/);
     await scratch.query(`insert into lf.admin_action(source, action, detail) values ('console','waitlist_invite','{}'::jsonb)`);
     await scratch.query(`insert into lf.admin_action(source, action, detail) values ('cli','waitlist_remove','{}'::jsonb)`);
+    const limitHit = (await scratch.query(`select relname, relforcerowsecurity from pg_class where oid = 'lf.limit_hit'::regclass`)).rows[0];
+    assert.equal(limitHit.relforcerowsecurity, true, 'limit_hit forces RLS');
+    await scratch.query(`insert into lf.limit_hit(kind, count) values ('signup-cap', 1)`);
 
     // CLI-created accounts count as verified too.
     systemPool = createPool(config, config.system);
@@ -96,6 +99,11 @@ test('0040 migrates a database with rows, backfills verified accounts, and prote
       await app.query(`select set_config('app.user_id', $1, true)`, [user]);
       await app.query(`select set_config('app.workspace_id', $1, true)`, [ws]);
       await assert.rejects(app.query(`select email from lf.waitlist_entry`), /permission denied/);
+      await app.query('rollback');
+      await app.query('begin');
+      await app.query(`select set_config('app.user_id', $1, true)`, [user]);
+      await app.query(`select set_config('app.workspace_id', $1, true)`, [ws]);
+      await assert.rejects(app.query(`select kind from lf.limit_hit`), /permission denied/);
       await app.query('rollback');
     } finally { app.release(); }
   } finally {

@@ -2,8 +2,8 @@ import type { Hono } from 'hono';
 import { statfs } from 'node:fs/promises';
 import type { Session } from '../../login-auth.ts';
 import {
-  ACCOUNT_SORTS, accountView, actionLog, databaseSize, errorSummary24h, feedHealthCounts, listAccounts,
-  listWaitlistEntries, modelErrors24h, queueDepth, runsLast24h, sharedFeedHosts, type AccountSort,
+  ACCOUNT_SORTS, accountView, actionLog, databaseSize, errorSummary24h, feedHealthCounts, limitHits24h,
+  listAccounts, listWaitlistEntries, modelErrors24h, queueDepth, runsLast24h, sharedFeedHosts, type AccountSort,
 } from '../../console/queries.ts';
 import { accountsCsv, assignAccountPlan, logAdminAction, suspendAccount, unsuspendAccount } from '../../console/actions.ts';
 import { blockedHosts } from '../../enrich/host-limit.ts';
@@ -93,9 +93,10 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const session = c.get('session');
     await requireAdmin(ctx, session);
     const flash = await ctx.auth.takeFlash(session);
-    const [queue, runs, feeds, hostRows, errors, errorGroups, dbBytes, actions, disk] = await Promise.all([
+    const [queue, runs, feeds, hostRows, errors, errorGroups, dbBytes, actions, disk, limitHits] = await Promise.all([
       queueDepth(db), runsLast24h(db), feedHealthCounts(db), sharedFeedHosts(db),
       modelErrors24h(db), errorSummary24h(db), databaseSize(db), actionLog(db, { limit: 50 }), diskFree(),
+      limitHits24h(db),
     ]);
     const blocked = blockedHosts();
     // A host is named only with shared-source evidence and either at least 3 workspaces following
@@ -160,6 +161,13 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <tbody>${join(namedBlocked.map(host => html`<tr><th scope="row">${host.host}</th><td>${host.reason}</td><td>${localTime(new Date(host.until), 'UTC')}</td></tr>`))}</tbody>
         </table></div>` : blocked.length ? html`<p>No named blocked hosts.</p>` : html`<p>No hosts are currently blocked.</p>`}
         ${otherBlockedCount ? html`<p>${otherBlockedCount} other host${otherBlockedCount === 1 ? '' : 's'}.</p>` : html``}
+      </section>
+      <section id="health-limits"><h2>Signup and global mail caps in the last 24 hours</h2>
+        <p>Counts of requests refused by the global signup cap and by each mail kind's global hourly cap. No addresses are stored.</p>
+        ${limitHits.length ? html`<div class="table-wrap"><table><caption>Cap hits in the last 24 hours</caption>
+          <thead><tr><th scope="col">Cap</th><th scope="col">Hits</th><th scope="col">Last hit</th></tr></thead>
+          <tbody>${join(limitHits.map(row => html`<tr><th scope="row">${row.kind === 'signup-cap' ? 'Signup cap' : row.kind.startsWith('mail-cap:') ? `Global mail cap: ${row.kind.slice('mail-cap:'.length)}` : row.kind}</th><td>${row.count}</td><td>${localTime(row.last_at, 'UTC')}</td></tr>`))}</tbody>
+        </table></div>` : html`<p>No signup or global mail caps were hit in the last 24 hours.</p>`}
       </section>
       <section id="health-storage"><h2>Storage</h2>
         <p>Disk free: ${formatBytes(disk.freeBytes)}${disk.totalBytes !== null ? html` of ${formatBytes(disk.totalBytes)}` : html``}. Database size: ${formatBytes(dbBytes)}.</p>

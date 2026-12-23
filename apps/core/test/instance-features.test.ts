@@ -20,6 +20,7 @@ after(async () => { if (t) await teardownTestDb(t); });
 
 test('features use stored values and environment overrides, and audit changes', async () => {
   const ws = await createWorkspaceUser(t.systemDb, 'Feature audit', 'reader');
+  await sql`update app_user set is_admin = true where id = ${ws.userId}`.execute(t.systemDb);
   await saveMailSettings(t.systemDb, {
     host: '127.0.0.1', port: '2525', security: 'none', username: '', password: '',
     fromAddress: 'noreply@example.test', fromName: '', replyTo: '', allowSelfSigned: false,
@@ -38,6 +39,7 @@ test('features use stored values and environment overrides, and audit changes', 
   const history = await sql<{ n: number }>`select count(*)::int as n from instance_setting_change where user_id=${ws.userId} and key like 'feature.%'`.execute(t.systemDb);
   assert.equal(history.rows[0]!.n, 7);
   await saveFeatures(t.systemDb, { signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: false }, ws.userId);
+  await sql`update app_user set is_admin = false where id = ${ws.userId}`.execute(t.systemDb);
 });
 
 test('new workspace defaults, reader schedule isolation, and model privacy', async () => {

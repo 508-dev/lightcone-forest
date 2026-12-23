@@ -164,7 +164,8 @@ export function createLoginAuth(systemDb: Kysely<Database>, verify = verifyPassw
         const error = passwordError(password, row.email);
         if (error) return error;
         await sql`update login_identity set password_hash=${await hashPassword(password)},password_changed_at=now(),
-          failed_attempts=0,next_allowed_at=null,updated_at=now() where user_id=${row.user_id}`.execute(db);
+          failed_attempts=0,next_allowed_at=null,updated_at=now(),
+          email_verified_at=coalesce(email_verified_at,now()) where user_id=${row.user_id}`.execute(db);
         await sql`update setup_token set used_at=now() where user_id=${row.user_id} and used_at is null
           and purpose in ('setup','reset','password_reset')`.execute(db);
         await sql`update user_session set revoked_at=now() where user_id=${row.user_id} and revoked_at is null`.execute(db);
@@ -236,6 +237,7 @@ export async function inviteUser(db: Kysely<Database>, workspace: string, email:
     await sql`insert into membership(workspace_id,user_id,role) values (${ws.id},${userId},'owner')`.execute(db);
   }
   await sql`insert into login_identity(user_id,email,normalized_email,email_verified_at) values (${userId},${email},${normalizeEmail(email)},now())`.execute(db);
+  await sql`delete from waitlist_entry where email = ${normalizeEmail(email)}`.execute(db);
   // An instance without an admin gets one: the first account created, from the CLI or the setup page.
   await sql`select pg_advisory_xact_lock(5151, 4)`.execute(db);
   await sql`update app_user set is_admin=true where id=${userId} and not exists(select 1 from app_user where is_admin)`.execute(db);
@@ -246,8 +248,9 @@ export type TokenPurpose = 'setup' | 'reset' | 'verify' | 'password_reset' | 'wa
 export interface LinkTokenOptions { revokeOthers?: boolean; token?: string; expiresAt?: Date }
 
 /**
- * Store a one-time link token. Only its hash is kept. Issuing a token never revokes existing ones
- * unless `revokeOthers` is explicitly true; using a token invalidates the others of its kind.
+ * Store a one-time link token. Only its hash is kept. Operator-issued links (CLI setup/reset)
+ * revoke older setup/reset links by default; mail-issued links pass `revokeOthers: false`. Using
+ * a token invalidates the others of its kind.
  */
 export async function createLinkToken(db: Kysely<Database>,
   subject: { userId: string } | { waitlistEntryId: string }, purpose: TokenPurpose,
@@ -257,9 +260,13 @@ export async function createLinkToken(db: Kysely<Database>,
   if (existing) return { id: existing.id, token };
   const userId = 'userId' in subject ? subject.userId : null;
   const waitlistEntryId = 'waitlistEntryId' in subject ? subject.waitlistEntryId : null;
-  if (options.revokeOthers === true) {
-    if (userId) await sql`update setup_token set used_at=now() where user_id=${userId} and used_at is null and purpose=${purpose}`.execute(db);
-    if (waitlistEntryId) await sql`update setup_token set used_at=now() where waitlist_entry_id=${waitlistEntryId} and used_at is null and purpose=${purpose}`.execute(db);
+  if (options.revokeOthers !== false) {
+    // Operator-issued setup/reset links revoke each other; any other purpose revokes its own kind.
+    const revokePurposes = purpose === 'setup' || purpose === 'reset' ? ['setup', 'reset'] : [purpose];
+    if (userId) await sql`update setup_token set used_at=now() where user_id=${userId} and used_at is null
+      and purpose = any(${revokePurposes}::text[])`.execute(db);
+    if (waitlistEntryId) await sql`update setup_token set used_at=now() where waitlist_entry_id=${waitlistEntryId} and used_at is null
+      and purpose = any(${revokePurposes}::text[])`.execute(db);
   }
   const expiresAt = options.expiresAt ?? null;
   const row = (await sql<{ id: string }>`insert into setup_token(user_id,waitlist_entry_id,token_hash,purpose,expires_at)

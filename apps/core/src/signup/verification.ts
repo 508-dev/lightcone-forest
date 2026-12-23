@@ -18,11 +18,11 @@ export async function workspaceEmailVerified(db: Kysely<Database>, workspaceId: 
     select
       exists (
         select 1 from membership m join login_identity l on l.user_id = m.user_id
-        where m.workspace_id = ${workspaceId} and l.disabled_at is null and l.email_verified_at is not null
+        where m.workspace_id = ${workspaceId} and l.email_verified_at is not null
       ) as verified,
       exists (
         select 1 from membership m join login_identity l on l.user_id = m.user_id
-        where m.workspace_id = ${workspaceId} and l.disabled_at is null and l.email_verified_at is null
+        where m.workspace_id = ${workspaceId} and l.email_verified_at is null
       ) as unverified
   `.execute(db)).rows[0];
   return !row?.unverified || Boolean(row.verified);

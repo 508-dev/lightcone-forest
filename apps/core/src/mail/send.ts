@@ -5,6 +5,7 @@ import { sql, type Kysely } from 'kysely';
 import type { Database, MailSend } from '../db/types.ts';
 import { safeCode } from '../operations/errors.ts';
 import { normalizeEmail } from '../passwords.ts';
+import { mailCapHit, recordLimitHit } from '../instance/limit-hits.ts';
 import { isLoopbackMailHost, MAIL_NOT_CONFIGURED, resolveMailSettings, validMailAddress, type MailConfig } from './settings.ts';
 import { MAIL_KINDS, MailRenderError, mailPublicBaseUrl, renderMailContent, testContent, type MailJobPayload, type MailKind, type MailMessageContent, type RenderedMail } from './templates.ts';
 
@@ -30,7 +31,10 @@ export class MailNotConfiguredError extends Error {
   constructor(message = MAIL_NOT_CONFIGURED) { super(message); this.name = 'MailNotConfiguredError'; }
 }
 export class MailRateLimitError extends Error {
-  constructor(message = MAIL_RATE_LIMITED) { super(message); this.name = 'MailRateLimitError'; }
+  readonly scope: 'recipient' | 'global';
+  constructor(message = MAIL_RATE_LIMITED, scope: 'recipient' | 'global' = 'recipient') {
+    super(message); this.name = 'MailRateLimitError'; this.scope = scope;
+  }
 }
 export class MailInputError extends Error {
   constructor(message: string) { super(message); this.name = 'MailInputError'; }
@@ -118,7 +122,7 @@ async function lockMailRate(trx: Kysely<Database>, rateKey: string, kind: string
 }
 
 async function checkMailRate(trx: Kysely<Database>, rateKey: string, kind: string, globalLimit: number): Promise<void> {
-  if (await countRecentKind(trx, kind) >= globalLimit) throw new MailRateLimitError(MAIL_GLOBAL_RATE_LIMITED);
+  if (await countRecentKind(trx, kind) >= globalLimit) throw new MailRateLimitError(MAIL_GLOBAL_RATE_LIMITED, 'global');
   if (await countRecentRecipient(trx, rateKey, kind) >= MAIL_RATE_LIMIT) throw new MailRateLimitError(MAIL_RATE_LIMITED);
 }
 
@@ -147,7 +151,14 @@ export async function queueMail(db: Kysely<Database>, request: MailRequest, opts
   const resolved = await resolveMailSettings(db, env);
   if (!resolved.config) throw new MailNotConfiguredError(resolved.problem ?? MAIL_NOT_CONFIGURED);
   const recipient = await resolveRecipient(db, request);
-  return db.transaction().execute(trx => queueMailRow(trx, request, recipient, resolved.config!.globalHourlyLimit));
+  try {
+    return await db.transaction().execute(trx => queueMailRow(trx, request, recipient, resolved.config!.globalHourlyLimit));
+  } catch (error) {
+    if (error instanceof MailRateLimitError && error.scope === 'global') {
+      await recordLimitHit(db, mailCapHit(request.kind)).catch(() => {});
+    }
+    throw error;
+  }
 }
 
 /** Queue a message inside a caller's transaction (for signup and waitlist account changes). */
@@ -156,7 +167,14 @@ export async function queueMailInTransaction(trx: Kysely<Database>, request: Mai
   const resolved = await resolveMailSettings(trx, env);
   if (!resolved.config) throw new MailNotConfiguredError(resolved.problem ?? MAIL_NOT_CONFIGURED);
   const recipient = await resolveRecipient(trx, request);
-  return queueMailRow(trx, request, recipient, resolved.config.globalHourlyLimit);
+  try {
+    return await queueMailRow(trx, request, recipient, resolved.config.globalHourlyLimit);
+  } catch (error) {
+    if (error instanceof MailRateLimitError && error.scope === 'global') {
+      await recordLimitHit(trx, mailCapHit(request.kind)).catch(() => {});
+    }
+    throw error;
+  }
 }
 
 export interface MailFailureInfo { code: string; permanent: boolean; responseCode?: number }
@@ -463,7 +481,10 @@ export async function sendTestMessage(db: Kysely<Database>, input: SendTestInput
     id = row.id;
     messageIdValue = row.message_id;
   } catch (error) {
-    if (error instanceof MailRateLimitError) return { ok: false, message: error.message, code: 'rate-limited' };
+    if (error instanceof MailRateLimitError) {
+      if (error.scope === 'global') await recordLimitHit(db, mailCapHit('test')).catch(() => {});
+      return { ok: false, message: error.message, code: 'rate-limited' };
+    }
     throw error;
   }
   let content: MailMessageContent;

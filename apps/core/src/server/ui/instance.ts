@@ -280,7 +280,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         }
         await ctx.auth.flash(session, { message: 'Instance settings saved.' });
       } catch (error) {
-        if (error instanceof Error && /^Set up mail/.test(error.message)) {
+        if (error instanceof Error && /^Set up (mail|the first instance admin)/.test(error.message)) {
           await ctx.auth.flash(session, { errors: { signup: error.message } });
         } else if (error instanceof Error && /^Signups per hour/.test(error.message)) {
           await ctx.auth.flash(session, { errors: { 'signup-global-limit': error.message } });

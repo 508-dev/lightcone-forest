@@ -58,7 +58,7 @@ test('console queries module stays within its content-free table allowlist', asy
   const allowed = new Set([
     'app_user', 'login_identity', 'workspace', 'edition', 'membership', 'user_session',
     'pipeline_run', 'pipeline_step', 'graphile_worker._private_jobs', 'graphile_worker._private_tasks',
-    'source', 'subscription', 'enrichment', 'admin_action', 'error_event', 'waitlist_entry',
+    'source', 'subscription', 'enrichment', 'admin_action', 'error_event', 'waitlist_entry', 'limit_hit',
   ]);
   assert.ok(tables.length > 0);
   assert.deepEqual([...new Set(tables)].filter(table => !allowed.has(table)).sort(), [],
