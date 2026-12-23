@@ -108,6 +108,7 @@ export async function deleteAccount(
     for (const email of emails) {
       await sql`delete from mail_send where recipient = ${email}`.execute(trx);
       await sql`delete from waitlist_entry where email = ${email}`.execute(trx);
+      await sql`delete from signup_request where email = ${email}`.execute(trx);
     }
     await sql`delete from mail_send where user_id = ${userId}`.execute(trx);
 

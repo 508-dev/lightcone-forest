@@ -406,12 +406,12 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const flash = await ctx.auth.takeFlash(session);
     const entries = await listWaitlistEntries(db);
     const rows = entries.map(entry => html`<tr>
-      <td><input type="checkbox" form="invite-selected" name="entry[]" value="${entry.id}" aria-label="Select ${entry.email}" ${entry.confirmed_at ? html`` : html`disabled`}></td>
+      <td data-label="Select"><input type="checkbox" form="invite-selected" name="entry[]" value="${entry.id}" aria-label="Select ${entry.email}" ${entry.confirmed_at ? html`` : html`disabled`}></td>
       <th scope="row">${entry.email}</th>
-      <td>${localTime(entry.created_at, 'UTC')}</td>
-      <td>${entry.confirmed_at ? localTime(entry.confirmed_at, 'UTC') : 'Not confirmed'}</td>
-      <td>${entry.invited_at ? localTime(entry.invited_at, 'UTC') : '—'}</td>
-      <td><form method="post" action="/admin/waitlist/remove">${hiddenCsrf(session)}
+      <td data-label="Added">${localTime(entry.created_at, 'UTC')}</td>
+      <td data-label="Confirmed">${entry.confirmed_at ? localTime(entry.confirmed_at, 'UTC') : 'Not confirmed'}</td>
+      <td data-label="Invited">${entry.invited_at ? localTime(entry.invited_at, 'UTC') : '—'}</td>
+      <td data-label="Remove"><form method="post" action="/admin/waitlist/remove">${hiddenCsrf(session)}
         <input type="hidden" name="id" value="${entry.id}">
         <button>Remove</button></form></td>
     </tr>`);
@@ -420,7 +420,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       ${entries.length ? html`<form id="invite-selected" method="post" action="/admin/waitlist/invite">${hiddenCsrf(session)}
         <button name="mode" value="selected">Invite selected</button>
       </form>
-      <div class="table-wrap"><table><caption>Waitlist entries</caption>
+      <div class="table-wrap"><table class="waitlist-table"><caption>Waitlist entries</caption>
         <thead><tr><th scope="col">Select</th><th scope="col">Email</th><th scope="col">Added</th><th scope="col">Confirmed</th><th scope="col">Invited</th><th scope="col">Remove</th></tr></thead>
         <tbody>${join(rows)}</tbody></table></div>
       <form method="post" action="/admin/waitlist/invite">${hiddenCsrf(session)}

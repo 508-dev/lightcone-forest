@@ -122,3 +122,19 @@ span.votes { display: inline-flex; margin-block: 0; margin-inline-start: var(--s
 /* Usage: three short columns that wrap cleanly at 360 px. */
 #usage th, #usage td { overflow-wrap: anywhere; }
 #usage { min-width: 0; }
+
+/* Operator waitlist: wrap columns and stack rows at narrow widths so nothing scrolls sideways. */
+.waitlist-table { table-layout: fixed; }
+.waitlist-table th, .waitlist-table td { overflow-wrap: anywhere; }
+.waitlist-table caption { overflow-wrap: anywhere; }
+.waitlist-table td input[type=checkbox] { min-width: 0; width: 1.2rem; }
+.waitlist-table td form { margin: 0; }
+@media (max-width: 35rem) {
+  .waitlist-table, .waitlist-table tbody, .waitlist-table tr, .waitlist-table th, .waitlist-table td { display: block; width: 100%; }
+  .waitlist-table thead { display: none; }
+  .waitlist-table caption { display: block; text-align: start; padding-block-end: .5rem; }
+  .waitlist-table tr { border-block-end: 1px solid var(--border); padding-block: .75rem; }
+  .waitlist-table th, .waitlist-table td { border: 0; padding: .2rem 0; text-align: start; }
+  .waitlist-table td[data-label]::before { content: attr(data-label) ": "; font-weight: 600; color: var(--muted); }
+  .waitlist-table td form button { margin-block-start: .4rem; }
+}

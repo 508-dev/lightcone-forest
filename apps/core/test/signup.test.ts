@@ -38,6 +38,7 @@ import { assertCsrf } from './run-fixtures.ts';
 import { enqueueSignupRequest, runSignupRequestJob } from '../src/signup/requests.ts';
 import { AddressLimiter, addressKey, trustedProxyWarning } from '../src/server/ui/protection.ts';
 import { instanceHasAdmin, InstanceNotSetUpError } from '../src/signup/settings.ts';
+import { deleteAccount } from '../src/account/delete.ts';
 import { workspaceEmailVerified } from '../src/signup/verification.ts';
 import { issueFirstRunToken } from '../src/first-run.ts';
 import { limitHits24h } from '../src/console/queries.ts';
@@ -84,6 +85,7 @@ async function configureMail(): Promise<void> {
   await saveMailSettings(t.systemDb, {
     host: '127.0.0.1', port: String(smtp.port), security: 'none', username: '', password: '',
     fromAddress: 'noreply@forest.example.test', fromName: 'Lightcone Forest', replyTo: '', allowSelfSigned: false,
+    globalHourlyLimit: '100',
   }, null, {});
 }
 
@@ -1338,4 +1340,119 @@ test('remaining review fixes: reset verifies, suspended unverified gate, resend 
     const page = await newBrowser(application).get(path);
     assert.doesNotMatch(page, needle);
   }
+});
+
+
+test('R1: an invite for an existing unverified account sets the new password, verifies and revokes; a verified one changes nothing', { timeout: 60000 }, async () => {
+  await setSignup('open');
+  const application = app();
+  const victimEmail = `pre-registered-${++seq}@example.test`;
+  const attackerPassword = 'attacker synthetic password';
+  const victimPassword = 'victim synthetic password';
+  const attacker = await signUpAccount(t.systemDb, { email: victimEmail, password: attackerPassword, env: {} });
+  assert.ok(attacker.userId);
+  const oldSession = await createLoginAuth(t.systemDb).login(victimEmail, attackerPassword);
+  assert.ok(oldSession);
+  resetSmtp();
+  await drainMail();
+  const oldVerifyToken = tokenFrom(mailTo(victimEmail).at(-1)!.text, '/verify/');
+  await sql`insert into waitlist_entry(id, email, removal_nonce, removal_token_hash, confirmed_at)
+    values (${randomUUID()}, ${victimEmail}, ${randomUUID()}, ${'b'.repeat(64)}, now())`.execute(t.systemDb);
+
+  await setSignup('waitlist');
+  const admin = await makeAccount('R1 admin', { admin: true });
+  assert.equal((await inviteWaitlist(t.systemDb, { oldest: 1, actorUserId: admin.userId, source: 'console', env: {} })).invited, 1);
+  resetSmtp();
+  await drainMail();
+  const inviteToken = tokenFrom(mailTo(victimEmail).at(-1)!.text, '/signup?invite=');
+  const inviteBrand = newBrowser(application, '203.0.113.281');
+  const page = await inviteBrand.get(`/signup?invite=${inviteToken}`);
+  const csrf = field(page, 'csrf');
+  const consumed = await inviteBrand.post('/signup', { email: victimEmail, password: victimPassword, invite: inviteToken }, csrf);
+  assert.equal(consumed.status, 303);
+  const auth = createLoginAuth(t.systemDb);
+  assert.ok(await auth.login(victimEmail, victimPassword), 'the invitee password works');
+  assert.equal(await auth.login(victimEmail, attackerPassword), null, 'the attacker password stops working');
+  assert.equal(await auth.resolve(oldSession.token), null, 'old sessions are revoked');
+  const identity = (await sql<{ email_verified_at: Date | null }>`select email_verified_at from login_identity where normalized_email = ${victimEmail}`.execute(t.systemDb)).rows[0]!;
+  assert.ok(identity.email_verified_at);
+  assert.equal((await sql`select 1 from waitlist_entry where email = ${victimEmail}`.execute(t.systemDb)).rows.length, 0);
+  assert.equal((await newBrowser(application).request(`/verify/${oldVerifyToken}`)).status, 400, 'old setup tokens are revoked');
+
+  // Verified account + invite: nothing changes, and the account-exists mail is sent.
+  const verifiedEmail = `verified-invite-${++seq}@example.test`;
+  const verifiedAccount = await makeAccount('R1 verified', { email: verifiedEmail });
+  const originalPassword = PASSWORD;
+  await insertWaitlist(verifiedEmail, { confirmed: true });
+  assert.equal((await inviteWaitlist(t.systemDb, { oldest: 1, actorUserId: admin.userId, source: 'console', env: {} })).invited, 1);
+  resetSmtp();
+  await drainMail();
+  const verifiedInvite = tokenFrom(mailTo(verifiedEmail).at(-1)!.text, '/signup?invite=');
+  const verifiedBrowser = newBrowser(application, '203.0.113.282');
+  const verifiedPage = await verifiedBrowser.get(`/signup?invite=${verifiedInvite}`);
+  const verifiedCsrf = field(verifiedPage, 'csrf');
+  const changed = await verifiedBrowser.post('/signup', { email: verifiedEmail, password: victimPassword, invite: verifiedInvite }, verifiedCsrf);
+  assert.equal(changed.status, 303);
+  assert.ok(await verifiedAccount.auth.login(verifiedEmail, originalPassword), 'the existing verified password still works');
+  assert.equal(await verifiedAccount.auth.login(verifiedEmail, victimPassword), null, 'the invite does not replace a verified password');
+  await drainMail();
+  assert.equal((await sql`select 1 from mail_send where recipient = ${verifiedEmail} and kind = 'account-exists'`.execute(t.systemDb)).rows.length, 1);
+  assert.equal((await sql`select 1 from waitlist_entry where email = ${verifiedEmail}`.execute(t.systemDb)).rows.length, 1, 'a verified existing account changes nothing');
+});
+
+test('R2: signup request payloads hold only an id, and housekeeping purges rows and exhausted/old jobs', { timeout: 60000 }, async () => {
+  await setSignup('open');
+  const application = app();
+  const email = `r2-request-${++seq}@example.test`;
+  const browser = newBrowser(application, '203.0.113.291');
+  const csrf = field(await browser.get('/forgot-password'), 'csrf');
+  assert.equal((await browser.post('/forgot-password', { email }, csrf)).status, 303);
+  const job = (await sql<{ payload: Record<string, unknown>; payload_text: string }>`
+    select payload, payload::text as payload_text from graphile_worker._private_jobs where key like 'signup-request:%'
+  `.execute(t.systemDb)).rows[0]!;
+  assert.deepEqual(Object.keys(job.payload), ['requestId']);
+  assert.equal(job.payload_text.includes(email), false, 'the job payload holds no email address');
+  assert.equal((await sql`select 1 from signup_request where email = ${email}`.execute(t.systemDb)).rows.length, 1);
+  await drainRequests();
+  assert.equal((await sql`select 1 from signup_request where email = ${email}`.execute(t.systemDb)).rows.length, 0, 'the request row is deleted when the job finishes');
+
+  const now = new Date();
+  const addRequestJob = async (requestId: string, maxAttempts = 3) => {
+    await sql`select graphile_worker.add_job('signup_request', ${JSON.stringify({ requestId })}::json,
+      queue_name := 'mail', max_attempts := ${maxAttempts}, job_key := ${`r2-job:${requestId}`})`.execute(t.systemDb);
+  };
+  const exhaustedId = randomUUID();
+  const oldQueuedId = randomUUID();
+  const recentQueuedId = randomUUID();
+  await addRequestJob(exhaustedId, 1);
+  await sql`update graphile_worker._private_jobs set attempts = 1, last_error = 'failed'
+    where payload->>'requestId' = ${exhaustedId}`.execute(t.systemDb);
+  await addRequestJob(oldQueuedId, 3);
+  await sql`update graphile_worker._private_jobs set updated_at = ${new Date(now.getTime() - 25 * 3600_000)}
+    where payload->>'requestId' = ${oldQueuedId}`.execute(t.systemDb);
+  await addRequestJob(recentQueuedId, 3);
+  const oldRowId = randomUUID();
+  const recentRowId = randomUUID();
+  await sql`insert into signup_request(id, kind, email, created_at) values
+    (${oldRowId}, 'password-reset', ${`r2-old-${++seq}@example.test`}, ${new Date(now.getTime() - 25 * 3600_000)}),
+    (${recentRowId}, 'verify-resend', ${`r2-recent-${++seq}@example.test`}, ${now})`.execute(t.systemDb);
+  const maintenance = await runMaintenance(t.systemDb, now);
+  assert.ok(maintenance.signupJobsPurged >= 2);
+  assert.ok(maintenance.signupRequestsPurged >= 1);
+  const remainingJobs = (await sql<{ requestId: string }>`
+    select payload->>'requestId' as "requestId" from graphile_worker._private_jobs where key like 'r2-job:%'
+  `.execute(t.systemDb)).rows.map(row => row.requestId);
+  assert.equal(remainingJobs.includes(exhaustedId), false, 'exhausted job purged');
+  assert.equal(remainingJobs.includes(oldQueuedId), false, 'old job purged within 24 hours of last attempt');
+  assert.equal(remainingJobs.includes(recentQueuedId), true, 'recent queued job kept');
+  const remainingRows = (await sql<{ id: string }>`select id from signup_request where id in (${oldRowId}, ${recentRowId})`.execute(t.systemDb)).rows.map(row => row.id);
+  assert.equal(remainingRows.includes(oldRowId), false);
+  assert.equal(remainingRows.includes(recentRowId), true);
+
+  // Account deletion removes a pending request row for that address.
+  const deleted = await makeAccount('R2 delete account');
+  await enqueueSignupRequest(t.systemDb, 'password-reset', deleted.email);
+  assert.equal((await sql`select 1 from signup_request where email = ${deleted.email}`.execute(t.systemDb)).rows.length, 1);
+  await deleteAccount(t.systemDb, deleted.userId);
+  assert.equal((await sql`select 1 from signup_request where email = ${deleted.email}`.execute(t.systemDb)).rows.length, 0);
 });

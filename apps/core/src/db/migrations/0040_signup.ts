@@ -70,6 +70,19 @@ export async function up(db: Kysely<Database>): Promise<void> {
   await sql`grant select, insert, update, delete on limit_hit to lf_system`.execute(db);
   await sql`alter table limit_hit enable row level security`.execute(db);
   await sql`alter table limit_hit force row level security`.execute(db);
+
+  // Short-lived public request rows: the job payload holds only the request id.
+  await sql`create table signup_request (
+    id uuid primary key default gen_random_uuid(),
+    kind text not null check (kind in ('password-reset','verify-resend','waitlist-join')),
+    email text not null check (length(email) between 3 and 320 and email = lower(email)),
+    created_at timestamptz not null default now()
+  )`.execute(db);
+  await sql`create index signup_request_created_idx on signup_request (created_at)`.execute(db);
+  await sql`revoke all on signup_request from public, lf_app`.execute(db);
+  await sql`grant select, insert, delete on signup_request to lf_system`.execute(db);
+  await sql`alter table signup_request enable row level security`.execute(db);
+  await sql`alter table signup_request force row level security`.execute(db);
 }
 
 export async function down(): Promise<void> {
