@@ -2,6 +2,7 @@ import type { Context, Hono } from 'hono';
 import { sql } from 'kysely';
 import { withUserScope } from '../../db/scope.ts';
 import { loadEditionSettings, setSetting, validateSetting } from '../../edition/settings.ts';
+import { IANA_TIMEZONES } from '../../edition/window.ts';
 import { ACTIVE_STATUSES, STEPS, type Run, type Step } from '../../pipeline/runs.ts';
 import { QuotaError } from '../../quotas.ts';
 import { DEFAULT_TIME } from '../../schedule.ts';
@@ -28,7 +29,7 @@ import { jobsMessage, renderEmptyBuildHero, runSection } from './today.ts';
  */
 
 const EXTRAS_DONE_KEY = 'onboarding.extras_done';
-const TIMEZONES = [...new Set(['UTC', ...Intl.supportedValuesOf('timeZone')])].sort();
+const TIMEZONES = [...IANA_TIMEZONES];
 
 interface LatestEditionRow {
   id: string;
@@ -582,12 +583,16 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const [isAdmin, data] = await Promise.all([ctx.actions.isAdmin(session), loadStartData(ctx, session)]);
     if (!isHostedReader(isAdmin, data)) return c.redirect('/start', 303);
     if (session.emailVerified === false) return c.redirect('/today', 303);
-    const zone = formText(c.get('form'), 'timezone').trim();
+    const rawZone = formText(c.get('form'), 'timezone');
+    if (/[\u0000-\u001f\u007f]/.test(rawZone)) {
+      return c.html(page('Time zone', html`<div class="flow"><p>Choose a time zone from the list.</p><p><a href="/start/timezone">Back to time zone</a></p></div>`, session), 400);
+    }
+    const zone = rawZone.trim();
     const checked = validateSetting('edition.timezone', zone);
     if (!checked.ok) {
       await ctx.auth.flash(session, {
         errors: { timezone: 'Choose a time zone from the list.' },
-        values: { timezone: zone.slice(0, 64) },
+        values: { timezone: zone.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 64) },
       });
       return c.redirect('/start/timezone', 303);
     }
@@ -897,6 +902,16 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         if (inspectedRun?.run.status === 'done' && inspectedRun.edition) {
           return c.redirect(`/editions/${inspectedRun.edition.id}`, 303);
         }
+      } else if (!data.activeRun && !data.hasEdition && data.hasSources) {
+        // Revisiting the step without ?run= still shows the empty-build state when the latest run
+        // finished without producing an edition.
+        inspectedRun = await withUserScope(ctx.appDb, session.userId, session.workspaceId, async db => {
+          const run = (await sql<Run>`select * from pipeline_run where workspace_id = ${session.workspaceId}
+            order by created_at desc limit 1`.execute(db)).rows[0];
+          if (!run || run.status !== 'done' || !run.requested_steps.includes('build')) return null;
+          const steps = (await sql<Step>`select * from pipeline_step where run_id = ${run.id} order by position`.execute(db)).rows;
+          return { run, steps, edition: undefined };
+        });
       }
 
       const steps = hostedOnboardingSteps({
@@ -1095,6 +1110,10 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const [isAdmin, data] = await Promise.all([ctx.actions.isAdmin(session), loadStartData(ctx, session)]);
     if (!isHostedReader(isAdmin, data)) return c.redirect('/start/first-edition', 303);
     if (session.emailVerified === false) return c.redirect('/today', 303);
+    if (!data.hasSources) {
+      await ctx.auth.flash(session, { errors: { 'quick-sources': 'Choose at least one source before building your first edition.' } });
+      return c.redirect('/start/sources', 303);
+    }
     const form = c.get('form');
     const day = formText(form, 'day').trim() || yesterdayInZone(data.zone, ctx.actions.now());
     try {
@@ -1102,9 +1121,13 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       if (run.existing) await ctx.auth.flash(session, { message: 'Your first edition is already building.' });
       return c.redirect(`/start/first-edition?run=${run.id}`, 303);
     } catch (error) {
+      const quotaMessage = error instanceof QuotaError ? error.message : '';
+      const nextSchedule = error instanceof QuotaError && data.schedule?.enabled
+        ? ` Your next edition builds automatically at ${data.schedule.local_time} (${data.zone}).`
+        : '';
       await ctx.auth.flash(session, {
         message: error instanceof QuotaError || error instanceof EmailNotVerifiedError
-          ? error.message
+          ? `${quotaMessage || error.message}${nextSchedule}`
           : ctx.actions.jobsEnabled()
           ? 'Could not start the build. Try again in a moment.'
           : `Could not start. ${textOnly(jobsMessage(ctx.actions.jobsOff(), { isAdmin: false, hosted: true }))}`,

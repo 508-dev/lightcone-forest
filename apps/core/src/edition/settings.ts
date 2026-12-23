@@ -1,4 +1,4 @@
-import { validTimezone } from './window.ts';
+import { canonicalTimezone } from './window.ts';
 import { z, type ZodType } from 'zod';
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
@@ -21,7 +21,8 @@ const SETTING_SCHEMAS: Record<string, ZodType> = {
   'edition.section_weights': z.record(z.string(), z.number().min(0)),
   'edition.section_order': z.array(z.string().min(1)),
   'scoring.coverage': z.number().min(0),
-  'edition.timezone': z.string().refine(validTimezone, 'must be an IANA time zone'),
+  'edition.timezone': z.string().refine(value => canonicalTimezone(value) !== null, 'must be an IANA time zone')
+    .transform(value => canonicalTimezone(value)!),
   'edition.word_budget': z.number().int().min(50),
   'edition.min_leads': z.number().int().min(1),
   'edition.max_leads': z.number().int().min(1),

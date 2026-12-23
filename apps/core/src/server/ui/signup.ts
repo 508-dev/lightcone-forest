@@ -400,7 +400,8 @@ export function publicSignupRoutes(app: Hono<UiEnv>, ctx: UiContext, scryptLimit
     if (session && hosted && !session.isAdmin) {
       return c.redirect('/start', 303);
     }
-    const signInHref = hosted ? '/login?next=%2Fstart' : '/login';
+    const readerOnboarding = hosted && !(session?.isAdmin === true);
+    const signInHref = readerOnboarding ? '/login?next=%2Fstart' : '/login';
     return c.html(narrowPage('Email verified', html`<p>Your email address is verified. You can now sign in and make editions.</p>
       <p><a class="btn btn--primary" href="${signInHref}">Sign in</a></p>`));
   });

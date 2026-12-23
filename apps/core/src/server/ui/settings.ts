@@ -5,7 +5,7 @@ import type { Database } from '../../db/types.ts';
 import type { Session } from '../../login-auth.ts';
 import { withUserScope } from '../../db/scope.ts';
 import { SETTING_KEYS, getSetting, settingDefault, setSetting, validateSetting } from '../../edition/settings.ts';
-import { validateDay } from '../../edition/window.ts';
+import { IANA_TIMEZONES, validateDay } from '../../edition/window.ts';
 import { sourceRows, type SourceRow } from './sources.ts';
 import { DEFAULT_FEED_WEIGHTS } from '../../signals/load.ts';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
@@ -113,7 +113,7 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       let input:Html;
       if(key==='edition.style') input=html`<select id="${key}" name="${key}" ${invalid(key,errors)}>${join(['editorial','bullets'].map(v=>html`<option value="${v}" ${v===value?html`selected`:html``}>${v==='editorial'?'Editorial':'Bullets'}</option>`))}</select>`;
       else if(key==='edition.timezone') {
-        const zones=[...new Set(['UTC',...Intl.supportedValuesOf('timeZone'),String(value)])].sort();
+        const zones=[...new Set([...IANA_TIMEZONES,String(value)])].sort();
         input=html`<select id="${key}" name="${key}" ${invalid(key,errors)}>${join(zones.map(v=>html`<option value="${v}" ${v===value?html`selected`:html``}>${v}</option>`))}</select>`;
       } else if(BOOLEAN_KEYS.includes(key)) return html`<div class="field"><label class="choice" for="${key}"><input id="${key}" name="${key}" type="checkbox" value="true" ${value===true||value==='true'?html`checked`:html``} ${invalid(key,errors)}><span class="choice__title">${label}</span></label>${fieldError(key,errors)}${resetButton(key,label,changed)}</div>`;
       else input=html`<input id="${key}" name="${key}" type="number" value="${value}" step="${INTEGER_KEYS.includes(key)?'1':'any'}" required ${invalid(key,errors,hintId)}>`;
@@ -179,6 +179,9 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
   });
   app.post('/settings/edition',async c=>{
     const session=c.get('session');const form=c.get('form');const reset=formText(form,'reset');
+    if (/[\u0000-\u001f\u007f]/.test(formText(form,'edition.timezone'))) {
+      return c.html(page('Edition', html`<p>Choose a time zone from the list.</p><p><a href="/settings/edition">Back to Edition settings</a></p>`, session), 400);
+    }
     const errors:Record<string,string>={};
     const feeds=await socialFeeds(session);
     await scoped(session,async db=>{
@@ -235,7 +238,7 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       }
       if(!Object.keys(errors).length) for(const key of PAGE_KEYS) await change(db,session,key,proposed[key]);
     });
-    const values=Object.fromEntries(Object.entries(form).filter(([key,value])=>typeof value==='string'&&(PAGE_KEYS.includes(key)||key.startsWith('weight:')||key.startsWith('feedweight:')))) as Record<string,string>;
+    const values=Object.fromEntries(Object.entries(form).filter(([key,value])=>typeof value==='string'&&(PAGE_KEYS.includes(key)||key.startsWith('weight:')||key.startsWith('feedweight:'))).map(([key,value])=>[key,(value as string).replace(/[\u0000-\u001f\u007f]/g,'')])) as Record<string,string>;
     for(const key of BOOLEAN_KEYS) values[key]=formText(form,key)==='true'?'true':'false';
     if(Object.keys(errors).length) await ctx.auth.flash(session,{errors,values});
     else await ctx.auth.flash(session,{message:reset?'Default restored.':'Edition saved.'});
