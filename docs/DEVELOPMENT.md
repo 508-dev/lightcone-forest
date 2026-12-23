@@ -218,6 +218,8 @@ changing it under Account, signs out every other session.
 - **Sources & feeds:** paste a feed or website URL and choose among the feeds
   the site advertises; pick or type a folder; personal is forced on when the
   address looks like it carries a secret. The feed is fetched once on add.
+  Each feed has a health badge; open **Manage** for its history and actions.
+  Starter packs are under **Browse starter packs**.
   Import an OPML file (up to 1 MB). Move feeds between folders, rename and
   reorder folders, fetch now, unsubscribe (with a confirmation) and resubscribe
   from the "Unsubscribed" list. Personal feed URLs are shown with query values
