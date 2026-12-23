@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { sql, type Kysely } from 'kysely';
 import type { Database } from './db/types.ts';
 import { addDays, slotInstant, wallClock } from './local-time.ts';
+import { resolveStoredTimezone } from './edition/window.ts';
 
 /** The seven limits a plan can set. An omitted limit means unlimited. */
 export const LIMIT_KEYS = [
@@ -126,20 +127,22 @@ export async function quotasEnabled(db: Kysely<Database>, env: NodeJS.ProcessEnv
 
 /** The local calendar day and its [start, end) instants in a workspace's time zone. */
 export function localDayBounds(timezone: string, now: Date = new Date()): { day: string; start: Date; end: Date } {
-  const day = wallClock(now, timezone).date;
+  const zone = resolveStoredTimezone(timezone).timezone;
+  const day = wallClock(now, zone).date;
   return {
     day,
-    start: slotInstant(day, '00:00', timezone),
-    end: slotInstant(addDays(day, 1), '00:00', timezone),
+    start: slotInstant(day, '00:00', zone),
+    end: slotInstant(addDays(day, 1), '00:00', zone),
   };
 }
 
 /** Plain words for when today's limits reset. */
 export function resetText(timezone: string, now: Date = new Date()): { resetAt: Date; text: string } {
-  const day = wallClock(now, timezone).date;
-  const resetAt = slotInstant(addDays(day, 1), '00:00', timezone);
-  const label = new Intl.DateTimeFormat('en', { timeZone: timezone, dateStyle: 'long' }).format(resetAt);
-  return { resetAt, text: `midnight (${timezone}) on ${label}` };
+  const zone = resolveStoredTimezone(timezone).timezone;
+  const day = wallClock(now, zone).date;
+  const resetAt = slotInstant(addDays(day, 1), '00:00', zone);
+  const label = new Intl.DateTimeFormat('en', { timeZone: zone, dateStyle: 'long' }).format(resetAt);
+  return { resetAt, text: `midnight (${zone}) on ${label}` };
 }
 
 export interface WorkspaceQuota {
@@ -157,7 +160,7 @@ export async function workspaceQuota(db: Kysely<Database>, workspaceId: string):
     where w.id = ${workspaceId}
   `.execute(db)).rows[0];
   if (!row) throw new Error('workspace not found');
-  return { plan: row.plan, limits: parseLimits(row.limits), timezone: row.timezone || 'UTC' };
+  return { plan: row.plan, limits: parseLimits(row.limits), timezone: resolveStoredTimezone(row.timezone || 'UTC').timezone };
 }
 
 export interface UsageEntry {
@@ -339,13 +342,20 @@ export async function checkManualBuildAllowed(db: Kysely<Database>, workspaceId:
     // every manual run, whatever its status). Plans with a positive limit keep that limit; an
     // existing edition always ends the exception.
     if (quota.limits.manual_builds_per_day === 0 && count < 3) {
-      const state = (await sql<{ has_edition: boolean; has_source: boolean }>`select
-        exists (select 1 from edition where workspace_id = ${workspaceId}) as has_edition,
-        (exists (select 1 from subscription where workspace_id = ${workspaceId} and ended_at is null)
-          or exists (select 1 from source_credential where workspace_id = ${workspaceId} and disconnected_at is null)
-          or exists (select 1 from newsletter_connection where workspace_id = ${workspaceId})
-          or exists (select 1 from forwarding_address where workspace_id = ${workspaceId})) as has_source
-      `.execute(db)).rows[0];
+      // Also cap the exception over a rolling 24 hours, so changing the time zone cannot move
+      // earlier attempts out of the day window and grant another three.
+      const rolling = Number((await sql<{ n: number }>`select count(*)::int as n from pipeline_run
+        where workspace_id = ${workspaceId} and origin = 'manual' and 'build' = any(requested_steps)
+          and created_at > ${new Date(now.getTime() - 24 * 3600_000)} and created_at <= ${now}`.execute(db)).rows[0]?.n ?? 0);
+      const state = rolling < 3
+        ? (await sql<{ has_edition: boolean; has_source: boolean }>`select
+            exists (select 1 from edition where workspace_id = ${workspaceId}) as has_edition,
+            (exists (select 1 from subscription where workspace_id = ${workspaceId} and ended_at is null)
+              or exists (select 1 from source_credential where workspace_id = ${workspaceId} and disconnected_at is null)
+              or exists (select 1 from newsletter_connection where workspace_id = ${workspaceId})
+              or exists (select 1 from forwarding_address where workspace_id = ${workspaceId})) as has_source
+          `.execute(db)).rows[0]
+        : null;
       if (state && !state.has_edition && state.has_source) return;
     }
     const reset = resetText(quota.timezone, now);
@@ -376,11 +386,12 @@ export async function loadQuotaExclusions(
   opts: { day: string; currentDay: string; timezone: string },
 ): Promise<Map<string, QuotaExclusionReason>> {
   if (!itemIds.length) return new Map();
+  const zone = resolveStoredTimezone(opts.timezone).timezone;
   const rows = (await sql<{ item_id: string; reason: QuotaExclusionReason }>`select item_id, reason from quota_exclusion
     where workspace_id = ${workspaceId} and item_id = any(${itemIds}::uuid[])
       and ((reason in ('newsletters', 'captures') and day = ${opts.day}::date)
         or (reason = 'model_tokens' and day = ${opts.day}::date
-          and (created_at at time zone ${opts.timezone})::date = ${opts.currentDay}::date))`.execute(db)).rows;
+          and (created_at at time zone ${zone})::date = ${opts.currentDay}::date))`.execute(db)).rows;
   return new Map(rows.map(row => [row.item_id, row.reason]));
 }
 

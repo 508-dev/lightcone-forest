@@ -635,11 +635,14 @@ step until setup is finished. Hosted readers never see model settings,
 model names or environment variables; the instance admin keeps the self-hosted first-run
 sequence. When reader schedules are on, choosing a time zone creates the default 06:00 local
 schedule; the reader can change it later under Settings → Delivery. When the plan's manual-build
-limit is 0, a workspace with no edition and at least one source may try up to 3 manual builds a
-day; every manual attempt counts, whatever its outcome, and plans with a positive limit are
-never exceeded. Once an edition exists the plan's limit applies. A thin edition from one or two
-quiet sources during a reader's first few editions (under 5) explains the quiet day and suggests
-adding a starter pack; all source kinds count.
+limit is 0, a workspace with no edition and at least one source may try up to 3 manual builds in
+both the workspace's current day and the rolling 24 hours; every manual attempt counts, whatever
+its outcome, and plans with a positive limit are never exceeded. Once an edition exists the
+plan's limit applies. Time zone values saved before migration 0044 are still read safely (aliases
+and casing resolve to canonical names, and unmappable values fall back to UTC), and the migration
+rewrites stored zones to canonical names. A thin edition from one or two quiet sources during a
+reader's first few editions (under 5) explains the quiet day and suggests adding a starter pack;
+all source kinds count.
 
 **Waitlist** mode shows an email-only form at `/signup` and `/waitlist`. Joining sends a
 confirmation mail (double opt-in); the entry is not confirmed until the link is used. The
