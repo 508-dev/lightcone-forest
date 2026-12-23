@@ -222,7 +222,7 @@ test('the certificate copy fails without touching the destination when Caddy has
     assert.equal(missing.code, 1);
     assert.match(missing.out, /no certificate for the MX host yet/);
     assert.deepEqual(await current(s), before);
-    for (const host of ['../../etc', 'a/b', '.hidden', 'a..b', '']) assert.equal((await copy(s, host)).code, host === '' ? 1 : 2, host);
+    for (const host of ['../../etc', 'a/b', '.hidden', 'a..b', '']) assert.equal((await copy(s, host)).code, 2, host);
   } finally { await cleanup(s); }
 });
 
