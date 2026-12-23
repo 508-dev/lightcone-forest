@@ -35,7 +35,7 @@ test('sign-in lands on Today; the checklist reflects real state with endpoints d
   const body = await response.text(), words = text(body);
   assert.doesNotMatch(body, /<script(?! type="module" src="\/static\/app.js")|style=/i);
   assert.match(words, /Make yesterday's edition/);
-  assert.match(body, /<input id="day" name="day" type="date" value="\d{4}-\d{2}-\d{2}" required>/);
+  assert.match(body, /<input id="day" name="day" type="date" value="\d{4}-\d{2}-\d{2}" required aria-describedby="day-hint">/);
   assert.doesNotMatch(body, anyRefresh, 'no run, no refresh');
   assert.match(words, /Language model test-chat at .* not answering\./);
   assert.match(words, /Embedding model test-embedding at .* not answering\./);
@@ -51,7 +51,7 @@ test('sign-in lands on Today; the checklist reflects real state with endpoints d
   for (const href of ['/settings/models', '/sources#hacker-news', '/sources#newsletters', '/sources#social', '/devices', '#make', '/feed-reader'])
     assert.match(body, new RegExp(`href="${href}"`));
   for (const step of ['hn', 'feeds', 'social', 'newsletters', 'enrich', 'signals', 'build'])
-    assert.match(body, new RegExp(`<button name="step" value="${step}"`));
+    assert.match(body, new RegExp(`<button class="btn btn--sm" name="step" value="${step}"`));
   assert.doesNotMatch(body, new RegExp(down.replace(/[/.]/g, '\\$&') + '.*user'), 'URL shown without credentials');
 
   // Subscribing to HN from Sources flips its item, and the secrets key flips Secrets.
@@ -183,9 +183,9 @@ test('when the runner did not start, Today says why, disables every run button, 
     ['migrations', /Run pnpm lf migrate first, then restart pnpm core/]] as const) {
     const a = await signedIn(t, `Today jobs off ${jobsOff}`, {enrich: enrichFor(models.url), jobsEnabled: false, jobsOff});
     const body = await a.browser.get('/today');
-    assert.match(body, /<button disabled>Make yesterday's edition<\/button>/);
+    assert.match(body, /<button class="btn btn--primary" disabled>Make yesterday's edition<\/button>/);
     for (const step of ['hn', 'feeds', 'social', 'newsletters', 'enrich', 'signals', 'build'])
-      assert.match(body, new RegExp(`<button name="step" value="${step}" disabled>`));
+      assert.match(body, new RegExp(`<button class="btn btn--sm" name="step" value="${step}" disabled>`));
     assert.match(text(body), reason);
     for (const values of [{day: '2026-03-04'}, {day: '2026-03-04', step: 'hn'}] as Record<string, string>[]) {
       const refused = await a.browser.post('/runs', values, a.csrf);

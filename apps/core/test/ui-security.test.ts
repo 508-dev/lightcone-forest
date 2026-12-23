@@ -224,7 +224,8 @@ function assertSafePage(path: string, response: Response, body: string, origin: 
   assert.equal(response.headers.get('content-security-policy'), CSP, path);
   assert.equal(response.headers.get('x-content-type-options'), 'nosniff', path);
   assert.equal(response.headers.get('referrer-policy'), 'same-origin', path);
-  assert.equal(response.headers.get('cache-control'), 'no-store', path);
+  // Pages are never cached. The stylesheet is revalidated by ETag (and cached for a year under its versioned URL).
+  assert.equal(response.headers.get('cache-control'), path === '/static/app.css' ? 'no-cache' : 'no-store', path);
   if (!(response.headers.get('content-type') ?? '').includes('text/html')) return;
   assert.match(body, /<script type="module" src="\/static\/app.js"><\/script>/, path);
   const dom = new JSDOM(body);

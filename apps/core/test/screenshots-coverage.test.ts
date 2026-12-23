@@ -73,6 +73,7 @@ describe('screenshot harness route coverage (#9)', () => {
       widths: [360, 768, 1280],
       schemes: ['light', 'dark'],
       firefoxBin: '/usr/bin/firefox',
+      problems: [{ page: 'today', state: 'done', scheme: 'light', js: true, issue: '360px overflow: <b>' }],
       shots: [
         {
           page: 'edition',
@@ -113,6 +114,7 @@ describe('screenshot harness route coverage (#9)', () => {
     assert.ok(html.includes('today--done-nojs--1280--dark.png'));
     assert.ok(html.includes('JS off'));
     assert.ok(!html.includes('<script>bad</script>'), 'contact sheet must escape labels');
+    assert.ok(html.includes('overflow: &lt;b&gt;') && !html.includes('<b>'), 'problems are listed and escaped');
   });
 
   it('extracts feedback paths from relative or any loopback-port href, ignoring foreign origins', () => {

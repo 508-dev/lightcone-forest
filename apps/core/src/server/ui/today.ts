@@ -8,7 +8,7 @@ import { validateDay } from '../../edition/window.ts';
 import { STEPS, ACTIVE_STATUSES, type StepName, type Run, type Step } from '../../pipeline/runs.ts';
 import { yesterdayInZone, labels as settingLabels } from './settings.ts';
 import { UiNotFound } from './system-actions.ts';
-import { html, join, page, notices, type Html } from './html.ts';
+import { html, join, page, notices, callout, statusBadge, type Html } from './html.ts';
 import { hiddenCsrf, formText, type UiContext, type UiEnv } from './context.ts';
 import type { Session } from '../../login-auth.ts';
 import { nearLimits, QuotaError } from '../../quotas.ts';
@@ -16,8 +16,6 @@ import { EmailNotVerifiedError } from '../../signup/verification.ts';
 
 const labels: Record<StepName,string> = {hn:'Fetch Hacker News',feeds:'Poll feeds',social:'Fetch Bluesky and Mastodon',
   newsletters:'Fetch newsletters',enrich:'Enrich the day',signals:'Social signals',build:'Build the edition'};
-const statusWords: Record<string,string> = {queued:'Waiting',running:'Running',cancelling:'Stopping',done:'Done',
-  skipped:'Skipped',failed:'Failed',cancelled:'Stopped'};
 const countWords: Record<string,string> = {fetched:'fetched',new:'new',stored:'stored',failed:'failed',enriched:'enriched',
   total:'total',duplicates:'already seen',stories:'stories',posts:'posts',matched:'matched to stories',topics:'topics',overLimit:'over limit'};
 /** Plain words for why runs can't start in this process. */
@@ -46,22 +44,22 @@ const stepCounts = (step: Step) => Object.entries(step.counts).map(([name, value
 export function runSection(session: Session, run: Run, steps: Step[], edition: RunEdition | undefined, zone: string): Html {
   const active = ACTIVE_STATUSES.includes(run.status);
   const when = (date: Date | null) => localTime(date, zone);
-  const result = statusWords[run.status] ?? run.status;
   return html`<section id="run-progress" tabindex="-1" aria-labelledby="run" ${active ? html`data-poll="/runs/${run.id}/progress"` : html``}>
     <h2 id="run">${active ? 'This run' : 'Last run'}: ${run.day}</h2>
-    <p data-result><strong>${result}.</strong>
+    <p data-result>${statusBadge(run.status)}<span class="sr">.</span>
     ${run.started_at ? html` Started ${when(run.started_at)}.` : html` Waiting to start.`}
     ${run.finished_at ? html` Finished ${when(run.finished_at)}.` : html``}
     ${edition ? html` <a href="/editions/${edition.id}">Read the edition: ${edition.title}</a>` : html``}</p>
-    ${active ? html`<p>This page updates until the run ends.</p>
-      ${run.status === 'cancelling' ? html`` : html`<form data-swap="#main" method="post" action="/runs/${run.id}/stop">${hiddenCsrf(session)}<button id="stop-run">Stop</button></form>`}` : html``}
-    <ol>${join(steps.map(step => html`<li><strong>${labels[step.name] ?? step.name}: ${statusWords[step.status] ?? step.status}</strong>
-      <p>${step.message}</p>${Object.keys(step.counts).length ? html`<p>${stepCounts(step)}</p>` : html``}</li>`))}</ol></section>`;
+    ${active ? html`<p class="hint">This page updates until the run ends.</p>
+      ${run.status === 'cancelling' ? html`` : html`<form data-swap="#main" method="post" action="/runs/${run.id}/stop">${hiddenCsrf(session)}<button class="btn btn--danger" id="stop-run">Stop</button></form>`}` : html``}
+    <ol class="steps">${join(steps.map(step => html`<li class="step step--${step.status}"><p class="step__name"><span>${labels[step.name] ?? step.name}<span class="sr">:</span></span> ${statusBadge(step.status)}</p>
+      <p class="step__note">${step.message}</p>${Object.keys(step.counts).length ? html`<p class="step__stats">${stepCounts(step)}</p>` : html``}</li>`))}</ol></section>`;
 }
 
+const mark = (done: boolean) => html`<span class="mark" aria-hidden="true">${done ? '✓' : '○'}</span>`;
 function modelLine(name: string, model: string, url: string, answering: boolean): Html {
-  return model && url ? html`<li>${answering ? '✓' : '○'} ${name} <code>${model}</code> at <code>${url}</code>: ${answering ? 'answering.' : 'not answering.'}</li>`
-    : html`<li>○ ${name}: not set.</li>`;
+  return model && url ? html`<li>${mark(answering)} ${name} <code>${model}</code> at <code>${url}</code>: ${answering ? 'answering.' : 'not answering.'}</li>`
+    : html`<li>${mark(false)} ${name}: not set.</li>`;
 }
 export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
   app.get('/runs/:id/progress', async c => {
@@ -126,38 +124,38 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const extension = data.tokens.filter(t => t.scopes.includes('ingest'));
     const reader = data.tokens.filter(t => t.scopes.includes('feed'));
     const item = (name: string, done: boolean, href: string, todo: string | Html, ready = 'Ready.') =>
-      html`<li>${done ? '✓' : '○'} <a href="${href}">${name}</a>: ${done ? ready : todo}</li>`;
+      html`<li class="${done ? 'is-done' : 'is-todo'}">${mark(done)} <a href="${href}">${name}</a>: ${done ? ready : todo}</li>`;
     const unverified = session.emailVerified === false;
     const disabled = enabled && !unverified ? html`` : html`disabled`;
     const modelsReady = !!(models.llm && models.embedding && health.llm && health.embedding);
     const packsPointer = !data.sources.some(s => s.kind === 'rss') && packs.length > 0;
     return c.html(page('Today', html`${notices(flash)}
-      ${notice ? html`<p class="notice" role="status">${notice.text} ${join(notice.keys.map((k, i) => html`${i ? ', ' : ''}${settingLabels[k] ?? k}`))}${notice.keys.length ? '.' : ''}</p>` : html``}
-      ${near.length ? html`<p class="notice" role="status">${quotaNotice} <a href="/settings/usage">See your usage</a>.</p>` : html``}
-      ${packsPointer ? html`<p class="notice" id="starter-packs-empty" role="status">No feeds yet. <a href="/sources#starter-packs">Choose a starter pack</a> to add a set of good feeds and folders in one click.</p>` : html``}
-      ${enabled ? html`` : html`<p class="notice" role="status">${jobsMessage(ctx.actions.jobsOff())}</p>`}
-      ${unverified ? html`<section class="notice" id="verify-email" role="status"><h2>Verify your email address</h2>
+      ${notice ? callout('warn', html`<p>${notice.text} ${join(notice.keys.map((k, i) => html`${i ? ', ' : ''}${settingLabels[k] ?? k}`))}${notice.keys.length ? '.' : ''}</p>`, 'status') : html``}
+      ${near.length ? callout('warn', html`<p>${quotaNotice} <a href="/settings/usage">See your usage</a>.</p>`, 'status') : html``}
+      ${packsPointer ? html`<div class="notice" id="starter-packs-empty" role="status"><p>No feeds yet. <a href="/sources#starter-packs">Choose a starter pack</a> to add a set of good feeds and folders in one click.</p></div>` : html``}
+      ${enabled ? html`` : callout('warn', html`<p>${jobsMessage(ctx.actions.jobsOff())}</p>`, 'status')}
+      ${unverified ? html`<section class="notice notice--warn" id="verify-email" role="status"><h2>Verify your email address</h2>
         <p>Editions can’t be made until your email address is verified. Check your inbox for the link we sent, or ask for another one.</p>
-        <form method="post" action="/verify/resend">${hiddenCsrf(session)}<button>Resend verification email</button></form></section>` : html``}
-      <section aria-labelledby="make"><h2 id="make">Make an edition</h2>
+        <form method="post" action="/verify/resend">${hiddenCsrf(session)}<button class="btn">Resend verification email</button></form></section>` : html``}
+      <section class="section" aria-labelledby="make"><h2 id="make">Make an edition</h2>
       <form data-swap="#main" method="post" action="/runs">${hiddenCsrf(session)}
-      <label for="day">Edition day (${zone})</label><input id="day" name="day" type="date" value="${day}" required>
-      <button ${disabled}>Make yesterday's edition</button>
-      <p>Yesterday is filled in. Pick another day to make that day's edition instead. This fetches every source, enriches the stories and builds the edition.</p>
-      <p id="schedule-status">${nextEditionText(schedule, enabled)}${session.isAdmin ? html` <a href="/settings/schedule">Change the schedule</a>` : readerSchedules ? html` <a href="/settings/my-schedule">Change the schedule</a>` : html``}${usage ? html` · <a href="/settings/usage">Usage</a>` : html``}</p>
-      <details><summary>Advanced</summary><p>Run one step on its own for the day above.</p>
-      <label for="refresh-hn"><input id="refresh-hn" type="checkbox" name="refreshHn" value="1"> Fetch Hacker News again even if that day is already complete</label>
-      <ul class="actions">${join(STEPS.map(name => html`<li><button name="step" value="${name}" ${disabled}>${labels[name]}</button></li>`))}</ul></details></form></section>
+      <div class="field"><label for="day">Edition day (${zone})</label><input id="day" name="day" type="date" value="${day}" required aria-describedby="day-hint">
+      <p class="hint" id="day-hint">Yesterday is filled in. Pick another day to make that day's edition instead. This fetches every source, enriches the stories and builds the edition.</p></div>
+      <div class="actions"><button class="btn btn--primary" ${disabled}>Make yesterday's edition</button></div>
+      <p class="hint" id="schedule-status">${nextEditionText(schedule, enabled)}${session.isAdmin ? html` <a href="/settings/schedule">Change the schedule</a>` : readerSchedules ? html` <a href="/settings/my-schedule">Change the schedule</a>` : html``}${usage ? html` · <a href="/settings/usage">Usage</a>` : html``}</p>
+      <details class="disclosure"><summary>Advanced</summary><p>Run one step on its own for the day above.</p>
+      <label class="choice choice--plain" for="refresh-hn"><input id="refresh-hn" type="checkbox" name="refreshHn" value="1"><span>Fetch Hacker News again even if that day is already complete</span></label>
+      <ul class="actions">${join(STEPS.map(name => html`<li><button class="btn btn--sm" name="step" value="${name}" ${disabled}>${labels[name]}</button></li>`))}</ul></details></form></section>
       ${data.run ? runSection(session, data.run, data.steps, data.runEdition, zone) : html``}
-      <section aria-labelledby="latest"><h2 id="latest">Latest edition</h2>${data.latest ? html`<p><a href="/editions/${data.latest.id}">${data.latest.title}</a> · ${data.latest.period} · built ${when(data.latest.updated_at)}</p><p><a href="/editions">All editions</a></p>` : html`<p>No edition yet. Press the button above to make one.</p>`}</section>
-      <section aria-labelledby="start"><h2 id="start">Getting started</h2>
-      <p>Connect a model, then the sources you want (you don't need every one), then make an edition.</p><ol>
-      <li>${modelsReady ? '✓' : '○'} ${session.isAdmin ? html`<a href="/settings/models">Connect a model</a>` : html`Connect a model`}: ${modelsReady ? 'Both models answer.' :
-        session.isAdmin ? 'Set a language model and an embedding model under Settings → Models.' : 'The instance admin sets them under Settings → Models.'}<ul>
+      <section class="section" aria-labelledby="latest"><h2 id="latest">Latest edition</h2>${data.latest ? html`<p><a href="/editions/${data.latest.id}">${data.latest.title}</a> · ${data.latest.period} · built ${when(data.latest.updated_at)}</p><p><a href="/editions">All editions</a></p>` : html`<p>No edition yet. Press the button above to make one.</p>`}</section>
+      <section class="section" aria-labelledby="start"><h2 id="start">Getting started</h2>
+      <p>Connect a model, then the sources you want (you don't need every one), then make an edition.</p><ol class="checklist">
+      <li class="${modelsReady ? 'is-done' : 'is-todo'}">${mark(modelsReady)} ${session.isAdmin ? html`<a href="/settings/models">Connect a model</a>` : html`Connect a model`}: ${modelsReady ? 'Both models answer.' :
+        session.isAdmin ? 'Set a language model and an embedding model under Settings → Models.' : 'The instance admin sets them under Settings → Models.'}<ul class="checklist">
         ${session.isAdmin ? modelLine('Language model', models.llm, models.llmUrl, health.llm) : html`<li>Language model: ${health.llm ? 'answering.' : 'not answering.'}</li>`}
         ${session.isAdmin ? modelLine('Embedding model', models.embedding, models.embeddingUrl, health.embedding) : html`<li>Embedding model: ${health.embedding ? 'answering.' : 'not answering.'}</li>`}
       </ul><p>Checked at most once a minute. Fetching works without models; enriching and building need both.</p></li>
-      <li>Sources<ul>
+      <li>Sources<ul class="checklist">
         ${item('Feeds', data.sources.some(s => s.kind === 'rss'), '/sources', packsPointer ? html`<a href="/sources#starter-packs">Choose a starter pack</a> or add a feed.` : 'Add a feed or import OPML.', 'Subscribed.')}
         ${item('Hacker News', data.sources.some(s => s.kind === 'hn'), '/sources#hacker-news', 'Subscribe on Sources & feeds.', 'Subscribed.')}
         ${item('Email newsletters', !!mailbox || forwarded, '/sources#newsletters', secrets ? 'Enter your mailbox details.' : 'Needs LF_SECRETS_KEY (see Secrets below).', 'Connected.')}
@@ -166,11 +164,11 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         ${item('Reddit extension', extension.some(t => t.last_used_at), '/devices', extension.length ? 'A device token exists but the extension has not used it yet.' : 'Add a device and paste its token into the extension.', 'Paired.')}
       </ul></li>
       ${item("Make yesterday's edition", !!data.latest, '#make', 'Not built yet. Use the button at the top of this page.', 'Built.')}
-      <li>${secrets ? '✓' : '○'} Secrets: ${secrets ? 'LF_SECRETS_KEY is set. Newsletters and social accounts can be connected.' : html`<code>LF_SECRETS_KEY</code> is not set, so newsletters, Bluesky and Mastodon are off. Run <code>pnpm lf secrets generate-key</code>, put the result in <code>LF_SECRETS_KEY</code> and restart the core.`}</li>
-      <li>✓ Database: up to date.</li>
+      <li class="${secrets ? 'is-done' : 'is-todo'}">${mark(secrets)} Secrets: ${secrets ? 'LF_SECRETS_KEY is set. Newsletters and social accounts can be connected.' : html`<code>LF_SECRETS_KEY</code> is not set, so newsletters, Bluesky and Mastodon are off. Run <code>pnpm lf secrets generate-key</code>, put the result in <code>LF_SECRETS_KEY</code> and restart the core.`}</li>
+      <li class="is-done">${mark(true)} Database: up to date.</li>
       ${item('A feed reader', reader.some(t => t.last_used_at), '/feed-reader', reader.length ? 'A feed link exists but no reader has fetched it yet.' : 'Create a feed link to read editions in your feed reader.', 'Subscribed.')}
       </ol></section>
-      <details><summary>How this works</summary>
+      <details class="disclosure"><summary>How this works</summary>
       <p>${readerSchedules ? html`Nothing runs on its own unless this workspace's schedule is on` : html`Nothing runs on its own unless the instance admin turns on this workspace's schedule (Settings → Schedule)`}: then the edition for yesterday is made every day at a set time, with the same steps as the button. Otherwise each step runs only when you press a button here.</p>
       <ul>
         <li><strong>${labels.hn}</strong> reads that day's Hacker News front page (a UTC day) with its comments. A day that is already complete is not fetched again.</li>
