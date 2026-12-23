@@ -8,6 +8,7 @@ import { ExportImportError, MAX_IMPORT_ZIP_BYTES } from '../../account/import.ts
 import { UiForbidden } from './system-actions.ts';
 import { LIMIT_KEYS, LIMIT_LABELS } from '../../quotas.ts';
 import { MAIL_ENV, MailSettingsError, type MailField } from '../../mail/settings.ts';
+import { MAX_SIGNUP_GLOBAL_HOURLY_LIMIT, SIGNUP_GLOBAL_LIMIT_ENV, PRIVACY_ENV, TERMS_ENV } from '../../signup/settings.ts';
 
 const labels = { signup: 'Signup', billing: 'Billing', quotas: 'Quotas', reader_schedules: 'Reader schedules', packs: 'Starter packs', shared_prefetch: 'Shared sources in the background', search_indexing: 'Search indexing' };
 const outcomeLabels: Record<string, string> = {
@@ -22,6 +23,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const fetching = await ctx.actions.instanceFetchPolicy(session);
     const prefetch = await ctx.actions.instancePrefetch(session);
     const mail = await ctx.actions.mailView(session);
+    const signupSettings = await ctx.actions.signupSettings(session);
     const flash = await ctx.auth.takeFlash(session);
     const mailErrors = flash.errors ?? {};
     const mailValues = flash.values ?? {};
@@ -34,7 +36,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       : html`Not set.`;
     return c.html(page('Instance', html`${notices(flash)}
       <p><a href="/admin">Operator console</a> · Accounts, plan usage and instance health.</p>
-      <p>These settings apply to the whole instance. Signup and billing are reserved for future features.</p>
+      <p>These settings apply to the whole instance. Signup defaults to closed, and needs mail to be opened; billing is off and reserved for future work.</p>
       <form method="post">${hiddenCsrf(session)}
       ${join(FEATURE_KEYS.map(key => {
         const overridden = view.environment.includes(key);
@@ -42,8 +44,14 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         const options = key === 'signup' ? ['closed', 'waitlist', 'open'] : ['off', 'on'];
         return html`<label for="${key}">${labels[key]}</label><select id="${key}" name="${key}" ${overridden ? html`disabled` : html``}>
           ${join(options.map(option => html`<option value="${option}" ${value === option ? html`selected` : html``}>${option}</option>`))}</select>
+          ${key === 'signup' && !signupSettings.mailConfigured ? html`<p id="signup-mail-note">Mail is not set up, so signup and the waitlist can't be opened. Set up mail below first.</p>` : html``}
           ${overridden ? html`<p>Set by the environment (${FEATURE_ENV[key]}).</p>` : html``}`;
-      }))}<button>Save</button></form>
+      }))}
+      <label for="signup-global-limit">Signups allowed per hour (all addresses)</label>
+      <input id="signup-global-limit" name="signupGlobalHourlyLimit" type="number" min="0" max="${MAX_SIGNUP_GLOBAL_HOURLY_LIMIT}" value="${signupSettings.globalLimit.value}" ${signupSettings.globalLimit.environment ? html`disabled` : html``}>
+      <p>${signupSettings.globalLimit.environment ? html`Set by the environment (${SIGNUP_GLOBAL_LIMIT_ENV}).` : html`A brake for a signup flood; 0 pauses new signups. Self-serve accounts only.`}</p>
+      <p>Terms and privacy links for the signup page are set from the environment (${TERMS_ENV}, ${PRIVACY_ENV}); leave both unset to hide the checkbox.</p>
+      <button>Save</button></form>
       <p>Search indexing is off by default: the core serves a deny-all <code>/robots.txt</code>, sends <code>X-Robots-Tag: noindex, nofollow</code> on every response and adds a robots meta tag to pages. Turn it on only if you want search engines to index this instance.</p>
       <section><h2>Fetching</h2>
         <form method="post" action="/settings/instance/fetching">${hiddenCsrf(session)}
@@ -263,8 +271,21 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     if (!['closed', 'waitlist', 'open'].includes(signup) || billing === null || quotas === null || reader_schedules === null || packs === null || shared_prefetch === null || search_indexing === null) {
       await ctx.auth.flash(session, { message: 'Choose a valid setting.' });
     } else {
-      await ctx.actions.saveInstanceFeatures(session, { signup, billing, quotas, reader_schedules, packs, shared_prefetch, search_indexing } as Features);
-      await ctx.auth.flash(session, { message: 'Instance settings saved.' });
+      try {
+        await ctx.actions.saveInstanceFeatures(session, { signup, billing, quotas, reader_schedules, packs, shared_prefetch, search_indexing } as Features);
+        const current = await ctx.actions.signupSettings(session);
+        const rawLimit = formText(form, 'signupGlobalHourlyLimit');
+        if (!current.globalLimit.environment && rawLimit.trim() !== '') {
+          await ctx.actions.saveSignupGlobalLimit(session, rawLimit);
+        }
+        await ctx.auth.flash(session, { message: 'Instance settings saved.' });
+      } catch (error) {
+        if (error instanceof Error && /^Set up mail/.test(error.message)) {
+          await ctx.auth.flash(session, { errors: { signup: error.message } });
+        } else if (error instanceof Error && /^Signups per hour/.test(error.message)) {
+          await ctx.auth.flash(session, { errors: { 'signup-global-limit': error.message } });
+        } else throw error;
+      }
     }
     return c.redirect('/settings/instance', 303);
   });

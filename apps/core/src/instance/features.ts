@@ -2,6 +2,7 @@ import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import { DEFAULT_TIME, latestPastSlot } from '../schedule.ts';
 import { quotasFeatureValue } from '../quotas.ts';
+import { resolveMailSettings } from '../mail/settings.ts';
 
 export const FEATURE_KEYS = ['signup', 'billing', 'quotas', 'reader_schedules', 'packs', 'shared_prefetch', 'search_indexing'] as const;
 export type FeatureKey = typeof FEATURE_KEYS[number];
@@ -113,6 +114,11 @@ export async function features(db: Kysely<Database>, env: NodeJS.ProcessEnv = pr
 export async function saveFeatures(db: Kysely<Database>, input: Features, userId: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const normalized = { ...FEATURE_DEFAULTS, ...input };
   for (const key of FEATURE_KEYS) if (!valid(key, normalized[key])) throw new Error('Choose a valid setting.');
+  // Opening signup or the waitlist needs mail: verification and confirmation links go by email.
+  if (env[FEATURE_ENV.signup] === undefined && normalized.signup !== 'closed') {
+    const mail = await resolveMailSettings(db, env);
+    if (!mail.config) throw new Error('Set up mail before opening signup or the waitlist.');
+  }
   await db.transaction().execute(async trx => {
     await sql`select pg_advisory_xact_lock(5151, 8)`.execute(trx);
     for (const key of FEATURE_KEYS) {

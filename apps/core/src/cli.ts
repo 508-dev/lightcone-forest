@@ -42,6 +42,7 @@ import { ACCOUNT_SORTS, accountView, errorSummary24h, findAccountId, listAccount
 import { assignWorkspacePlanCli, suspendAccount, unsuspendAccount } from './console/actions.ts';
 import { runChecks } from './operations/check.ts';
 import { sendTestMessage } from './mail/send.ts';
+import { inviteWaitlist, listWaitlist, removeWaitlistByOperator } from './signup/waitlist.ts';
 
 const USAGE = `Lightcone Forest CLI (lf)
 
@@ -93,6 +94,11 @@ const USAGE = `Lightcone Forest CLI (lf)
   lf fetch-policy add <host>          never fetch a host or its subdomains
   lf fetch-policy remove <host>       remove a host from the opt-out list
   lf mail test <address>              send a test message with the saved mail settings
+  lf waitlist list                    list waitlist entries with their dates
+  lf waitlist invite --oldest N | --email E ... | --id ID ...
+                                    invite confirmed waitlist entries (oldest N or chosen)
+  lf waitlist remove --email E | --id ID
+                                    remove a waitlist entry and send the confirmation
   lf bootstrap                       create roles/schemas (superuser; idempotent)
   lf upgrade-names                   [--rename-existing-roles SUFFIX | --replace-unused-roles]
                                     one-time rename of a database from before the rename:
@@ -416,6 +422,39 @@ export async function main(): Promise<void> {
       else {
         console.error(`Test message not sent: ${result.message}`);
         process.exitCode = 1;
+      }
+    } finally { await pool.end(); }
+    return;
+  }
+
+  if (command === 'waitlist') {
+    const sub = positional[1];
+    if (!sub) throw new Error(`waitlist requires a subcommand\n${USAGE}`);
+    const pool = createPool(config.db, config.db.system);
+    try {
+      const db = createKysely(pool);
+      if (sub === 'list') {
+        printJson(await listWaitlist(db));
+      } else if (sub === 'invite') {
+        const oldestRaw = one(flags, 'oldest') ?? one(flags, 'count');
+        const ids = all(flags, 'id');
+        const emails = all(flags, 'email');
+        if (oldestRaw === undefined && !ids.length && !emails.length) emails.push(...positional.slice(2));
+        if (oldestRaw !== undefined && (ids.length || emails.length)) throw new Error('Use either --oldest N or chosen entries, not both.');
+        let oldest: number | undefined;
+        if (oldestRaw !== undefined) {
+          if (!/^\d+$/.test(oldestRaw)) throw new Error('Use --oldest N with a whole number.');
+          oldest = Number(oldestRaw);
+        }
+        printJson(await inviteWaitlist(db, { ...(oldest !== undefined ? { oldest } : {}), ids, emails, actorUserId: null, source: 'cli' }));
+      } else if (sub === 'remove') {
+        const id = one(flags, 'id');
+        const email = one(flags, 'email') ?? positional[2];
+        if (!id && !email) throw new Error('waitlist remove requires --email E or --id ID');
+        const result = await removeWaitlistByOperator(db, { id, email }, { actorUserId: null, source: 'cli' });
+        printJson({ removed: true, id: result.id, email: result.email });
+      } else {
+        throw new Error(`unknown waitlist command: ${sub}\n${USAGE}`);
       }
     } finally { await pool.end(); }
     return;

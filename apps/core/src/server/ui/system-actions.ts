@@ -51,6 +51,7 @@ import { checkSocialAccountAllowed, listPlans, workspaceUsage, type WorkspaceUsa
 import { fetchPolicy, saveFetchPolicy, type FetchPolicy } from '../../instance/fetch-policy.ts';
 import { describeMailSettings, resolveMailSettings, saveMailSettings as saveSmtpSettings, type MailInput } from '../../mail/settings.ts';
 import { recentMailCounts, sendTestMessage } from '../../mail/send.ts';
+import { describeSignupGlobalLimit, saveSignupGlobalLimit, signupLegal } from '../../signup/settings.ts';
 import { deleteAccount as deleteAccountInDb, isLastInstanceAdmin } from '../../account/delete.ts';
 import { exportAccount } from '../../account/export.ts';
 import { importAccountExport } from '../../account/import.ts';
@@ -247,6 +248,30 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       await requireAdmin(session);
       await saveFeatures(systemDb,input,session.userId);
       await syncPrefetchSchedule(systemDb);
+    },
+    async signupSettings(session:Session) {
+      await requireAdmin(session);
+      const [globalLimit, mail] = await Promise.all([describeSignupGlobalLimit(systemDb), resolveMailSettings(systemDb)]);
+      return { globalLimit, mailConfigured: mail.config !== null, legal: signupLegal() };
+    },
+    async saveSignupGlobalLimit(session:Session, raw:unknown) {
+      await requireAdmin(session);
+      return saveSignupGlobalLimit(systemDb, raw, session.userId);
+    },
+    async waitlistAdminView(session:Session) {
+      await requireAdmin(session);
+      const { listWaitlist } = await import('../../signup/waitlist.ts');
+      return listWaitlist(systemDb);
+    },
+    async inviteWaitlist(session:Session, opts: { oldest?: number; ids?: string[] }) {
+      await requireAdmin(session);
+      const { inviteWaitlist } = await import('../../signup/waitlist.ts');
+      return inviteWaitlist(systemDb, { ...opts, actorUserId: session.userId, source: 'console' });
+    },
+    async removeWaitlist(session:Session, selector: { id?: string; email?: string }) {
+      await requireAdmin(session);
+      const { removeWaitlistByOperator } = await import('../../signup/waitlist.ts');
+      return removeWaitlistByOperator(systemDb, selector, { actorUserId: session.userId, source: 'console' });
     },
     async instancePrefetch(session:Session) {
       await requireAdmin(session);

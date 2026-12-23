@@ -313,6 +313,15 @@ export const EXCLUDED_ROUTES: Readonly<Record<string, string>> = {
   '/admin': 'Operator console for the instance admin, not part of the reader demo.',
   '/admin/accounts': 'Operator console account list for the instance admin, with operator-only account data.',
   '/admin/accounts/:id': 'Operator console account detail for a dynamic account id not in the reader demo.',
+  '/admin/waitlist': 'Operator console waitlist for the instance admin, with operator-only waitlist data.',
+  '/signup': 'Self-serve signup is closed by default in the demo and redirects to mail setup if opened without mail.',
+  '/waitlist': 'Waitlist is closed by default in the demo and needs mail configured.',
+  '/forgot-password': 'Public password-reset form needs mail configured (hidden or unavailable without it).',
+  '/reset/:token': 'Password-reset page requires a live one-time token sent by mail; not part of the seeded demo.',
+  '/verify/:token': 'Email verification page requires a live one-time token sent by mail; not part of the seeded demo.',
+  '/verify/resend': 'Public resend-verification form needs mail configured and an unverified account; not in the demo.',
+  '/waitlist/confirm/:token': 'Waitlist confirmation page requires a live one-time token sent by mail; not part of the seeded demo.',
+  '/waitlist/remove/:token': 'Waitlist removal page requires a live removal token from a waitlist mail; not part of the seeded demo.',
 };
 
 /** Exact filename format required by #9: `page--state--width--scheme.png`. */

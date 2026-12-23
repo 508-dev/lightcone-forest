@@ -17,6 +17,7 @@ export interface AccountRow {
   id: string;
   email: string;
   created_at: Date;
+  verified_at: Date | null;
   plan: string;
   /** Reserved for billing (#34); always null until then. */
   billing_status: string | null;
@@ -84,7 +85,7 @@ export async function listAccounts(
   const order = columns[sort as AccountSort];
   const direction = dir === 'desc' ? sql`desc` : sql`asc`;
   const rows = (await sql<AccountRow>`
-    select u.id, l.email, l.created_at, w.plan,
+    select u.id, l.email, l.created_at, l.email_verified_at as verified_at, w.plan,
       null::text as billing_status,
       (select max(e.created_at) from edition e where e.workspace_id = u.workspace_id) as last_edition_at,
       (select count(*)::int from membership m where m.user_id = u.id) as workspaces,
@@ -119,7 +120,7 @@ export async function findAccountId(db: Kysely<Database>, identifier: string): P
 /** The account facts shown on its detail page; no workspace content. */
 export async function getAccount(db: Kysely<Database>, userId: string): Promise<AccountDetailRow | null> {
   const row = (await sql<AccountDetailRow>`
-    select u.id, l.email, l.created_at, w.plan,
+    select u.id, l.email, l.created_at, l.email_verified_at as verified_at, w.plan,
       null::text as billing_status,
       (select max(e.created_at) from edition e where e.workspace_id = u.workspace_id) as last_edition_at,
       (select count(*)::int from membership m where m.user_id = u.id) as workspaces,
@@ -267,6 +268,22 @@ export async function errorSummary24h(db: Kysely<Database>, now: Date = new Date
     where created_at >= ${since} and created_at <= ${now}
     group by code
     order by count desc, code asc
+  `.execute(db)).rows;
+}
+
+/** Waitlist entries for the operator console: email and dates only, never any other data. */
+export interface WaitlistConsoleRow {
+  id: string;
+  email: string;
+  created_at: Date;
+  confirmed_at: Date | null;
+  invited_at: Date | null;
+}
+
+export async function listWaitlistEntries(db: Kysely<Database>): Promise<WaitlistConsoleRow[]> {
+  return (await sql<WaitlistConsoleRow>`
+    select id, email, created_at, confirmed_at, invited_at from waitlist_entry
+    order by created_at, id
   `.execute(db)).rows;
 }
 

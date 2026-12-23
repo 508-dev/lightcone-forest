@@ -12,6 +12,7 @@ import { html, join, page, notices, type Html } from './html.ts';
 import { hiddenCsrf, formText, type UiContext, type UiEnv } from './context.ts';
 import type { Session } from '../../login-auth.ts';
 import { nearLimits, QuotaError } from '../../quotas.ts';
+import { EmailNotVerifiedError } from '../../signup/verification.ts';
 
 const labels: Record<StepName,string> = {hn:'Fetch Hacker News',feeds:'Poll feeds',social:'Fetch Bluesky and Mastodon',
   newsletters:'Fetch newsletters',enrich:'Enrich the day',signals:'Social signals',build:'Build the edition'};
@@ -126,7 +127,8 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const reader = data.tokens.filter(t => t.scopes.includes('feed'));
     const item = (name: string, done: boolean, href: string, todo: string | Html, ready = 'Ready.') =>
       html`<li>${done ? '✓' : '○'} <a href="${href}">${name}</a>: ${done ? ready : todo}</li>`;
-    const disabled = enabled ? html`` : html`disabled`;
+    const unverified = session.emailVerified === false;
+    const disabled = enabled && !unverified ? html`` : html`disabled`;
     const modelsReady = !!(models.llm && models.embedding && health.llm && health.embedding);
     const packsPointer = !data.sources.some(s => s.kind === 'rss') && packs.length > 0;
     return c.html(page('Today', html`${notices(flash)}
@@ -134,6 +136,9 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       ${near.length ? html`<p class="notice" role="status">${quotaNotice} <a href="/settings/usage">See your usage</a>.</p>` : html``}
       ${packsPointer ? html`<p class="notice" id="starter-packs-empty" role="status">No feeds yet. <a href="/sources#starter-packs">Choose a starter pack</a> to add a set of good feeds and folders in one click.</p>` : html``}
       ${enabled ? html`` : html`<p class="notice" role="status">${jobsMessage(ctx.actions.jobsOff())}</p>`}
+      ${unverified ? html`<section class="notice" id="verify-email" role="status"><h2>Verify your email address</h2>
+        <p>Editions can’t be made until your email address is verified. Check your inbox for the link we sent, or ask for another one.</p>
+        <form method="post" action="/verify/resend">${hiddenCsrf(session)}<button>Resend verification email</button></form></section>` : html``}
       <section aria-labelledby="make"><h2 id="make">Make an edition</h2>
       <form data-swap="#main" method="post" action="/runs">${hiddenCsrf(session)}
       <label for="day">Edition day (${zone})</label><input id="day" name="day" type="date" value="${day}" required>
@@ -186,7 +191,7 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       if (step && !STEPS.includes(step as StepName)) throw new Error('invalid step');
       run = await ctx.actions.requestRun(session, day, step ? [step as StepName] : STEPS, formText(form, 'refreshHn') === '1');
     } catch (error) {
-      await ctx.auth.flash(session, {message: error instanceof QuotaError ? error.message :
+      await ctx.auth.flash(session, {message: error instanceof QuotaError || error instanceof EmailNotVerifiedError ? error.message :
         ctx.actions.jobsEnabled() ? 'Could not start. Check the date and try again.' :
         `Could not start. ${text(jobsMessage(ctx.actions.jobsOff()))}`});
       return c.redirect('/today', 303);
