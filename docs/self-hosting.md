@@ -634,10 +634,12 @@ Returning to `/start`, signing in again or opening Today mid-way lands on the ne
 step until setup is finished. Hosted readers never see model settings,
 model names or environment variables; the instance admin keeps the self-hosted first-run
 sequence. When reader schedules are on, choosing a time zone creates the default 06:00 local
-schedule; the reader can change it later under Settings → Delivery. A new workspace's first
-edition build is allowed even when the plan's manual-build limit is 0, still counts as a manual
-build, and later manual builds keep the plan's limit. A thin edition from one or two quiet
-sources explains the quiet day and suggests adding a starter pack.
+schedule; the reader can change it later under Settings → Delivery. When the plan's manual-build
+limit is 0, a workspace with no edition and at least one source may try up to 3 manual builds a
+day; every manual attempt counts, whatever its outcome, and plans with a positive limit are
+never exceeded. Once an edition exists the plan's limit applies. A thin edition from one or two
+quiet sources during a reader's first few editions (under 5) explains the quiet day and suggests
+adding a starter pack; all source kinds count.
 
 **Waitlist** mode shows an email-only form at `/signup` and `/waitlist`. Joining sends a
 confirmation mail (double opt-in); the entry is not confirmed until the link is used. The

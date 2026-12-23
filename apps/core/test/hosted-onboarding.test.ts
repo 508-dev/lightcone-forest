@@ -5,10 +5,11 @@ import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { sql } from 'kysely';
-import { JSDOM } from 'jsdom';
+import { JSDOM, VirtualConsole } from 'jsdom';
 import { setupTestDb, teardownTestDb, createWorkspaceUser, type TestDb } from './helpers.ts';
 import { signedIn, fakeModels, enrichFor, waitFor, assertCsrf, PASSWORD } from './run-fixtures.ts';
-import { Browser, field } from './ui-helpers.ts';
+import { Browser, field, formValues } from './ui-helpers.ts';
+import { hashToken } from '../src/tokens.ts';
 import { FakeSmtp } from './fake-smtp.ts';
 import { createApp } from '../src/server/app.ts';
 import { readConfig } from '../src/config.ts';
@@ -199,8 +200,14 @@ test('hosted sequence never shows model settings or the word "model", env vars, 
     assert.match(runLoc, /^\/start\/first-edition\?run=/);
     pages.push(['/start/first-edition (building)', await reader.browser.get(runLoc)]);
 
-    // Failed run whose stored step message explicitly mentions "model" and "Settings → Models".
+    // Running step with a model-related message (mutation M11): hosted readers see safe copy, not the raw log.
     const runId = new URL(runLoc, 'http://127.0.0.1').searchParams.get('run')!;
+    await sql`update pipeline_run set status = 'running' where id = ${runId}`.execute(t.systemDb);
+    await sql`update pipeline_step set status = 'running', message = 'The language model endpoint did not answer. Check Settings → Models.'
+      where run_id = ${runId} and name = 'enrich'`.execute(t.systemDb);
+    pages.push(['/start/first-edition (running model text)', await reader.browser.get(runLoc)]);
+
+    // Failed run whose stored step message explicitly mentions "model" and "Settings → Models".
     await sql`update pipeline_run set status = 'failed', finished_at = now() where id = ${runId}`.execute(t.systemDb);
     await sql`update pipeline_step set status = 'failed', message = 'The language model endpoint did not answer. Check Settings → Models.'
       where run_id = ${runId} and name = 'enrich'`.execute(t.systemDb);
@@ -321,6 +328,55 @@ test('re-entry via /start lands on the exact next incomplete step, and unverifie
   }
 });
 
+test('sign-in redirects respect admins, unverified readers, explicit next and the verify link', async () => {
+  await setHostedMode(true);
+  try {
+    const loginAs = async (app: Browser['app'], email: string, next?: string) => {
+      const b = new Browser(app);
+      const csrf = field(await b.get('/login'), 'csrf');
+      const res = await b.post('/login', { email, password: PASSWORD, ...(next === undefined ? {} : { next }) }, csrf);
+      return { browser: b, res };
+    };
+
+    // An explicit next wins over hosted onboarding (M13).
+    const reader = await signedIn(t, 'Sign in next reader', { enrich: enrichFor(models.url), jobsEnabled: true });
+    const explicit = await loginAs(reader.app, reader.email, '/editions');
+    assert.equal(explicit.res.status, 303);
+    assert.equal(explicit.res.headers.get('location'), '/editions');
+
+    // Default next /today enters onboarding for a verified hosted reader with no sources.
+    const defaultNext = await loginAs(reader.app, reader.email, '/today');
+    assert.equal(defaultNext.res.headers.get('location'), '/start');
+
+    // An unverified hosted reader stays on Today so the verification notice comes first (M5).
+    await sql`update login_identity set email_verified_at = null where user_id = ${reader.userId}`.execute(t.systemDb);
+    const unverified = await loginAs(reader.app, reader.email, '/today');
+    assert.equal(unverified.res.status, 303);
+    assert.equal(unverified.res.headers.get('location'), '/today');
+
+    // Hosted admins keep the self-hosted flow and land on Today (M6 / M10).
+    const admin = await signedIn(t, 'Sign in hosted admin', { enrich: enrichFor(models.url), jobsEnabled: true });
+    await sql`update app_user set is_admin = true where id = ${admin.userId}`.execute(t.systemDb);
+    const adminLogin = await loginAs(admin.app, admin.email, '/today');
+    assert.equal(adminLogin.res.status, 303);
+    assert.equal(adminLogin.res.headers.get('location'), '/today');
+
+    const token = `review-admin-verify-${process.pid}`;
+    await sql`insert into setup_token(user_id, token_hash, purpose, expires_at)
+      values (${admin.userId}, ${hashToken(token)}, 'verify', now() + interval '1 hour')`.execute(t.systemDb);
+    const verifyCsrf = field(await admin.browser.get(`/verify/${token}`), 'csrf');
+    const verified = await admin.browser.post(`/verify/${token}`, {}, verifyCsrf);
+    assert.equal(verified.status, 200, 'verifying as an admin does not redirect into onboarding');
+    assert.equal(verified.headers.get('location'), null);
+    const verifiedBody = await verified.text();
+    assert.match(verifiedBody, /Email verified/);
+    assert.doesNotMatch(verifiedBody, /next=%2Fstart/, 'an admin is not sent to hosted onboarding from the verify link');
+    assert.match(verifiedBody, /href="\/login"/);
+  } finally {
+    await setHostedMode(false);
+  }
+});
+
 test('Step 1 supports OPML import and single feed URL discovery', async () => {
   await setHostedMode(true);
   const feedXml = `<?xml version="1.0"?><rss version="2.0"><channel><title>Harbor Gazette</title>
@@ -396,12 +452,13 @@ test('Step 2 time zone: works without JS with sensible default, enhances with ap
       aliasDom.window.Intl.DateTimeFormat = function (...args: unknown[]) {
         const inst = new (orig as unknown as new (...a: unknown[]) => Intl.DateTimeFormat)(...args);
         const resolved = inst.resolvedOptions.bind(inst);
-        inst.resolvedOptions = () => ({ ...resolved(), timeZone: 'Asia/Calcutta' });
+        inst.resolvedOptions = () => ({ ...resolved(), timeZone: 'Pacific/UnknownTestZone' });
         return inst;
       } as unknown as typeof Intl.DateTimeFormat;
       aliasDom.window.eval(appJs);
       const aliasSelect = aliasDom.window.document.querySelector('select#timezone') as HTMLSelectElement;
-      assert.equal(aliasSelect.value, 'Asia/Calcutta', 'an unrecognised browser zone is added rather than silently left on UTC');
+      assert.equal(aliasSelect.value, 'Pacific/UnknownTestZone', 'an unrecognised browser zone is added rather than silently left on UTC');
+      assert.ok([...aliasSelect.options].some(option => option.value === 'Pacific/UnknownTestZone'), 'the option is appended to the select');
     } finally { aliasDom.window.close(); }
 
     // Submit the time zone -> saves setting AND ensures default 06:00 schedule in that zone.
@@ -420,6 +477,109 @@ test('Step 2 time zone: works without JS with sensible default, enhances with ap
       assert.equal(sel.value, 'America/Chicago');
       assert.equal(sel.hasAttribute('data-local-timezone'), false);
     } finally { revisit.window.close(); }
+  } finally {
+    await setHostedMode(false);
+  }
+});
+
+test('time zone validation rejects offsets, wrong case, POSIX names and control characters, and maps legacy aliases', async () => {
+  await setHostedMode(true, { readerSchedules: true });
+  try {
+    const storedZone = async (ws: string) => (await sql<{ value: unknown }>`select value from workspace_setting
+      where workspace_id=${ws} and key='edition.timezone'`.execute(t.systemDb)).rows[0]?.value;
+    const reader = await signedIn(t, 'Hosted timezone validation reader', { enrich: enrichFor(models.url), jobsEnabled: true });
+    await reader.browser.post('/start/sources', { hn: '1' }, reader.csrf);
+
+    for (const bad of ['+05:00', 'europe/london', 'EST5EDT', 'GMT', 'Etc/GMT+5', 'Mars/Phobos', 'UTC+5', '"><script>alert(1)</script>']) {
+      const res = await reader.browser.post('/start/timezone', { timezone: bad }, reader.csrf);
+      assert.equal(res.status, 303, bad);
+      assert.equal(res.headers.get('location'), '/start/timezone', bad);
+      assert.equal(await storedZone(reader.workspaceId), undefined, `${bad} is not stored`);
+    }
+    const errorPage = await reader.browser.get('/start/timezone');
+    assert.match(errorPage, /Choose a time zone from the list/);
+    assert.doesNotMatch(errorPage, /<script>alert/);
+
+    const nul = await reader.browser.post('/start/timezone', { timezone: 'Europe/Berlin\u0000' }, reader.csrf);
+    assert.equal(nul.status, 400, 'control characters give a 400, not a 500');
+    assert.equal(await storedZone(reader.workspaceId), undefined);
+    assert.match(await nul.text(), /Choose a time zone from the list\./);
+    const control = await reader.browser.post('/start/timezone', { timezone: 'Europe/Berlin\u0007' }, reader.csrf);
+    assert.equal(control.status, 400);
+
+    const valid = await reader.browser.post('/start/timezone', { timezone: 'Europe/Berlin' }, reader.csrf);
+    assert.equal(valid.headers.get('location'), '/start/extras');
+    assert.equal(await storedZone(reader.workspaceId), 'Europe/Berlin');
+    const alias = await reader.browser.post('/start/timezone', { timezone: 'Asia/Kolkata' }, reader.csrf);
+    assert.equal(alias.headers.get('location'), '/start/extras');
+    assert.equal(await storedZone(reader.workspaceId), 'Asia/Kolkata',
+      'a legacy alias is stored as the modern canonical name Postgres accepts');
+
+    // Settings → Edition shares the same validator and rejects control characters without a 500.
+    const settingsReader = await signedIn(t, 'Hosted timezone settings reader', { enrich: enrichFor(models.url), jobsEnabled: true });
+    const editionPath = '/settings/edition';
+    const invalidSettings = formValues(await settingsReader.browser.get(editionPath), editionPath);
+    invalidSettings['edition.timezone'] = '+05:00';
+    await settingsReader.browser.post(editionPath, invalidSettings, invalidSettings.csrf!);
+    assert.match(await settingsReader.browser.get(editionPath), /Time zone: choose a time zone from the list\./);
+    const settingsStored = async (ws: string) => (await sql<{ value: unknown }>`select value from workspace_setting
+      where workspace_id=${ws} and key='edition.timezone'`.execute(t.systemDb)).rows[0]?.value;
+    assert.equal(await settingsStored(settingsReader.workspaceId), undefined);
+    const validSettings = formValues(await settingsReader.browser.get(editionPath), editionPath);
+    validSettings['edition.timezone'] = 'Asia/Tokyo';
+    await settingsReader.browser.post(editionPath, validSettings, validSettings.csrf!);
+    assert.equal(await settingsStored(settingsReader.workspaceId), 'Asia/Tokyo');
+    const nulSettings = formValues(await settingsReader.browser.get(editionPath), editionPath);
+    nulSettings['edition.timezone'] = 'Asia/Tokyo\u0000';
+    const nulRes = await settingsReader.browser.post(editionPath, nulSettings, nulSettings.csrf!);
+    assert.equal(nulRes.status, 400);
+    assert.equal(await settingsStored(settingsReader.workspaceId), 'Asia/Tokyo');
+  } finally {
+    await setHostedMode(false);
+  }
+});
+
+test('saving a time zone never overrides a custom or already-run schedule, but creates a missing default', async () => {
+  await setHostedMode(true, { readerSchedules: true });
+  try {
+    const schedule = async (ws: string) => (await sql<{ enabled: boolean; local_time: string; last_day: string | null; last_outcome: string | null }>`
+      select enabled, local_time, last_day, last_outcome from edition_schedule where workspace_id=${ws}`.execute(t.systemDb)).rows[0];
+    const reader = await signedIn(t, 'Schedule override reader', { enrich: enrichFor(models.url), jobsEnabled: true });
+    await reader.browser.post('/start/sources', { hn: '1' }, reader.csrf);
+    await reader.browser.post('/start/timezone', { timezone: 'Europe/Berlin' }, reader.csrf);
+    assert.equal((await schedule(reader.workspaceId))!.enabled, true);
+    assert.equal((await schedule(reader.workspaceId))!.local_time, '06:00');
+
+    // A custom time is kept when the zone changes.
+    await sql`update edition_schedule set local_time='07:30' where workspace_id=${reader.workspaceId}`.execute(t.systemDb);
+    await reader.browser.post('/start/timezone', { timezone: 'Asia/Tokyo' }, reader.csrf);
+    assert.deepEqual({ ...(await schedule(reader.workspaceId))!, last_day: null, last_outcome: null }, {
+      enabled: true, local_time: '07:30', last_day: null, last_outcome: null,
+    });
+
+    // A disabled schedule stays disabled.
+    await sql`update edition_schedule set enabled=false where workspace_id=${reader.workspaceId}`.execute(t.systemDb);
+    await reader.browser.post('/start/timezone', { timezone: 'UTC' }, reader.csrf);
+    assert.equal((await schedule(reader.workspaceId))!.enabled, false);
+    assert.equal((await schedule(reader.workspaceId))!.local_time, '07:30');
+
+    // An already-run schedule is left completely untouched.
+    await sql`update edition_schedule set enabled=true, local_time='21:15', last_day='2026-12-20', last_outcome='queued'
+      where workspace_id=${reader.workspaceId}`.execute(t.systemDb);
+    await reader.browser.post('/start/timezone', { timezone: 'America/Chicago' }, reader.csrf);
+    assert.deepEqual(await schedule(reader.workspaceId), {
+      enabled: true, local_time: '21:15', last_day: '2026-12-20', last_outcome: 'queued',
+    });
+
+    // A workspace with no schedule row gets the default 06:00 schedule in the chosen zone.
+    const fresh = await signedIn(t, 'Schedule missing row reader', { enrich: enrichFor(models.url), jobsEnabled: true });
+    await fresh.browser.post('/start/sources', { hn: '1' }, fresh.csrf);
+    await sql`delete from edition_schedule where workspace_id=${fresh.workspaceId}`.execute(t.systemDb);
+    await fresh.browser.post('/start/timezone', { timezone: 'Europe/London' }, fresh.csrf);
+    const created = await schedule(fresh.workspaceId);
+    assert.ok(created, 'a missing schedule row is created');
+    assert.equal(created!.enabled, true);
+    assert.equal(created!.local_time, '06:00');
   } finally {
     await setHostedMode(false);
   }
@@ -460,66 +620,106 @@ test('Step 3 optional extras: forwarding shown only when configured, inline addr
   }
 });
 
-test('first edition counts as a manual build, is not refused by manual-build quota, and later builds still enforce the quota', async () => {
+test('first-build exception is capped at 3 attempts on limit-0 plans, never exceeds a positive limit, and needs a source', async () => {
   await setHostedMode(true);
   try {
-    // 1. Even on a restrictive plan with manual_builds_per_day: 0, a new reader's first build succeeds.
+    const countRuns = async (ws: string) => Number((await sql<{ n: number }>`select count(*)::int as n from pipeline_run where workspace_id = ${ws}`.execute(t.systemDb)).rows[0]!.n);
+    const runIdOf = (res: Response) => new URL(res.headers.get('location')!, 'http://127.0.0.1').searchParams.get('run');
+
+    // 1. Plan limit 0: start-then-stop loop accepts 3 runs, never 25.
     const zeroPlan = `onboarding-zero-${process.pid}`;
     await createPlan(t.systemDb, zeroPlan, { manual_builds_per_day: 0, active_feeds: 50 });
-    const zeroReader = await signedIn(t, 'Zero manual quota reader', { enrich: enrichFor(models.url), jobsEnabled: true });
-    await assignPlan(t.systemDb, zeroReader.workspaceId, zeroPlan);
-    await zeroReader.browser.post('/start/sources', { hn: '1' }, zeroReader.csrf);
+    const stopReader = await signedIn(t, 'Start stop loop reader', { enrich: enrichFor(models.url), jobsEnabled: true });
+    await assignPlan(t.systemDb, stopReader.workspaceId, zeroPlan);
+    await stopReader.browser.post('/start/sources', { hn: '1' }, stopReader.csrf);
+    let acceptedStops = 0;
+    for (let i = 0; i < 25; i++) {
+      const res = await stopReader.browser.post('/start/first-edition', { day: '2026-12-18' }, stopReader.csrf);
+      if (/run=/.test(res.headers.get('location') ?? '')) {
+        acceptedStops++;
+        const id = runIdOf(res)!;
+        await stopReader.browser.post(`/runs/${id}/stop`, {}, stopReader.csrf);
+        await sql`update pipeline_run set status='cancelled', finished_at=now() where id=${id}`.execute(t.systemDb);
+      }
+    }
+    assert.equal(acceptedStops, 3, 'a limit-0 plan allows exactly 3 first-build attempts per day');
+    assert.equal(await countRuns(stopReader.workspaceId), 3);
 
-    const first = await zeroReader.browser.post('/start/first-edition', { day: '2026-12-18' }, zeroReader.csrf);
-    assert.equal(first.status, 303);
-    const loc = first.headers.get('location')!;
-    assert.match(loc, /^\/start\/first-edition\?run=/, 'first edition build is allowed even when manual_builds_per_day is 0');
-    const runId = new URL(loc, 'http://127.0.0.1').searchParams.get('run')!;
-    const runRow = (await sql<{ origin: string }>`select origin from pipeline_run where id = ${runId}`.execute(t.systemDb)).rows[0]!;
-    assert.equal(runRow.origin, 'manual', 'first edition counts as a manual build');
-    const usage = await workspaceUsage(t.systemDb, zeroReader.workspaceId);
-    assert.equal(usage.entries.find(e => e.key === 'manual_builds_per_day')!.used, 1);
+    // 2. Plan limit 0: failed loop also accepts exactly 3, and the original run is recorded as manual.
+    const failReader = await signedIn(t, 'Failed loop reader', { enrich: enrichFor(models.url), jobsEnabled: true });
+    await assignPlan(t.systemDb, failReader.workspaceId, zeroPlan);
+    await failReader.browser.post('/start/sources', { hn: '1' }, failReader.csrf);
+    let acceptedFails = 0;
+    let firstRunId = '';
+    for (let i = 0; i < 10; i++) {
+      const res = await failReader.browser.post('/start/first-edition', { day: '2026-12-18' }, failReader.csrf);
+      if (/run=/.test(res.headers.get('location') ?? '')) {
+        acceptedFails++;
+        const id = runIdOf(res)!;
+        if (!firstRunId) firstRunId = id;
+        await sql`update pipeline_run set status='failed', finished_at=now() where id=${id}`.execute(t.systemDb);
+      }
+    }
+    assert.equal(acceptedFails, 3, 'failed attempts count against the same 3-attempt cap');
+    assert.equal(await countRuns(failReader.workspaceId), 3);
+    const firstRun = (await sql<{ origin: string }>`select origin from pipeline_run where id = ${firstRunId}`.execute(t.systemDb)).rows[0]!;
+    assert.equal(firstRun.origin, 'manual', 'first edition counts as a manual build');
+    const usage = await workspaceUsage(t.systemDb, failReader.workspaceId);
+    assert.equal(usage.entries.find(e => e.key === 'manual_builds_per_day')!.used, 3);
+    const capped = await failReader.browser.post('/start/first-edition', { day: '2026-12-18' }, failReader.csrf);
+    assert.equal(capped.headers.get('location'), '/start/first-edition');
+    assert.match(parse(await failReader.browser.get('/start/first-edition')).words, /limit of 0 manual editions/);
 
-    // Mark first run done -> second manual build MUST be refused by quota (not loosened!).
-    await sql`update pipeline_run set status = 'done', finished_at = now() where id = ${runId}`.execute(t.systemDb);
-    const second = await zeroReader.browser.post('/runs', { day: '2026-12-18' }, zeroReader.csrf);
-    assert.equal(second.status, 303);
-    assert.equal(second.headers.get('location'), '/today');
-    assert.match(parse(await zeroReader.browser.get('/today')).words, /limit of 0 manual editions/);
-    const totalRuns = Number((await sql<{ n: number }>`select count(*)::int as n from pipeline_run where workspace_id = ${zeroReader.workspaceId}`.execute(t.systemDb)).rows[0]!.n);
-    assert.equal(totalRuns, 1, 'later manual build refused by quota');
+    // 3. Positive limits are never exceeded by the exception (limits 1, 2 and 3 each allow exactly their limit).
+    for (const limit of [1, 2, 3]) {
+      const plan = `onboarding-limit-${limit}-${process.pid}`;
+      await createPlan(t.systemDb, plan, { manual_builds_per_day: limit, active_feeds: 50 });
+      const r = await signedIn(t, `Limit ${limit} loop reader`, { enrich: enrichFor(models.url), jobsEnabled: true });
+      await assignPlan(t.systemDb, r.workspaceId, plan);
+      await r.browser.post('/start/sources', { hn: '1' }, r.csrf);
+      let accepted = 0;
+      for (let i = 0; i < 8; i++) {
+        const res = await r.browser.post('/start/first-edition', { day: '2026-12-18' }, r.csrf);
+        if (/run=/.test(res.headers.get('location') ?? '')) {
+          accepted++;
+          await sql`update pipeline_run set status='failed', finished_at=now() where id=${runIdOf(res)!}`.execute(t.systemDb);
+        }
+      }
+      assert.equal(accepted, limit, `plan limit ${limit} is enforced and never exceeded`);
+      const refused = await r.browser.post('/runs', { day: '2026-12-18' }, r.csrf);
+      assert.equal(refused.headers.get('location'), '/today');
+      assert.match(parse(await r.browser.get('/today')).words, new RegExp(`limit of ${limit} manual editions`));
+    };
 
-    // 1b. A failed or stopped first attempt does not use up the exception: the reader can try again until an edition exists.
-    const retryReader = await signedIn(t, 'Failed first build retry reader', { enrich: enrichFor(models.url), jobsEnabled: true });
-    await assignPlan(t.systemDb, retryReader.workspaceId, zeroPlan);
-    await retryReader.browser.post('/start/sources', { hn: '1' }, retryReader.csrf);
-    const failedAttempt = await retryReader.browser.post('/start/first-edition', { day: '2026-12-18' }, retryReader.csrf);
-    const failedRunId = new URL(failedAttempt.headers.get('location')!, 'http://127.0.0.1').searchParams.get('run')!;
-    await sql`update pipeline_run set status = 'failed', finished_at = now() where id = ${failedRunId}`.execute(t.systemDb);
-    const retry = await retryReader.browser.post('/start/first-edition', { day: '2026-12-18' }, retryReader.csrf);
-    assert.match(retry.headers.get('location')!, /^\/start\/first-edition\?run=/, 'a failed first attempt can be retried on a limit-0 plan');
-    const retryRunId = new URL(retry.headers.get('location')!, 'http://127.0.0.1').searchParams.get('run')!;
-    assert.notEqual(retryRunId, failedRunId);
-    await sql`update pipeline_run set status = 'done', finished_at = now() where id = ${retryRunId}`.execute(t.systemDb);
-    const third = await retryReader.browser.post('/start/first-edition', { day: '2026-12-18' }, retryReader.csrf);
-    assert.equal(third.headers.get('location'), '/start/first-edition');
-    assert.match(parse(await retryReader.browser.get('/start/first-edition')).words, /limit of 0 manual editions/);
-    const retryRuns = Number((await sql<{ n: number }>`select count(*)::int as n from pipeline_run where workspace_id = ${retryReader.workspaceId}`.execute(t.systemDb)).rows[0]!.n);
-    assert.equal(retryRuns, 2, 'once a build finished, the next manual build is refused');
+    // 4. What if there is already an edition? The exception is over even on a limit-0 plan.
+    const editionReader = await signedIn(t, 'Already has edition reader', { enrich: enrichFor(models.url), jobsEnabled: true });
+    await assignPlan(t.systemDb, editionReader.workspaceId, zeroPlan);
+    await editionReader.browser.post('/start/sources', { hn: '1' }, editionReader.csrf);
+    await sql`insert into edition(workspace_id, kind, period, title, html, trace)
+      values (${editionReader.workspaceId}, 'daily', '2026-12-17', 'Daily edition', '<p>x</p>', '{"stories":[]}')`.execute(t.systemDb);
+    const afterEdition = await editionReader.browser.post('/start/first-edition', { day: '2026-12-18' }, editionReader.csrf);
+    assert.equal(afterEdition.headers.get('location'), '/start/first-edition');
+    assert.match(parse(await editionReader.browser.get('/start/first-edition')).words, /limit of 0 manual editions/);
+    assert.equal(await countRuns(editionReader.workspaceId), 0, 'an existing edition ends the exception before any new run');
 
-    // 2. On a plan with manual_builds_per_day: 1, first build succeeds and second build is refused.
-    const onePlan = `onboarding-one-${process.pid}`;
-    await createPlan(t.systemDb, onePlan, { manual_builds_per_day: 1, active_feeds: 50 });
-    const oneReader = await signedIn(t, 'One manual quota reader', { enrich: enrichFor(models.url), jobsEnabled: true });
-    await assignPlan(t.systemDb, oneReader.workspaceId, onePlan);
-    await oneReader.browser.post('/start/sources', { hn: '1' }, oneReader.csrf);
-    const oneFirst = await oneReader.browser.post('/start/first-edition', { day: '2026-12-18' }, oneReader.csrf);
-    assert.match(oneFirst.headers.get('location')!, /^\/start\/first-edition\?run=/);
-    const oneRunId = new URL(oneFirst.headers.get('location')!, 'http://127.0.0.1').searchParams.get('run')!;
-    await sql`update pipeline_run set status = 'done', finished_at = now() where id = ${oneRunId}`.execute(t.systemDb);
-    const oneSecond = await oneReader.browser.post('/runs', { day: '2026-12-18' }, oneReader.csrf);
-    assert.equal(oneSecond.headers.get('location'), '/today');
-    assert.match(parse(await oneReader.browser.get('/today')).words, /limit of 1 manual editions/);
+    // 5. A workspace with no source cannot spend the exception.
+    const noSourceReader = await signedIn(t, 'No source quota reader', { enrich: enrichFor(models.url), jobsEnabled: true });
+    await assignPlan(t.systemDb, noSourceReader.workspaceId, zeroPlan);
+    const noSourcePost = await noSourceReader.browser.post('/start/first-edition', { day: '2026-12-18' }, noSourceReader.csrf);
+    assert.equal(noSourcePost.headers.get('location'), '/start/sources');
+    assert.match(parse(await noSourceReader.browser.get('/start/sources')).words, /Choose at least one source before building/);
+    await noSourceReader.browser.post('/runs', { day: '2026-12-18' }, noSourceReader.csrf);
+    assert.equal(await countRuns(noSourceReader.workspaceId), 0, 'no run without a source');
+
+    // 6. Concurrent first-build requests still create one active run.
+    const concurrentReader = await signedIn(t, 'Concurrent first build reader', { enrich: enrichFor(models.url), jobsEnabled: true });
+    await assignPlan(t.systemDb, concurrentReader.workspaceId, zeroPlan);
+    await concurrentReader.browser.post('/start/sources', { hn: '1' }, concurrentReader.csrf);
+    const concurrent = await Promise.all(Array.from({ length: 6 }, () =>
+      concurrentReader.browser.post('/start/first-edition', { day: '2026-12-18' }, concurrentReader.csrf)));
+    assert.ok(concurrent.every(res => res.status === 303));
+    assert.equal(new Set(concurrent.map(runIdOf)).size, 1, 'all concurrent requests point at the same active run');
+    assert.equal(await countRuns(concurrentReader.workspaceId), 1, 'only one run row is created');
   } finally {
     await setHostedMode(false);
   }
@@ -604,6 +804,194 @@ test('few sources produce helpful empty-build and thin-edition states suggesting
     const emptyStart = parse(await quietReader.browser.get(`/start/first-edition?run=${runId}`));
     assert.match(emptyStart.words, /No stories from your source for Friday/);
     assert.deepEqual(emptyStart.primaries, ['Add a starter pack']);
+  } finally {
+    await setHostedMode(false);
+  }
+});
+
+test('thin-edition note is only for recent latest editions, counts all source kinds, and satisfies its story and left-out bounds', async () => {
+  await setHostedMode(true);
+  const storyId = (i: number) => `00000000-0000-4000-8000-${String(100 + i).padStart(12, '0')}`;
+  const makeHtml = (day: string, count: number) => renderEdition({
+    day,
+    leads: Array.from({ length: count }, (_, i) => ({
+      itemId: storyId(i), section: 'Feeds', rank: i + 1, title: `Quiet post ${i + 1}`,
+      url: `https://quiet.example.test/post-${i + 1}`, domain: 'quiet.example.test', points: 0, comments: 0,
+      discussionUrl: '', summary: 'A short note on harbour buoys and tide gauges.', keyPoints: ['Buoys serviced.'],
+      narrative: '', quotes: [], likeHref: '', lessHref: '', themeLinks: [], archived: false, isHn: false,
+    })),
+    sections: [], briefs: [], omittedCount: 0, models: [], style: 'editorial', showThemeLinks: false,
+    storyCount: count, minutes: 1,
+  });
+  const insertEdition = async (ws: string, period: string, count: number, leftOutCount = 0) => {
+    const trace = {
+      leftOutCount, sectionOrder: ['Feeds'],
+      stories: Array.from({ length: count }, (_, i) => ({
+        itemId: storyId(i), title: `Quiet post ${i + 1}`, decision: 'lead', section: 'Feeds', score: 1, reasons: ['Feeds: percentile 1.00'],
+      })),
+    };
+    return (await sql<{ id: string }>`insert into edition(workspace_id, kind, period, title, html, trace)
+      values (${ws}, 'daily', ${period}, ${`Daily edition — ${period}`}, ${makeHtml(period, count)}, ${JSON.stringify(trace)}::jsonb)
+      returning id`.execute(t.systemDb)).rows[0]!.id;
+  };
+  const readerWithThin = async (name: string, period = '2026-12-18', leftOutCount = 0) => {
+    const r = await signedIn(t, name, { enrich: enrichFor(models.url), jobsEnabled: true });
+    await r.browser.post('/start/sources', { hn: '1' }, r.csrf);
+    const editionId = await insertEdition(r.workspaceId, period, 1, leftOutCount);
+    return { ...r, editionId };
+  };
+  try {
+    // Devices and social accounts count as sources.
+    const deviceReader = await readerWithThin('Thin device reader');
+    await sql`insert into api_token(user_id, workspace_id, name, scopes, token_hash)
+      values (${deviceReader.userId}, ${deviceReader.workspaceId}, 'Kindle', array['ingest'], ${hashToken(`device-${deviceReader.workspaceId}`)})`.execute(t.systemDb);
+    const withDevice = parse(await deviceReader.browser.get(`/editions/${deviceReader.editionId}`));
+    assert.match(withDevice.words, /A quiet day for your sources/);
+    assert.match(withDevice.words, /Only 1 story came in from your 2 sources/);
+    await sql`insert into source_credential(id, workspace_id, user_id, network, account_id, handle, server)
+      values (gen_random_uuid(), ${deviceReader.workspaceId}, ${deviceReader.userId}, 'bluesky', 'did:example:test', 'test.example', 'https://pds.example.test')`.execute(t.systemDb);
+    assert.doesNotMatch(await deviceReader.browser.get(`/editions/${deviceReader.editionId}`), /class="edition-thin/,
+      'three sources hides the one-or-two quiet sources note');
+
+    const socialReader = await readerWithThin('Thin social reader');
+    await sql`insert into source_credential(id, workspace_id, user_id, network, account_id, handle, server)
+      values (gen_random_uuid(), ${socialReader.workspaceId}, ${socialReader.userId}, 'mastodon', '1', 'test@social.example.test', 'https://social.example.test')`.execute(t.systemDb);
+    const withSocial = parse(await socialReader.browser.get(`/editions/${socialReader.editionId}`));
+    assert.match(withSocial.words, /A quiet day for your sources/);
+    assert.match(withSocial.words, /from your 2 sources/);
+
+    const newsletterReader = await readerWithThin('Thin newsletter reader');
+    const nlSource = (await sql<{ id: string }>`insert into source(kind, platform, key, scope, owner_workspace_id)
+      values ('imap', 'email', 'newsletters', 'personal', ${newsletterReader.workspaceId}) returning id`.execute(t.systemDb)).rows[0]!.id;
+    const localPart = hashToken(`address-${newsletterReader.workspaceId}`).replace(/[^2-9a-hjkmnp-z]/g, '').slice(0, 24).padEnd(16, 'a');
+    await sql`insert into forwarding_address(workspace_id, user_id, source_id, local_part)
+      values (${newsletterReader.workspaceId}, ${newsletterReader.userId}, ${nlSource}, ${localPart})`.execute(t.systemDb);
+    const withNewsletter = parse(await newsletterReader.browser.get(`/editions/${newsletterReader.editionId}`));
+    assert.match(withNewsletter.words, /A quiet day for your sources/);
+    assert.match(withNewsletter.words, /from your 2 sources/);
+
+    // Only the latest edition, and only while the workspace has fewer than 5 editions.
+    const historyReader = await readerWithThin('Thin history reader');
+    assert.match(await historyReader.browser.get(`/editions/${historyReader.editionId}`), /class="edition-thin/);
+    const older = await insertEdition(historyReader.workspaceId, '2026-12-17', 1);
+    assert.doesNotMatch(await historyReader.browser.get(`/editions/${older}`), /class="edition-thin/, 'an older edition is not the latest');
+    for (const period of ['2026-12-16', '2026-12-15', '2026-12-14']) await insertEdition(historyReader.workspaceId, period, 1);
+    assert.doesNotMatch(await historyReader.browser.get(`/editions/${historyReader.editionId}`), /class="edition-thin/,
+      'five editions ends the first-days note');
+
+    // Story count, left-out count and hosted non-admin gates.
+    const leftOutReader = await readerWithThin('Thin left out reader', '2026-12-18', 1);
+    assert.doesNotMatch(await leftOutReader.browser.get(`/editions/${leftOutReader.editionId}`), /class="edition-thin/,
+      'nothing-left-out is required');
+    const manyStoriesReader = await signedIn(t, 'Thin many stories reader', { enrich: enrichFor(models.url), jobsEnabled: true });
+    await manyStoriesReader.browser.post('/start/sources', { hn: '1' }, manyStoriesReader.csrf);
+    const threeStories = await insertEdition(manyStoriesReader.workspaceId, '2026-12-18', 3);
+    assert.doesNotMatch(await manyStoriesReader.browser.get(`/editions/${threeStories}`), /class="edition-thin/,
+      'three stories is not thin');
+
+    const adminReader = await readerWithThin('Thin admin reader');
+    await sql`update app_user set is_admin=true where id=${adminReader.userId}`.execute(t.systemDb);
+    assert.doesNotMatch(await adminReader.browser.get(`/editions/${adminReader.editionId}`), /class="edition-thin/,
+      'hosted instance admins do not get the hosted reader note');
+
+    await setHostedMode(false);
+    const selfHostedReader = await readerWithThin('Thin self hosted reader');
+    assert.doesNotMatch(await selfHostedReader.browser.get(`/editions/${selfHostedReader.editionId}`), /class="edition-thin/,
+      'self-hosted readers do not get the hosted reader note');
+  } finally {
+    await setHostedMode(false);
+  }
+});
+
+test('JS poll on the hosted first-edition step navigates to the edition when the build finishes', async () => {
+  await setHostedMode(true);
+  try {
+    const reader = await signedIn(t, 'Hosted poll land reader', { enrich: enrichFor(models.url), jobsEnabled: true });
+    await reader.browser.post('/start/sources', { hn: '1' }, reader.csrf);
+    const started = await reader.browser.post('/start/first-edition', { day: '2026-12-18' }, reader.csrf);
+    const runId = new URL(started.headers.get('location')!, 'http://127.0.0.1').searchParams.get('run')!;
+    const activeHtml = await reader.browser.get(`/start/first-edition?run=${runId}`);
+    assert.match(activeHtml, /data-poll-land="edition"/);
+
+    await sql`insert into edition(workspace_id, kind, period, title, html, trace)
+      values (${reader.workspaceId}, 'daily', '2026-12-18', 'Daily edition', '<p>ready</p>', '{"stories":[]}')`.execute(t.systemDb);
+    await sql`update pipeline_step set status='done', message='Finished.' where run_id=${runId}`.execute(t.systemDb);
+    await sql`update pipeline_run set status='done', finished_at=now() where id=${runId}`.execute(t.systemDb);
+
+    const appJs = readFileSync(new URL('../src/server/ui/app.js', import.meta.url), 'utf8');
+    const errors: string[] = [];
+    const timers: Array<() => Promise<void> | void> = [];
+    const virtualConsole = new VirtualConsole();
+    virtualConsole.on('jsdomError', error => errors.push(error.message));
+    const dom = new JSDOM(activeHtml, {
+      url: `${reader.browser.origin}/start/first-edition?run=${runId}`,
+      runScripts: 'outside-only',
+      virtualConsole,
+    });
+    try {
+      Object.defineProperty(dom.window.document, 'hidden', { value: false, configurable: true });
+      const win = dom.window as unknown as Record<string, unknown>;
+      win.fetch = async (input: unknown) => {
+        const url = new URL(String(input), reader.browser.origin);
+        const res = await reader.browser.request(`${url.pathname}${url.search}`);
+        Object.defineProperty(res, 'url', { value: url.href });
+        return res;
+      };
+      win.setTimeout = (fn: () => void) => { timers.push(fn); return timers.length; };
+      win.clearTimeout = () => {};
+      dom.window.eval(appJs);
+      assert.ok(timers.length >= 1, 'app.js schedules a poll timer for the active first edition');
+      await timers.shift()!();
+      await new Promise(resolve => setTimeout(resolve, 20));
+      assert.ok(errors.some(message => /navigation/i.test(message)), 'the poll navigates to the finished edition');
+    } finally {
+      dom.window.close();
+    }
+  } finally {
+    await setHostedMode(false);
+  }
+});
+
+test('empty first build suggests a starter pack, returns to the empty state on revisit, and retries within the cap', async () => {
+  await setHostedMode(true);
+  try {
+    const plan = `onboarding-empty-retry-${process.pid}`;
+    await createPlan(t.systemDb, plan, { manual_builds_per_day: 0, active_feeds: 50 });
+    const reader = await signedIn(t, 'Empty first build retry reader', { enrich: enrichFor(models.url), jobsEnabled: true });
+    await assignPlan(t.systemDb, reader.workspaceId, plan);
+    await reader.browser.post('/start/sources', { hn: '1' }, reader.csrf);
+    await reader.browser.post('/start/timezone', { timezone: 'UTC' }, reader.csrf);
+    await reader.browser.post('/start/extras', { skip: '1' }, reader.csrf);
+
+    const first = await reader.browser.post('/start/first-edition', { day: '2026-12-18' }, reader.csrf);
+    const firstRunId = new URL(first.headers.get('location')!, 'http://127.0.0.1').searchParams.get('run')!;
+    await sql`update pipeline_step set status='done', message='Done.' where run_id=${firstRunId} and name <> 'build'`.execute(t.systemDb);
+    await sql`update pipeline_step set status='skipped', message='No stories are available for this day.' where run_id=${firstRunId} and name='build'`.execute(t.systemDb);
+    await sql`update pipeline_run set status='done', finished_at=now() where id=${firstRunId}`.execute(t.systemDb);
+
+    for (const path of [`/start/first-edition?run=${firstRunId}`, '/start/first-edition']) {
+      const page = await reader.browser.get(path);
+      const parsed = parse(page);
+      assert.match(parsed.words, /No stories from your source for Friday/, path);
+      assert.deepEqual(parsed.primaries, ['Add a starter pack'], path);
+      assert.ok(parsed.links.includes('/start/sources'), `${path} links to the sources step`);
+    }
+    const emptyToday = parse(await reader.browser.get('/today'));
+    assert.match(emptyToday.words, /No stories from your source for Friday/);
+    assert.ok(emptyToday.links.includes('/sources#starter-packs'), 'Today points at starter packs');
+
+    // Follow the suggested next step: add a pack, continue through the steps, and retry the build.
+    const pack = PACKS[0]!;
+    const addPackRes = await reader.browser.post('/start/sources', { [`pack_${pack.id}`]: '1' }, reader.csrf);
+    assert.equal(addPackRes.headers.get('location'), '/start/timezone');
+    assert.equal((await reader.browser.post('/start/timezone', { timezone: 'UTC' }, reader.csrf)).headers.get('location'), '/start/extras');
+    assert.equal((await reader.browser.post('/start/extras', { skip: '1' }, reader.csrf)).headers.get('location'), '/start/first-edition');
+    const retry = await reader.browser.post('/start/first-edition', { day: '2026-12-18' }, reader.csrf);
+    assert.match(retry.headers.get('location')!, /^\/start\/first-edition\?run=/);
+    const retryRunId = new URL(retry.headers.get('location')!, 'http://127.0.0.1').searchParams.get('run')!;
+    assert.notEqual(retryRunId, firstRunId, 'the retry is allowed while the 3-attempt cap has room');
+    const totalRuns = Number((await sql<{ n: number }>`select count(*)::int as n from pipeline_run where workspace_id=${reader.workspaceId}`.execute(t.systemDb)).rows[0]!.n);
+    assert.equal(totalRuns, 2);
   } finally {
     await setHostedMode(false);
   }
