@@ -1,4 +1,6 @@
 import { createServer } from 'node:net';
+import { sql, type Kysely } from 'kysely';
+import type { Database } from '../src/db/types.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { serve } from '@hono/node-server';
@@ -19,6 +21,8 @@ import {
   DEMO_WAITLIST_INVITE_TOKEN,
   seedDemoDatabase,
 } from '../src/demo/seed.ts';
+import { createAddress } from '../src/forwarding/address.ts';
+import { recordMessage } from '../src/forwarding/messages.ts';
 import { setupTestDb, teardownTestDb, type TestDb } from '../test/helpers.ts';
 import {
   DEFAULT_SCHEMES,
@@ -213,6 +217,22 @@ interface CapturePassOptions {
   activeBrowsers: Set<BidiFirefoxSession>;
   /** Problems found by the in-page audit and the browser's own error log, for the manifest. */
   problems: PageProblem[];
+}
+
+/** Forwarding addresses for the demo: `reader` with two received messages (one a Gmail confirmation), `running` with none. */
+async function seedForwarding(systemDb: Kysely<Database>): Promise<void> {
+  const owner = async (slug: string) => (await sql<{ workspace_id: string; id: string }>`
+    select u.workspace_id, u.id from app_user u join workspace w on w.id = u.workspace_id where w.slug = ${slug} limit 1`.execute(systemDb)).rows[0]!;
+  const reader = await owner(DEMO_ACCOUNTS.reader.slug);
+  const readerAddress = await createAddress(systemDb, reader.workspace_id, reader.id);
+  const messages = [
+    { key: 'demo-1', sender: 'editor@harbor-ledger.example', subject: 'Harbor Ledger weekly: ferries, tides and tariffs', confirmationText: null },
+    { key: 'demo-2', sender: 'forwarding-noreply@google.com', subject: 'Gmail Forwarding Confirmation - Receive Mail from reader@demo.example',
+      confirmationText: 'reader@demo.example has requested to automatically forward mail to your email address.\n\nConfirmation code: 123456789\n\nTo allow the request, enter the code in the Forwarding settings of that account.' },
+  ];
+  for (const message of messages) await recordMessage(systemDb, { addressId: readerAddress.id, workspaceId: reader.workspace_id, ...message });
+  const running = await owner(DEMO_ACCOUNTS.running.slug);
+  await createAddress(systemDb, running.workspace_id, running.id);
 }
 
 /** Run one Firefox BiDi instance for a single (scheme, jsEnabled) pass across all targets & widths. */
@@ -503,6 +523,11 @@ async function main(): Promise<void> {
           linkSecret: cfg.linkSecret,
         });
       }
+
+      // Forwarding is only on when the instance has an inbound domain and token; the demo gets made-up ones.
+      process.env.LF_INBOUND_DOMAIN ??= 'in.demo.example';
+      process.env.LF_INBOUND_TOKEN ??= generateSecretsKey().slice(0, 48);
+      await seedForwarding(systemDb);
 
       const config = { ...readConfig(), db: dbConfig, port, publicBaseUrl: baseUrl };
       const app = createApp({ config, appDb, systemDb }, {}, { jobsEnabled: true });

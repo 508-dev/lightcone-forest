@@ -86,7 +86,7 @@ test('with no inbound domain, or no token, nothing appears and the endpoints do 
     try {
       assert.equal(forwardingEnabled(), false);
       const page = await r.browser.get('/sources');
-      assert.match(page, /<section id="newsletters">/, 'IMAP is still there');
+      assert.match(page, /<section class="section" id="newsletters"/, 'IMAP is still there');
       assert.doesNotMatch(page, /forwarding|private address|in\.example\.net/i);
       assert.equal((await post('/api/v1/inbound/recipient', { address: `x@${DOMAIN}` }, token ?? TOKEN)).status, 404);
       assert.equal((await post('/api/v1/inbound/message', { recipients: [`x@${DOMAIN}`], item: issue('off') }, token ?? TOKEN)).status, 404);
@@ -129,7 +129,7 @@ test('a workspace creates, rotates and turns off its address from Email newslett
   const a = await signedIn(t, 'Forwarding A');
   const b = await signedIn(t, 'Forwarding B');
   let page = await a.browser.get('/sources');
-  assert.match(page, /<section id="newsletters">/);
+  assert.match(page, /<section class="section" id="newsletters"/);
   assert.match(page, /Create a forwarding address/);
   assert.match(page, /Or connect a mailbox/, 'IMAP stays, next to forwarding');
   assert.match(page, /Connect a mailbox or a folder for your newsletters/);
@@ -189,9 +189,11 @@ test('the page links each provider help page and nothing else', async () => {
   const block = /<div id="forwarding">[\s\S]*?<\/details><\/div>/.exec(page)?.[0];
   assert.ok(block, 'the forwarding block');
   for (const name of ['Gmail', 'Outlook', 'Fastmail', 'Proton Mail', 'Other services']) assert.match(block, new RegExp(`<h4>${name}</h4>`));
-  const links = [...block.matchAll(/<a [^>]*href="([^"]+)"/g)].map(m => m[1]!);
+  const all = [...block.matchAll(/<a [^>]*href="([^"]+)"/g)].map(m => m[1]!);
+  const links = all.filter(href => !href.startsWith('/'));
   assert.deepEqual(links.sort(), Object.values(HELP_LINKS).sort());
   assert.ok(links.every(href => href.startsWith('https://')));
+  assert.deepEqual(all.filter(href => href.startsWith('/')).sort(), ['/newsletters/forwarding/disable', '/newsletters/forwarding/rotate'], 'the only local links ask before replacing or turning off');
   assert.doesNotMatch(block, /<img|<script|<iframe/);
 });
 
@@ -430,9 +432,9 @@ test('the account export includes forwarded newsletters and leaves the address o
 
 test('Today counts forwarding as connected newsletters', async () => {
   const r = await signedIn(t, 'Forwarding today');
-  assert.match(await r.browser.get('/today'), /○ <a href="\/sources#newsletters">Email newsletters<\/a>/);
+  assert.match(await r.browser.get('/today'), /○<\/span> <a href="\/sources#newsletters">Email newsletters<\/a>/);
   await r.browser.post('/newsletters/forwarding/create', {}, r.csrf);
-  assert.match(await r.browser.get('/today'), /✓ <a href="\/sources#newsletters">Email newsletters<\/a>: Connected\./);
+  assert.match(await r.browser.get('/today'), /✓<\/span> <a href="\/sources#newsletters">Email newsletters<\/a>: Connected\./);
 });
 
 test('a message has one recipient: the core refuses a list, so a 250 never covers a recipient that got nothing', async () => {
@@ -607,4 +609,21 @@ test('the record is written in the delivery transaction as lf_app, for its own w
   await assert.rejects(withUserScope(t.appDb, a.userId, a.workspaceId, db => sql`update forwarding_message set subject = 'y'`.execute(db)), /permission denied/);
   await assert.rejects(withUserScope(t.appDb, a.userId, a.workspaceId, db => sql`delete from forwarding_message`.execute(db)), /permission denied/);
   await assert.rejects(withUserScope(t.appDb, a.userId, a.workspaceId, db => sql`insert into forwarding_address(workspace_id, source_id, local_part) values (${a.workspaceId}, ${ours.sourceId}, 'abcdefghjkmnpqrstuvw')`.execute(db)), /permission denied/);
+});
+
+test('replacing and turning off ask first, name the address, and a refusal changes nothing', async () => {
+  const a = await reader('Forwarding confirm');
+  const before = /<code id="forwarding-address">([^<]+)<\/code>/.exec(await a.browser.get('/sources'))![1]!;
+  for (const [path, title, danger] of [['rotate', 'Replace your forwarding address?', 'Make a new address'], ['disable', 'Turn off forwarding?', 'Turn off forwarding']] as const) {
+    const page = await a.browser.get(`/newsletters/forwarding/${path}`);
+    assert.match(page, new RegExp(`<h1 class="page-title">${title.replace('?', '\\?')}</h1>`));
+    assert.match(page, new RegExp(`<code>${before}</code>`), 'names the address');
+    assert.match(page, new RegExp(`action="/newsletters/forwarding/${path}"`));
+    assert.match(page, new RegExp(`<button class="btn btn--danger">${danger}</button>`));
+    assert.match(page, /<a class="btn btn--text" href="\/sources#forwarding">/, 'one way out');
+  }
+  assert.match(await a.browser.get('/sources'), new RegExp(before), 'asking changed nothing');
+  await a.browser.post('/newsletters/forwarding/disable', {}, a.csrf);
+  assert.equal((await a.browser.request('/newsletters/forwarding/rotate')).status, 303, 'nothing to replace once it is off');
+  assert.equal((await a.browser.request('/newsletters/forwarding/disable')).status, 303);
 });
