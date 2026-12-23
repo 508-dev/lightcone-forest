@@ -38,11 +38,18 @@ export interface FlowActionsOptions {
 }
 
 export interface FlowCompleteOptions {
+  id?: string;
   heading: string;
   body: string | Html;
   primaryLabel?: string;
   primaryHref?: string;
   secondary?: Html;
+}
+
+/** Find a step's zero-based index by id, defaulting to 0 when absent. */
+export function stepIndex(steps: readonly FlowStep[], id: string): number {
+  const idx = steps.findIndex(s => s.id === id);
+  return idx >= 0 ? idx : 0;
 }
 
 /**
@@ -72,10 +79,13 @@ export function flowHeader(opts: FlowHeaderOptions): Html {
 
 /**
  * Footer action bar for a guided step: one primary action, plus optional skip and back links.
+ * A disabled link action renders as a non-navigable span so it cannot be followed.
  */
 export function flowActions(opts: FlowActionsOptions): Html {
   const primary = opts.primaryHref
-    ? html`<a class="btn btn--primary btn--big"${opts.primaryDisabled ? raw(' aria-disabled="true"') : raw('')} href="${opts.primaryHref}">${opts.primaryLabel}</a>`
+    ? opts.primaryDisabled
+      ? html`<span class="btn btn--primary btn--big" aria-disabled="true">${opts.primaryLabel}</span>`
+      : html`<a class="btn btn--primary btn--big" href="${opts.primaryHref}">${opts.primaryLabel}</a>`
     : html`<button class="btn btn--primary btn--big" type="submit"${opts.primaryName ? html` name="${opts.primaryName}"` : html``}${opts.primaryValue ? html` value="${opts.primaryValue}"` : html``}${opts.primaryDisabled ? raw(' disabled') : raw('')}>${opts.primaryLabel}</button>`;
   return html`<div class="flow-actions actions">${primary}${opts.secondary ?? html``}${opts.skipHref ? html`<a class="btn btn--text" href="${opts.skipHref}">${opts.skipLabel ?? 'Skip for now'}</a>` : html``}${opts.backHref ? html`<a class="btn btn--text" href="${opts.backHref}">${opts.backLabel ?? 'Back'}</a>` : html``}${opts.note ?? html``}</div>`;
 }
@@ -85,6 +95,7 @@ export function flowActions(opts: FlowActionsOptions): Html {
  * checkmark glyph, heading, plain-language summary and optional next action.
  */
 export function flowComplete(opts: FlowCompleteOptions): Html {
+  const headingId = opts.id ?? 'flow-complete-h';
   const body = typeof opts.body === 'string' ? html`<p>${opts.body}</p>` : opts.body;
-  return html`<section class="notice notice--ok flow-complete" aria-labelledby="flow-complete-h"><h2 id="flow-complete-h">${opts.heading}</h2>${body}${opts.primaryHref || opts.secondary ? html`<div class="actions">${opts.primaryHref ? html`<a class="btn btn--primary" href="${opts.primaryHref}">${opts.primaryLabel ?? 'Continue'}</a>` : html``}${opts.secondary ?? html``}</div>` : html``}</section>`;
+  return html`<section class="notice notice--ok flow-complete" aria-labelledby="${headingId}"><h2 id="${headingId}">${opts.heading}</h2>${body}${opts.primaryHref || opts.secondary ? html`<div class="actions">${opts.primaryHref ? html`<a class="btn btn--primary" href="${opts.primaryHref}">${opts.primaryLabel ?? 'Continue'}</a>` : html``}${opts.secondary ?? html``}</div>` : html``}</section>`;
 }
