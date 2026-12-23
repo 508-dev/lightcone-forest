@@ -10,7 +10,8 @@ export type DemoAccountKey =
   | 'running'
   | 'failed'
   | 'stopped'
-  | 'admin';
+  | 'admin'
+  | 'adminEmpty';
 
 export const DEFAULT_WIDTHS: readonly number[] = [360, 768, 1280];
 export const DEFAULT_SCHEMES: readonly ColorScheme[] = ['light', 'dark'];
@@ -62,6 +63,8 @@ export interface ScreenshotTarget {
   audit?: false;
   /** A selector that must be inside the first screen once the state is set up (a link that has to scroll to its target). */
   expectInView?: string;
+  /** Optional form POST made before navigating, so a flash error or saved confirmation is visible. */
+  preparePost?: { path?: (routes: DynamicRoutes) => string; values: Record<string, string> };
 }
 
 /**
@@ -457,11 +460,27 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     resolvePath: () => '/sources/social',
   },
   {
+    page: 'social',
+    state: 'empty',
+    route: '/sources/social',
+    account: 'fresh',
+    label: 'Social accounts (empty)',
+    resolvePath: () => '/sources/social',
+  },
+  {
     page: 'newsletters',
     state: 'populated',
     route: '/sources/newsletters',
     account: 'reader',
     label: 'Email newsletters and forwarding',
+    resolvePath: () => '/sources/newsletters',
+  },
+  {
+    page: 'newsletters',
+    state: 'empty',
+    route: '/sources/newsletters',
+    account: 'fresh',
+    label: 'Email newsletters (empty)',
     resolvePath: () => '/sources/newsletters',
   },
   // Newsletter forwarding. The harness gives the instance an inbound domain and seeds an address for two accounts:
@@ -555,11 +574,27 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     resolvePath: () => '/settings/edition#edition-mail',
   },
   {
+    page: 'settings-edition',
+    state: 'empty',
+    route: '/settings/edition',
+    account: 'fresh',
+    label: 'Edition settings (empty workspace)',
+    resolvePath: () => '/settings/edition',
+  },
+  {
     page: 'settings-interests',
     state: 'default',
     route: '/settings/interests',
     account: 'reader',
     label: 'Interests & filter file',
+    resolvePath: () => '/settings/interests',
+  },
+  {
+    page: 'settings-interests',
+    state: 'empty',
+    route: '/settings/interests',
+    account: 'fresh',
+    label: 'Interests & filter file (empty)',
     resolvePath: () => '/settings/interests',
   },
   {
@@ -571,11 +606,27 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     resolvePath: () => '/settings/models',
   },
   {
+    page: 'settings-models',
+    state: 'empty',
+    route: '/settings/models',
+    account: 'adminEmpty',
+    label: 'Models (instance admin, no usage)',
+    resolvePath: () => '/settings/models',
+  },
+  {
     page: 'settings-instance',
     state: 'admin',
     route: '/settings/instance',
     account: 'admin',
     label: 'Instance settings (instance admin)',
+    resolvePath: () => '/settings/instance',
+  },
+  {
+    page: 'settings-instance',
+    state: 'empty',
+    route: '/settings/instance',
+    account: 'adminEmpty',
+    label: 'Instance settings (no mail or changes)',
     resolvePath: () => '/settings/instance',
   },
   {
@@ -595,6 +646,48 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     resolvePath: () => '/settings/my-schedule',
   },
   {
+    page: 'settings-my-schedule',
+    state: 'empty',
+    route: '/settings/my-schedule',
+    account: 'fresh',
+    label: 'My schedule (default, off)',
+    resolvePath: () => '/settings/my-schedule',
+  },
+  {
+    page: 'settings-my-schedule',
+    state: 'errors',
+    route: '/settings/my-schedule',
+    account: 'reader',
+    label: 'My schedule — form with an error',
+    resolvePath: () => '/settings/my-schedule',
+    preparePost: { values: { enabled: '1', time: '25:99' } },
+  },
+  {
+    page: 'settings-my-schedule',
+    state: 'saved',
+    route: '/settings/my-schedule',
+    account: 'reader',
+    label: 'My schedule — saved confirmation',
+    resolvePath: () => '/settings/my-schedule',
+    preparePost: { values: { enabled: '1', time: '06:30' } },
+  },
+  {
+    page: 'settings-usage',
+    state: 'populated',
+    route: '/settings/usage',
+    account: 'reader',
+    label: 'Usage (hosted plan limits)',
+    resolvePath: () => '/settings/usage',
+  },
+  {
+    page: 'settings-usage',
+    state: 'empty',
+    route: '/settings/usage',
+    account: 'fresh',
+    label: 'Usage (fresh workspace)',
+    resolvePath: () => '/settings/usage',
+  },
+  {
     page: 'settings-schedule',
     state: 'admin',
     route: '/settings/schedule',
@@ -608,6 +701,14 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     route: '/sources/devices',
     account: 'reader',
     label: 'Connected devices',
+    resolvePath: () => '/sources/devices',
+  },
+  {
+    page: 'devices',
+    state: 'empty',
+    route: '/sources/devices',
+    account: 'fresh',
+    label: 'Connected devices (empty)',
     resolvePath: () => '/sources/devices',
   },
   {
@@ -627,6 +728,14 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     resolvePath: () => '/sources/feed-reader',
   },
   {
+    page: 'feed-reader',
+    state: 'empty',
+    route: '/sources/feed-reader',
+    account: 'fresh',
+    label: 'Read in a feed reader (empty)',
+    resolvePath: () => '/sources/feed-reader',
+  },
+  {
     page: 'feed-reader-revoke',
     state: 'confirm',
     route: '/feed-reader/:id/revoke',
@@ -642,6 +751,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     label: 'Account (change password)',
     resolvePath: () => '/account',
   },
+  {
   {
     page: 'billing',
     state: 'active',
@@ -665,6 +775,14 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     account: 'admin',
     label: 'Operator console — billing state and comp action',
     resolvePath: (r) => r.adminAccountPath,
+  },
+  {
+    page: 'account',
+    state: 'empty',
+    route: '/account',
+    account: 'fresh',
+    label: 'Account (fresh)',
+    resolvePath: () => '/account',
   },
   {
     page: 'console',
@@ -734,7 +852,6 @@ export const EXCLUDED_ROUTES: Readonly<Record<string, string>> = {
   '/newsletters': 'Legacy newsletters URL redirects to /sources/newsletters.',
   '/feed-reader': 'Legacy feed-reader URL redirects to /sources/feed-reader.',
   '/social/:id/lists': 'Queries a live Bluesky or Mastodon API endpoint, which is blocked in the offline harness.',
-  '/settings/usage': 'Shown only when quotas are enabled (hosted mode); it returns 404 on the default self-hosted demo.',
   '/verify/:token': 'Email verification page requires a live one-time token sent by mail; not part of the seeded demo.',
   '/verify/resend': 'Public resend-verification form needs mail configured and an unverified account; not in the demo.',
   '/waitlist/confirm/:token': 'Waitlist confirmation page requires a live one-time token sent by mail; not part of the seeded demo.',
