@@ -41,11 +41,13 @@ export const DEMO_EMBEDDING_MODEL = 'demo-embed-v1';
 export const DEMO_MODEL_BASE_URL = 'http://127.0.0.1:47899/v1';
 
 export const DEMO_ACCOUNTS = {
-  admin: { email: 'admin@demo.example', workspace: 'Admin Desk', slug: 'admin-desk', role: 'Instance admin' },
+  admin: { email: 'admin@demo.example', workspace: 'Admin Desk', slug: 'admin-desk', role: 'Instance admin (failed run state on Today)' },
   reader: { email: 'reader@demo.example', workspace: 'Morning Desk', slug: 'morning-desk', role: 'Main reader (5 days of editions, full sources & taste)' },
   fresh: { email: 'fresh@demo.example', workspace: 'Blank Slate', slug: 'blank-slate', role: 'Today state: never run (no sources)' },
-  running: { email: 'running@demo.example', workspace: 'Live Build', slug: 'live-build', role: 'Today state: run in progress' },
-  failed: { email: 'failed@demo.example', workspace: 'Broken Step', slug: 'broken-step', role: 'Today state: failed step' },
+  running: { email: 'running@demo.example', workspace: 'Live Build', slug: 'live-build', role: 'Today state: run in progress with earlier edition' },
+  failed: { email: 'failed@demo.example', workspace: 'Broken Step', slug: 'broken-step', role: 'Today state: failed step with earlier edition' },
+  stopped: { email: 'stopped@demo.example', workspace: 'Stopped Build', slug: 'stopped-build', role: 'Today state: stopped (cancelled) run with earlier edition' },
+  stale: { email: 'stale@demo.example', workspace: 'Stale Desk', slug: 'stale-desk', role: 'Today state: stale earlier edition' },
   sourced: { email: 'sourced@demo.example', workspace: 'Ready to Build', slug: 'ready-to-build', role: 'Today state: never run (with sources)' },
   unverified: { email: 'unverified@demo.example', workspace: 'New Reader', slug: 'new-reader', role: 'Today state: unverified email' },
   partial: { email: 'partial@demo.example', workspace: 'Coastal Desk', slug: 'coastal-desk', role: 'Today state: partial success (ready with warning)' },
@@ -408,6 +410,26 @@ async function populateDemoData(
     isAdmin: false,
     createdAt: baseTs,
   });
+  const stoppedAcc = await seedAccount(db, {
+    key: 'stopped',
+    workspaceName: DEMO_ACCOUNTS.stopped.workspace,
+    workspaceSlug: DEMO_ACCOUNTS.stopped.slug,
+    handle: 'stopped',
+    email: DEMO_ACCOUNTS.stopped.email,
+    passwordHash,
+    isAdmin: false,
+    createdAt: baseTs,
+  });
+  const staleAcc = await seedAccount(db, {
+    key: 'stale',
+    workspaceName: DEMO_ACCOUNTS.stale.workspace,
+    workspaceSlug: DEMO_ACCOUNTS.stale.slug,
+    handle: 'stale',
+    email: DEMO_ACCOUNTS.stale.email,
+    passwordHash,
+    isAdmin: false,
+    createdAt: baseTs,
+  });
   const sourcedAcc = await seedAccount(db, {
     key: 'sourced',
     workspaceName: DEMO_ACCOUNTS.sourced.workspace,
@@ -526,6 +548,8 @@ async function populateDemoData(
     ['reader', readerAcc.workspaceId],
     ['running', runningAcc.workspaceId],
     ['failed', failedAcc.workspaceId],
+    ['stopped', stoppedAcc.workspaceId],
+    ['stale', staleAcc.workspaceId],
     ['sourced', sourcedAcc.workspaceId],
     ['partial', partialAcc.workspaceId],
   ] as const) {
@@ -589,6 +613,8 @@ async function populateDemoData(
   for (const [wsKey, wsId] of [
     ['running', runningAcc.workspaceId],
     ['failed', failedAcc.workspaceId],
+    ['stopped', stoppedAcc.workspaceId],
+    ['stale', staleAcc.workspaceId],
     ['sourced', sourcedAcc.workspaceId],
     ['partial', partialAcc.workspaceId],
   ] as const) {
@@ -1545,6 +1571,98 @@ async function populateDemoData(
         ${JSON.stringify(counts)}::jsonb, ${message},
         ${isoAt(today, 21, 30 + position)}::timestamptz, ${isoAt(today, 21, 31 + position)}::timestamptz
       )
+    `.execute(db);
+  }
+
+  // Earlier edition (yesterday, days[3]) for running and failed states so Today shows the earlier edition underneath.
+  const prevReaderEditionId = editions[3]!.editionId;
+  await sql`
+    insert into edition (id, workspace_id, kind, period, title, html, trace, created_at, updated_at)
+    select ${demoUuid('edition', `running:${days[3]!}`)}, ${runningAcc.workspaceId}, kind, period, title, html, trace, created_at, updated_at
+    from edition where id = ${prevReaderEditionId}
+  `.execute(db);
+  await sql`
+    insert into edition (id, workspace_id, kind, period, title, html, trace, created_at, updated_at)
+    select ${demoUuid('edition', `failed:${days[3]!}`)}, ${failedAcc.workspaceId}, kind, period, title, html, trace, created_at, updated_at
+    from edition where id = ${prevReaderEditionId}
+  `.execute(db);
+
+  // Failed as an instance admin (admin@demo.example).
+  const adminFailedRunId = demoUuid('run', `admin-failed:${today}`);
+  await sql`
+    insert into pipeline_run (id, workspace_id, user_id, day, requested_steps, status, created_at, started_at, finished_at)
+    values (
+      ${adminFailedRunId}, ${adminAcc.workspaceId}, ${adminAcc.userId}, ${today},
+      array['hn','feeds','social','newsletters','enrich','signals','build']::text[],
+      'failed', ${isoAt(today, 21, 30)}::timestamptz, ${isoAt(today, 21, 30)}::timestamptz, ${isoAt(today, 21, 36)}::timestamptz
+    )
+  `.execute(db);
+  for (const [name, position, status, message, counts] of failedSteps) {
+    await sql`
+      insert into pipeline_step (run_id, workspace_id, name, position, status, counts, message, started_at, finished_at)
+      values (
+        ${adminFailedRunId}, ${adminAcc.workspaceId}, ${name}, ${position}, ${status},
+        ${JSON.stringify(counts)}::jsonb, ${message},
+        ${isoAt(today, 21, 30 + position)}::timestamptz, ${isoAt(today, 21, 31 + position)}::timestamptz
+      )
+    `.execute(db);
+  }
+
+  // Stopped (cancelled) run with earlier edition (stopped@demo.example).
+  await sql`
+    insert into edition (id, workspace_id, kind, period, title, html, trace, created_at, updated_at)
+    select ${demoUuid('edition', `stopped:${days[3]!}`)}, ${stoppedAcc.workspaceId}, kind, period, title, html, trace, created_at, updated_at
+    from edition where id = ${prevReaderEditionId}
+  `.execute(db);
+  const stoppedRunId = demoUuid('run', `stopped:${today}`);
+  await sql`
+    insert into pipeline_run (id, workspace_id, user_id, day, requested_steps, status, created_at, started_at, finished_at)
+    values (
+      ${stoppedRunId}, ${stoppedAcc.workspaceId}, ${stoppedAcc.userId}, ${today},
+      array['hn','feeds','social','newsletters','enrich','signals','build']::text[],
+      'cancelled', ${isoAt(today, 21, 40)}::timestamptz, ${isoAt(today, 21, 40)}::timestamptz, ${isoAt(today, 21, 43)}::timestamptz
+    )
+  `.execute(db);
+  const stoppedSteps: Array<[string, number, string, string, Record<string, number>]> = [
+    ['hn', 0, 'done', 'Fetched Hacker News front page.', { fetched: 18, stored: 18 }],
+    ['feeds', 1, 'done', '1 feed polled.', { fetched: 8, new: 8 }],
+    ['social', 2, 'skipped', 'No connected social accounts.', {}],
+    ['newsletters', 3, 'skipped', 'No mailbox connected.', {}],
+    ['enrich', 4, 'cancelled', 'Stopped after 6 of 26 stories.', { enriched: 6, total: 26 }],
+    ['signals', 5, 'skipped', 'Skipped because the build was stopped.', {}],
+    ['build', 6, 'skipped', 'Skipped because the build was stopped.', {}],
+  ];
+  for (const [name, position, status, message, counts] of stoppedSteps) {
+    await sql`
+      insert into pipeline_step (run_id, workspace_id, name, position, status, counts, message, started_at, finished_at)
+      values (
+        ${stoppedRunId}, ${stoppedAcc.workspaceId}, ${name}, ${position}, ${status},
+        ${JSON.stringify(counts)}::jsonb, ${message},
+        ${isoAt(today, 21, 40)}::timestamptz, ${isoAt(today, 21, 43)}::timestamptz
+      )
+    `.execute(db);
+  }
+
+  // Stale edition state (stale@demo.example): latest edition is 3 days old (days[1]), today's edition isn't built yet.
+  const staleEditionId = editions[1]!.editionId;
+  await sql`
+    insert into edition (id, workspace_id, kind, period, title, html, trace, created_at, updated_at)
+    select ${demoUuid('edition', `stale:${days[1]!}`)}, ${staleAcc.workspaceId}, kind, period, title, html, trace, created_at, updated_at
+    from edition where id = ${staleEditionId}
+  `.execute(db);
+  const staleRunId = demoUuid('run', `stale:${days[1]!}`);
+  await sql`
+    insert into pipeline_run (id, workspace_id, user_id, day, requested_steps, status, created_at, started_at, finished_at)
+    values (
+      ${staleRunId}, ${staleAcc.workspaceId}, ${staleAcc.userId}, ${days[1]!},
+      array['hn','feeds','social','newsletters','enrich','signals','build']::text[],
+      'done', ${isoAt(days[1]!, 22, 15)}::timestamptz, ${isoAt(days[1]!, 22, 15)}::timestamptz, ${isoAt(days[1]!, 22, 45)}::timestamptz
+    )
+  `.execute(db);
+  for (const [name, position, message, counts] of doneSteps) {
+    await sql`
+      insert into pipeline_step (run_id, workspace_id, name, position, status, counts, message, started_at, finished_at)
+      values (${staleRunId}, ${staleAcc.workspaceId}, ${name}, ${position}, 'done', ${JSON.stringify(counts)}::jsonb, ${message}, ${isoAt(days[1]!, 22, 15 + position * 4)}::timestamptz, ${isoAt(days[1]!, 22, 19 + position * 4)}::timestamptz)
     `.execute(db);
   }
 
