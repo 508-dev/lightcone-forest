@@ -104,7 +104,7 @@ test('renderEdition shows the header with story count and reading time', () => {
 
 test('renderEdition renders the discussion narrative and quotes as blockquotes', () => {
   const html = renderEdition(input());
-  assert.ok(html.includes('<h3>Discussion</h3>'));
+  assert.ok(html.includes('<h3 class="discussion__title">Discussion</h3>'));
   assert.ok(html.includes('pushback narrative'));
   assert.ok(html.includes('<blockquote>'));
   assert.ok(html.includes('https://news.ycombinator.com/item?id=9'));
@@ -119,10 +119,13 @@ test('bullets style renders key points instead of the narrative summary', () => 
 
 test('showThemeLinks=false hides theme links', () => {
   const withThemes = renderEdition(input());
-  assert.ok(withThemes.includes('>More like theme: post-quantum &lt;crypto&gt;</a>'));
-  assert.ok(withThemes.includes('>Less like theme: post-quantum &lt;crypto&gt;</a>'));
+  assert.ok(withThemes.includes('<details class="tune">'), 'theme tuning sits in a disclosure');
+  assert.ok(withThemes.includes('<span class="theme">post-quantum &lt;crypto&gt;</span>'));
+  assert.ok(withThemes.includes('aria-label="More like theme post-quantum &lt;crypto&gt;: '));
+  assert.ok(withThemes.includes('aria-label="Less like theme post-quantum &lt;crypto&gt;: '));
   const without = renderEdition(input({ showThemeLinks: false }));
-  assert.equal(without.includes('like theme:'), false);
+  assert.equal(without.includes('like theme'), false);
+  assert.equal(without.includes('tune'), false);
 });
 
 test('the omitted footer links to the HN front page', () => {
@@ -209,7 +212,7 @@ test('v2 styles escape sections and source labels, allow only HTTP(S), and round
     assert.equal(doc.querySelectorAll('script,style,img,iframe').length,0);
     for(const a of doc.querySelectorAll('a')) assert.match(a.href,/^https?:\/\//);
     assert.match(doc.body.textContent!,/Science <script>&/);
-    assert.doesNotMatch(html,/<h3>Discussion|<blockquote>|like theme:/);
+    assert.doesNotMatch(html,/<h3[^>]*>Discussion|<blockquote>|like theme:/);
     assert.equal([...doc.querySelectorAll('a')].filter(a=>a.textContent?.startsWith('and ')).length,1);
     const edition:EditionForFeed={id:'v2',workspace_id:'w',kind:'daily',period:'2026-12-10',title:'Daily <&>',html,created_at:new Date('2026-12-11T00:00:00Z')};
     const xml=new JSDOM(renderAtom([edition],'w'),{contentType:'application/xml'});
@@ -234,9 +237,15 @@ test('vote links form one labelled group that still reads as plain text in feed 
   const doc = new JSDOM(html).window.document;
   const group = doc.querySelector('p.votes')!;
   assert.ok(group, 'lead votes are grouped');
-  assert.deepEqual([...group.querySelectorAll('a.vote')].map(a => a.textContent),
-    ['Like', 'Less like this', 'More like theme: post-quantum <crypto>', 'Less like theme: post-quantum <crypto>']);
-  assert.equal(group.textContent, 'Like · Less like this · More like theme: post-quantum <crypto> · Less like theme: post-quantum <crypto>');
+  assert.deepEqual([...group.querySelectorAll('a.vote')].map(a => a.textContent), ['Like', 'Less like this']);
+  assert.equal(group.textContent, 'Like · Less like this');
+  const title = doc.querySelector('h2 a')!.textContent!;
+  assert.deepEqual([...group.querySelectorAll('a.vote')].map(a => a.getAttribute('aria-label')), [`Like: ${title}`, `Less like this: ${title}`],
+    'every control names its story and starts with its visible words');
+  assert.ok(group.querySelector('a.vote--less')?.textContent === 'Less like this');
+  const tune = doc.querySelector('details.tune')!;
+  assert.deepEqual([...tune.querySelectorAll('a.vote')].map(a => a.textContent), ['More', 'Less']);
+  assert.match(tune.querySelector('a.vote')!.getAttribute('aria-label')!, /^More like theme post-quantum <crypto>: /);
   const brief = doc.querySelector('span.votes')!;
   assert.match(brief.parentElement!.textContent!, /\) · Like/);
   assert.equal(brief.querySelectorAll('a.vote').length, 1);

@@ -154,6 +154,7 @@ async function discoverDynamicRoutes(
   let deviceRevokePath = '';
   let feedReaderRevokePath = '';
   let runningRunProgressPath = '';
+  let adminAccountPath = '';
 
   if (reader) {
     const editionsHtml = await fetchPageHtml(baseUrl, '/editions', reader);
@@ -173,6 +174,12 @@ async function discoverDynamicRoutes(
     feedReaderRevokePath = /href="(\/feed-reader\/[0-9a-f-]{36}\/revoke)"/.exec(feedReaderHtml)?.[1] ?? '';
   }
 
+  const admin = cookies.get('admin');
+  if (admin) {
+    const accountsHtml = await fetchPageHtml(baseUrl, '/admin/accounts', admin);
+    adminAccountPath = /href="(\/admin\/accounts\/[0-9a-f-]{36})"/.exec(accountsHtml)?.[1] ?? '';
+  }
+
   if (running) {
     const todayHtml = await fetchPageHtml(baseUrl, '/today', running);
     runningRunProgressPath = /data-poll="(\/runs\/[0-9a-f-]{36}\/progress)"/.exec(todayHtml)?.[1] ?? '';
@@ -189,6 +196,7 @@ async function discoverDynamicRoutes(
     setupInvitePath: `/setup/${DEMO_SETUP_TOKEN}`,
     signupInvitePath: `/signup?invite=${encodeURIComponent(DEMO_WAITLIST_INVITE_TOKEN)}`,
     resetPath: `/reset/${encodeURIComponent(DEMO_RESET_TOKEN)}`,
+    adminAccountPath,
   };
 }
 

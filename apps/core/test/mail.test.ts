@@ -883,7 +883,7 @@ test('Settings -> Instance edits mail, tests it, clears the password, shows over
   assert.equal(smtp.messages.length, 1);
   assert.match(current, /Recent mail sends/);
   assert.match(current, /server did not confirm whether the message arrived/);
-  assert.match(current, /<th scope="row">test<\/th><td>sent<\/td><td>1<\/td>/);
+  assert.match(current, /<th scope="row">test<\/th><td data-label="Status">sent<\/td><td class="num" data-label="Count">1<\/td>/);
   assert.equal(current.includes(admin.email), false, 'recent sends show no addresses');
   assert.equal(current.includes(normalizeEmail(admin.email)), false);
   // Remove the saved password from the form.

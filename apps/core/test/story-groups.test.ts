@@ -219,7 +219,7 @@ test('a newsletter digest entry, a feed story and an HN story about one event re
     enrichConfig: enrichFor(await deadUrl()) });
   const edition = (await sql<{ html: string; trace: { stories: Array<{ title: string; coverage: number; group: { members: Array<{ tier: string | null; source: string; url: string }> } | null }> } }>`
     select html, trace from edition where id=${built!.editionId}`.execute(t.systemDb)).rows[0]!;
-  assert.equal(edition.html.split('Acme Robotics recalls').length - 1, 1, 'shown once');
+  assert.equal(edition.html.split('>Acme Robotics recalls').length - 1, 1, 'shown once');
   assert.match(edition.html, /Widely covered · 3 sources/);
   const story = edition.trace.stories.find(s => s.title.startsWith('Acme Robotics'))!;
   assert.equal(story.coverage, 3);

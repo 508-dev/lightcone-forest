@@ -317,7 +317,7 @@ test('prices apply at write time and usage totals keep unpriced calls distinct',
       workspaceId: ws.workspaceId, estimated: true });
     const estimatedPage = await admin.browser.get('/settings/models');
     assert.match(estimatedPage, /estimated-test/);
-    assert.match(estimatedPage, /<td>100 \(estimated\)<\/td><td>20 \(estimated\)<\/td><td>\$[^<]+ \(estimated\)<\/td>/);
+    assert.match(estimatedPage, /<td class="num" data-label="Input tokens">100 \(estimated\)<\/td><td class="num" data-label="Output tokens">20 \(estimated\)<\/td><td class="num" data-label="Cost">\$[^<]+ \(estimated\)<\/td>/);
     const estimatedTotal = (await usageTotals(t.systemDb)).find(row => row.days === 7 && row.feature === 'estimated-test')!;
     assert.equal(estimatedTotal.estimated, true);
     assert.ok((await sql`select * from instance_setting_change`.execute(t.systemDb)).rows.length >= 4);
@@ -377,8 +377,8 @@ test('the usage table distinguishes free calls from mixed unpriced calls', async
   await insertLlmUsage(t.systemDb, {feature:'mixed-feature',model:'free-model',inputTokens:5,outputTokens:0});
   await sql`insert into llm_usage(feature,model,input_tokens,output_tokens,cost_usd) values ('mixed-feature','free-model',1,0,null)`.execute(t.systemDb);
   const page = await admin.browser.get('/settings/models');
-  assert.match(page, /<td>free-feature<\/td><td>free-model<\/td>(?:<td>\d+<\/td>){3}<td>\$0<\/td>/);
-  assert.match(page, /<td>mixed-feature<\/td><td>free-model<\/td>(?:<td>\d+<\/td>){3}<td>no price set<\/td>/);
+  assert.match(page, /<td data-label="Feature">free-feature<\/td><td data-label="Model"><code>free-model<\/code><\/td>(?:<td class="num" data-label="[^"]+">\d+<\/td>){3}<td class="num" data-label="Cost">\$0<\/td>/);
+  assert.match(page, /<td data-label="Feature">mixed-feature<\/td><td data-label="Model"><code>free-model<\/code><\/td>(?:<td class="num" data-label="[^"]+">\d+<\/td>){3}<td class="num" data-label="Cost">no price set<\/td>/);
 });
 
 test('provider quirks: embeddings out of order, and endpoints that take one input at a time', async () => {

@@ -83,7 +83,7 @@ test('the panel saves the mailbox encrypted, tests the connection without secret
   const deps: ImapDeps = {python: fake, stateRoot: join(dir, 'state')};
   const a = await signedIn(t, 'Mail panel', {...deps, enrich: enrichFor(models.url)});
   let page = await a.browser.get('/sources');
-  assert.match(page, /<section id="newsletters">/);
+  assert.match(page, /<section class="section" id="newsletters"[^>]*>/);
   assert.doesNotMatch(page, /Python 3 is not available/);
   const saved = await a.browser.post('/newsletters', {host: 'mail.example.test', port: '993', user: 'reader@mail.example.test', password: MAIL_PASSWORD, folder: 'Newsletters', markSeen: '1'}, a.csrf);
   assert.equal(saved.status, 303);

@@ -48,51 +48,51 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <p>${endpoint === 'chat'
           ? 'Writes the summaries and answers yes/no questions. Any server with an OpenAI-compatible chat completions API.'
           : 'Turns text into vectors for preferences, grouping and social signals. Any server with an OpenAI-compatible embeddings API.'}</p>
-        <label for="${id('preset')}">Preset</label>
+        <div class="field"><label for="${id('preset')}">Preset</label>
         <select id="${id('preset')}" name="preset" data-preset-for="${id('base_url')}">
           <option value="">Choose a preset…</option>
           ${join(PRESETS.map((p) => html`<option value="${p.id}" ${p.baseUrl ? html`data-url="${p.baseUrl}"` : html``} ${presetFor(formValue('base_url', v.baseUrl)) === p.id ? html`selected` : html``}>${p.label}</option>`))}
         </select>
-        <small>A preset fills in the base URL only. Choosing one replaces the base URL when you save or test.</small>
-        <label for="${id('base_url')}">Base URL</label>
+        <p class="hint">A preset fills in the base URL only. Choosing one replaces the base URL when you save or test.</p></div>
+        <div class="field"><label for="${id('base_url')}">Base URL</label>
         <input id="${id('base_url')}" name="base_url" type="url" inputmode="url" autocomplete="off" spellcheck="false" maxlength="500"
           value="${formValue('base_url', v.baseUrl)}" placeholder="https://…/v1" ${invalid(id('base_url'), errors)}>
-        ${fieldError(id('base_url'), errors)}<small>${sourceText(v.baseUrl.source, names.baseUrl)} It usually ends in <code>/v1</code>. From inside Docker, a server on the host is at <code>host.docker.internal</code>.</small>
-        <label for="${id('model')}">Model</label>
+        ${fieldError(id('base_url'), errors)}<p class="hint">${sourceText(v.baseUrl.source, names.baseUrl)} It usually ends in <code>/v1</code>. From inside Docker, a server on the host is at <code>host.docker.internal</code>.</p></div>
+        <div class="field"><label for="${id('model')}">Model</label>
         <input id="${id('model')}" name="model" autocomplete="off" spellcheck="false" maxlength="200"
           value="${formValue('model', v.model)}" ${invalid(id('model'), errors)}>
-        ${fieldError(id('model'), errors)}<small>${sourceText(v.model.source, names.model)}</small>
+        ${fieldError(id('model'), errors)}<p class="hint">${sourceText(v.model.source, names.model)}</p></div>
         <p id="${id('key-status')}">API key: ${keyStatus}${key.unreadable ? html` <strong>The saved key can't be unlocked: LF_SECRETS_KEY changed. Replace it.</strong>` : html``}</p>
-        <label for="${id('api_key')}">${key.set ? 'Replace the key' : 'API key'}</label>
+        <div class="field"><label for="${id('api_key')}">${key.set ? 'Replace the key' : 'API key'}</label>
         <input id="${id('api_key')}" name="api_key" type="password" autocomplete="off" spellcheck="false" maxlength="1000"
-          aria-describedby="${id('key-status')} ${id('key-help')}" ${invalid(id('api_key'), errors)}>
-        ${fieldError(id('api_key'), errors)}<small id="${id('key-help')}">${view.secrets
+          aria-describedby="${id('key-status')} ${id('key-help')}${errors[id('api_key')] ? ` ${id('api_key')}-error` : ''}" ${errors[id('api_key')] ? html`aria-invalid="true"` : html``}>
+        ${fieldError(id('api_key'), errors)}<p class="hint" id="${id('key-help')}">${view.secrets
           ? 'Leave blank to keep the current key. A saved key is stored encrypted and never shown again.'
-          : html`Saving a key here needs <code>LF_SECRETS_KEY</code>. You can set <code>${names.apiKey}</code> in the environment instead.`}</small>
-        ${key.source === 'saved' ? html`<label><input type="checkbox" name="clear_key" value="1"> Forget the saved key</label>` : html``}
-        <label for="${id('input_price')}">Input price (USD per million tokens)</label>
+          : html`Saving a key here needs <code>LF_SECRETS_KEY</code>. You can set <code>${names.apiKey}</code> in the environment instead.`}</p></div>
+        ${key.source === 'saved' ? html`<label class="choice"><input type="checkbox" name="clear_key" value="1"><span class="choice__title">Forget the saved key</span></label>` : html``}
+        <div class="field"><label for="${id('input_price')}">Input price (USD per million tokens)</label>
         <input id="${id('input_price')}" name="input_price" type="number" min="0" max="1000000" step="any" value="${values[id('input_price')] ?? v.inputPrice}" ${invalid(id('input_price'), errors)}>
-        ${fieldError(id('input_price'), errors)}<small>Leave blank if the price is unknown. When changing models, unchanged prices are cleared unless confirmed below.</small>
-        ${endpoint === 'chat' ? html`<label for="${id('output_price')}">Output price (USD per million tokens)</label>
+        ${fieldError(id('input_price'), errors)}<p class="hint">Leave blank if the price is unknown. When changing models, unchanged prices are cleared unless confirmed below.</p></div>
+        ${endpoint === 'chat' ? html`<div class="field"><label for="${id('output_price')}">Output price (USD per million tokens)</label>
         <input id="${id('output_price')}" name="output_price" type="number" min="0" max="1000000" step="any" value="${values[id('output_price')] ?? v.outputPrice}" ${invalid(id('output_price'), errors)}>
-        ${fieldError(id('output_price'), errors)}` : html``}
-        <label><input type="checkbox" name="confirm_prices" value="1"> Apply unchanged prices to a different model</label>
+        ${fieldError(id('output_price'), errors)}</div>` : html``}
+        <label class="choice"><input type="checkbox" name="confirm_prices" value="1"><span class="choice__title">Apply unchanged prices to a different model</span></label>
         ${template ? html`<fieldset><legend>Query prefix</legend>
           <p>Your likes, interests and mutes are compared with stories as queries. Some embedding models expect an instruction before
             each query; most need none. Changing this re-embeds those texts as they are next used.</p>
-          <div><input type="radio" id="embedding-template-none" name="template_mode" value="none" ${templateMode === 'none' ? html`checked` : html``}>
-            <label for="embedding-template-none">No prefix (the default)</label></div>
-          <div><input type="radio" id="embedding-template-on" name="template_mode" value="template" ${templateMode === 'template' ? html`checked` : html``}>
-            <label for="embedding-template-on">An instruction template</label></div>
-          <label for="embedding-query_template">Template</label>
+          <div class="choices"><label class="choice" for="embedding-template-none"><input type="radio" id="embedding-template-none" name="template_mode" value="none" ${templateMode === 'none' ? html`checked` : html``}>
+            <span class="choice__title">No prefix (the default)</span></label>
+          <label class="choice" for="embedding-template-on"><input type="radio" id="embedding-template-on" name="template_mode" value="template" ${templateMode === 'template' ? html`checked` : html``}>
+            <span class="choice__title">An instruction template</span></label></div>
+          <div class="field"><label for="embedding-query_template">Template</label>
           <textarea id="embedding-query_template" name="query_template" rows="3" maxlength="1000" spellcheck="false" ${invalid('embedding-query_template', errors)}>${templateValue}</textarea>
-          ${fieldError('embedding-query_template', errors)}<small>${sourceText(template.queryTemplate.source, 'LF_EMBEDDING_QUERY_TEMPLATE')} Put <code>{text}</code> where the text goes.</small>
+          ${fieldError('embedding-query_template', errors)}<p class="hint">${sourceText(template.queryTemplate.source, 'LF_EMBEDDING_QUERY_TEMPLATE')} Put <code>{text}</code> where the text goes.</p></div>
           ${template.suggestedTemplate && templateValue !== template.suggestedTemplate ? html`<div class="notice" role="note">
             <p>${v.model.value} looks like a Qwen3-Embedding model. These models expect an instruction on the query side. Suggested template:</p>
             <pre><code>${template.suggestedTemplate}</code></pre>
             <button name="action" value="use-suggested">Use the suggested template</button></div>` : html``}
           </fieldset>` : html``}
-        <div class="actions"><button name="action" value="save">Save</button>
+        <div class="actions"><button class="btn btn--primary" name="action" value="save" aria-label="Save ${ENDPOINT_LABEL[endpoint]}">Save</button>
           <button name="action" value="test" formnovalidate>Test</button>
           ${v.baseUrl.source === 'saved' || v.model.source === 'saved' || key.source === 'saved' || template?.queryTemplate.source === 'saved' || v.inputPrice !== '' || v.outputPrice !== ''
             ? html`<button name="action" value="reset" formnovalidate>Use the environment's values</button>` : html``}</div>
@@ -111,18 +111,18 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <form method="post" action="/settings/models/dismiss">${hiddenCsrf(session)}<button>Dismiss</button></form></section>` : html``}
       ${endpointForm('chat')}
       ${endpointForm('embedding')}
-      <section aria-labelledby="usage"><h2 id="usage">Model usage</h2>
+      <section class="section" aria-labelledby="usage"><h2 id="usage">Model usage</h2>
         <p>Last 7 and 30 days. A group with any unpriced calls says no price set.</p>
         ${join([7,30].map(days => html`<h3>Last ${days} days</h3>
-          <table><thead><tr><th scope="col">Workspace</th><th scope="col">Feature</th><th scope="col">Model</th><th scope="col">Calls</th><th scope="col">Input tokens</th><th scope="col">Output tokens</th><th scope="col">Cost</th></tr></thead>
+          <table class="table"><thead><tr><th scope="col">Workspace</th><th scope="col">Feature</th><th scope="col">Model</th><th scope="col">Calls</th><th scope="col">Input tokens</th><th scope="col">Output tokens</th><th scope="col">Cost</th></tr></thead>
           <tbody>${join(view.usage.filter(row => row.days === days).map(row => {
             const estimated = row.estimated ? ' (estimated)' : '';
             const cost = row.cost === null ? 'no price set' : /^0(?:\.0+)?$/.test(row.cost) ? '$0' : `$${row.cost}`;
-            return html`<tr><td>${row.workspace}</td><td>${row.feature}</td><td>${row.model}</td><td>${row.calls}</td><td>${row.input_tokens}${estimated}</td><td>${row.output_tokens}${estimated}</td><td>${cost}${row.cost === null ? '' : estimated}</td></tr>`;
+            return html`<tr><td data-label="Workspace">${row.workspace}</td><td data-label="Feature">${row.feature}</td><td data-label="Model"><code>${row.model}</code></td><td class="num" data-label="Calls">${row.calls}</td><td class="num" data-label="Input tokens">${row.input_tokens}${estimated}</td><td class="num" data-label="Output tokens">${row.output_tokens}${estimated}</td><td class="num" data-label="Cost">${cost}${row.cost === null ? '' : estimated}</td></tr>`;
           }))}</tbody></table>`))}
       </section>
-      <section><h2>Recent price changes</h2><ul>${join(view.priceHistory.map(change => html`<li>${localTime(new Date(change.created_at), tz)} (UTC): ${change.key}: ${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}</li>`))}</ul></section>
-      <section aria-labelledby="reembed" id="reembed-section" tabindex="-1" ${active ? html`data-poll="/settings/models"` : html``}>
+      <section class="section"><h2>Recent price changes</h2><ul>${join(view.priceHistory.map(change => html`<li>${localTime(new Date(change.created_at), tz)} (UTC): ${change.key}: ${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}</li>`))}</ul></section>
+      <section class="section" aria-labelledby="reembed" id="reembed-section" tabindex="-1" ${active ? html`data-poll="/settings/models"` : html``}>
         <h2 id="reembed">Re-embed recent items</h2>
         <p>Vectors from different embedding models are never compared. After a model change, stories and posts embedded with the old
           model lack the meaning signals (preferences, grouping, social matching) until they are re-embedded. This job re-embeds the last

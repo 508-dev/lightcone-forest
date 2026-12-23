@@ -10,27 +10,27 @@ import { SocialInputError } from '../../social/http.ts';
 import { QuotaError } from '../../quotas.ts';
 
 export function socialSection(accounts:AccountSummary[],feeds:FeedSummary[],session:Session,available:boolean,errors?:Record<string,string>,zone = 'UTC'):Html {
-  return html`<section id="social"><h2>Social accounts</h2><p>Social posts are saved as signals for a future edition summary. They do not appear as edition stories.</p>
+  return html`<section class="section" id="social" aria-labelledby="social-heading"><h2 id="social-heading">Social accounts</h2><p>Social posts are saved as signals for a future edition summary. They do not appear as edition stories.</p>
     ${available?html`
-      <form data-swap="#main" method="post" action="/social/connect/bluesky">${hiddenCsrf(session)}<fieldset><legend>Connect Bluesky</legend>
+      <form data-swap="#main" method="post" action="/social/connect/bluesky">${hiddenCsrf(session)}<fieldset class="stack"><legend>Connect Bluesky</legend>
       <p>In Bluesky Settings, create an app password without direct-message access.</p>
-      <label for="bluesky-handle">Handle</label><input id="bluesky-handle" name="identity" required maxlength="253" placeholder="alice.example.test" autocomplete="off" ${invalid('bluesky-handle',errors)}>${fieldError('bluesky-handle',errors)}
-      <label for="bluesky-password">App password</label><input id="bluesky-password" type="password" name="secret" required maxlength="1024" autocomplete="new-password">
+      <div class="field"><label for="bluesky-handle">Handle</label><input id="bluesky-handle" name="identity" required maxlength="253" placeholder="alice.example.test" autocomplete="off" ${invalid('bluesky-handle',errors)}>${fieldError('bluesky-handle',errors)}</div>
+      <div class="field"><label for="bluesky-password">App password</label><input id="bluesky-password" type="password" name="secret" required maxlength="1024" autocomplete="new-password"></div>
       <button>Connect Bluesky</button></fieldset></form>
-      <form data-swap="#main" method="post" action="/social/connect/mastodon">${hiddenCsrf(session)}<fieldset><legend>Connect Mastodon</legend>
+      <form data-swap="#main" method="post" action="/social/connect/mastodon">${hiddenCsrf(session)}<fieldset class="stack"><legend>Connect Mastodon</legend>
       <p>On your server, open Preferences → Development, create an application with only read:statuses, read:lists and read:accounts, then copy its access token.</p>
-      <label for="mastodon-server">Server URL</label><input id="mastodon-server" type="url" name="identity" required maxlength="4096" placeholder="https://social.example.test" ${invalid('mastodon-server',errors)}>${fieldError('mastodon-server',errors)}
-      <label for="mastodon-token">Access token</label><input id="mastodon-token" type="password" name="secret" required maxlength="4096" autocomplete="new-password">
+      <div class="field"><label for="mastodon-server">Server URL</label><input id="mastodon-server" type="url" name="identity" required maxlength="4096" placeholder="https://social.example.test" ${invalid('mastodon-server',errors)}>${fieldError('mastodon-server',errors)}</div>
+      <div class="field"><label for="mastodon-token">Access token</label><input id="mastodon-token" type="password" name="secret" required maxlength="4096" autocomplete="new-password"></div>
       <button>Connect Mastodon</button></fieldset></form>`:html`<p>Set LF_SECRETS_KEY to connect accounts</p>`}
-    ${join(accounts.map(a=>html`<article class="feed"><h3>${a.network==='bluesky'?'Bluesky':'Mastodon'}</h3>
+    ${join(accounts.map(a=>html`<article class="stack"><h3>${a.network==='bluesky'?'Bluesky':'Mastodon'}</h3>
       <p>${a.disconnected_at?'Disconnected':'Connected'} as @${a.handle} on ${a.server}</p>
       <p>Last fetched / used: ${localTime(a.last_used_at,zone)} · ${a.posts} posts in the last 7 days · Last error: ${a.last_error??'None'}</p>
       ${!a.disconnected_at?html`<div class="actions"><form data-swap="#main" method="post" action="/social/${a.id}/fetch">${hiddenCsrf(session)}<button>Fetch now</button></form>
-      <a data-confirm href="/social/${a.id}/disconnect">Disconnect</a><a href="/social/${a.id}/lists">Choose a list</a></div>
+      <a class="btn btn--danger btn--sm" aria-label="Disconnect @${a.handle}" data-confirm href="/social/${a.id}/disconnect">Disconnect</a><a href="/social/${a.id}/lists">Choose a list</a></div>
       <form data-swap="#main" method="post" action="/social/${a.id}/add">${hiddenCsrf(session)}
-      <label for="kind-${a.id}">Feed kind</label><select id="kind-${a.id}" name="kind">${a.network==='bluesky'?html`<option value="custom">Custom feed</option><option value="list">List link or AT-URI</option>`:html`<option value="hashtag">Hashtag</option>`}</select>
-      <label for="input-${a.id}">${a.network==='bluesky'?'Feed or list link / AT-URI':'Hashtag'}</label><input id="input-${a.id}" name="input" required maxlength="4096" ${invalid(`input-${a.id}`,errors)}>${fieldError(`input-${a.id}`,errors)}<button>Add feed</button></form>`:html``}
-      ${join(feeds.filter(f=>f.credential_id===a.id).map(f=>html`<div class="feed"><h4>${f.title}</h4>
+      <div class="field"><label for="kind-${a.id}">Feed kind</label><select id="kind-${a.id}" name="kind">${a.network==='bluesky'?html`<option value="custom">Custom feed</option><option value="list">List link or AT-URI</option>`:html`<option value="hashtag">Hashtag</option>`}</select></div>
+      <div class="field"><label for="input-${a.id}">${a.network==='bluesky'?'Feed or list link / AT-URI':'Hashtag'}</label><input id="input-${a.id}" name="input" required maxlength="4096" ${invalid(`input-${a.id}`,errors)}>${fieldError(`input-${a.id}`,errors)}</div><button>Add feed</button></form>`:html``}
+      ${join(feeds.filter(f=>f.credential_id===a.id).map(f=>html`<div class="stack"><h4>${f.title}</h4>
         <p>${f.kind} · ${f.enabled?'Enabled':'Disabled'} · Last fetched: ${localTime(f.last_fetch_at,zone)} · ${f.posts} posts in the last 7 days</p>
         ${f.last_error?html`<p>Last error: ${f.last_error}</p>`:html``}
         ${!a.disconnected_at?html`<form data-swap="#main" method="post" action="/social/feeds/${f.id}/toggle">${hiddenCsrf(session)}<button name="enabled" value="${f.enabled?'0':'1'}">${f.enabled?'Disable':'Enable'} ${f.title}</button></form>`:html``}</div>`))}</article>`))}</section>`;
@@ -57,7 +57,8 @@ export function socialRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
   });
   app.get('/social/:id/disconnect',async c=> {
     const session=c.get('session');await ctx.actions.authorizeAccount(session,c.req.param('id'));
-    return c.html(page('Disconnect account?',html`<p>This clears the saved credentials and stops fetching. Fetched posts remain.</p><form data-swap="#main" method="post">${hiddenCsrf(session)}<button>Confirm disconnect</button></form><a href="/sources">Keep connected</a>`,session));
+    const account=(await ctx.actions.socialList(session)).accounts.find(a=>a.id===c.req.param('id'));
+    return c.html(page(`Disconnect ${account ? `@${account.handle}` : 'account'}?`,html`<div class="confirm"><p>This clears the saved credentials and stops fetching. Fetched posts remain.</p><form data-swap="#main" method="post">${hiddenCsrf(session)}<button class="btn btn--danger">Confirm disconnect</button></form><a class="btn btn--text" href="/sources">Keep connected</a></div>`,session,false,'narrow'));
   });
   app.post('/social/:id/disconnect',async c=> {
     await ctx.actions.socialDisconnect(c.get('session'),c.req.param('id'));

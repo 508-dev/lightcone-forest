@@ -676,7 +676,7 @@ test('Settings → Usage shows limits, usage and reset; Today notices at 80%; In
       assert.equal(resetCells.filter(cell => cell === 'Daily').length, 5, 'daily rows share the reset note at the top');
       assert.deepEqual(resetCells.filter(cell => cell === 'Not daily').length, 2);
       assert.ok(dom.window.document.querySelector('#usage'));
-      assert.ok(dom.window.document.querySelector('.table-wrap'));
+      assert.ok(dom.window.document.querySelector('table.table#usage'));
     } finally { dom.window.close(); }
     // Put captures at 4 of 5 (80%): Today shows a calm notice and a Usage link.
     const source = (await sql<{id:string}>`insert into source(kind,platform,key,scope,owner_workspace_id)

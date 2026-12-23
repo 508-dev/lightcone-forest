@@ -60,3 +60,7 @@ connecting a model and your sources and making your first edition. The core list
 
 [AGPL-3.0-or-later](LICENSE). There is no contributor licence agreement, and the hosted
 service the maintainers plan to run uses this same code.
+
+The pages are set in Newsreader (Production Type), served from the core and from `site/`. It is under the
+[SIL Open Font License 1.1](apps/core/src/server/ui/fonts/OFL-Newsreader.txt); the authors are listed in
+[`AUTHORS-Newsreader.txt`](apps/core/src/server/ui/fonts/AUTHORS-Newsreader.txt).

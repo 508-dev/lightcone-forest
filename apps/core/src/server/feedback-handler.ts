@@ -10,7 +10,7 @@ import { escapeHtml } from '../edition/render.ts';
 export const FEEDBACK_MAX_FORM_BYTES = 4096;
 
 function page(title: string, body: string, status = 200): Response {
-  const html = uiPage(title, raw(body));
+  const html = uiPage(title, raw(body), undefined, false, 'narrow');
   return new Response(html, {
     status,
     headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'Content-Security-Policy': CSP, 'X-Content-Type-Options': 'nosniff' },
@@ -22,7 +22,7 @@ function postForm(token: string, label: string, undo: boolean): string {
   const extra = undo ? '<input type="hidden" name="undo" value="1">' : '';
   return (
     `<form method="post" action="/f/${escapeHtml(token)}">${extra}` +
-    `<button type="submit">${escapeHtml(label)}</button></form>`
+    `<button class="btn btn--primary" type="submit">${escapeHtml(label)}</button></form>`
   );
 }
 
@@ -166,21 +166,20 @@ export async function feedbackHandler(
   const payload = verifyLinkToken(ctx.config.linkSecret, token);
   if (!payload) {
     if (json) return c.json({error:'Invalid or expired link.'},400);
-    return page('Lightcone Forest', '<p>This link is invalid or has expired.</p>');
+    return page('Link not valid', '<p>This link is invalid or has expired.</p>');
   }
   const owner = (await sql<{ disabled_at: Date | null }>`select l.disabled_at from app_user u
     left join login_identity l on l.user_id = u.id where u.id::text = ${payload.user} limit 1`.execute(ctx.systemDb)).rows[0];
   if (owner?.disabled_at) {
     if (json) return c.json({error:'This link is not available.'},403);
-    return page('Lightcone Forest', '<p>This link is not available.</p>', 403);
+    return page('Link not available', '<p>This link is not available.</p>', 403);
   }
 
   if (method === 'get') {
     const label = await resolveLabel(ctx, payload);
     return page(
-      'Lightcone Forest',
-      `<p>${escapeHtml(actionVerb(payload.action))} &quot;${escapeHtml(label)}&quot;?</p>` +
-        postForm(token, 'Confirm', false),
+      `${actionVerb(payload.action)} "${label}"?`,
+      `<div class="confirm"><p>Nothing is saved until you confirm.</p>${postForm(token, 'Confirm', false)}</div>`,
     );
   }
 
@@ -188,7 +187,7 @@ export async function feedbackHandler(
   // records (or undoes) the event.
   const contentLength = Number(c.req.header('content-length') ?? '0');
   if (contentLength > FEEDBACK_MAX_FORM_BYTES) {
-    return page('Lightcone Forest', '<p>Bad request.</p>');
+    return page('Bad request', '<p>Bad request.</p>');
   }
   const body = (await c.req.parseBody().catch(() => ({}))) as Record<string, string | File>;
   const undoValue = body.undo;
@@ -197,12 +196,12 @@ export async function feedbackHandler(
 
   if (!(await recordEvent(ctx, payload, undo, json))) {
     if (json) return c.json({error:'Topic unavailable.'},410);
-    return page('Lightcone Forest', '<p>This topic is no longer in that day’s edition, so there is nothing to save.</p>');
+    return page('Nothing to save', '<p>This topic is no longer in that day’s edition, so there is nothing to save.</p>');
   }
 
   if (json) { c.header('Cache-Control','no-store'); return c.json({state:undo?'undone':'saved'}); }
   if (undo) {
-    return page('Lightcone Forest', '<p>Undone.</p>' + postForm(token, 'Save again', false));
+    return page('Undone', `<div class="confirm"><p>Your feedback was undone.</p>${postForm(token, 'Save again', false)}</div>`);
   }
-  return page('Lightcone Forest', '<p>Saved.</p>' + postForm(token, 'Undo', true));
+  return page('Saved', `<div class="confirm"><p>Your feedback was saved.</p>${postForm(token, 'Undo', true)}</div>`);
 }

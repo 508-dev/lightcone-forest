@@ -263,7 +263,7 @@ describe('demo seed (#8)', () => {
       for (const [email, needle] of [
         [DEMO_ACCOUNTS.fresh.email, 'No edition yet'],
         [DEMO_ACCOUNTS.running.email, 'This run:'],
-        [DEMO_ACCOUNTS.failed.email, 'Failed.'],
+        [DEMO_ACCOUNTS.failed.email, 'Failed'],
       ] as const) {
         const b = new Browser(app, origin);
         await signIn(b, email);

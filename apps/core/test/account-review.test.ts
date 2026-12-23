@@ -436,6 +436,9 @@ test('S5 and S6.1: javascript URLs and forged canonical URLs are refused, and ho
   assert.equal(sanitizeEditionHtml('<a href=" https://example.test/a \n" class="votes vote" id="story-abc">link</a>'),
     '<a href="https://example.test/a" class="votes vote" id="story-abc" rel="noopener noreferrer">link</a>');
   assert.equal(sanitizeEditionHtml('<p class="errors notice" id="main">ok</p>'), '<p>ok</p>');
+  // The theme-tuning disclosure and the accessible names of vote links survive; handlers and unknown attributes do not.
+  assert.equal(sanitizeEditionHtml('<details class="tune" open onclick="x()"><summary>Tune themes</summary><ul><li><span class="theme">T</span> <a class="vote vote--less" aria-label="Less: T" onclick="x()" href="https://example.test/f/a.b">Less</a></li></ul></details>'),
+    '<details class="tune"><summary>Tune themes</summary><ul><li><span class="theme">T</span> <a class="vote vote--less" aria-label="Less: T" href="https://example.test/f/a.b" rel="noopener noreferrer">Less</a></li></ul></details>');
 });
 
 // S6.1(e) and S6.2: instance settings never leave; shared-workspace export is member-scoped.

@@ -27,10 +27,10 @@ export function accountDataRoutes(app: Hono<UiEnv>, ctx: UiContext, limiter: Add
         <p>This account is the last instance admin, so it cannot be deleted: the instance would have no admin.</p>
         <p>Make another account the instance admin first, then come back. On a self-hosted instance the operator can
           run <code>lf users promote --email &lt;email&gt;</code> for another account.</p>
-        <p><a href="/account">Back to Account</a></p>`, session));
+        <p><a href="/account">Back to Account</a></p>`, session, false, 'narrow'));
     }
     const errors = flash.errors ?? {};
-    return c.html(page('Delete account', html`${notices(flash)}
+    return c.html(page('Delete your account?', html`${notices(flash)}<div class="confirm">
       <h2>What gets deleted</h2>
       <ul>
         <li>Your account and sign-in.</li>
@@ -48,12 +48,12 @@ export function accountDataRoutes(app: Hono<UiEnv>, ctx: UiContext, limiter: Add
       </ul>
       <p><strong>This cannot be undone, not even by the operator.</strong></p>
       <form method="post" action="/settings/account/delete">${hiddenCsrf(session)}
-        <label for="password">Confirm with your password</label>
+        <div class="field"><label for="password">Confirm with your password</label>
         <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256" ${invalid('password', errors)}>
-        ${fieldError('password', errors)}
-        <button>Delete my account</button>
+        ${fieldError('password', errors)}</div>
+        <button class="btn btn--danger">Delete my account</button>
       </form>
-      <p><a href="/account">Cancel</a></p>`, session));
+      <p><a class="btn btn--text" href="/account">Cancel</a></p></div>`, session, false, 'narrow'));
   });
 
   app.post('/settings/account/delete', async c => {

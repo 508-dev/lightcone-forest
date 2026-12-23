@@ -139,19 +139,45 @@ function renderArticle(lead: LeadStory, style: 'editorial' | 'bullets'): string 
   return '';
 }
 
-/** Theme votes name the theme in plain words, so "Repair" never stands alone. */
-function themeVotes(lead: LeadStory): Array<[string, string]> {
-  return lead.themeLinks.flatMap(t => [[`More like theme: ${t.theme}`, t.likeHref], [`Less like theme: ${t.theme}`, t.lessHref]] as Array<[string, string]>);
+/** A vote: its words, its signed link, and how the web reader draws it (a plus by default). */
+type Vote = [text: string, url: string, kind?: 'less' | 'mute'];
+
+/**
+ * One vote link. The visible words stay short; the accessible name starts with them and adds the story
+ * (or theme) it is about, so a screen reader's list of links is not forty "Like"s. The classes are inert
+ * outside the web reader.
+ */
+function voteLink([text, url, kind]: Vote, name: string): string {
+  const href = safeHref(url, '');
+  if (!href) return '';
+  const label = name ? ` aria-label="${escapeHtml(name)}"` : '';
+  return `<a class="vote${kind ? ` vote--${kind}` : ''}"${label} rel="noopener noreferrer" href="${escapeHtml(href)}">${escapeHtml(text)}</a>`;
 }
 
 /**
- * A group of vote links. Feed readers and email see "Like · Less like this"; the web reader styles
- * the group as pills and hides the separators. Classes are inert outside the web reader.
+ * A group of vote links. Feed readers and email see "Like · Less like this"; the web reader draws the
+ * group as quiet text and hides the separators.
  */
-function votes(links: Array<[string, string]>, tag: 'p' | 'span' = 'p', lead = ''): string {
-  const parts = links.map(([text, url]) => linked(text, url, 'vote')).filter(Boolean);
+function votes(links: Vote[], subject: string, tag: 'p' | 'span' = 'p', lead = ''): string {
+  const parts = links.map(link => voteLink(link, `${link[0]}: ${subject}`)).filter(Boolean);
   if (!parts.length) return '';
   return `<${tag} class="votes">${lead ? `<span class="sep">${lead}</span>` : ''}${parts.join('<span class="sep"> · </span>')}</${tag}>`;
+}
+
+/**
+ * Theme tuning sits behind a disclosure so a story shows two controls, never eight. Each theme names
+ * itself in plain words, so "Repair" never stands alone.
+ */
+function tuneThemes(lead: LeadStory): string {
+  const rows = lead.themeLinks.map(t => {
+    const pair = [voteLink(['More', t.likeHref], `More like theme ${t.theme}: ${lead.title}`),
+      voteLink(['Less', t.lessHref, 'less'], `Less like theme ${t.theme}: ${lead.title}`)].filter(Boolean);
+    return pair.length ? `<li><span class="theme">${escapeHtml(t.theme)}</span> <span class="pair">${pair.join('<span class="sep"> · </span>')}</span></li>` : '';
+  }).filter(Boolean);
+  if (!rows.length) return '';
+  return `<details class="tune"><summary>Tune themes <span class="count">(${rows.length})</span></summary>` +
+    `<p class="tune__note">Themes are the topics people argued about. More or Less here shapes tomorrow’s ranking, not just this story’s.</p>` +
+    `<ul>${rows.join('')}</ul></details>`;
 }
 
 export function renderLead(lead: LeadStory, style: 'editorial' | 'bullets', showThemeLinks: boolean): string {
@@ -168,7 +194,7 @@ export function renderLead(lead: LeadStory, style: 'editorial' | 'bullets', show
   out.push(renderArticle(lead, style));
 
   if ((lead.isHn !== false || lead.isReddit) && lead.narrative) {
-    out.push('<h3>Discussion</h3>');
+    out.push('<h3 class="discussion__title">Discussion</h3>');
     out.push(`<p>${escapeHtml(lead.narrative)}</p>`);
   }
   for (const quote of (lead.isHn !== false || lead.isReddit) ? lead.quotes : []) {
@@ -178,8 +204,8 @@ export function renderLead(lead: LeadStory, style: 'editorial' | 'bullets', show
   }
 
   if (lead.reactions?.length) out.push(renderReactions(lead.reactions));
-  out.push(votes([['Like', lead.likeHref], ['Less like this', lead.lessHref],
-    ...(showThemeLinks && lead.isHn !== false ? themeVotes(lead) : [])]));
+  out.push(votes([['Like', lead.likeHref], ['Less like this', lead.lessHref, 'less']], lead.title));
+  if (showThemeLinks && lead.isHn !== false) out.push(tuneThemes(lead));
   return out.join('\n');
 }
 
@@ -213,17 +239,17 @@ export function renderTopics(topics: RenderTopic[]): string {
     const counts = `${t.people} ${t.people === 1 ? 'person' : 'people'} you follow · ${t.posts} ${t.posts === 1 ? 'post' : 'posts'} · ${t.networks.join(', ')}`;
     out.push(`<p>${escapeHtml(t.summary)} (${escapeHtml(counts)})</p>`);
     if (t.links.length) out.push(`<ul>${t.links.map(l => `<li>${socialLink(l)}: ${escapeHtml(l.text)}</li>`).join('')}</ul>`);
-    out.push(votes([['Like', t.likeHref], ['Less like this', t.lessHref], ...(t.muteHref ? [['Mute this topic', t.muteHref] as [string, string]] : [])]));
+    out.push(votes([['Like', t.likeHref], ['Less like this', t.lessHref, 'less'], ...(t.muteHref ? [['Mute this topic', t.muteHref, 'mute'] as Vote] : [])], t.title));
   }
   return out.join('\n');
 }
 
 const anchorAttr = (anchor?: string) => anchor && /^[A-Za-z0-9_-]+$/.test(anchor) ? ` id="${anchor}"` : '';
 
-function linked(text: string, url: string, className?: string): string {
+function linked(text: string, url: string): string {
   const href = safeHref(url, '');
-  if (!href) return className ? '' : escapeHtml(text);
-  return `<a${className ? ` class="${className}"` : ''} rel="noopener noreferrer" href="${escapeHtml(href)}">${escapeHtml(text)}</a>`;
+  if (!href) return escapeHtml(text);
+  return `<a rel="noopener noreferrer" href="${escapeHtml(href)}">${escapeHtml(text)}</a>`;
 }
 
 /**
@@ -243,8 +269,8 @@ export function renderBrief(brief: BriefStory): string {
   if (brief.isHn !== false) meta.push(`${brief.points} points`);
   meta.push(...coverage(brief));
   const line = brief.oneLine && brief.oneLine !== brief.title ? ` — ${escapeHtml(brief.oneLine)}` : '';
-  const briefVotes: Array<[string, string]> = [['Like', brief.likeHref], ...(brief.lessHref ? [['Less like this', brief.lessHref] as [string, string]] : [])];
-  return `<p${anchorAttr(brief.anchor)}>${linked(brief.title,brief.url)}${line} (${meta.filter(Boolean).join(' · ')})${votes(briefVotes, 'span', ' · ')}</p>`;
+  const briefVotes: Vote[] = [['Like', brief.likeHref], ...(brief.lessHref ? [['Less like this', brief.lessHref, 'less'] as Vote] : [])];
+  return `<p${anchorAttr(brief.anchor)}>${linked(brief.title,brief.url)}${line} (${meta.filter(Boolean).join(' · ')})${votes(briefVotes, brief.title, 'span', ' · ')}</p>`;
 }
 
 /** Counts only generated, escaped HTML; never used to sanitize source HTML. */
@@ -272,7 +298,7 @@ export function renderEdition(input: EditionRenderInput): string {
     if (input.sections.some(s => s.briefs.length || s.omittedCount)) out.push('<h2>In brief</h2>');
     for (const section of input.sections) {
       if (!section.briefs.length && !section.omittedCount) continue;
-      out.push(`<h3>${escapeHtml(section.name)}</h3>`);
+      out.push(`<h3 class="brief-section">${escapeHtml(section.name)}</h3>`);
       for (const brief of section.briefs) out.push(renderBrief(brief));
       if (section.omittedCount) {
         const more = `and ${section.omittedCount} more`;
@@ -284,7 +310,7 @@ export function renderEdition(input: EditionRenderInput): string {
     }
   } else {
     if (input.briefs.length) {
-      out.push('<h3>In brief</h3>');
+      out.push('<h3 class="brief-section">In brief</h3>');
       for (const brief of input.briefs) out.push(renderBrief(brief));
     }
     if (input.omittedCount) out.push(`<p>and ${input.omittedCount} more on the ${linked('front page',`https://news.ycombinator.com/front?day=${encodeURIComponent(input.day)}`)}</p>`);

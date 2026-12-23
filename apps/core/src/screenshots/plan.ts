@@ -15,6 +15,7 @@ export interface DynamicRoutes {
   setupInvitePath: string;
   signupInvitePath: string;
   resetPath: string;
+  adminAccountPath: string;
 }
 
 export interface ScreenshotTarget {
@@ -321,6 +322,38 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     resolvePath: () => '/account',
   },
   {
+    page: 'console',
+    state: 'overview',
+    route: '/admin',
+    account: 'admin',
+    label: 'Operator console (overview)',
+    resolvePath: () => '/admin',
+  },
+  {
+    page: 'console',
+    state: 'accounts',
+    route: '/admin/accounts',
+    account: 'admin',
+    label: 'Operator console (accounts)',
+    resolvePath: () => '/admin/accounts',
+  },
+  {
+    page: 'console',
+    state: 'account',
+    route: '/admin/accounts/:id',
+    account: 'admin',
+    label: 'Operator console (one account)',
+    resolvePath: (r) => r.adminAccountPath,
+  },
+  {
+    page: 'components',
+    state: 'default',
+    route: '/admin/components',
+    account: 'admin',
+    label: 'Components (every component, every state)',
+    resolvePath: () => '/admin/components',
+  },
+  {
     page: 'account-delete',
     state: 'default',
     route: '/settings/account/delete',
@@ -353,9 +386,6 @@ export const EXCLUDED_ROUTES: Readonly<Record<string, string>> = {
   '/sources/import': 'Transient post-upload OPML import results page that requires a prior POST upload.',
   '/social/:id/lists': 'Queries a live Bluesky or Mastodon API endpoint, which is blocked in the offline harness.',
   '/settings/usage': 'Shown only when quotas are enabled (hosted mode); it returns 404 on the default self-hosted demo.',
-  '/admin': 'Operator console for the instance admin, not part of the reader demo.',
-  '/admin/accounts': 'Operator console account list for the instance admin, with operator-only account data.',
-  '/admin/accounts/:id': 'Operator console account detail for a dynamic account id not in the reader demo.',
   '/verify/:token': 'Email verification page requires a live one-time token sent by mail; not part of the seeded demo.',
   '/verify/resend': 'Public resend-verification form needs mail configured and an unverified account; not in the demo.',
   '/waitlist/confirm/:token': 'Waitlist confirmation page requires a live one-time token sent by mail; not part of the seeded demo.',

@@ -16,10 +16,10 @@ import { FilterError, MAX_FILTER_BYTES, parseFilter } from '../../filter/schema.
 import { QuotaError } from '../../quotas.ts';
 
 export function interestFields(i?: Pick<Interest,'text'|'direction'|'weight'|'note'>) {
-  return html`<label>Interest <input name="text" maxlength="120" required value="${i?.text??''}"></label>
-    <label>Direction <select name="direction"><option value="more" ${i?.direction!=='less'?html`selected`:html``}>More</option><option value="less" ${i?.direction==='less'?html`selected`:html``}>Less</option></select></label>
-    <label>Weight <input name="weight" type="number" min="0.1" max="5" step="0.1" required value="${i?.weight??1}"></label>
-    <label>Note (optional) <input name="note" maxlength="1000" value="${i?.note??''}"></label>`;
+  return html`<div class="field interest-field"><label>Interest <input name="text" maxlength="120" required value="${i?.text??''}"></label></div>
+    <div class="field interest-field"><label>Direction <select name="direction"><option value="more" ${i?.direction!=='less'?html`selected`:html``}>More</option><option value="less" ${i?.direction==='less'?html`selected`:html``}>Less</option></select></label></div>
+    <div class="field interest-field"><label>Weight <input name="weight" type="number" min="0.1" max="5" step="0.1" required value="${i?.weight??1}"></label></div>
+    <div class="field interest-field"><label>Note (optional) <input name="note" maxlength="1000" value="${i?.note??''}"></label></div>`;
 }
 export function readInterest(form: Record<string,string|File>) {
   return interestInput.safeParse({text:formText(form,'text'),direction:formText(form,'direction'),weight:Number(formText(form,'weight')),note:formText(form,'note').trim()||null});
@@ -36,21 +36,21 @@ export function interestsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const active=data.job&&['queued','running'].includes(data.job.status);
     return c.html(page('Interests',html`${notices(flash)}<p><a href="/settings/edition">Edition settings</a></p>
       <p>Interests steer future editions. Retiring an interest releases its supporting clicks; restoring it carries those clicks again.</p>
-      <section><h2>Accepted interests</h2>${join(data.interests.filter(i=>i.status==='accepted').map(i=>html`<article>
+      <section class="section"><h2>Accepted interests</h2>${join(data.interests.filter(i=>i.status==='accepted').map(i=>html`<article>
         <form data-swap="#main" method="post" action="/settings/interests/${i.id}/edit">${hiddenCsrf(session)}${interestFields(i)}<button>Save interest</button></form>
         <p>Updated ${localTime(i.updated_at,data.zone)}</p>
         <form data-swap="#main" method="post" action="/settings/interests/${i.id}/retire">${hiddenCsrf(session)}<button>Retire ${i.text}</button></form></article>`))}</section>
-      <section><h2>Add an interest by hand</h2><form data-swap="#main" method="post" action="/settings/interests/add">${hiddenCsrf(session)}${interestFields()}<button>Add interest</button></form></section>
-      <section id="filter-file" aria-labelledby="filter-heading"><h2 id="filter-heading">Filter file</h2>
+      <section class="section"><h2>Add an interest by hand</h2><form data-swap="#main" method="post" action="/settings/interests/add">${hiddenCsrf(session)}${interestFields()}<button class="btn btn--primary">Add interest</button></form></section>
+      <section class="section" id="filter-file" aria-labelledby="filter-heading"><h2 id="filter-heading">Filter file</h2>
         <p>Your accepted interests, muted topics and edition settings in one file that another install can import. Sources, per-feed weights, similarity thresholds and unreviewed clicks are not included; export sources as OPML from Sources &amp; feeds.</p>
-        <form method="get" action="/settings/interests/export"><label><input type="checkbox" name="private" value="1"> Include example titles from private sources (newsletters, Reddit captures, social posts)</label>
+        <form method="get" action="/settings/interests/export"><label class="choice"><input type="checkbox" name="private" value="1"><span class="choice__title">Include example titles from private sources (newsletters, Reddit captures, social posts)</span></label>
           <button>Export filter file</button></form>
         <form method="post" action="/settings/interests/import" enctype="multipart/form-data">${hiddenCsrf(session)}
-          <label for="filter">Filter file (JSON, up to 256 KB)</label><input type="file" id="filter" name="filter" accept=".json,application/json" required ${invalid('filter',flash.errors)}>${fieldError('filter',flash.errors)}
-          <fieldset><legend>When importing</legend><label><input type="radio" name="mode" value="merge" checked> Merge with mine</label>
-          <label><input type="radio" name="mode" value="replace"> Replace mine (your current interests are retired and can be restored)</label></fieldset>
+          <div class="field"><label for="filter">Filter file (JSON, up to 256 KB)</label><input type="file" id="filter" name="filter" accept=".json,application/json" required ${invalid('filter',flash.errors)}>${fieldError('filter',flash.errors)}</div>
+          <fieldset><legend>When importing</legend><div class="choices"><label class="choice"><input type="radio" name="mode" value="merge" checked><span class="choice__title">Merge with mine</span></label>
+          <label class="choice"><input type="radio" name="mode" value="replace"><span class="choice__title">Replace mine (your current interests are retired and can be restored)</span></label></div></fieldset>
           <button>Preview import</button></form></section>
-      <section id="interest-review" tabindex="-1" ${active?html`data-poll="/settings/interests"`:html``}>
+      <section class="section" id="interest-review" tabindex="-1" ${active?html`data-poll="/settings/interests"`:html``}>
         <h2>Clicks not yet reviewed</h2><p>${data.count} clicks not yet reviewed. Pending and rejected proposals keep working as clicks until accepted.</p>
         ${data.job?html`<p data-result><strong>${data.job.status}.</strong> ${data.job.message} Started ${localTime(data.job.created_at,data.zone)}</p>`:html``}
         ${active?html`<noscript><meta http-equiv="refresh" content="5"></noscript>`:html``}
@@ -59,13 +59,13 @@ export function interestsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <h2>Proposals to review</h2><p>Nothing changes until you accept. Conflicts are yours to resolve; accept either direction, both, or neither.</p>
         ${join(data.proposals.map(p=>html`<article><h3>${p.kind==='support'?'More supporting clicks':p.kind==='conflict'?'Conflicting feedback':'New interest'}: ${p.text}</h3>
           <p>${p.direction} · weight ${p.weight} · ${p.support.length} supporting clicks</p><ul>${join(p.flags.map(f=>html`<li>${f}</li>`))}</ul>
-          <details><summary>Supporting clicks</summary><ul>${join(p.support.map(click=>html`<li>${click.title}${click.origin==='left_out'?' — from What was left out':''} · ${localTime(click.createdAt,data.zone)}</li>`))}</ul></details>
+          <details class="disclosure"><summary>Supporting clicks</summary><ul>${join(p.support.map(click=>html`<li>${click.title}${click.origin==='left_out'?' — from What was left out':''} · ${localTime(click.createdAt,data.zone)}</li>`))}</ul></details>
           <form data-swap="#main" method="post" action="/settings/interests/proposals/${p.id}/accept">${hiddenCsrf(session)}${interestFields(p)}<button>Accept interest</button></form>
           <form data-swap="#main" method="post" action="/settings/interests/proposals/${p.id}/reject">${hiddenCsrf(session)}<button>Reject proposal</button></form></article>`))}
         ${data.proposals.length?html`<form data-swap="#main" method="post" action="/settings/interests/preview">${hiddenCsrf(session)}
           <label>Recent edition <select name="day" required>${join(data.days.map(d=>html`<option value="${d.period}">${d.period}</option>`))}</select></label>
           <button ${!data.days.length?html`disabled`:html``}>Test before accepting</button></form>`:html``}</section>
-      <section><h2>Retired interests</h2>${join(data.interests.filter(i=>i.status==='retired').map(i=>html`<p>${i.direction}: ${i.text}</p>
+      <section class="section"><h2>Retired interests</h2>${join(data.interests.filter(i=>i.status==='retired').map(i=>html`<p>${i.direction}: ${i.text}</p>
         <form data-swap="#main" method="post" action="/settings/interests/${i.id}/restore">${hiddenCsrf(session)}<button>Restore ${i.text}</button></form>`))}</section>`,session));
   });
   app.post('/settings/interests/propose',async c=>{
@@ -179,6 +179,6 @@ function importPreview(p:FilterPreview,ignored:string[],name:string,text:string,
     ${nothing?html`<p>This file matches your filter. There is nothing to import.</p><p><a href="/settings/interests">Back to Interests</a></p>`:html`
     <form method="post" action="/settings/interests/import/apply">${csrf}<input type="hidden" name="mode" value="${p.mode}">
       <input type="hidden" name="token" value="${p.token}"><input type="hidden" name="file" value="${text}">
-      <button>${p.mode==='replace'?'Replace my filter':'Merge into my filter'}</button></form>
+      <button class="btn btn--primary">${p.mode==='replace'?'Replace my filter':'Merge into my filter'}</button></form>
     <p><a href="/settings/interests">Cancel</a></p>`}`;
 }
