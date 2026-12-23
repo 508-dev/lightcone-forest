@@ -89,14 +89,19 @@ export async function signUpAccount(db: Kysely<Database>, input: SignupInput): P
         `.execute(trx)).rows[0]?.n ?? 0);
         if (recent >= limit) throw new SignupLimitError();
       }
-      const existing = (await sql<{ user_id: string; disabled_at: Date | null }>`
-        select user_id, disabled_at from login_identity where normalized_email = ${email}
+      const existing = (await sql<{ user_id: string; disabled_at: Date | null; email_verified_at: Date | null }>`
+        select user_id, disabled_at, email_verified_at from login_identity where normalized_email = ${email}
       `.execute(trx)).rows[0];
       if (existing) {
         if (!existing.disabled_at) {
-          if (invite) {
-            await sql`update login_identity set email_verified_at = coalesce(email_verified_at, now()), updated_at = now()
-              where user_id = ${existing.user_id}`.execute(trx);
+          if (invite && !existing.email_verified_at) {
+            // A consumed invite proves mailbox control, like a password reset: set the new password,
+            // verify the address and revoke every session and setup token for the account.
+            await sql`update login_identity set password_hash = ${passwordHash}, password_changed_at = now(),
+              failed_attempts = 0, next_allowed_at = null, updated_at = now(),
+              email_verified_at = coalesce(email_verified_at, now()) where user_id = ${existing.user_id}`.execute(trx);
+            await sql`update user_session set revoked_at = now() where user_id = ${existing.user_id} and revoked_at is null`.execute(trx);
+            await sql`update setup_token set used_at = now() where user_id = ${existing.user_id} and used_at is null`.execute(trx);
             await sql`delete from waitlist_entry where email = ${email}`.execute(trx);
           } else {
             try { await queueMailInTransaction(trx, { kind: 'account-exists', userId: existing.user_id }, { env }); }

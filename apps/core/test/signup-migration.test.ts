@@ -81,6 +81,9 @@ test('0040 migrates a database with rows, backfills verified accounts, and prote
     const limitHit = (await scratch.query(`select relname, relforcerowsecurity from pg_class where oid = 'lf.limit_hit'::regclass`)).rows[0];
     assert.equal(limitHit.relforcerowsecurity, true, 'limit_hit forces RLS');
     await scratch.query(`insert into lf.limit_hit(kind, count) values ('signup-cap', 1)`);
+    const signupRequest = (await scratch.query(`select relname, relforcerowsecurity from pg_class where oid = 'lf.signup_request'::regclass`)).rows[0];
+    assert.equal(signupRequest.relforcerowsecurity, true, 'signup_request forces RLS');
+    await scratch.query(`insert into lf.signup_request(kind, email) values ('password-reset', 'pending@example.test')`);
 
     // CLI-created accounts count as verified too.
     systemPool = createPool(config, config.system);
@@ -104,6 +107,11 @@ test('0040 migrates a database with rows, backfills verified accounts, and prote
       await app.query(`select set_config('app.user_id', $1, true)`, [user]);
       await app.query(`select set_config('app.workspace_id', $1, true)`, [ws]);
       await assert.rejects(app.query(`select kind from lf.limit_hit`), /permission denied/);
+      await app.query('rollback');
+      await app.query('begin');
+      await app.query(`select set_config('app.user_id', $1, true)`, [user]);
+      await app.query(`select set_config('app.workspace_id', $1, true)`, [ws]);
+      await assert.rejects(app.query(`select email from lf.signup_request`), /permission denied/);
       await app.query('rollback');
     } finally { app.release(); }
   } finally {

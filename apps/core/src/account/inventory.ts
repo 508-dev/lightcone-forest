@@ -312,6 +312,12 @@ export const ACCOUNT_INVENTORY: Readonly<Record<string, TableInventory>> = {
     delete: 'keep',
     note: 'Operational counters of signup and global mail cap hits by hour; no addresses, purged after 30 days.',
   },
+  signup_request: {
+    link: 'email address only; no user or workspace',
+    export: { mode: 'exclude', reason: 'Short-lived public request row holding only the normalised email address.' },
+    delete: 'delete',
+    note: 'Holds the address only while a public reset, resend or waitlist request is pending; deleted when the job finishes and by housekeeping within 24 hours. Deleted with an account of the same address.',
+  },
 
   // Migration bookkeeping.
   kysely_migration: {

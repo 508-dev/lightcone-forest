@@ -220,6 +220,13 @@ export interface WaitlistEntry {
   updated_at: Date;
 }
 
+export interface SignupRequest {
+  id: string;
+  kind: 'password-reset' | 'verify-resend' | 'waitlist-join';
+  email: string;
+  created_at: Date;
+}
+
 export interface LimitHit {
   kind: string;
   hour: Date;
@@ -268,4 +275,5 @@ export interface Database {
   mail_send: MailSend;
   waitlist_entry: WaitlistEntry;
   limit_hit: LimitHit;
+  signup_request: SignupRequest;
 }

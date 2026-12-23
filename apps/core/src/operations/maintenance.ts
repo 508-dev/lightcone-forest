@@ -11,10 +11,12 @@ import { purgeExpiredMailSends, resolveStaleMailSends } from '../mail/send.ts';
 import { purgeWaitlist } from '../signup/waitlist.ts';
 import { purgeUnverifiedAccounts } from '../signup/accounts.ts';
 import { purgeExpiredLimitHits } from '../instance/limit-hits.ts';
+import { purgeExpiredSignupJobs, purgeExpiredSignupRequests } from '../signup/requests.ts';
 
 export interface MaintenanceResult {
   errorsPurged: number; deletionsPruned: number; mailPurged: number; mailResolved: number;
   waitlistPurged: number; accountsPurged: number; limitHitsPurged: number;
+  signupRequestsPurged: number; signupJobsPurged: number;
 }
 
 export async function runMaintenance(db: Kysely<Database>, now: Date = new Date()): Promise<MaintenanceResult> {
@@ -26,6 +28,8 @@ export async function runMaintenance(db: Kysely<Database>, now: Date = new Date(
     waitlistPurged: await purgeWaitlist(db, now),
     accountsPurged: await purgeUnverifiedAccounts(db, now),
     limitHitsPurged: await purgeExpiredLimitHits(db, now),
+    signupRequestsPurged: await purgeExpiredSignupRequests(db, now),
+    signupJobsPurged: await purgeExpiredSignupJobs(db, now),
   };
 }
 
@@ -49,6 +53,8 @@ export function startMaintenance(
         if (result.waitlistPurged > 0) log(`Maintenance: purged ${result.waitlistPurged} expired waitlist entries.`);
         if (result.accountsPurged > 0) log(`Maintenance: purged ${result.accountsPurged} unverified accounts.`);
         if (result.limitHitsPurged > 0) log(`Maintenance: purged ${result.limitHitsPurged} old cap-hit records.`);
+        if (result.signupRequestsPurged > 0) log(`Maintenance: purged ${result.signupRequestsPurged} old signup request rows.`);
+        if (result.signupJobsPurged > 0) log(`Maintenance: purged ${result.signupJobsPurged} old signup-related jobs.`);
       })
       .catch(() => log('Maintenance: housekeeping failed; it will try again later.'));
   };
