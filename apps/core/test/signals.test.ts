@@ -272,12 +272,12 @@ test('social rendering escapes post text and handles, and links only safe URLs',
   const { renderReactions, renderTopics } = await import('../src/edition/render.ts');
   const reactions = renderReactions([{ network: 'Mastodon', gist: null, stance: 'mixed',
     quotes: [{ text: 'An <b>invented</b> quote & more', handle: 'x<script>', url: 'javascript:alert(1)' }] }]);
-  assert.equal(reactions, '<p>Reactions: People you follow on Mastodon were divided. “An &lt;b&gt;invented&lt;/b&gt; quote &amp; more” (@x&lt;script&gt;)</p>');
+  assert.equal(reactions, '<section class="reactions"><h4>Reactions</h4><div class="network"><h5>Mastodon</h5><p dir="auto">People you follow on Mastodon were divided.</p><blockquote class="rquote"><p dir="auto">“An &lt;b&gt;invented&lt;/b&gt; quote &amp; more”</p><footer>— @x&lt;script&gt;</footer></blockquote></div></section>');
   const topics = renderTopics([{ title: 'A <topic>', summary: 'Invented.', people: 1, posts: 2, networks: ['Bluesky'],
     links: [{ text: 'Post text', handle: 'ana.example.test', url: 'https://social.example.test/ana/1' }], likeHref: '', lessHref: '' }]);
-  assert.match(topics, /<h3>A &lt;topic&gt;<\/h3>/);
-  assert.match(topics, /\(1 person you follow · 2 posts · Bluesky\)/);
-  assert.match(topics, /<a rel="noopener noreferrer" href="https:\/\/social\.example\.test\/ana\/1">@ana\.example\.test<\/a>: Post text/);
+  assert.match(topics, /<h3 dir="auto">A &lt;topic&gt;<\/h3>/);
+  assert.match(topics, /1 person you follow · 2 posts · Bluesky/);
+  assert.match(topics, /<a rel="noopener noreferrer" href="https:\/\/social\.example\.test\/ana\/1">@ana\.example\.test<\/a><\/span><span class="sep">: <\/span><span dir="auto">Post text<\/span>/);
   assert.equal(renderTopics([]), '');
 });
 

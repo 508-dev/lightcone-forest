@@ -34,7 +34,7 @@ test('feed/newsletter edition without HN dedupes, picks highest section, respect
  assert.ok(edition.trace.stories.some(s=>s.section==='Newsletters'&&s.decision==='brief'));
  assert.ok(renderedWords(edition.html)<=400);assert.equal(renderedWords(edition.html),built!.wordCount);
  assert.doesNotMatch(edition.html,/Discussion|points|comments|<script|<style/);
- assert.match(edition.html,/Also covered by: <a rel="noopener noreferrer" href="https:\/\/example.test\/same\?utm_source=a">First<\/a>/);
+ assert.match(edition.html,/Also covered by <a rel="noopener noreferrer" href="https:\/\/example.test\/same\?utm_source=a">First<\/a>/);
  assert.equal(await buildEditionForWorkspace(t.systemDb,b.workspaceId,'2026-12-10',opts),null);
 });
 
@@ -62,8 +62,8 @@ test('combined HN/feed/mail front page, section order, and signed feedback on ev
  const built=await buildEditionForWorkspace(t.systemDb,a.workspaceId,'2026-12-10',opts);
  const ed=(await sql<{html:string;trace:{stories:Array<{section:string;decision:string}>}}>`select html,trace from edition where id=${built!.editionId}`.execute(t.systemDb)).rows[0]!;
  assert.deepEqual(new Set(ed.trace.stories.filter(s=>s.decision==='lead').map(s=>s.section)),new Set(['Hacker News','Science','Newsletters']));
- assert.ok(ed.html.indexOf('<h3 class="brief-section">Newsletters')<ed.html.indexOf('<h3 class="brief-section">Science'));
- assert.ok(ed.html.indexOf('<h3 class="brief-section">Science')<ed.html.indexOf('<h3 class="brief-section">Hacker News'));
+ assert.ok(ed.html.indexOf('id="brief-newsletters"')<ed.html.indexOf('id="brief-science"'));
+ assert.ok(ed.html.indexOf('id="brief-science"')<ed.html.indexOf('id="brief-hacker-news"'));
  const app=createApp({config:{...readConfig(),db:t.config,linkSecret:opts.linkSecret},appDb:t.appDb,systemDb:t.systemDb});
  const tokens=[...ed.html.matchAll(/\/f\/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?)/g)].map(m=>m[1]!);
  assert.equal(tokens.length,18);

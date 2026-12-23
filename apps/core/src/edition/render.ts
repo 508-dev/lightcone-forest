@@ -17,6 +17,10 @@ export interface ThemeLink {
 export interface CoveredBy { source: string; url: string }
 
 export interface LeadStory {
+  /** The item's id: the web reader fills in this story's "Why is this here?" from it. */
+  itemId?: string;
+  /** The section the story belongs to ("Hacker News", "Science"), shown above its headline. */
+  section?: string;
   isReddit?: boolean;
   isHn?: boolean;
   sourceTitle?: string;
@@ -57,6 +61,7 @@ export interface RenderTopic {
 export interface SocialRender { summary: string | null; topics: RenderTopic[] }
 
 export interface BriefStory {
+  itemId?: string;
   isHn?: boolean;
   sourceTitle?: string;
   alsoIn?: string[];
@@ -87,14 +92,36 @@ export interface EditionRenderInput {
   minutes: number;
   social?: SocialRender;
   /** M8: how many candidates the edition didn't show, and the page that lists them (signed in). */
-  leftOut?: { count: number; href: string };
+  leftOut?: { count: number; href: string; tally?: LeftOutTally };
 }
+
+/** How many candidates the edition left out, by the reason a reader can understand. */
+export interface LeftOutTally { lowered: number; notReady: number; grouped: number; didntFit: number; held: number }
+
+
+/**
+ * The markup version. A stored edition that starts with this comment was written by the renderer
+ * below (story articles, sections with ids); one without it is older plain markup, which the web
+ * reader still shows, styled by the same stylesheet.
+ */
+export const EDITION_MARKUP = '<!--lf:edition:2-->';
+/**
+ * Web-only slots. Feed readers see HTML comments as nothing; the web reader replaces each one with
+ * the story's "Why is this here?" (from the edition's trace), a link to the index entry, or the
+ * contents entry for the index. Nothing in the stored edition depends on them being filled.
+ */
+export const whyMarker = (itemId: string): string => /^[0-9a-f-]{36}$/.test(itemId) ? `<!--lf:why:${itemId}-->` : '';
+export const whyLinkMarker = (itemId: string): string => /^[0-9a-f-]{36}$/.test(itemId) ? `<!--lf:why-link:${itemId}-->` : '';
+export const WHY_INDEX_MARKER = '<!--lf:why-index-->';
+
+const dirAuto = ' dir="auto"';
+const SEP = '<span class="sep"> · </span>';
 
 function renderArticle(lead: LeadStory, style: 'editorial' | 'bullets'): string {
   if (style === 'bullets' && lead.keyPoints.length > 0) {
-    return `<ul>${lead.keyPoints.map((k) => `<li>${escapeHtml(k)}</li>`).join('')}</ul>`;
+    return `<ul class="story__points"${dirAuto}>${lead.keyPoints.map((k) => `<li>${escapeHtml(k)}</li>`).join('')}</ul>`;
   }
-  if (lead.summary) return `<p>${escapeHtml(lead.summary)}</p>`;
+  if (lead.summary) return `<p class="story__summary"${dirAuto}>${escapeHtml(lead.summary)}</p>`;
   // A lead is only eligible when it has a summary, so no placeholder is ever
   // rendered for one.
   return '';
@@ -115,13 +142,13 @@ function voteLink([text, url, kind]: Vote, name: string): string {
   return `<a class="vote${kind ? ` vote--${kind}` : ''}"${label} rel="noopener noreferrer" href="${escapeHtml(href)}">${escapeHtml(text)}</a>`;
 }
 /**
- * A group of vote links. Feed readers and email see "Like · Less like this"; the web reader draws the
- * group as quiet text and hides the separators.
+ * A group of vote links. Feed readers see "Like · Less like this"; the web reader draws the group as
+ * quiet text and hides the separators.
  */
-function votes(links: Vote[], subject: string, tag: 'p' | 'span' = 'p', lead = ''): string {
+function votes(links: Vote[], subject: string, tag: 'p' | 'span' = 'p'): string {
   const parts = links.map(link => voteLink(link, `${link[0]}: ${subject}`)).filter(Boolean);
   if (!parts.length) return '';
-  return `<${tag} class="votes">${lead ? `<span class="sep">${lead}</span>` : ''}${parts.join('<span class="sep"> · </span>')}</${tag}>`;
+  return `<${tag} class="votes">${parts.join(SEP)}</${tag}>`;
 }
 
 /**
@@ -132,69 +159,12 @@ function tuneThemes(lead: LeadStory): string {
   const rows = lead.themeLinks.map(t => {
     const pair = [voteLink(['More', t.likeHref], `More like theme ${t.theme}: ${lead.title}`),
       voteLink(['Less', t.lessHref, 'less'], `Less like theme ${t.theme}: ${lead.title}`)].filter(Boolean);
-    return pair.length ? `<li><span class="theme">${escapeHtml(t.theme)}</span> <span class="pair">${pair.join('<span class="sep"> · </span>')}</span></li>` : '';
+    return pair.length ? `<li><span class="theme">${escapeHtml(t.theme)}</span> <span class="pair">${pair.join(SEP)}</span></li>` : '';
   }).filter(Boolean);
   if (!rows.length) return '';
   return `<details class="tune"><summary>Tune themes <span class="count">(${rows.length})</span></summary>` +
     `<p class="tune__note">Themes are the topics people argued about. More or Less here shapes tomorrow’s ranking, not just this story’s.</p>` +
     `<ul>${rows.join('')}</ul></details>`;
-}
-
-export function renderLead(lead: LeadStory, style: 'editorial' | 'bullets', showThemeLinks: boolean): string {
-  const out: string[] = [];
-  out.push(`<h2${anchorAttr(lead.anchor)}>${linked(lead.title, safeHref(lead.url, safeHref(lead.discussionUrl, '')))}</h2>`);
-  const meta = [escapeHtml(lead.domain || lead.sourceTitle || '')];
-  if (lead.isHn !== false || lead.isReddit) {
-    meta.push(`${lead.points} points`, `${lead.comments} comments`, linked('discussion',lead.discussionUrl));
-  }
-  if (lead.isReddit) meta.unshift('Reddit');
-  if (lead.archived) meta.push('archived copy');
-  meta.push(...coverage(lead));
-  out.push(`<p>${meta.filter(Boolean).join(' · ')}</p>`);
-  out.push(renderArticle(lead, style));
-
-  if ((lead.isHn !== false || lead.isReddit) && lead.narrative) {
-    out.push('<h3 class="discussion__title">Discussion</h3>');
-    out.push(`<p>${escapeHtml(lead.narrative)}</p>`);
-  }
-  for (const quote of (lead.isHn !== false || lead.isReddit) ? lead.quotes : []) {
-    const redditLink = redditQuoteUrl(lead.discussionUrl, quote.commentId);
-    out.push(`<blockquote>${escapeHtml(quote.text)} — ${lead.isReddit ? linked('a commenter',redditLink) : `<a rel="noopener noreferrer" href="${escapeHtml(hnCommentUrl(quote.commentId))}">${escapeHtml(quote.author)}</a>`}</blockquote>`);
-  }
-
-  if (lead.reactions?.length) out.push(renderReactions(lead.reactions));
-  out.push(votes([['Like', lead.likeHref], ['Less like this', lead.lessHref, 'less']], lead.title));
-  if (showThemeLinks && lead.isHn !== false) out.push(tuneThemes(lead));
-  return out.join('\n');
-}
-
-function socialLink(link: SocialLink): string {
-  return linked(socialLinkLabel(link), link.url ?? '');
-}
-
-/**
- * One "Reactions" paragraph: per network, the checked gist (or a plain stance phrase) and up to two
- * verified quotes from public posts, each linked to its post.
- */
-export function renderReactions(reactions: RenderReaction[]): string {
-  const parts = reactionParts(reactions).map(r => {
-    const quotes = r.quotes.map(q => ` “${escapeHtml(q.text)}” (${socialLink(q)})`).join('');
-    return `${escapeHtml(r.prefix)}${escapeHtml(r.said)}${quotes}`;
-  });
-  return `<p>Reactions: ${parts.join(' ')}</p>`;
-}
-
-/** "Among people you follow": each topic's checked summary, code-supplied counts, 1–3 linked public posts. */
-export function renderTopics(topics: RenderTopic[]): string {
-  if (!topics.length) return '';
-  const out = ['<h2>Among people you follow</h2>'];
-  for (const t of topics) {
-    out.push(`<h3>${escapeHtml(t.title)}</h3>`);
-    out.push(`<p>${escapeHtml(t.summary)} (${escapeHtml(topicCountsText(t))})</p>`);
-    if (t.links.length) out.push(`<ul>${t.links.map(l => `<li>${socialLink(l)}: ${escapeHtml(l.text)}</li>`).join('')}</ul>`);
-    out.push(votes([['Like', t.likeHref], ['Less like this', t.lessHref, 'less'], ...(t.muteHref ? [['Mute this topic', t.muteHref, 'mute'] as Vote] : [])], t.title));
-  }
-  return out.join('\n');
 }
 
 const anchorAttr = (anchor?: string) => anchor && /^[A-Za-z0-9_-]+$/.test(anchor) ? ` id="${anchor}"` : '';
@@ -206,72 +176,253 @@ function linked(text: string, url: string): string {
 }
 
 /**
- * "Widely covered · N sources" and "Also covered by" with each source linked to its own item (M8), or the
- * older unlinked "also in". Returns escaped HTML parts.
+ * "Widely covered · N sources" as a tag, and "Also covered by" with each source linked to its own item
+ * (M8), or the older unlinked "also in". Returns escaped HTML.
  */
-function coverage(story: { alsoIn?: string[]; alsoCovered?: CoveredBy[]; widely?: number }): string[] {
-  const parts: string[] = [];
-  if (story.widely) parts.push(`Widely covered · ${story.widely} sources`);
-  if (story.alsoCovered?.length) parts.push(`Also covered by: ${story.alsoCovered.map(c => linked(c.source, c.url)).join(', ')}`);
-  else if (story.alsoIn?.length) parts.push(`also in: ${escapeHtml(story.alsoIn.join(', '))}`);
-  return parts;
+function widelyTag(story: { widely?: number }): string {
+  return story.widely ? `<span class="tag tag--muted">Widely covered · ${story.widely} sources</span>` : '';
+}
+function alsoCovered(story: { alsoIn?: string[]; alsoCovered?: CoveredBy[] }): string {
+  if (story.alsoCovered?.length) return `Also covered by ${story.alsoCovered.map(c => linked(c.source, c.url)).join(', ')}`;
+  if (story.alsoIn?.length) return `Also in ${escapeHtml(story.alsoIn.join(', '))}`;
+  return '';
+}
+
+const hasDiscussion = (lead: LeadStory) => (lead.isHn !== false || !!lead.isReddit) && (!!lead.narrative || lead.quotes.length > 0);
+/** A lead with nothing beyond its summary: it sits in the short-leads row. */
+export const isShortLead = (lead: LeadStory): boolean => !hasDiscussion(lead) && !lead.reactions?.length;
+
+type LeadVariant = 'splash' | 'full' | 'short';
+
+/** A quote from the discussion: a real blockquote, the commenter after an em dash. */
+function discussionQuote(lead: LeadStory, quote: EditionQuote): string {
+  const redditLink = redditQuoteUrl(lead.discussionUrl, quote.commentId);
+  const who = lead.isReddit ? linked('a commenter', redditLink) : `<a rel="noopener noreferrer" href="${escapeHtml(hnCommentUrl(quote.commentId))}">${escapeHtml(quote.author)}</a>`;
+  return `<blockquote class="quote"><p${dirAuto}>“${escapeHtml(quote.text)}”</p><footer>— ${who}</footer></blockquote>`;
+}
+
+/** The first of a list stays in view; the rest fold behind one line, so a phone is not a wall of quotes. */
+function foldedRest(items: string[], word: string): string {
+  if (items.length <= 1) return items.join('');
+  const rest = items.slice(1);
+  return `${items[0]}<details class="more"><summary>${rest.length === 1 ? `One more ${word}` : `${rest.length} more ${word}s`}</summary>${rest.join('')}</details>`;
+}
+
+export function renderLead(lead: LeadStory, style: 'editorial' | 'bullets', showThemeLinks: boolean, variant: LeadVariant = isShortLead(lead) ? 'short' : 'full'): string {
+  const id = lead.anchor && /^[A-Za-z0-9_-]+$/.test(lead.anchor) ? lead.anchor : '';
+  const titleId = id ? `t-${id}` : '';
+  const kicker = lead.section || (lead.isReddit ? 'Reddit' : lead.isHn !== false ? 'Hacker News' : lead.sourceTitle || '');
+  const cover = widelyTag(lead);
+  const discussed = lead.isHn !== false || !!lead.isReddit;
+  const byline = [`<span>${escapeHtml(lead.domain || lead.sourceTitle || '')}</span>`];
+  if (discussed) {
+    byline.push(`<span class="num">${lead.points} points</span>`, `<span class="num">${lead.comments} comments</span>`);
+  }
+  if (lead.archived) byline.push('<span>archived copy</span>');
+  if (discussed) byline.push(linked(`${lead.isReddit ? 'Reddit' : 'Hacker News'} discussion`, lead.discussionUrl));
+  const bylineHtml = byline.filter(b => b !== '<span></span>');
+  const also = alsoCovered(lead);
+  const link = safeHref(lead.url, safeHref(lead.discussionUrl, ''));
+  const out: string[] = [];
+  out.push(`<article class="story ${variant === 'short' ? 'story--short' : `lead${variant === 'splash' ? ' story--splash' : ''}`}"${id ? ` id="${id}"` : ''}${titleId ? ` aria-labelledby="${titleId}"` : ''}>`);
+  out.push('<div class="story__head">');
+  if (kicker || cover) out.push(`<p class="kicker">${kicker ? `<span>${escapeHtml(kicker)}</span>` : ''}${kicker && cover ? ' ' : ''}${cover}</p>`);
+  out.push(`<h3 class="story__title"${titleId ? ` id="${titleId}"` : ''}>${link
+    ? `<a rel="noopener noreferrer" href="${escapeHtml(link)}"${dirAuto}>${escapeHtml(lead.title)}</a>` : `<span${dirAuto}>${escapeHtml(lead.title)}</span>`}</h3>`);
+  if (bylineHtml.length) out.push(`<p class="byline">${bylineHtml.join(SEP)}</p>`);
+  if (also) out.push(`<p class="also">${also}</p>`);
+  out.push('</div>');
+
+  const main: string[] = [renderArticle(lead, style)];
+  if (variant !== 'short' && hasDiscussion(lead)) {
+    const quotes = lead.quotes.map(q => discussionQuote(lead, q));
+    main.push(`<section class="discussion"><h4>Discussion</h4>${lead.narrative ? `<p${dirAuto}>${escapeHtml(lead.narrative)}</p>` : ''}${foldedRest(quotes, 'quote')}</section>`);
+  }
+  out.push(`<div class="story__main">${main.join('')}</div>`);
+  if (variant !== 'short' && lead.reactions?.length) out.push(renderReactions(lead.reactions, 'story__rail'));
+
+  const foot = [votes([['Like', lead.likeHref], ['Less like this', lead.lessHref, 'less']], lead.title)];
+  if (showThemeLinks && lead.isHn !== false) foot.push(tuneThemes(lead));
+  if (lead.itemId) foot.push(whyMarker(lead.itemId));
+  out.push(`<footer class="story__foot">${foot.join('')}</footer>`);
+  out.push('</article>');
+  return out.join('\n');
+}
+
+function socialLink(link: SocialLink): string {
+  return linked(socialLinkLabel(link), link.url ?? '');
+}
+
+/**
+ * The reactions block: one section per network with the checked gist (or a plain stance phrase) and up
+ * to two verified quotes from public posts, each a real blockquote linked to its post. One quote is in view;
+ * the others fold behind a line that says how many.
+ */
+export function renderReactions(reactions: RenderReaction[], wrapper: 'story__rail' | '' = ''): string {
+  // The wording is shared with the email (edition/text.ts). Under a network's own heading the "On X:" lead-in is not needed.
+  const networks = reactionParts(reactions).map((r, i) => {
+    const said = r.said;
+    const quotes = r.quotes.map(q => `<blockquote class="rquote"><p${dirAuto}>“${escapeHtml(q.text)}”</p><footer>— ${socialLink(q)}</footer></blockquote>`);
+    // Every network keeps its gist in view. The first network's first quote shows; the other quotes fold.
+    const body = i === 0 ? foldedRest(quotes, 'quote')
+      : quotes.length ? `<details class="more"><summary>${quotes.length === 1 ? 'A quote' : `${quotes.length} quotes`} from ${escapeHtml(r.network)}</summary>${quotes.join('')}</details>` : '';
+    return `<div class="network"><h5>${escapeHtml(r.network)}</h5><p${dirAuto}>${escapeHtml(said)}</p>${body}</div>`;
+  });
+  const section = `<section class="reactions"><h4>Reactions</h4>${networks.join('')}</section>`;
+  return wrapper ? `<aside class="${wrapper}" aria-label="Reactions from people you follow">${section}</aside>` : section;
+}
+
+/** "Among people you follow": each topic's checked summary, code-supplied counts, 1–3 linked public posts. */
+export function renderTopics(topics: RenderTopic[]): string {
+  if (!topics.length) return '';
+  const out = [`<section id="among" class="among" aria-labelledby="among-h"><h2 id="among-h" class="section-title"><span>Among people you follow</span> <span class="label">${topics.length} ${topics.length === 1 ? 'topic' : 'topics'}</span></h2><div class="among__grid">`];
+  for (const t of topics) {
+    const counts = topicCountsText(t);
+    out.push(`<article class="topic"><h3${dirAuto}>${escapeHtml(t.title)}</h3><p class="topic__gist"${dirAuto}>${escapeHtml(t.summary)}</p><p class="topic__meta">${escapeHtml(counts)}</p>`);
+    // One post stays in view; the others fold behind a line that says how many.
+    const posts = t.links.map(l => `<li><span class="handle">${socialLink(l)}</span><span class="sep">: </span><span${dirAuto}>${escapeHtml(l.text)}</span></li>`);
+    if (posts.length) out.push(`<ul class="posts">${posts[0]}</ul>${posts.length > 1 ? `<details class="more"><summary>${posts.length === 2 ? 'One more post' : `${posts.length - 1} more posts`}</summary><ul class="posts">${posts.slice(1).join('')}</ul></details>` : ''}`);
+    out.push(`<footer class="story__foot">${votes([['Like', t.likeHref], ['Less like this', t.lessHref, 'less'], ...(t.muteHref ? [['Mute this topic', t.muteHref, 'mute'] as Vote] : [])], t.title)}</footer></article>`);
+  }
+  out.push('</div></section>');
+  return out.join('\n');
 }
 
 export function renderBrief(brief: BriefStory): string {
-  const meta = [escapeHtml(brief.domain || brief.sourceTitle || '')];
-  if (brief.isHn !== false) meta.push(`${brief.points} points`);
-  meta.push(...coverage(brief));
-  const line = brief.oneLine && brief.oneLine !== brief.title ? ` — ${escapeHtml(brief.oneLine)}` : '';
+  const meta = [`<span>${escapeHtml(brief.domain || brief.sourceTitle || '')}</span>`];
+  if (brief.isHn !== false) meta.push(`<span class="num">${brief.points} points</span>`);
+  if (brief.widely) meta.push(`<span>Widely covered · ${brief.widely} sources</span>`);
+  const also = alsoCovered(brief);
+  if (also) meta.push(`<span>${also}</span>`);
+  const sum = brief.oneLine && brief.oneLine !== brief.title ? `<p class="brief__sum"${dirAuto}>${escapeHtml(brief.oneLine)}</p>` : '';
   const briefVotes: Vote[] = [['Like', brief.likeHref], ...(brief.lessHref ? [['Less like this', brief.lessHref, 'less'] as Vote] : [])];
-  return `<p${anchorAttr(brief.anchor)}>${linked(brief.title,brief.url)}${line} (${meta.filter(Boolean).join(' · ')})${votes(briefVotes, brief.title, 'span', ' · ')}</p>`;
+  const id = brief.anchor && /^[A-Za-z0-9_-]+$/.test(brief.anchor) ? brief.anchor : '';
+  const link = safeHref(brief.url, '');
+  return `<li class="brief"${id ? ` id="${id}"` : ''}><h4>${link ? `<a rel="noopener noreferrer" href="${escapeHtml(link)}"${dirAuto}>${escapeHtml(brief.title)}</a>` : `<span${dirAuto}>${escapeHtml(brief.title)}</span>`}</h4>${sum}` +
+    `<p class="brief__meta"><span class="brief__src">${meta.filter(m => m !== '<span></span>').join(SEP)}</span> <span class="brief__acts">${votes(briefVotes, brief.title, 'span')}${brief.itemId ? whyLinkMarker(brief.itemId) : ''}</span></p></li>`;
 }
 
 /** Counts only generated, escaped HTML; never used to sanitize source HTML. */
 export function renderedWords(html: string): number {
-  return countWords(html.replace(/<[^>]*>/g, ' '));
+  // The contents box, the colophon (the tally, the models) and the empty-edition note are furniture, not reading: they don't
+  // count against the word budget or the reading time.
+  return countWords(html.replace(/<nav class="inside"[\s\S]*?<\/nav>/g, ' ').replace(/<section class="colophon"[\s\S]*?<\/section>/g, ' ').replace(/<p class="edition__empty">[\s\S]*?<\/p>/g, ' ').replace(/<[^>]*>/g, ' '));
+}
+
+const slug = (name: string) => name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'section';
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+function renderLeads(leads: LeadStory[], input: EditionRenderInput): string {
+  if (!leads.length) return '';
+  const out: string[] = [`<section id="front" aria-labelledby="front-h"><h2 id="front-h" class="section-title"><span>Front page</span> <span class="label">${plural(leads.length, 'lead story', 'lead stories')}</span></h2>`];
+  let shortRun: string[] = [];
+  const flush = () => { if (shortRun.length) out.push(`<div class="short-leads">${shortRun.join('\n')}</div>`); shortRun = []; };
+  leads.forEach((lead, i) => {
+    if (isShortLead(lead)) { shortRun.push(renderLead(lead, input.style, input.showThemeLinks, 'short')); return; }
+    flush();
+    out.push(renderLead(lead, input.style, input.showThemeLinks, i === 0 ? 'splash' : 'full'));
+  });
+  flush();
+  out.push('</section>');
+  return out.join('\n');
 }
 
 /**
- * Render an edition as plain, RSS-friendly HTML (h2, h3, p, ul, blockquote),
- * with no CSS and no JavaScript. Every untrusted string is escaped; feedback
- * links are signed URLs minted by the caller.
+ * A section with more than BRIEFS_FOLDED_ABOVE stories shows its first BRIEFS_SHOWN; the rest are one tap away.
+ * In brief is the longest part of an edition (a phone scrolls past fifty of them), and the part a reader skims,
+ * so the top of each section stays in view and the tail folds. Every story is still in the markup, and from
+ * 56em the stylesheet shows the folded ones too.
+ */
+const BRIEFS_SHOWN = 2;
+const BRIEFS_FOLDED_ABOVE = 3;
+
+interface BriefGroup { id: string; name: string; briefs: BriefStory[]; omittedCount: number; isHn: boolean }
+
+function renderBriefs(groups: BriefGroup[], input: EditionRenderInput, headed: boolean): string {
+  if (!groups.length) return '';
+  const out: string[] = [`<section id="in-brief" class="briefs-wrap" aria-labelledby="brief-h"><h2 id="brief-h" class="section-title"><span>In brief</span> <span class="label">One sentence each${headed ? ', by section' : ''}</span></h2>`];
+  const day = encodeURIComponent(input.day);
+  const leftOut = input.leftOut?.href ?? '';
+  for (const g of groups) {
+    const more = g.omittedCount ? `<p class="more-line">${g.isHn
+      ? `${linked(`and ${g.omittedCount} more`, `https://news.ycombinator.com/front?day=${day}`)}${leftOut ? ` · ${linked('left out here', leftOut)}` : ''}`
+      : leftOut ? linked(`and ${g.omittedCount} more`, leftOut) : `and ${g.omittedCount} more`}</p>` : '';
+    const shown = g.briefs.length > BRIEFS_FOLDED_ABOVE ? g.briefs.slice(0, BRIEFS_SHOWN) : g.briefs;
+    const folded = g.briefs.slice(shown.length);
+    out.push(`<section class="brief-section" id="${g.id}" aria-labelledby="h-${g.id}"><h3 id="h-${g.id}"><span dir="auto">${escapeHtml(g.name)}</span> <span class="label">${plural(g.briefs.length, 'story', 'stories')}</span></h3>` +
+      `${shown.length ? `<ul class="briefs">${shown.map(renderBrief).join('')}</ul>` : ''}` +
+      `${folded.length ? `<details class="more-briefs"><summary><span>${folded.length} more ${folded.length === 1 ? 'story' : 'stories'} in <span dir="auto">${escapeHtml(g.name)}</span></span></summary><ul class="briefs">${folded.map(renderBrief).join('')}</ul></details>` : ''}${more}</section>`);
+  }
+  out.push('</section>');
+  return out.join('\n');
+}
+
+function renderContents(input: EditionRenderInput, groups: BriefGroup[], topics: number): string {
+  const items: string[] = [];
+  const row = (href: string, label: string, count?: number) =>
+    `<a href="${href}"><span>${escapeHtml(label)}</span>${count == null ? '' : ` <span class="num">${count}</span>`}</a>`;
+  if (input.leads.length) items.push(`<li>${row('#front', 'Front page', input.leads.length)}</li>`);
+  if (topics) items.push(`<li>${row('#among', 'Among people you follow', topics)}</li>`);
+  const shown = groups.reduce((n, g) => n + g.briefs.length, 0);
+  if (groups.length) {
+    items.push(`<li>${row('#in-brief', 'In brief', shown)}` +
+      (groups.length > 1 ? `<ul>${groups.map(g => `<li>${row(`#${g.id}`, g.name, g.briefs.length)}</li>`).join('')}</ul>` : '') + '</li>');
+  }
+  items.push(WHY_INDEX_MARKER);
+  const leftOut = input.leftOut;
+  if (leftOut?.count && safeHref(leftOut.href, '')) items.push(`<li>${row(safeHref(leftOut.href, ''), 'What was left out', leftOut.count)}</li>`);
+  return `<nav class="inside" aria-labelledby="inside-h"><h2 id="inside-h" class="kicker">In this edition</h2><ul>${items.join('')}</ul></nav>`;
+}
+
+function renderColophon(input: EditionRenderInput): string {
+  const left = input.leftOut;
+  const showLeft = !!left?.count;
+  const parts: string[] = [];
+  if (left && showLeft) {
+    const t = left.tally;
+    const cell = (n: number, label: string, warn = false) => n ? `<div${warn ? ' class="is-warn"' : ''}><dt>${label}</dt><dd>${n}</dd></div>` : '';
+    const href = safeHref(left.href, '');
+    parts.push(`<div><h2 id="colo-h">What was left out</h2><p>This edition considered ${input.storyCount + left.count} stories and showed ${input.storyCount}. ` +
+      `The rest are listed with the reason each one missed, so a good story the filter got wrong can be put right.</p>` +
+      (t ? `<dl class="tally">${cell(t.lowered, 'lowered by your feedback', true)}${cell(t.notReady, 'weren’t ready')}${cell(t.grouped, 'grouped with another story')}${cell(t.didntFit, 'didn’t fit the word budget')}${cell(t.held, 'held back by a daily limit')}</dl>` : '') +
+      (href ? `<p><a class="btn" href="${escapeHtml(href)}">Read what was left out (${left.count})</a></p>` : '') + '</div>');
+  }
+  parts.push(`<div><h2${showLeft ? '' : ' id="colo-h"'}>How this edition was made</h2><p>Language models wrote the summaries. Ordinary code decided what was grouped, what ranked and what is shown. ` +
+    `Quotes are checked against the thread they came from. Like and Less like this steer tomorrow’s ranking; they don’t train a model.</p>` +
+    (input.models.length ? `<p class="models">Models: ${escapeHtml(input.models.join(', '))}</p>` : '') + '</div>');
+  return `<section class="colophon" aria-labelledby="colo-h">${parts.join('')}</section>`;
+}
+
+/**
+ * Render an edition as plain HTML (h2 sections, h3 stories, h4 discussion and reactions, real
+ * blockquotes), with no CSS and no JavaScript. It reads as a document in a feed reader: glyphs and
+ * rules come from the stylesheet only. Every untrusted string is escaped; feedback links are signed
+ * URLs minted by the caller. The edition's day is not in it: the page and the feed entry carry the date.
  */
 export function renderEdition(input: EditionRenderInput): string {
-  const out: string[] = [];
-  out.push(`<h2>${input.sections ? '' : 'Hacker News — '}${escapeHtml(input.day)}</h2>`);
-  out.push(`<p>${input.storyCount} stories · about ${input.minutes} ${input.minutes === 1 ? 'minute' : 'minutes'}</p>`);
-  if (input.social?.summary) out.push(`<p>${escapeHtml(input.social.summary)}</p>`);
+  const out: string[] = [EDITION_MARKUP];
+  const hasStories = input.leads.length > 0 || (input.sections ?? []).some(s => s.briefs.length) || input.briefs.length > 0 || (input.social?.topics.length ?? 0) > 0;
+  if (hasStories || input.storyCount > 0) out.push(`<p class="edition__stats">${input.storyCount} ${input.storyCount === 1 ? 'story' : 'stories'} · about ${input.minutes} ${input.minutes === 1 ? 'minute' : 'minutes'}</p>`);
 
-  for (const lead of input.leads) {
-    out.push(renderLead(lead, input.style, input.showThemeLinks));
-  }
-  if (input.social?.topics.length) out.push(renderTopics(input.social.topics));
-
+  let groups: BriefGroup[];
+  const used = new Set<string>();
+  const idFor = (name: string) => { let id = `brief-${slug(name)}`; for (let n = 2; used.has(id); n++) id = `brief-${slug(name)}-${n}`; used.add(id); return id; };
+  const headed = !!input.sections;
   if (input.sections) {
-    if (input.sections.some(s => s.briefs.length || s.omittedCount)) out.push('<h2>In brief</h2>');
-    for (const section of input.sections) {
-      if (!section.briefs.length && !section.omittedCount) continue;
-      out.push(`<h3 class="brief-section">${escapeHtml(section.name)}</h3>`);
-      for (const brief of section.briefs) out.push(renderBrief(brief));
-      if (section.omittedCount) {
-        const more = `and ${section.omittedCount} more`;
-        const leftOut = input.leftOut?.href ?? '';
-        // HN keeps its front-page link; every section also links to what the edition left out.
-        out.push(`<p>${section.isHn ? `${linked(more,`https://news.ycombinator.com/front?day=${encodeURIComponent(input.day)}`)}${leftOut ? ` · ${linked('left out here', leftOut)}` : ''}`
-          : linked(more, leftOut)}</p>`);
-      }
-    }
+    groups = input.sections.filter(s => s.briefs.length || s.omittedCount).map(s => ({ id: idFor(s.name), name: s.name, briefs: s.briefs, omittedCount: s.omittedCount, isHn: s.isHn }));
   } else {
-    if (input.briefs.length) {
-      out.push('<h3 class="brief-section">In brief</h3>');
-      for (const brief of input.briefs) out.push(renderBrief(brief));
-    }
-    if (input.omittedCount) out.push(`<p>and ${input.omittedCount} more on the ${linked('front page',`https://news.ycombinator.com/front?day=${encodeURIComponent(input.day)}`)}</p>`);
+    groups = input.briefs.length || input.omittedCount ? [{ id: idFor('In brief'), name: 'In brief', briefs: input.briefs, omittedCount: input.omittedCount, isHn: true }] : [];
   }
+  const topics = input.social?.topics.length ?? 0;
+  const summary = input.social?.summary;
+  const hasAnything = input.leads.length || groups.length || topics;
+  out.push(`<section class="opening" aria-labelledby="open-h">${summary ? `<div><h2 id="open-h" class="label">At a glance</h2><p class="opening__text"${dirAuto}>${escapeHtml(summary)}</p></div>` : ''}` +
+    `${hasAnything ? renderContents(input, groups, topics) : ''}</section>`);
+  if (!hasAnything) out.push('<p class="edition__empty">No stories made this edition. Nothing was ready to show: look at Today to see how each step of the run went.</p>');
 
-  if (input.leftOut?.count) out.push(`<p>${linked(`What was left out (${input.leftOut.count})`, input.leftOut.href)}</p>`);
-  if (input.models.length > 0) {
-    out.push(`<p>Models: ${escapeHtml(input.models.join(', '))}</p>`);
-  }
-  return out.join('\n');
+  out.push(renderLeads(input.leads, input));
+  if (topics) out.push(renderTopics(input.social!.topics));
+  out.push(renderBriefs(groups, input, headed));
+  if (hasAnything || input.leftOut?.count) out.push(renderColophon(input));
+  return out.filter(Boolean).join('\n');
 }

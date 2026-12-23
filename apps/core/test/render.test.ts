@@ -9,7 +9,7 @@ import {
   type EditionRenderInput,
   type LeadStory,
 } from '../src/edition/render.ts';
-import { editionUrn, renderAtom, renderJsonFeed, type EditionForFeed } from '../src/feed/render.ts';
+import { editionUrn, forFeed, renderAtom, renderJsonFeed, type EditionForFeed } from '../src/feed/render.ts';
 
 function lead(overrides: Partial<LeadStory> = {}): LeadStory {
   return {
@@ -85,7 +85,7 @@ test('safeHref only lets absolute http(s) URLs through', () => {
   assert.equal(safeHref(null, 'fallback'), 'fallback');
 });
 
-test('renderEdition never links a non-http(s) story URL', () => {
+test('renderEdition never links a non-http(s) story URL', async () => {
   const html = renderEdition(
     input({
       leads: [lead({ url: 'javascript:alert(1)' })],
@@ -94,7 +94,8 @@ test('renderEdition never links a non-http(s) story URL', () => {
   );
   assert.equal(/javascript:/i.test(html), false);
   assert.equal(html.includes('data:text/html'), false);
-  assert.ok(html.includes('<h2><a rel="noopener noreferrer" href="https://news.ycombinator.com/item?id=1">'));
+  const { JSDOM } = await import('jsdom');
+  assert.equal(new JSDOM(html).window.document.querySelector('h3.story__title a')!.getAttribute('href'), 'https://news.ycombinator.com/item?id=1');
 });
 
 test('renderEdition shows the header with story count and reading time', () => {
@@ -104,9 +105,9 @@ test('renderEdition shows the header with story count and reading time', () => {
 
 test('renderEdition renders the discussion narrative and quotes as blockquotes', () => {
   const html = renderEdition(input());
-  assert.ok(html.includes('<h3 class="discussion__title">Discussion</h3>'));
+  assert.ok(html.includes('<h4>Discussion</h4>'));
   assert.ok(html.includes('pushback narrative'));
-  assert.ok(html.includes('<blockquote>'));
+  assert.ok(html.includes('<blockquote class="quote">'));
   assert.ok(html.includes('https://news.ycombinator.com/item?id=9'));
 });
 
@@ -210,16 +211,16 @@ test('v2 styles escape sections and source labels, allow only HTTP(S), and round
     }));
     const dom=new JSDOM(html); const doc=dom.window.document;
     assert.equal(doc.querySelectorAll('script,style,img,iframe').length,0);
-    for(const a of doc.querySelectorAll('a')) assert.match(a.href,/^https?:\/\//);
+    for(const a of doc.querySelectorAll('a')) if(!a.getAttribute('href')!.startsWith('#')) assert.match(a.href,/^https?:\/\//);
     assert.match(doc.body.textContent!,/Science <script>&/);
     assert.doesNotMatch(html,/<h3[^>]*>Discussion|<blockquote>|like theme:/);
     assert.equal([...doc.querySelectorAll('a')].filter(a=>a.textContent?.startsWith('and ')).length,1);
     const edition:EditionForFeed={id:'v2',workspace_id:'w',kind:'daily',period:'2026-12-10',title:'Daily <&>',html,created_at:new Date('2026-12-11T00:00:00Z')};
     const xml=new JSDOM(renderAtom([edition],'w'),{contentType:'application/xml'});
-    assert.equal(xml.window.document.querySelector('content')!.textContent,html);
+    assert.equal(xml.window.document.querySelector('content')!.textContent,forFeed(html));assert.notEqual(forFeed(html),html,'the web-only slots are dropped');
     assert.equal(xml.window.document.querySelector('author name')!.textContent,'Lightcone Forest');
     const json=JSON.parse(JSON.stringify(renderJsonFeed([edition],'w')));
-    assert.equal(json.items[0].content_html,html);assert.equal(json.version,'https://jsonfeed.org/version/1.1');
+    assert.equal(json.items[0].content_html,forFeed(html));assert.equal(json.version,'https://jsonfeed.org/version/1.1');
     assert.equal(json.feed_url,undefined);
     dom.window.close();xml.window.close();
   }
@@ -239,14 +240,15 @@ test('vote links form one labelled group that still reads as plain text in feed 
   assert.ok(group, 'lead votes are grouped');
   assert.deepEqual([...group.querySelectorAll('a.vote')].map(a => a.textContent), ['Like', 'Less like this']);
   assert.equal(group.textContent, 'Like · Less like this');
-  const title = doc.querySelector('h2 a')!.textContent!;
+  const title = doc.querySelector('h3.story__title a')!.textContent!;
   assert.deepEqual([...group.querySelectorAll('a.vote')].map(a => a.getAttribute('aria-label')), [`Like: ${title}`, `Less like this: ${title}`],
     'every control names its story and starts with its visible words');
   assert.ok(group.querySelector('a.vote--less')?.textContent === 'Less like this');
   const tune = doc.querySelector('details.tune')!;
   assert.deepEqual([...tune.querySelectorAll('a.vote')].map(a => a.textContent), ['More', 'Less']);
   assert.match(tune.querySelector('a.vote')!.getAttribute('aria-label')!, /^More like theme post-quantum <crypto>: /);
-  const brief = doc.querySelector('span.votes')!;
-  assert.match(brief.parentElement!.textContent!, /\) · Like/);
+  const brief = doc.querySelector('.brief span.votes')!;
+  assert.equal(brief.textContent, 'Like');
+  assert.equal(brief.closest('.brief__meta')!.querySelector('.brief__src')!.textContent, 'example.com · 3 points');
   assert.equal(brief.querySelectorAll('a.vote').length, 1);
 });

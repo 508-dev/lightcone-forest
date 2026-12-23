@@ -5,8 +5,9 @@ import type { EnrichConfig } from '../enrich/config.ts';
 import type { EnrichmentRow } from '../enrich/db.ts';
 import { ensureThemeEmbeddings, normalizeTheme } from '../enrich/embedding.ts';
 import { buildFeedbackUrl, type FeedbackAction, type LinkPayload } from '../links.ts';
-import { renderEdition, domainOf, type EditionQuote } from './render.ts';
+import { renderEdition, domainOf, type EditionQuote, type EditionRenderInput, type LeftOutTally } from './render.ts';
 import { loadEditionSettings } from './settings.ts';
+import { editionName } from './day.ts';
 import { loadPreferenceVectors } from './preferences.ts';
 import {
   engagementFeatures,
@@ -18,7 +19,7 @@ import { canonicalUrl } from '../feeds/canonical.ts';
 import { dayCandidate, groupDay, modelJudge } from './group-store.ts';
 import type { StoryGroup } from './group.ts';
 import type { DayCandidate } from './group-store.ts';
-import { renderLead, renderBrief, renderedWords, type LeadStory, type BriefStory, type EditionSection, type SocialRender, type RenderReaction, type EditionRenderInput } from './render.ts';
+import { renderLead, renderBrief, renderedWords, type LeadStory, type BriefStory, type EditionSection, type SocialRender, type RenderReaction } from './render.ts';
 import type { SocialSettings } from './settings.ts';
 import { recheckSummary, summaryInput } from '../signals/summary.ts';
 import { words } from '../signals/text.ts';
@@ -545,6 +546,9 @@ export interface BuildEditionResult {
   overLimit?: number;
 }
 
+/** Words of frame (stats line, "At a glance", the "Front page" and "In brief" headings and counts) that only an edition with stories carries. */
+const FRAME_WORDS = 18;
+
 export async function buildEditionForWorkspace(
   db: Kysely<Database>, workspaceId: string, day: string, opts: BuildEditionOptions,
 ): Promise<BuildEditionResult | null> {
@@ -639,7 +643,7 @@ export async function buildEditionForWorkspace(
   const leadById = new Map<string,LeadStory>(); const briefById = new Map<string,BriefStory>();
   for (const story of representatives) {
     leadById.set(story.id,{
-      rank:story.rank,title:story.title,url:story.url,domain:story.domain,points:story.points,comments:story.comments,
+      itemId:story.id,section:story.section,rank:story.rank,title:story.title,url:story.url,domain:story.domain,points:story.points,comments:story.comments,
       discussionUrl:story.isHn?`https://news.ycombinator.com/item?id=${story.sourceItemId}`:story.permalink,
       summary:story.summary ?? '',keyPoints:story.keyPoints,narrative:story.narrative,quotes:story.quotes.slice(0,2),
       likeHref:link('like_story',story.id),lessHref:link('less_story',story.id),
@@ -648,7 +652,7 @@ export async function buildEditionForWorkspace(
       reactions:leadReactions(socialOf.get(story.group.key),settings.social),
       alsoCovered:story.alsoCovered,widely:story.coverage>=settings.widelyCovered?story.coverage:undefined,anchor:`story-${story.id}`,
     });
-    briefById.set(story.id,{title:story.title,url:story.url,domain:story.domain,points:story.points,oneLine:briefLine(story),
+    briefById.set(story.id,{itemId:story.id,title:story.title,url:story.url,domain:story.domain,points:story.points,oneLine:briefLine(story),
       likeHref:link('like_story',story.id),lessHref:link('less_story',story.id),isHn:story.isHn,sourceTitle:story.sourceTitle,alsoIn:story.alsoIn,
       alsoCovered:story.alsoCovered,widely:story.coverage>=settings.widelyCovered?story.coverage:undefined,anchor:`story-${story.id}`});
   }
@@ -658,12 +662,14 @@ export async function buildEditionForWorkspace(
   const editionId = opts.dryRun ? null : (await sql<{id:string}>`select id from edition where workspace_id=${workspaceId}
     and kind=${EDITION_KIND} and period=${day}`.execute(db)).rows[0]?.id ?? randomUUID();
   const leftOutHref = editionId ? `${opts.publicBaseUrl.replace(/\/+$/,'')}/editions/${editionId}/left-out` : '';
-  let leftOut = {count:1,href:leftOutHref};
+  // Reserve the longest tally too: the colophon's words count against the budget.
+  let leftOut: NonNullable<EditionRenderInput['leftOut']> = {count:1,href:leftOutHref,tally:{lowered:1,notReady:1,grouped:1,didntFit:1,held:1}};
   const render = (leads:LeadStory[],sections:EditionSection[],storyCount:number,minutes:number) => renderEdition({
     day,leads,sections,briefs:[],omittedCount:0,models,style:settings.style,showThemeLinks:settings.showThemeLinks,storyCount,minutes,social,leftOut});
   // Reserve headers, model footer and every section's possible overflow before allocating body words.
   const envelope = sectionOrder.map(name=>({name,briefs:[],omittedCount:1,isHn:name==='Hacker News'}));
-  const overhead=renderedWords(render([],envelope,0,1));
+  // The frame an edition with stories has and an empty one lacks: the stats line, "At a glance" and the headings of the front page and In brief.
+  const overhead=renderedWords(render([],envelope,0,1))+FRAME_WORDS;
   const budgetItems=ranked.map(s=>({id:s.id,section:byId.get(s.id)!.section,leadEligible:leadEligible(byId.get(s.id)!),
     leadWords:renderedWords(renderLead(leadById.get(s.id)!,settings.style,settings.showThemeLinks)),
     briefWords:renderedWords(renderBrief(briefById.get(s.id)!))}));
@@ -681,7 +687,13 @@ export async function buildEditionForWorkspace(
     briefs:allocation.briefs.filter(i=>i.section===name).map(i=>briefById.get(i.id)!),
     omittedCount:allocation.omitted.filter(i=>i.section===name).length}));
   // Every candidate the edition doesn't show as its own story: the omitted, and the members grouped into another.
-  leftOut = {count:allocation.omitted.length+representatives.reduce((n,r)=>n+r.duplicates.length,0)+heldBack.length,href:leftOutHref};
+  const decision = new Map([...allocation.leads.map(i=>[i.id,'lead'] as const),...allocation.briefs.map(i=>[i.id,'brief'] as const)]);
+  const why = leftOutReasons(ranked,byId,decision,settings.weights,byItem);
+  const grouped = representatives.reduce((n,r)=>n+r.duplicates.length,0);
+  const omittedReasons = allocation.omitted.map(i=>why.reasons.get(i.id)?.reason);
+  const tally:LeftOutTally = {lowered:omittedReasons.filter(r=>r==='lowered').length,notReady:omittedReasons.filter(r=>r==='not_ready').length,
+    grouped,didntFit:omittedReasons.filter(r=>r!=='lowered'&&r!=='not_ready').length,held:heldBack.length};
+  leftOut = {count:allocation.omitted.length+grouped+heldBack.length,href:leftOutHref,tally};
   // If even headings exceed a tiny budget, retain only the section headers that fit.
   const storyCount=allocation.leads.length+allocation.briefs.length;
   let html=render(leads,sections,storyCount,1);
@@ -691,8 +703,6 @@ export async function buildEditionForWorkspace(
   const totalWords=renderedWords(html);
   const minutes=Math.max(1,Math.ceil(totalWords/WORDS_PER_MINUTE));
   html=render(leads,sections,storyCount,minutes);
-  const decision = new Map([...allocation.leads.map(i=>[i.id,'lead'] as const),...allocation.briefs.map(i=>[i.id,'brief'] as const)]);
-  const why = leftOutReasons(ranked,byId,decision,settings.weights,byItem);
   const trace={weights:settings.weights,sectionWeights:settings.sectionWeights,sectionOrder,coverageWeight:settings.coverageWeight,
     minSimilarity:settings.minSimilarity,wordBudget:settings.wordBudget,wordCount:totalWords,minutes,
     dedupeHits:resolved.length-representatives.length,socialWeight:settings.socialWeight,social:digest?{...socialTrace(digest),summaryCheck,muted:mutedTopics(digest,mutes,settings.social.muteThreshold)}:null,
@@ -714,7 +724,7 @@ export async function buildEditionForWorkspace(
         matches:ds.matches.map(m=>({...m,network:digest!.posts[m.post]?.network,handle:digest!.posts[m.post]?.handle,text:digest!.posts[m.post]?.text ?? null})),
         reactions:ds.reactions,reactionTrace:ds.reactionTrace ?? null}:null,
     };})};
-  const title=`Daily edition — ${day}`;
+  const title=editionName(EDITION_KIND,day,null);
   if (opts.dryRun) {
     // This is our escaped renderer output, not source HTML. Preview links are
     // plain text, including quotes and story links; no tokens were minted.

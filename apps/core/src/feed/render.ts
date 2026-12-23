@@ -1,3 +1,5 @@
+import { editionName } from '../edition/day.ts';
+
 export interface EditionForFeed {
   id: string;
   workspace_id: string;
@@ -13,6 +15,12 @@ export interface EditionForFeed {
 // edition again as a new, duplicate entry in every reader.
 export function editionUrn(workspaceId: string, kind: string, period: string): string {
   return `urn:great-filter:edition:${workspaceId}:${kind}:${period}`;
+}
+
+// Feed readers get the edition without its web-only slots: the "Why?" notes and index are
+// filled in from the trace on our own page, and as comments they would only be noise.
+export function forFeed(html: string | null): string {
+  return (html ?? '').replace(/<!--lf:[^>]*-->/g, '');
 }
 
 export function xmlEscape(value: string): string {
@@ -31,8 +39,8 @@ export function renderAtom(editions: EditionForFeed[], workspaceId: string): str
   const entries = editions
     .map((edition) => {
       const id = editionUrn(edition.workspace_id, edition.kind, edition.period);
-      const title = edition.title ?? `${edition.kind} ${edition.period}`;
-      const content = edition.html ?? '';
+      const title = editionName(edition.kind, edition.period, edition.title);
+      const content = forFeed(edition.html);
       return (
         '  <entry>\n' +
         `    <id>${xmlEscape(id)}</id>\n` +
@@ -65,8 +73,8 @@ export function renderJsonFeed(
     title: 'Lightcone Forest editions',
     items: editions.map((edition) => ({
       id: editionUrn(edition.workspace_id, edition.kind, edition.period),
-      title: edition.title ?? `${edition.kind} ${edition.period}`,
-      content_html: edition.html ?? '',
+      title: editionName(edition.kind, edition.period, edition.title),
+      content_html: forFeed(edition.html),
       date_published: edition.created_at.toISOString(),
     })),
   };
