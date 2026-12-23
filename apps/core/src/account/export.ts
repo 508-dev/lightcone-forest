@@ -241,11 +241,13 @@ async function* exportEntries(db: Kysely<Database>, workspaceId: string, userId:
     id: string; settings: unknown; updated_at: Date;
   }>`select id, settings, updated_at from newsletter_connection
     where workspace_id = ${workspaceId} and user_id = ${userId}`.execute(db)).rows[0];
+  // Newsletters forwarded to the workspace's private address belong to the workspace, so any member's export has them.
+  const forwarded = (await sql`select 1 from forwarding_address where workspace_id = ${workspaceId}`.execute(db)).rows.length > 0;
   yield {
     name: 'newsletters.json',
     data: jsonFile({
       connection: connection ? { settings: connection.settings, updatedAt: iso(connection.updated_at) } : null,
-      items: connection ? itemRows.filter(row => row.source_platform === 'email').map(mapItem) : [],
+      items: connection || forwarded ? itemRows.filter(row => row.source_platform === 'email').map(mapItem) : [],
     }),
   };
 

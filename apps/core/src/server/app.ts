@@ -2,6 +2,7 @@ import type { UiOptions } from './ui/system-actions.ts';
 import { Hono, type Context } from 'hono';
 import type { AppContext } from './context.ts';
 import { ingestHandler } from './ingest-handler.ts';
+import { inboundMessageHandler, inboundRecipientHandler } from './inbound-handler.ts';
 import { feedHandler } from './feed-handler.ts';
 import { bodyLimit } from 'hono/body-limit';
 import { feedbackHandler, FEEDBACK_MAX_FORM_BYTES } from './feedback-handler.ts';
@@ -78,6 +79,8 @@ export function createApp(ctx: AppContext, uiFeedDeps: SocialDeps = {}, imapDeps
     return c.json({ error: 'internal error' }, 500);
   });
   app.post('/api/v1/ingest', (c) => ingestHandler(c, ctx));
+  app.post('/api/v1/inbound/recipient', (c) => inboundRecipientHandler(c, ctx));
+  app.post('/api/v1/inbound/message', (c) => inboundMessageHandler(c, ctx));
   app.get('/feeds/:token/editions.atom', (c) => feedHandler(c, ctx, 'atom'));
   app.get('/feeds/:token/editions.json', (c) => feedHandler(c, ctx, 'json'));
   app.get('/f/:token', (c) => feedbackHandler(c, ctx, 'get'));

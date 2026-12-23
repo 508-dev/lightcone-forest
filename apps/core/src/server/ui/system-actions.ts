@@ -9,6 +9,10 @@ import { modelHealth } from '../../pipeline/models.ts';
 import type { EnrichConfig } from '../../enrich/config.ts';
 import { saveMailbox, mailboxInfo, unlockMailbox, type MailSettings } from '../../newsletters/store.ts';
 import { runMailbox, pythonAvailable, type ImapDeps } from '../../newsletters/process.ts';
+import { forwardingEnabled, inboundDomain } from '../../forwarding/config.ts';
+import { createAddress, currentAddress, disableAddress, formatAddress, rotateAddress } from '../../forwarding/address.ts';
+import { recentMessages } from '../../forwarding/messages.ts';
+import type { ForwardingView } from './forwarding.ts';
 /** The UI's only system-data boundary (auth queries stay in login-auth.ts).
  * Authorize withUserScope using the session, then reuse existing system code.
  * Poll only the id from the authorized active subscription row, never a caller's
@@ -441,6 +445,13 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       await scoped(session,db=>authorizeWorkspace(db,session));
       return mailboxInfo(systemDb,session.workspaceId);
     },
+    /** Whether a forwarding address exists, for the Today checklist. */
+    async hasForwarding(session:Session):Promise<boolean> {
+      return scoped(session,async db=> {
+        await authorizeWorkspace(db,session);
+        return (await currentAddress(db,session.workspaceId))!==null;
+      });
+    },
     async saveMailbox(session:Session,settings:MailSettings,password:string) {
       await scoped(session,db=>authorizeWorkspace(db,session));
       return saveMailbox(systemDb,session.workspaceId,session.userId,settings,password);
@@ -451,6 +462,33 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       if(!mailbox)throw new Error('Mailbox not connected');
       return runMailbox(mailbox.settings,mailbox.password,{test:true,workspace:session.workspaceId,
         source:mailbox.source_id,coreUrl:'http://127.0.0.1'},imapDeps);
+    },
+    /** What the Email newsletters section shows, or null when this instance has no inbound domain. */
+    async forwardingView(session:Session):Promise<ForwardingView|null> {
+      const domain=inboundDomain();
+      if(!domain||!forwardingEnabled())return null;
+      return scoped(session,async db=> {
+        await authorizeWorkspace(db,session);
+        const address=await currentAddress(db,session.workspaceId);
+        return {address:address?formatAddress(address.localPart,domain):null,
+          messages:address?await recentMessages(db,session.workspaceId):[]};
+      });
+    },
+    async createForwarding(session:Session):Promise<boolean> {
+      await scoped(session,db=>authorizeWorkspace(db,session));
+      if(!forwardingEnabled())return false;
+      await createAddress(systemDb,session.workspaceId,session.userId);
+      return true;
+    },
+    async rotateForwarding(session:Session):Promise<boolean> {
+      await scoped(session,db=>authorizeWorkspace(db,session));
+      if(!forwardingEnabled())return false;
+      await rotateAddress(systemDb,session.workspaceId,session.userId);
+      return true;
+    },
+    async disableForwarding(session:Session):Promise<void> {
+      await scoped(session,db=>authorizeWorkspace(db,session));
+      await disableAddress(systemDb,session.workspaceId);
     },
     authorizeAccount,
     async socialList(session:Session) {

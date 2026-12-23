@@ -133,6 +133,19 @@ export const ACCOUNT_INVENTORY: Readonly<Record<string, TableInventory>> = {
     delete: 'delete',
   },
 
+  forwarding_address: {
+    link: 'workspace (and the user who made it, nullable)',
+    export: { mode: 'exclude', reason: 'A private receiving address works like a password: anyone who has it can send mail to the workspace. A new install makes a new one.' },
+    delete: 'delete',
+    note: 'Deleted with its workspace; if the user who made it is deleted from a shared workspace, the address stays and user_id is cleared. Forwarded newsletters are ordinary personal items and are exported with them.',
+  },
+  forwarding_message: {
+    link: 'workspace and forwarding address',
+    export: { mode: 'exclude', reason: 'Sender, subject and time of the last few forwarded messages, kept 7 days so the reader can find a confirmation code; the newsletters themselves are exported as items.' },
+    delete: 'delete',
+    note: 'Deleted with its address (rotation, turning it off) and with the workspace; purged after 7 days.',
+  },
+
   // Items and shared catalogue.
   item: {
     link: 'workspace when personal; shared items belong to no one',
