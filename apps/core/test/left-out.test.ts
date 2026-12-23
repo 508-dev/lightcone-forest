@@ -128,7 +128,7 @@ test('the edition links to the page from "and N more" and a closing line, also f
   const stored = (await sql<{ html: string; trace: { leftOutCount: number } }>`select html, trace from edition where id=${editionId}`.execute(t.systemDb)).rows[0]!;
   const href = `${base}/editions/${editionId}/left-out`;
   assert.match(stored.html, new RegExp(`<a rel="noopener noreferrer" href="${href}">and \\d+ more</a>`));
-  assert.ok(stored.html.includes(`<a rel="noopener noreferrer" href="${href}">What was left out (${stored.trace.leftOutCount})</a>`));
+  assert.ok(stored.html.includes(`<a class="btn" href="${href}">Read what was left out (${stored.trace.leftOutCount})</a>`));
   // In the web reader the same links are relative, like the votes.
   const page = await reader.browser.get(`/editions/${editionId}`);
   dom(page, document => {
@@ -204,9 +204,9 @@ test('large days: sections are capped with a note; muted topics are listed with 
   const body = await a.browser.get(`/editions/${id}/left-out`);
   assert.ok(performance.now() - started < 2000, 'fast');
   dom(body, document => {
-    assert.equal(document.querySelectorAll('#left-out li').length, LEFT_OUT_PER_SECTION);
+    assert.equal(document.querySelectorAll('#left-out li.out').length, LEFT_OUT_PER_SECTION);
     assert.equal(document.querySelector('#left-out details')!.hasAttribute('open'), false, 'a big section starts collapsed');
-    assert.equal(document.querySelector('#left-out li')!.textContent!.startsWith(`Story ${LEFT_OUT_PER_SECTION + 39}`), true, 'highest score first');
+    assert.equal(document.querySelector('#left-out li.out .out__title')!.textContent!.startsWith(`Story ${LEFT_OUT_PER_SECTION + 39}`), true, 'highest score first');
   });
   assert.match(body, /and 40 more with lower scores, not listed here/);
   assert.match(body, /Gadget talk today: hidden by your mute “Invented gadget chatter” \(closeness 0.83\)/);

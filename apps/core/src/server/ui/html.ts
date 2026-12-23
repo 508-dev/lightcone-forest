@@ -24,7 +24,7 @@ export function html(strings: TemplateStringsArray, ...values: unknown[]): Html 
     values[i] instanceof Html ? values[i].value : escape(values[i]) : ''), ''));
 }
 export function join(parts: Html[]): Html { return raw(parts.map(p => p.value).join('')); }
-const LOGO = '<svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 1.5 6.2 9h3L4.6 15h4.1L5.2 20.2h5.6V23h2.4v-2.8h5.6L15.3 15h4.1L14.8 9h3z"/></svg>';
+export const LOGO = '<svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 1.5 6.2 9h3L4.6 15h4.1L5.2 20.2h5.6V23h2.4v-2.8h5.6L15.3 15h4.1L14.8 9h3z"/></svg>';
 
 interface NavItem { href: string; label: string; admin?: boolean; match: RegExp }
 /** The destinations and their order. `match` says which paths count as being "in" that destination. */
@@ -49,11 +49,14 @@ function nav(session: Session): Html {
 
 /**
  * The page shell. `layout: 'narrow'` is for sign-in, confirmations and errors: one short column.
+ * `layout: 'edition'` is for the edition: the strip holds only the navigation, and the body brings its
+ * own masthead (the nameplate links to Today, and the dateline holds the page's one h1).
  * The wordmark always links to Today (signed-out readers land on sign-in from there).
  */
-export function page(title: string, body: Html, session?: Session, refresh = false, layout: 'wide' | 'narrow' = 'wide'): string {
+export function page(title: string, body: Html, session?: Session, refresh = false, layout: 'wide' | 'narrow' | 'edition' = 'wide'): string {
+  const own = layout === 'edition';
   const robots = searchIndexing.getStore() === true ? '' : '<meta name="robots" content="noindex, nofollow">';
-  return html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark">${raw(robots)}<script type="module" src="/static/app.js"></script><meta name="viewport" content="width=device-width, initial-scale=1">${refresh?html`<noscript><meta http-equiv="refresh" content="5"></noscript>`:html``}<title>${title} · Lightcone Forest</title><link rel="stylesheet" href="${stylesheetHref}"></head><body><a class="skip" href="#main">Skip to content</a><div class="sheet"><header class="top"><a class="brand" href="/today">${raw(LOGO)}<span>Lightcone Forest</span></a>${session ? nav(session) : html``}</header><p id="live-status" class="sr" role="status" aria-live="polite" aria-atomic="true"></p><main id="main" tabindex="-1"${layout === 'narrow' ? raw(' class="page--narrow"') : raw('')}><h1 class="page-title">${title}</h1>${body}</main><footer class="foot"><p>Your sources. Your edition.</p></footer></div></body></html>`.value;
+  return html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark">${raw(robots)}<script type="module" src="/static/app.js"></script><meta name="viewport" content="width=device-width, initial-scale=1">${refresh?html`<noscript><meta http-equiv="refresh" content="5"></noscript>`:html``}<title>${title} · Lightcone Forest</title><link rel="stylesheet" href="${stylesheetHref}"></head><body><a class="skip" href="#main">Skip to content</a><div class="sheet"><header class="top${own ? ' top--bare' : ''}">${own ? html`` : html`<a class="brand" href="/today">${raw(LOGO)}<span>Lightcone Forest</span></a>`}${session ? nav(session) : html``}</header><p id="live-status" class="sr" role="status" aria-live="polite" aria-atomic="true"></p><main id="main" tabindex="-1"${layout === 'narrow' ? raw(' class="page--narrow"') : raw('')}>${own ? html`` : html`<h1 class="page-title">${title}</h1>`}${body}</main><footer class="foot"><p>Your sources. Your edition.</p></footer></div></body></html>`.value;
 }
 
 const NOTICE_KINDS = { info: 'info', ok: 'ok', warn: 'warn', err: 'err' } as const;
