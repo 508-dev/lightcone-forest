@@ -27,6 +27,8 @@ export interface ScreenshotManifest {
   schemes: ColorScheme[];
   firefoxBin: string;
   shots: ScreenshotRecord[];
+  /** What the in-page audit and the browser's error log found; empty when every page passes. */
+  problems: Array<{ page: string; state: string; scheme: string; js: boolean; issue: string }>;
 }
 
 /**
@@ -92,6 +94,12 @@ export function renderContactSheet(manifest: ScreenshotManifest): string {
     })
     .join('\n');
 
+  const problemList = manifest.problems.length
+    ? `<section class="page-group" id="problems"><div class="page-head"><h2>Problems (${manifest.problems.length})</h2></div><ul>${manifest.problems
+        .map((p) => `<li><code>${escapeHtml(p.page)}/${escapeHtml(p.state)}</code> ${escapeHtml(p.scheme)}${p.js ? '' : ' · JS off'}: ${escapeHtml(p.issue)}</li>`)
+        .join('')}</ul></section>`
+    : '';
+
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -143,11 +151,12 @@ export function renderContactSheet(manifest: ScreenshotManifest): string {
 <header>
   <h1>Lightcone Forest — UI screenshots (${escapeHtml(manifest.run)})</h1>
   <p class="summary">
-    ${manifest.shots.length} shots across ${pages.length} pages · widths ${manifest.widths.join(', ')} px · schemes ${escapeHtml(manifest.schemes.join(', '))} · ${seconds}s · base <code>${escapeHtml(manifest.baseUrl)}</code>${overflowCount ? ` · <span class="badge warn">${overflowCount} horizontal overflow</span>` : ' · 0 horizontal overflows'}
+    ${manifest.shots.length} shots across ${pages.length} pages · widths ${manifest.widths.join(', ')} px · schemes ${escapeHtml(manifest.schemes.join(', '))} · ${seconds}s · base <code>${escapeHtml(manifest.baseUrl)}</code>${overflowCount ? ` · <span class="badge warn">${overflowCount} horizontal overflow</span>` : ' · 0 horizontal overflows'}${manifest.problems.length ? ` · <a href="#problems"><span class="badge warn">${manifest.problems.length} problems</span></a>` : ' · 0 audit problems'}
   </p>
   <nav aria-label="Jump to page">${navLinks}</nav>
 </header>
 <main>
+${problemList}
 ${sections}
 </main>
 </body>

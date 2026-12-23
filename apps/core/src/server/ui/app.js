@@ -40,7 +40,7 @@ document.addEventListener('submit', async event => {
     old.replaceWith(node);
     const focus = node.querySelector('[aria-invalid="true"]') || (focusedId && document.getElementById(focusedId)) || node;
     focus.focus({preventScroll:true});
-    announce(node.querySelector('.errors, .notice')?.textContent?.trim() || (response.ok ? 'Saved' : 'Not saved'));
+    announce(node.querySelector('.notice')?.textContent?.trim() || (response.ok ? 'Saved' : 'Not saved'));
     document.dispatchEvent(new Event('ui:updated'));
   } catch {
     // The server answered but the page can't be swapped. Never POST again: show the result with a GET.
@@ -125,7 +125,7 @@ async function poll() {
       const focused = node.contains(document.activeElement) ? document.activeElement.id || node.id : '';
       node.replaceWith(fresh);
       if (focused) (document.getElementById(focused) || fresh).focus({preventScroll:true});
-      if (!fresh.hasAttribute('data-poll')) announce(`Run finished: ${fresh.querySelector('[data-result] strong')?.textContent?.trim() ?? ''}`);
+      if (!fresh.hasAttribute('data-poll')) announce(`Run finished: ${fresh.querySelector('[data-result] .badge')?.textContent?.trim() ?? ''}`);
     }
     pollDelay = 2000;
   } catch { pollDelay = Math.min(pollDelay * 2, 30000); }
@@ -146,4 +146,10 @@ document.addEventListener('change', event => {
 const zoneInput = document.querySelector('input[data-local-timezone]');
 if (zoneInput instanceof HTMLInputElement) {
   try { const zone = Intl.DateTimeFormat().resolvedOptions().timeZone; if (zone) zoneInput.value = zone; } catch { /* keep UTC */ }
+}
+// On a phone the navigation scrolls sideways: bring the current page into view.
+const current = document.querySelector('.nav [aria-current="page"]');
+if (current && current.closest('.nav').scrollWidth > current.closest('.nav').clientWidth) {
+  const nav = current.closest('.nav');
+  nav.scrollLeft = current.offsetLeft - (nav.clientWidth - current.offsetWidth) / 2;
 }

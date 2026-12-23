@@ -7,7 +7,7 @@ import type { Config } from '../../config.ts';
 import type { Session } from '../../login-auth.ts';
 import { withLegacyEnv } from '../../env.ts';
 
-export const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+export const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 export function assertUiOrigin(config: Config): void {
   const url = new URL(config.publicBaseUrl);
   if (url.username || url.password || (url.protocol !== 'https:' &&

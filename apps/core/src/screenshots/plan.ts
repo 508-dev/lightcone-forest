@@ -342,6 +342,7 @@ export const EXCLUDED_ROUTES: Readonly<Record<string, string>> = {
   '/robots.txt': 'Plain-text crawler opt-out (or a 404 when indexing is allowed), not an HTML UI page.',
   '/static/app.css': 'Static CSS asset, not an HTML UI page.',
   '/static/app.js': 'Static client script asset, not an HTML UI page.',
+  '/static/fonts/:file': 'Self-hosted font file (woff2), not an HTML UI page.',
   '/feeds/:token/editions.atom': 'Atom XML feed for feed readers, not an HTML UI page.',
   '/feeds/:token/editions.json': 'JSON Feed document for feed readers, not an HTML UI page.',
   '/sources/export-opml': 'OPML file download attachment, not an HTML UI page.',

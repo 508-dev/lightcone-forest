@@ -35,6 +35,7 @@ import {
   type ScreenshotManifest,
   type ScreenshotRecord,
 } from '../src/screenshots/contact-sheet.ts';
+import { AUDIT_WIDTHS, TARGET_CHECK_WIDTH, auditExpression, auditIssues, type PageAudit } from '../src/screenshots/audit.ts';
 import { launchBidiFirefox, type BidiFirefoxSession } from '../../browser-extension/test/firefox.mjs';
 
 const USAGE = `Usage: pnpm screenshots [options]
@@ -71,6 +72,8 @@ async function pickLoopbackPort(preferred?: number): Promise<number> {
   }
   throw new Error('No free loopback port available in 47811..47819.');
 }
+
+export interface PageProblem { page: string; state: string; scheme: string; js: boolean; issue: string }
 
 interface SessionCookie {
   name: string;
@@ -200,11 +203,13 @@ interface CapturePassOptions {
   jsEnabled: boolean;
   signal: AbortSignal;
   activeBrowsers: Set<BidiFirefoxSession>;
+  /** Problems found by the in-page audit and the browser's own error log, for the manifest. */
+  problems: PageProblem[];
 }
 
 /** Run one Firefox BiDi instance for a single (scheme, jsEnabled) pass across all targets & widths. */
 async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecord[]> {
-  const { baseUrl, outDir, targets, routes, cookies, widths, scheme, jsEnabled, signal, activeBrowsers } = opts;
+  const { baseUrl, outDir, targets, routes, cookies, widths, scheme, jsEnabled, signal, activeBrowsers, problems } = opts;
   signal.throwIfAborted();
 
   const originUrl = new URL(baseUrl);
@@ -224,6 +229,21 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
   try {
     signal.throwIfAborted();
     const { context } = (await ff.bidi('browsingContext.create', { type: 'tab' })) as { context: string };
+    // The browser's own error log (CSP violations, script errors) and every failed or error response.
+    let where = 'startup:';
+    const note = (text: string): void => {
+      problems.push({ page: where.split(':')[0]!, state: where.split(':')[1] ?? '', scheme, js: jsEnabled, issue: text });
+    };
+    await ff.bidi('session.subscribe', { events: ['log.entryAdded', 'network.responseCompleted', 'network.fetchError'] });
+    ff.listeners.add((message: any) => {
+      const params = message.params ?? {};
+      if (message.method === 'log.entryAdded' && params.level === 'error') note(`console error: ${String(params.text).slice(0, 200)}`);
+      else if (message.method === 'network.fetchError') note(`request failed: ${params.request?.url ?? ''}`);
+      else if (message.method === 'network.responseCompleted' && params.response?.status >= 400) {
+        const url = String(params.request?.url ?? '');
+        if (/\/static\//.test(url)) note(`HTTP ${params.response.status}: ${url}`);
+      }
+    });
     // Navigate once to the loopback origin before manipulating cookies and verifying scheme.
     await ff.navigate(context, `${originUrl.origin}/login`);
     if (jsEnabled) {
@@ -261,11 +281,20 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
         throw new Error(`Could not resolve dynamic URL for ${target.page}/${target.state} (${target.route})`);
       }
       const stateSlug = jsEnabled ? target.state : `${target.state}-nojs`;
+      where = `${target.page}:${stateSlug}`;
       await switchAccount(target.account);
       await ff.setViewport(context, widths[0]!, 900, 1);
       await ff.navigate(context, `${originUrl.origin}${path}`);
       if (jsEnabled && target.prepareJs) {
         await ff.evaluate(context, target.prepareJs);
+      }
+
+      if (jsEnabled) {
+        for (const width of AUDIT_WIDTHS) {
+          await ff.setViewport(context, width, 900, 1);
+          const audit = await ff.value<PageAudit>(context, auditExpression(width === TARGET_CHECK_WIDTH));
+          for (const issue of auditIssues(audit)) problems.push({ page: target.page, state: stateSlug, scheme, js: true, issue });
+        }
       }
 
       for (const width of widths) {
@@ -319,6 +348,17 @@ async function runParallelPasses(
   const firstFailure = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
   if (firstFailure) throw firstFailure.reason;
   return settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
+}
+
+/** The same problem shows up in light and dark; keep one line per page, state and issue. */
+function dedupeProblems(problems: PageProblem[]): PageProblem[] {
+  const seen = new Map<string, PageProblem>();
+  for (const p of problems) {
+    const key = `${p.page}|${p.state}|${p.js}|${p.issue}`;
+    const existing = seen.get(key);
+    if (existing) { if (!existing.scheme.includes(p.scheme)) existing.scheme += `,${p.scheme}`; } else seen.set(key, { ...p });
+  }
+  return [...seen.values()];
 }
 
 async function main(): Promise<void> {
@@ -485,6 +525,7 @@ async function main(): Promise<void> {
 
     const routes = await discoverDynamicRoutes(baseUrl, cookies);
 
+    const problems: PageProblem[] = [];
     // Run light and dark JS-on passes concurrently with coordinated abort & cleanup.
     const jsOnResults = await runParallelPasses(
       abort,
@@ -500,6 +541,7 @@ async function main(): Promise<void> {
           jsEnabled: true,
           signal: abort.signal,
           activeBrowsers,
+          problems,
         }),
       ),
     );
@@ -520,6 +562,7 @@ async function main(): Promise<void> {
               jsEnabled: false,
               signal: abort.signal,
               activeBrowsers,
+              problems,
             }),
           ),
         )
@@ -548,12 +591,15 @@ async function main(): Promise<void> {
       schemes,
       firefoxBin: process.env.FIREFOX_BIN || '/usr/bin/firefox',
       shots,
+      problems: dedupeProblems(problems),
     };
 
     await writeFile(join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
     await writeFile(join(outDir, 'index.html'), renderContactSheet(manifest));
 
     const overflows = shots.filter((s) => s.overflow === true);
+    for (const p of manifest.problems) console.error(`PROBLEM ${p.page}/${p.state} ${p.scheme}${p.js ? '' : ' (JS off)'}: ${p.issue}`);
+    if (manifest.problems.length) process.exitCode = 1;
     console.log(
       JSON.stringify(
         {
@@ -562,6 +608,7 @@ async function main(): Promise<void> {
           manifest: join(outDir, 'manifest.json'),
           shots: shots.length,
           overflows: overflows.map((s) => s.file),
+          problems: manifest.problems.length,
           durationMs: manifest.durationMs,
         },
         null,

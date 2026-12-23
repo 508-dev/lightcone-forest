@@ -21,7 +21,8 @@ import { scheduleRoutes } from './schedule.ts';
 import { instanceRoutes } from './instance.ts';
 import { usageRoutes } from './usage.ts';
 import { consoleRoutes } from './console.ts';
-import { html, page, notices, invalid, fieldError } from './html.ts';
+import { html, page, notices, invalid, fieldError, withRequestPath } from './html.ts';
+import { fonts, IMMUTABLE_CACHE, stylesheet, stylesheetEtag, stylesheetVersion } from './assets.ts';
 import { setupPages } from './setup.ts';
 import { publicSignupRoutes } from './signup.ts';
 import { addressHourlyLimit, signupAvailability } from '../../signup/settings.ts';
@@ -42,17 +43,29 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
   };
   const errors = new Map<string, { expires: number; message: string }>();
   const script = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
-  const css = readFileSync(new URL('./app.css', import.meta.url), 'utf8');
   app.use('*', async (c, next) => {
     c.header('Content-Security-Policy', CSP); c.header('X-Content-Type-Options', 'nosniff');
     c.header('Referrer-Policy', 'same-origin'); c.header('Cache-Control', 'no-store');
-    await next();
+    await withRequestPath(c.req.path, () => next());
   });
   // Login, setup and password change share one per-address budget: each
   // attempt runs a 128 MB scrypt derivation.
   app.route('/', setupPages(auth, config, limiter, ctx.actions));
   app.get('/static/app.js', c => { c.header('Content-Type', 'text/javascript; charset=utf-8'); c.header('X-Content-Type-Options', 'nosniff'); return c.body(script); });
-  app.get('/static/app.css', c => { c.header('Content-Type', 'text/css; charset=utf-8'); return c.body(css); });
+  // One stylesheet, versioned by content: the page links /static/app.css?v=<hash>, which never changes, so it
+  // caches for a year. Any other version (an old bookmark, a stale page) is revalidated with the ETag.
+  app.get('/static/app.css', c => {
+    c.header('Content-Type', 'text/css; charset=utf-8'); c.header('ETag', stylesheetEtag);
+    c.header('Cache-Control', c.req.query('v') === stylesheetVersion ? IMMUTABLE_CACHE : 'no-cache');
+    if (c.req.header('if-none-match') === stylesheetEtag) return c.body(null, 304);
+    return c.body(stylesheet);
+  });
+  app.get('/static/fonts/:file', c => {
+    const font = fonts.get(c.req.param('file'));
+    if (!font) return c.notFound();
+    c.header('Content-Type', 'font/woff2'); c.header('Cache-Control', IMMUTABLE_CACHE);
+    return c.body(new Uint8Array(font));
+  });
   const smallBody = bodyLimit({ maxSize: 1024 * 1024 + 16 * 1024,
     onError: c => c.html(page('Request too large', html`<p>OPML uploads must be no larger than 1 MB.</p>`), 413) });
   const importBody = bodyLimit({ maxSize: MAX_IMPORT_REQUEST_BYTES,
