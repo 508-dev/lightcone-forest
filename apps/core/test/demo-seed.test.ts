@@ -261,9 +261,12 @@ describe('demo seed (#8)', () => {
       assert.equal((await reader.request(`/feeds/${second.feedToken}/editions.json`)).status, 200);
 
       for (const [email, needle] of [
-        [DEMO_ACCOUNTS.fresh.email, 'No edition yet'],
-        [DEMO_ACCOUNTS.running.email, 'This run:'],
-        [DEMO_ACCOUNTS.failed.email, 'Failed'],
+        [DEMO_ACCOUNTS.fresh.email, 'Add your sources'],
+        [DEMO_ACCOUNTS.sourced.email, 'Make your first edition'],
+        [DEMO_ACCOUNTS.unverified.email, 'Verify your email address'],
+        [DEMO_ACCOUNTS.partial.email, 'Ready with warnings'],
+        [DEMO_ACCOUNTS.running.email, 'Building Friday’s edition'],
+        [DEMO_ACCOUNTS.failed.email, 'Couldn’t finish Friday’s edition'],
       ] as const) {
         const b = new Browser(app, origin);
         await signIn(b, email);

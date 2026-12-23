@@ -49,8 +49,8 @@ the schedule (Settings → Schedule). The link works once, and for 24 hours. If 
 the core (`docker compose restart core`) for a new one. After the first account exists, `/setup`
 is gone.
 
-Then follow Today's **Getting started** list: connect a model, add sources (see
-[sources.md](sources.md)), and make yesterday's edition.
+Then follow Today's guided first-run steps: connect models, add sources (see
+[sources.md](sources.md)), choose a schedule, and make your first edition.
 
 More accounts are made from the command line:
 

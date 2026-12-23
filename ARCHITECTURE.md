@@ -144,7 +144,7 @@ instances):
 hn → feeds → social → newsletters → enrich → signals → build
 ```
 
-- Today's **Make yesterday's edition** button and the daily schedule both start a run. Each step
+- Today's **Make your first edition** / **Make another edition** actions and the daily schedule both start a run. Each step
   can also run on its own from Today or the `lf` CLI.
 - One run is active per workspace. **Stop** ends the current step between items.
 - **Fetch steps** report partial failure and the run carries on. A fetch step fails only when

@@ -1,5 +1,5 @@
 export type ColorScheme = 'light' | 'dark';
-export type DemoAccountKey = 'anon' | 'reader' | 'fresh' | 'running' | 'failed' | 'admin' | 'unverified';
+export type DemoAccountKey = 'anon' | 'reader' | 'fresh' | 'sourced' | 'unverified' | 'partial' | 'running' | 'failed' | 'admin';
 
 export const DEFAULT_WIDTHS: readonly number[] = [360, 768, 1280];
 export const DEFAULT_SCHEMES: readonly ColorScheme[] = ['light', 'dark'];
@@ -106,9 +106,17 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     state: 'done',
     route: '/today',
     account: 'reader',
-    label: 'Today — done (latest edition ready)',
+    label: 'Today — ready (latest edition ready)',
     resolvePath: () => '/today',
     jsOff: true,
+  },
+  {
+    page: 'today',
+    state: 'partial',
+    route: '/today',
+    account: 'partial',
+    label: 'Today — partial success (ready with warning)',
+    resolvePath: () => '/today',
   },
   {
     page: 'today',
@@ -116,6 +124,22 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     route: '/today',
     account: 'fresh',
     label: 'Today — never run (no sources)',
+    resolvePath: () => '/today',
+  },
+  {
+    page: 'today',
+    state: 'never-run-sources',
+    route: '/today',
+    account: 'sourced',
+    label: 'Today — never run (with sources)',
+    resolvePath: () => '/today',
+  },
+  {
+    page: 'today',
+    state: 'unverified',
+    route: '/today',
+    account: 'unverified',
+    label: 'Today — unverified email address',
     resolvePath: () => '/today',
   },
   {
@@ -133,6 +157,38 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     account: 'failed',
     label: 'Today — failed enrichment step',
     resolvePath: () => '/today',
+  },
+  {
+    page: 'first-run',
+    state: 'models',
+    route: '/start/models',
+    account: 'admin',
+    label: 'First run — step 2: connect models (admin)',
+    resolvePath: () => '/start/models',
+  },
+  {
+    page: 'first-run',
+    state: 'sources',
+    route: '/start/sources',
+    account: 'admin',
+    label: 'First run — step 3: add sources',
+    resolvePath: () => '/start/sources',
+  },
+  {
+    page: 'first-run',
+    state: 'schedule',
+    route: '/start/schedule',
+    account: 'admin',
+    label: 'First run — step 4: set schedule',
+    resolvePath: () => '/start/schedule',
+  },
+  {
+    page: 'first-run',
+    state: 'first-edition',
+    route: '/start/first-edition',
+    account: 'sourced',
+    label: 'First run — final step: make first edition',
+    resolvePath: () => '/start/first-edition',
   },
   {
     page: 'run-progress',
@@ -534,6 +590,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
  */
 export const EXCLUDED_ROUTES: Readonly<Record<string, string>> = {
   '/': 'Redirects immediately to /today (303).',
+  '/start': 'Redirects immediately to the next incomplete first-run step (303).',
   '/healthz': 'JSON liveness probe, not an HTML UI page.',
   '/readyz': 'JSON readiness probe, not an HTML UI page.',
   '/metrics': 'Prometheus text metrics endpoint, not an HTML UI page.',
