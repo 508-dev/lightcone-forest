@@ -82,8 +82,8 @@ async function change(db: Kysely<Database>, session: Session, key: string, value
   await sql`insert into setting_change(workspace_id,user_id,key,old_value,new_value)
     values (${session.workspaceId},${session.userId},${key},${JSON.stringify(old)}::jsonb,${JSON.stringify(value)}::jsonb)`.execute(db);
 }
-function resetButton(key: string, label: string): Html {
-  return html`<button class="btn btn--text btn--sm" name="reset" value="${key}" formnovalidate aria-label="Reset ${label} to default">Reset to default</button>`;
+function resetButton(key: string, label: string, show = true): Html {
+  return show ? html`<button class="btn btn--text btn--sm" name="reset" value="${key}" formnovalidate aria-label="Reset ${label} to default">Reset to default</button>` : html``;
 }
 
 export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
@@ -109,42 +109,50 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
     const feeds=await socialFeeds(session);
     const field=(key:string):Html=>{
       const value=flash.values?.[key] ?? values[key]; const label=labels[key]!;
+      const changed=canonical(value)!==canonical(settingDefault(key));
       let input:Html;
       if(key==='edition.style') input=html`<select id="${key}" name="${key}" ${invalid(key,errors)}>${join(['editorial','bullets'].map(v=>html`<option value="${v}" ${v===value?html`selected`:html``}>${v==='editorial'?'Editorial':'Bullets'}</option>`))}</select>`;
       else if(key==='edition.timezone') {
         const zones=[...new Set(['UTC',...Intl.supportedValuesOf('timeZone'),String(value)])].sort();
         input=html`<select id="${key}" name="${key}" ${invalid(key,errors)}>${join(zones.map(v=>html`<option value="${v}" ${v===value?html`selected`:html``}>${v}</option>`))}</select>`;
-      } else if(BOOLEAN_KEYS.includes(key)) return html`<div class="field"><label class="choice" for="${key}"><input id="${key}" name="${key}" type="checkbox" value="true" ${value===true||value==='true'?html`checked`:html``} ${invalid(key,errors)}><span class="choice__title">${label}</span></label>${fieldError(key,errors)}${resetButton(key,label)}</div>`;
-      else input=html`<input id="${key}" name="${key}" type="number" value="${value}" step="${INTEGER_KEYS.includes(key)?'1':'any'}" required ${invalid(key,errors)}>`;
-      return html`<div class="field"><label for="${key}">${label}</label>${input}${fieldError(key,errors)}${key==='edition.word_budget'&&Number.isFinite(Number(value))&&Number(value)>0?html`<p class="hint">About ${Math.max(1,Math.ceil(Number(value)/230))} minutes at this budget.</p>`:html``} ${resetButton(key,label)}</div>`;
+      } else if(BOOLEAN_KEYS.includes(key)) return html`<div class="field"><label class="choice" for="${key}"><input id="${key}" name="${key}" type="checkbox" value="true" ${value===true||value==='true'?html`checked`:html``} ${invalid(key,errors)}><span class="choice__title">${label}</span></label>${fieldError(key,errors)}${resetButton(key,label,changed)}</div>`;
+      else input=html`<input id="${key}" name="${key}" type="number" value="${value}" step="${INTEGER_KEYS.includes(key)?'1':'any'}" required ${invalid(key,errors,key==='edition.word_budget'?`${key}-hint`:undefined)}>`;
+      const hint=key==='edition.word_budget'&&Number.isFinite(Number(value))&&Number(value)>0?html`<p class="hint" id="${key}-hint">About ${Math.max(1,Math.ceil(Number(value)/230))} minutes at this budget.</p>`:html``;
+      return html`<div class="field"><label for="${key}">${label}</label>${input}${fieldError(key,errors)}${hint}${resetButton(key,label,changed)}</div>`;
     };
     const weights=values['edition.section_weights'] as Record<string,number>;
     const feedWeights=values['social.feed_weights'] as Record<string,number>;
+    const storedOrder=Array.isArray(values['edition.section_order'])?values['edition.section_order'] as string[]:[];
     const day=flash.values?.day ?? flash.previewDay ?? yesterdayInZone(String(values['edition.timezone']));
     const preview=flash.previewDay ? await ctx.actions.preview(session,flash.previewDay) : undefined;
     const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
     const usage = await ctx.actions.usageView(session);
     const editionMail = await ctx.actions.editionMailSettings(session);
     return c.html(page('Edition settings',html`${settingsSubnav(session, 'edition', { readerSchedules, usage: !!usage })}${notices(flash)}
-      <form data-swap="#main" method="post" action="/settings/edition">${hiddenCsrf(session)}
-      <fieldset><legend>Length</legend>${field('edition.word_budget')}${field('edition.min_leads')}${field('edition.max_leads')}<p>A tight budget may produce fewer leads than the minimum.</p></fieldset>
+      <form class="manage-form" id="edition-top" data-swap="#main" method="post" action="/settings/edition">${hiddenCsrf(session)}
+      <fieldset><legend>Length</legend>${field('edition.word_budget')}${field('edition.min_leads')}${field('edition.max_leads')}<p class="hint">A tight budget may produce fewer leads than the minimum.</p></fieldset>
       <fieldset><legend>Style</legend>${field('edition.style')}${field('edition.show_theme_links')}</fieldset>
       <fieldset id="edition.section_weights"><legend>Sections</legend>
       <input type="hidden" name="edition.section_order" value="${JSON.stringify(sections)}">
-      <table class="table"><caption>Sections in this workspace</caption><thead><tr><th scope="col">Section</th><th scope="col">Weight</th><th scope="col">Order</th></tr></thead><tbody>
-      ${join(sections.map((name,i)=>html`<tr><th scope="row">${name}</th><td data-label="Weight"><div class="field"><label for="section-weight-${i}">Weight for ${name}</label><input id="section-weight-${i}" name="weight:${name}" type="number" min="0" step="any" required value="${flash.values?.[`weight:${name}`] ?? weights[name] ?? 1}" ${invalid(`section-weight-${i}`,errors)}>${fieldError(`section-weight-${i}`,errors)}${resetButton(`section:${name}`,`weight for ${name}`)}</div></td><td data-label="Order"><button class="btn btn--sm" name="order" value="up:${i}" ${i===0?html`disabled`:html``} aria-label="Move ${name} up">↑ Up</button><button class="btn btn--sm" name="order" value="down:${i}" ${i===sections.length-1?html`disabled`:html``} aria-label="Move ${name} down">↓ Down</button></td></tr>`))}
-      </tbody></table>${fieldError('edition.section_weights',errors)}${resetButton('edition.section_weights','section weights')}
-      <div id="edition.section_order">${fieldError('edition.section_order',errors)}${resetButton('edition.section_order','section order')}</div></fieldset>
+      ${sections.length?html`<ul class="manage-list"><li class="manage-row manage-row--head" aria-hidden="true"><span class="manage-row__name">Section</span><span class="manage-row__value">Weight</span></li>
+      ${join(sections.map((name,i)=>html`<li class="manage-row"><div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${name}</span></div>
+        <div class="manage-row__value"><div class="field"><label for="section-weight-${i}">Weight for ${name}</label><input id="section-weight-${i}" name="weight:${name}" type="number" min="0" step="any" required value="${flash.values?.[`weight:${name}`] ?? weights[name] ?? 1}" ${invalid(`section-weight-${i}`,errors)}>${fieldError(`section-weight-${i}`,errors)}</div></div></div>
+        <div class="manage-row__actions">${resetButton(`section:${name}`,`weight for ${name}`,weights[name]!==undefined)}
+        <button class="btn btn--sm" name="order" value="up:${i}" ${i===0?html`disabled`:html``} aria-label="Move ${name} up">↑ Up</button>
+        <button class="btn btn--sm" name="order" value="down:${i}" ${i===sections.length-1?html`disabled`:html``} aria-label="Move ${name} down">↓ Down</button></div></li>`))}</ul>`:html`<p>No sections yet. Add a feed or subscribe to Hacker News to create sections.</p>`}
+      ${fieldError('edition.section_weights',errors)}${resetButton('edition.section_weights','section weights',Object.keys(weights).length>0)}
+      <div id="edition.section_order">${fieldError('edition.section_order',errors)}${resetButton('edition.section_order','section order',storedOrder.length>0)}</div></fieldset>
       <fieldset><legend>Schedule</legend>${field('edition.timezone')}</fieldset>
       <fieldset id="social.feed_weights"><legend>Social signals</legend>
       <p>Bluesky and Mastodon posts from the people you follow add reactions to stories, a few topics and a summary paragraph. Switching a network off keeps fetching its posts but leaves them out of the edition.</p>
       ${field('social.bluesky')}${field('social.mastodon')}${field('edition.summary')}${field('edition.summary_words')}${field('edition.social_topics_max')}${field('scoring.social')}
-      ${feeds.length?html`<table class="table"><caption>How much each feed counts</caption><thead><tr><th scope="col">Feed</th><th scope="col">Weight</th></tr></thead><tbody>
-      ${join(feeds.map((f,i)=>html`<tr><th scope="row">${f.title} (${f.network==='bluesky'?'Bluesky':'Mastodon'}, ${f.kind})</th><td data-label="Weight"><div class="field"><label for="feed-weight-${i}">Weight for ${f.title}</label><input id="feed-weight-${i}" name="feedweight:${f.id}" type="number" min="0" max="10" step="any" placeholder="${(values['social.feed_kind_weights'] as Record<string,number>)[f.kind] ?? DEFAULT_FEED_WEIGHTS[f.kind as keyof typeof DEFAULT_FEED_WEIGHTS] ?? 0}" value="${flash.values?.[`feedweight:${f.id}`] ?? feedWeights[f.id] ?? ''}" ${invalid(`feed-weight-${i}`,errors)}>${fieldError(`feed-weight-${i}`,errors)}${resetButton(`feed:${f.id}`,`weight for ${f.title}`)}</div></td></tr>`))}
-      </tbody></table><p>Leave a weight empty to use the default for its kind of feed. 0 leaves the feed out.</p>`:html`<p>No Bluesky or Mastodon feeds yet. <a href="/sources">Connect an account on Sources.</a></p>`}
+      ${feeds.length?html`<h3>Feed weights</h3><ul class="manage-list">${join(feeds.map((f,i)=>html`<li class="manage-row">
+        <div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${f.title}</span></div><div class="manage-row__value"><span>${f.network==='bluesky'?'Bluesky':'Mastodon'}</span><span>${f.kind}</span></div></div>
+        <div class="manage-row__actions"><div class="field"><label for="feed-weight-${i}">Weight for ${f.title}</label><input id="feed-weight-${i}" name="feedweight:${f.id}" type="number" min="0" max="10" step="any" placeholder="${(values['social.feed_kind_weights'] as Record<string,number>)[f.kind] ?? DEFAULT_FEED_WEIGHTS[f.kind as keyof typeof DEFAULT_FEED_WEIGHTS] ?? 0}" value="${flash.values?.[`feedweight:${f.id}`] ?? feedWeights[f.id] ?? ''}" ${invalid(`feed-weight-${i}`,errors)}>${fieldError(`feed-weight-${i}`,errors)}</div>${resetButton(`feed:${f.id}`,`weight for ${f.title}`,feedWeights[f.id]!==undefined)}</div>
+      </li>`))}</ul><p class="hint">Leave a weight empty to use the default for its kind of feed. 0 leaves the feed out.</p>`:html`<p>No Bluesky or Mastodon feeds yet. <a href="/sources/social">Connect an account on Social.</a></p>`}
       ${fieldError('social.feed_weights',errors)}
-      <fieldset id="social.feed_kind_weights"><legend>Default weight by kind of feed</legend>${join(Object.entries(values['social.feed_kind_weights'] as Record<string,number>).map(([kind,weight])=>html`<label>${KIND_LABELS[kind] ?? kind} <input name="kindweight:${kind}" type="number" min="0" max="10" step="any" required value="${weight}" ${invalid('social.feed_kind_weights',errors)}></label>`))}${fieldError('social.feed_kind_weights',errors)}
-      <p>A feed without its own weight uses the weight for its kind. These travel in a filter file; per-feed weights do not.</p></fieldset>
+      <fieldset id="social.feed_kind_weights"><legend>Default weight by kind of feed</legend><div class="manage-list">${join(Object.entries(values['social.feed_kind_weights'] as Record<string,number>).map(([kind,weight])=>html`<div class="manage-row"><div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${KIND_LABELS[kind] ?? kind}</span></div></div><div class="manage-row__actions"><div class="field"><label for="kindweight-${kind}">${KIND_LABELS[kind] ?? kind} weight</label><input id="kindweight-${kind}" name="kindweight:${kind}" type="number" min="0" max="10" step="any" required value="${weight}" ${invalid('social.feed_kind_weights',errors)}></div></div></div>`))}</div>${fieldError('social.feed_kind_weights',errors)}
+      <p class="hint">A feed without its own weight uses the weight for its kind. These travel in a filter file; per-feed weights do not.</p></fieldset>
       <details class="disclosure" ${Object.keys(errors).some(k=>k.startsWith('social.'))?html`open`:html``}><summary>Matching (advanced)</summary>
       ${join(['social.match_threshold','social.match_band','social.cluster_threshold','social.min_cluster_authors','social.mute_threshold','social.text_mute_threshold'].map(field))}
       <p>Posts at or above the match threshold are matched to a story by meaning; posts within the band below it are matched only if the model agrees. A topic at least as close as the mute closeness to a muted topic is hidden; raise it to hide less. Mutes imported from a filter file have only a title, so they use the imported mute closeness instead.</p></details>
@@ -159,7 +167,7 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       <details class="disclosure" ${Object.keys(errors).some(k=>k.startsWith('scoring.')||k.startsWith('edition.weight.'))?html`open`:html``}><summary>Ranking (advanced)</summary><fieldset><legend>Ranking weights</legend>
       ${join(['edition.weight.engagement','edition.weight.story','edition.weight.theme','scoring.coverage','scoring.min_similarity'].map(field))}</fieldset></details>
       <details class="disclosure"><summary>Interest proposals (advanced)</summary><p>Minimum support keeps small groups as clicks. Similarity settings depend on your embedding model; higher values require closer matches.</p>${join(['interests.min_support','interests.cluster_threshold','interests.grounding_floor','interests.match_threshold'].map(field))}</details>
-      <button class="btn btn--primary">Save settings</button></form>
+      <div class="actions"><button class="btn btn--primary">Save settings</button></div></form>
       <section class="section" id="edition-mail" aria-labelledby="edition-mail-heading"><h2 id="edition-mail-heading">Editions by email</h2>
       ${editionMail ? html`<p>Get each new scheduled edition by email, sent to ${editionMail.email}. Manual builds are not sent by email.</p>
       ${editionMail.errorCode ? html`<div id="edition-mail-error">${callout('warn', html`<p>Edition email was turned off: ${plainMailFailure(editionMail.errorCode)}</p>
@@ -170,14 +178,14 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       <div class="actions"><button class="btn" ${editionMail.canEnable ? html`` : html`disabled`}>Save email setting</button></div></form>` : html``}
       </section>
       <section class="section"><h2>Preview</h2><p>Uses saved settings and existing enrichments. No fetching, model calls or edition is saved. Links are plain text.</p>
-      <form data-swap="#main" method="post" action="/settings/edition/preview">${hiddenCsrf(session)}<div class="field"><label for="day">Edition date</label><input id="day" name="day" type="date" value="${day}" required ${invalid('day',errors)}>${fieldError('day',errors)}</div><button>Build preview</button></form>
-      ${flash.previewDay?html`<div class="preview edition">${preview?raw(preview):html`<p>No stories are available for this date.</p>`}</div>`:html``}</section>
+      <form class="manage-inline-form" data-swap="#main" method="post" action="/settings/edition/preview">${hiddenCsrf(session)}<div class="field"><label for="day">Edition date</label><input id="day" name="day" type="date" value="${day}" required ${invalid('day',errors)}>${fieldError('day',errors)}</div><button class="btn">Build preview</button></form>
+      ${flash.previewDay?html`<div class="preview edition">${preview?raw(preview):html`<div class="notice"><p>No stories are available for this date. Try another date.</p><p class="actions"><a class="btn btn--text btn--sm" href="#day">Choose another date</a></p></div>`}</div>`:html``}</section>
       <section class="section" id="muted-topics" aria-labelledby="muted-heading"><h2 id="muted-heading">Muted topics</h2>
       <p>A muted topic, and topics close to it, no longer appear under “Among people you follow”. Muting never changes how stories are ranked.</p>
-      ${data.mutes.length?html`<ul>${join(data.mutes.map(m=>html`<li>${m.title} · muted ${localTime(m.created_at,String(values['edition.timezone']))}
-        <form data-swap="#main" method="post" action="/settings/edition/mutes/${m.id}/unmute">${hiddenCsrf(session)}<button class="btn btn--text btn--sm">Unmute ${m.title}</button></form></li>`))}</ul>`
-        :html`<p>No muted topics. Use “Mute this topic” under a topic in an edition.</p>`}</section>
-      <section class="section"><h2>Recent changes</h2><ul>${join(data.history.map(row=>html`<li>${localTime(row.created_at,String(values['edition.timezone']))} · ${row.user_id===null?(row.reason?'Automatic':'Former member'):row.user_id===session.userId?'You':row.handle}: ${labels[row.key] ?? row.key}, ${JSON.stringify(row.old_value)} → ${JSON.stringify(row.new_value)}${row.reason?` (${row.reason})`:''}</li>`))}</ul></section>`,session));
+      ${data.mutes.length?html`<ul class="manage-list">${join(data.mutes.map(m=>html`<li class="manage-row"><div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${m.title}</span></div><div class="manage-row__value"><span>Muted ${localTime(m.created_at,String(values['edition.timezone']))}</span></div></div>
+        <div class="manage-row__actions"><form data-swap="#main" method="post" action="/settings/edition/mutes/${m.id}/unmute">${hiddenCsrf(session)}<button class="btn btn--text btn--sm" aria-label="Unmute ${m.title}">Unmute</button></form></div></li>`))}</ul>`
+        :html`<div class="notice"><p>No muted topics. Mute a topic from “Among people you follow” in an edition to hide it and close topics.</p><p class="actions"><a class="btn btn--text btn--sm" href="/editions">Open an edition</a></p></div>`}</section>
+      <section class="section"><h2>Recent changes</h2>${data.history.length?html`<ul class="manage-list">${join(data.history.map(row=>{const who=row.user_id===null?(row.reason?'Automatic':'Former member'):row.user_id===session.userId?'You':row.handle;return html`<li class="manage-row"><div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${who}: ${labels[row.key] ?? row.key}</span></div><div class="manage-row__value"><span>${localTime(row.created_at,String(values['edition.timezone']))}</span><span>${JSON.stringify(row.old_value)} → ${JSON.stringify(row.new_value)}</span>${row.reason?html`<span>${row.reason}</span>`:html``}</div></div></li>`;}))}</ul>`:html`<div class="notice"><p>No setting changes yet. Save a setting to see its history here.</p><p class="actions"><a class="btn btn--text btn--sm" href="#edition-top">Change a setting</a></p></div>`}</section>`,session));
   });
   app.post('/settings/edition',async c=>{
     const session=c.get('session');const form=c.get('form');const reset=formText(form,'reset');

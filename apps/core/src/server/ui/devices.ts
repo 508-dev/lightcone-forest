@@ -1,5 +1,5 @@
 import { localTime, workspaceZone } from './time.ts';
-import type { Hono } from 'hono';
+import type { Context, Hono } from 'hono';
 import { sql } from 'kysely';
 import { withUserScope } from '../../db/scope.ts';
 import type { Session } from '../../login-auth.ts';
@@ -18,28 +18,35 @@ export function devicesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
   const devices = (s: Session) => scoped(s, async db => (await sql<Device>`
     select id,name,scopes,created_at,last_used_at,revoked_at from api_token
     where user_id=${s.userId} and workspace_id=${s.workspaceId} order by created_at desc`.execute(db)).rows);
-  const render = async (s: Session, token?: string, error?: string) => { const zone = await workspaceZone(ctx,s); return page('Connected devices', html`${sourcesSubnav('devices')}<p><a href="/sources/feed-reader">Read editions in a feed reader</a></p>
-    ${token ? html`<section class="section" aria-labelledby="new-device-token"><h2 id="new-device-token">New device token</h2><p>Copy this token now and paste it into the extension. It will not be shown again.</p><p><code class="mono" id="device-token">${token}</code></p><p><a href="/sources/devices">Done</a></p></section>` : html``}
-    ${notices(error ? {errors: {name: error}} : {})}
-    <form data-swap="#main" method="post" action="/devices">${hiddenCsrf(s)}<fieldset class="stack"><legend>Add a device</legend>
-    <div class="field"><label for="name">Device name</label><input id="name" name="name" required maxlength="100" placeholder="Firefox on desktop" ${invalid('name', error ? {name:error} : {})}>${fieldError('name', error ? {name:error} : {})}</div>
-    <div class="actions"><button class="btn btn--primary">Add a device</button></div></fieldset></form>
-    <section class="section" aria-labelledby="device-list"><h2 id="device-list">Your API tokens</h2><table class="table"><thead><tr><th scope="col">Name</th><th scope="col">Scopes</th><th scope="col">Created</th><th scope="col">Last used</th><th scope="col">Revoked</th><th scope="col">Action</th></tr></thead><tbody>
-    ${join((await devices(s)).map(d => html`<tr><td data-label="Name">${d.name}</td><td data-label="Scopes">${d.scopes.join(', ')}</td><td data-label="Created">${localTime(d.created_at,zone)}</td><td data-label="Last used">${localTime(d.last_used_at,zone)}</td><td data-label="Revoked">${localTime(d.revoked_at,zone)}</td><td data-label="Action">${d.revoked_at ? html`` : html`<a class="btn btn--danger btn--sm" aria-label="Revoke ${d.name}" data-confirm href="/devices/${d.id}/revoke">Revoke</a>`}</td></tr>`))}
-    </tbody></table></section>`, s); };
+  const render = async (s: Session, token?: string, error?: string) => {
+    const zone = await workspaceZone(ctx,s);
+    const list = await devices(s);
+    const rows = list.map(d => html`<li class="manage-row${d.revoked_at ? ' manage-row--ended' : ''}">
+      <div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${d.name}</span>${d.revoked_at ? html`<span class="badge badge--skip">Revoked</span>` : html`<span class="badge badge--done">Active</span>`}</div>
+      <div class="manage-row__value"><span>${d.scopes.join(', ')}</span><span>Created ${localTime(d.created_at,zone)}</span><span>Last used ${localTime(d.last_used_at,zone)}</span>${d.revoked_at ? html`<span>Revoked ${localTime(d.revoked_at,zone)}</span>` : html``}</div></div>
+      <div class="manage-row__actions">${d.revoked_at ? html`` : html`<a class="btn btn--danger btn--sm" aria-label="Revoke ${d.name}" data-confirm href="/devices/${d.id}/revoke">Revoke</a>`}</div>
+    </li>`);
+    return page('Connected devices', html`${sourcesSubnav('devices')}
+      ${token ? html`<section class="section" aria-labelledby="new-device-token"><h2 id="new-device-token">New device token</h2><p>Copy this token now and paste it into the extension. It will not be shown again.</p><p><code class="mono" id="device-token">${token}</code></p><p><a href="/sources/devices">Done</a></p></section>` : html``}
+      ${notices(error ? {errors: {name: error}} : {})}
+      <section class="section" aria-labelledby="device-list"><h2 id="device-list">Your API tokens</h2>
+        ${list.length ? html`<ul class="manage-list">${join(rows)}</ul>` : html`<div class="notice"><p>No connected devices yet. Add a device to connect the browser extension.</p><p class="actions"><a class="btn btn--text btn--sm" href="#add-device">Add a device</a></p></div>`}
+      </section>
+      <section class="section" id="add-device" aria-labelledby="add-device-heading"><h2 id="add-device-heading">Add a device</h2>
+      <form data-swap="#main" method="post" action="/sources/devices">${hiddenCsrf(s)}<fieldset class="stack"><legend>Add a device</legend>
+      <div class="field"><label for="name">Device name</label><input id="name" name="name" required maxlength="100" placeholder="Firefox on desktop" ${invalid('name', error ? {name:error} : {})}>${fieldError('name', error ? {name:error} : {})}</div>
+      <div class="actions"><button class="btn btn--primary">Add a device</button></div></fieldset></form></section>`, s);
+  };
   app.get('/devices', c => c.redirect('/sources/devices', 303));
   app.get('/sources/devices', async c => c.html(await render(c.get('session'))));
-  app.post('/sources/devices', async c => {
+  const createDevice = async (c: Context<UiEnv>) => {
     const session = c.get('session'); const name = formText(c.get('form'), 'name').trim();
     if (!name || name.length > 100) return c.html(await render(session, undefined, 'Enter a device name of 1–100 characters.'), 400);
+    // Deliberately no flash, URL or persisted plaintext; GET /sources/devices cannot replay it.
     return c.html(await render(session, await ctx.actions.createDevice(session, name)));
-  });
-  app.post('/devices', async c => {
-    const session = c.get('session'); const name = formText(c.get('form'), 'name').trim();
-    if (!name || name.length > 100) return c.html(await render(session, undefined, 'Enter a device name of 1–100 characters.'), 400);
-    // Deliberately no flash, URL or persisted plaintext; GET /devices cannot replay it.
-    return c.html(await render(session, await ctx.actions.createDevice(session, name)));
-  });
+  };
+  app.post('/sources/devices', createDevice);
+  app.post('/devices', createDevice);
   app.get('/devices/:id/revoke', async c => {
     const session = c.get('session');
     const device = (await devices(session)).find(d => d.id === c.req.param('id'));

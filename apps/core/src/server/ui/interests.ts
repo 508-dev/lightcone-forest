@@ -36,22 +36,30 @@ export function interestsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const active=data.job&&['queued','running'].includes(data.job.status);
     const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
     const usage = await ctx.actions.usageView(session);
+    const accepted=data.interests.filter(i=>i.status==='accepted');
+    const retired=data.interests.filter(i=>i.status==='retired');
     return c.html(page('Interests',html`${settingsSubnav(session, 'interests', { readerSchedules, usage: !!usage })}${notices(flash)}
       <p>Interests steer future editions. Retiring an interest releases its supporting clicks; restoring it carries those clicks again.</p>
-      <section class="section"><h2>Accepted interests</h2>${!data.interests.some(i=>i.status==='accepted')?html`<p>You have no accepted interests yet. <a href="#interest">Add an interest</a>.</p>`:html``}${join(data.interests.filter(i=>i.status==='accepted').map(i=>html`<article>
-        <form data-swap="#main" method="post" action="/settings/interests/${i.id}/edit">${hiddenCsrf(session)}${interestFields(i, `interest-${i.id}`)}<button>Save interest</button></form>
-        <p>Updated ${localTime(i.updated_at,data.zone)}</p>
-        <form data-swap="#main" method="post" action="/settings/interests/${i.id}/retire">${hiddenCsrf(session)}<button>Retire ${i.text}</button></form></article>`))}</section>
-      <section class="section" id="interest"><h2>Add an interest by hand</h2><form data-swap="#main" method="post" action="/settings/interests/add">${hiddenCsrf(session)}${interestFields()}<button class="btn btn--primary">Add interest</button></form></section>
+      <section class="section" aria-labelledby="accepted-heading"><h2 id="accepted-heading">Accepted interests</h2>
+        ${accepted.length?html`<ul class="manage-list">${join(accepted.map(i=>html`<li class="manage-row">
+          <div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${i.text}</span><span class="tag ${i.direction==='more'?'tag--ok':'tag--muted'}">${i.direction==='more'?'More':'Less'}</span></div>
+          <div class="manage-row__value"><span>Weight ${i.weight}</span>${i.note?html`<span>${i.note}</span>`:html``}<span>Updated ${localTime(i.updated_at,data.zone)}</span></div></div>
+          <div class="manage-row__actions"><form data-swap="#main" method="post" action="/settings/interests/${i.id}/retire">${hiddenCsrf(session)}<button class="btn btn--text btn--sm" aria-label="Retire ${i.text}">Retire</button></form></div>
+          <details class="manage-row__more"><summary aria-label="Edit ${i.text}">Edit</summary>
+            <form class="stack" data-swap="#main" method="post" action="/settings/interests/${i.id}/edit">${hiddenCsrf(session)}${interestFields(i, `interest-${i.id}`)}<button class="btn btn--sm">Save interest</button></form>
+          </details></li>`))}</ul>`:html`<div class="notice"><p>You have no accepted interests yet. Add one by hand or make proposals from your clicks.</p><p class="actions"><a class="btn btn--text btn--sm" href="#interest">Add an interest</a></p></div>`}
+      </section>
+      <section class="section" id="interest"><h2>Add an interest by hand</h2><form data-swap="#main" method="post" action="/settings/interests/add">${hiddenCsrf(session)}<fieldset class="stack"><legend>New interest</legend>${interestFields()}<button class="btn btn--primary">Add interest</button></fieldset></form></section>
       <section class="section" id="filter-file" aria-labelledby="filter-heading"><h2 id="filter-heading">Filter file</h2>
         <p>Your accepted interests, muted topics and edition settings in one file that another install can import. Sources, per-feed weights, similarity thresholds and unreviewed clicks are not included; export sources as OPML from Sources &amp; feeds.</p>
         <form method="get" action="/settings/interests/export"><label class="choice"><input type="checkbox" name="private" value="1"><span class="choice__title">Include example titles from private sources (newsletters, Reddit captures, social posts)</span></label>
-          <button>Export filter file</button></form>
-        <form method="post" action="/settings/interests/import" enctype="multipart/form-data">${hiddenCsrf(session)}
+          <button class="btn">Export filter file</button></form>
+        <details class="disclosure" ${flash.errors?.filter?html`open`:html``}><summary>Import a filter file</summary>
+        <form class="stack" method="post" action="/settings/interests/import" enctype="multipart/form-data">${hiddenCsrf(session)}
           <div class="field"><label for="filter">Filter file (JSON, up to 256 KB)</label><input type="file" id="filter" name="filter" accept=".json,application/json" required ${invalid('filter',flash.errors)}>${fieldError('filter',flash.errors)}</div>
           <fieldset><legend>When importing</legend><div class="choices"><label class="choice"><input type="radio" name="mode" value="merge" checked><span class="choice__title">Merge with mine</span></label>
           <label class="choice"><input type="radio" name="mode" value="replace"><span class="choice__title">Replace mine (your current interests are retired and can be restored)</span></label></div></fieldset>
-          <button>Preview import</button></form></section>
+          <button class="btn btn--sm">Preview import</button></form></details></section>
       <section class="section" id="interest-review" tabindex="-1" ${active?html`data-poll="/settings/interests"`:html``}>
         <h2>Clicks not yet reviewed</h2><p>${data.count} clicks not yet reviewed. Pending and rejected proposals keep working as clicks until accepted.</p>
         ${data.job?html`<p data-result><strong>${({queued:'Waiting',running:'Running',done:'Done',failed:'Failed'} as Record<string,string>)[data.job.status] ?? data.job.status}.</strong> ${data.job.message} Started ${localTime(data.job.created_at,data.zone)}</p>`:html``}
@@ -59,16 +67,23 @@ export function interestsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         ${!ctx.actions.jobsEnabled()?html`<p>${jobsMessage(ctx.actions.jobsOff())}</p>`:html``}
         <form data-swap="#main" method="post" action="/settings/interests/propose">${hiddenCsrf(session)}<button ${active||!ctx.actions.jobsEnabled()?html`disabled`:html``}>Make proposals</button></form>
         <h2>Proposals to review</h2><p>Nothing changes until you accept. Conflicts are yours to resolve; accept either direction, both, or neither.</p>
-        ${join(data.proposals.map(p=>html`<article><h3>${p.kind==='support'?'More supporting clicks':p.kind==='conflict'?'Conflicting feedback':'New interest'}: ${p.text}</h3>
-          <p>${p.direction} · weight ${p.weight} · ${p.support.length} supporting clicks</p><ul>${join(p.flags.map(f=>html`<li>${f}</li>`))}</ul>
+        ${data.proposals.length?html`<div class="manage-list">${join(data.proposals.map(p=>html`<article class="manage-proposal">
+          <h3>${p.kind==='support'?'More supporting clicks':p.kind==='conflict'?'Conflicting feedback':'New interest'}: ${p.text}</h3>
+          <p>${p.direction} · weight ${p.weight} · ${p.support.length} supporting clicks</p><ul class="manage-flags">${join(p.flags.map(f=>html`<li>${f}</li>`))}</ul>
           <details class="disclosure"><summary>Supporting clicks</summary><ul>${join(p.support.map(click=>html`<li>${click.title}${click.origin==='left_out'?' — from What was left out':''} · ${localTime(click.createdAt,data.zone)}</li>`))}</ul></details>
-          <form data-swap="#main" method="post" action="/settings/interests/proposals/${p.id}/accept">${hiddenCsrf(session)}${interestFields(p, `proposal-${p.id}`)}<button>Accept interest</button></form>
-          <form data-swap="#main" method="post" action="/settings/interests/proposals/${p.id}/reject">${hiddenCsrf(session)}<button>Reject proposal</button></form></article>`))}
+          <form data-swap="#main" method="post" action="/settings/interests/proposals/${p.id}/reject">${hiddenCsrf(session)}<button class="btn btn--text btn--sm">Reject proposal</button></form>
+          <details class="disclosure"><summary>Accept with edits</summary>
+            <form class="stack" data-swap="#main" method="post" action="/settings/interests/proposals/${p.id}/accept">${hiddenCsrf(session)}${interestFields(p, `proposal-${p.id}`)}<button class="btn btn--sm">Accept interest</button></form>
+          </details></article>`))}</div>`:html`<div class="notice"><p>No proposals to review. Make proposals when you have enough new clicks.</p><p class="actions"><a class="btn btn--text btn--sm" href="#interest-review">Review clicks</a></p></div>`}
         ${data.proposals.length?html`<form data-swap="#main" method="post" action="/settings/interests/preview">${hiddenCsrf(session)}
-          <label>Recent edition <select name="day" required>${join(data.days.map(d=>html`<option value="${d.period}">${d.period}</option>`))}</select></label>
+          <div class="field"><label for="preview-day">Recent edition</label><select id="preview-day" name="day" required>${join(data.days.map(d=>html`<option value="${d.period}">${d.period}</option>`))}</select></div>
           <button ${!data.days.length?html`disabled`:html``}>Test before accepting</button></form>`:html``}</section>
-      <section class="section"><h2>Retired interests</h2>${join(data.interests.filter(i=>i.status==='retired').map(i=>html`<p>${i.direction}: ${i.text}</p>
-        <form data-swap="#main" method="post" action="/settings/interests/${i.id}/restore">${hiddenCsrf(session)}<button>Restore ${i.text}</button></form>`))}</section>`,session));
+      <section class="section"><h2>Retired interests</h2>
+        ${retired.length?html`<ul class="manage-list">${join(retired.map(i=>html`<li class="manage-row manage-row--ended">
+          <div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${i.text}</span></div><div class="manage-row__value"><span>${i.direction}: ${i.text}</span></div></div>
+          <div class="manage-row__actions"><form data-swap="#main" method="post" action="/settings/interests/${i.id}/restore">${hiddenCsrf(session)}<button class="btn btn--text btn--sm" aria-label="Restore ${i.text}">Restore ${i.text}</button></form></div>
+        </li>`))}</ul>`:html`<div class="notice"><p>No retired interests. Retiring an accepted interest keeps its clicks so you can restore it later.</p><p class="actions"><a class="btn btn--text btn--sm" href="#accepted-heading">Back to accepted interests</a></p></div>`}
+      </section>`,session));
   });
   app.post('/settings/interests/propose',async c=>{
     const session=c.get('session');
