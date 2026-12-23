@@ -7,9 +7,10 @@ import {
   MailInputError, MailNotConfiguredError, MailRateLimitError, queueMail, queueMailInTransaction,
 } from '../mail/send.ts';
 import { initializeSchedule } from '../instance/features.ts';
-import { signupGlobalHourlyLimit, UNVERIFIED_ACCOUNT_PURGE_DAYS, VERIFICATION_RESEND_COOLDOWN_MS } from './settings.ts';
+import { instanceHasAdmin, InstanceNotSetUpError, signupGlobalHourlyLimit, UNVERIFIED_ACCOUNT_PURGE_DAYS, VERIFICATION_RESEND_COOLDOWN_MS } from './settings.ts';
+import { recordLimitHit, SIGNUP_CAP_HIT } from '../instance/limit-hits.ts';
 import { deleteAccount } from '../account/delete.ts';
-import { consumeWaitlistInvite, lockValidInvite, waitlistInviteInfo, WaitlistInviteError } from './waitlist.ts';
+import { lockValidInvite, waitlistInviteInfo, WaitlistInviteError } from './waitlist.ts';
 
 export const SIGNUP_RESPONSE = 'Check your inbox. We’ve sent a message to that address.';
 export const RESET_RESPONSE = "If that address has an account, we've sent a link.";
@@ -55,8 +56,9 @@ export async function signUpAccount(db: Kysely<Database>, input: SignupInput): P
   if (passwordProblem) throw new SignupFieldError('password', passwordProblem);
   const mail = await resolveMailSettings(db, env);
   if (!mail.config) throw new MailNotConfiguredError(mail.problem ?? MAIL_NOT_CONFIGURED);
+  if (!await instanceHasAdmin(db)) throw new InstanceNotSetUpError();
   const email = normalizeEmail(rawEmail);
-  let inviteToken = input.inviteToken?.trim() ?? '';
+  const inviteToken = input.inviteToken?.trim() ?? '';
   if (inviteToken) {
     const info = await waitlistInviteInfo(db, inviteToken);
     if (!info) throw new SignupFieldError('invite', 'This invitation link is invalid, expired or already used.');
@@ -64,8 +66,9 @@ export async function signUpAccount(db: Kysely<Database>, input: SignupInput): P
   }
   // Hash before looking the address up, so a known and an unknown address take about the same time.
   const passwordHash = await hashPassword(input.password);
+  let result: SignupResult;
   try {
-    return await db.transaction().execute(async trx => {
+    result = await db.transaction().execute(async trx => {
       await sql`select pg_advisory_xact_lock(5151, 13)`.execute(trx);
       let invite: { entryId: string; email: string } | null = null;
       if (inviteToken) {
@@ -77,19 +80,28 @@ export async function signUpAccount(db: Kysely<Database>, input: SignupInput): P
           throw error;
         }
       }
-      const limit = await signupGlobalHourlyLimit(trx, env);
-      const recent = Number((await sql<{ n: number }>`
-        select count(*)::int as n from login_identity
-        where self_registered and created_at > now() - interval '1 hour'
-      `.execute(trx)).rows[0]?.n ?? 0);
-      if (recent >= limit) throw new SignupLimitError();
+      // A valid invitation is single-use, email-bound and operator-issued, so it skips the flood brake.
+      if (!invite) {
+        const limit = await signupGlobalHourlyLimit(trx, env);
+        const recent = Number((await sql<{ n: number }>`
+          select count(*)::int as n from login_identity
+          where self_registered and created_at > now() - interval '1 hour'
+        `.execute(trx)).rows[0]?.n ?? 0);
+        if (recent >= limit) throw new SignupLimitError();
+      }
       const existing = (await sql<{ user_id: string; disabled_at: Date | null }>`
         select user_id, disabled_at from login_identity where normalized_email = ${email}
       `.execute(trx)).rows[0];
       if (existing) {
         if (!existing.disabled_at) {
-          try { await queueMailInTransaction(trx, { kind: 'account-exists', userId: existing.user_id }, { env }); }
-          catch (error) { if (!(error instanceof MailRateLimitError || error instanceof MailInputError)) throw error; }
+          if (invite) {
+            await sql`update login_identity set email_verified_at = coalesce(email_verified_at, now()), updated_at = now()
+              where user_id = ${existing.user_id}`.execute(trx);
+            await sql`delete from waitlist_entry where email = ${email}`.execute(trx);
+          } else {
+            try { await queueMailInTransaction(trx, { kind: 'account-exists', userId: existing.user_id }, { env }); }
+            catch (error) { if (!(error instanceof MailRateLimitError || error instanceof MailInputError)) throw error; }
+          }
         }
         return { created: false };
       }
@@ -100,23 +112,24 @@ export async function signUpAccount(db: Kysely<Database>, input: SignupInput): P
       const user = (await sql<{ id: string }>`
         insert into app_user(workspace_id, handle, is_admin) values (${workspace.id}, ${`reader-${randomUUID()}`}, false) returning id
       `.execute(trx)).rows[0]!;
-      // An instance without an admin gets one: the first account created, from signup, CLI or setup.
-      await sql`select pg_advisory_xact_lock(5151, 4)`.execute(trx);
-      await sql`update app_user set is_admin = true where id = ${user.id}
-        and not exists (select 1 from app_user where is_admin)`.execute(trx);
       await sql`insert into membership(workspace_id, user_id, role) values (${workspace.id}, ${user.id}, 'owner')`.execute(trx);
-      await sql`insert into login_identity(user_id, email, normalized_email, password_hash, password_changed_at, self_registered)
-        values (${user.id}, ${rawEmail}, ${email}, ${passwordHash}, now(), true)`.execute(trx);
+      await sql`insert into login_identity(user_id, email, normalized_email, password_hash, password_changed_at, email_verified_at, self_registered)
+        values (${user.id}, ${rawEmail}, ${email}, ${passwordHash}, now(),
+          ${invite ? new Date() : null}::timestamptz, true)`.execute(trx);
       await initializeSchedule(trx, workspace.id);
-      if (invite) await consumeWaitlistInvite(trx, invite);
-      try { await queueMailInTransaction(trx, { kind: 'verification', userId: user.id }, { env }); }
-      catch (error) { if (!(error instanceof MailRateLimitError)) throw error; }
+      // An account for this address replaces any waitlist entry for it (and an invitation being used).
+      await sql`delete from waitlist_entry where email = ${email}`.execute(trx);
+      if (!invite) {
+        try { await queueMailInTransaction(trx, { kind: 'verification', userId: user.id }, { env }); }
+        catch (error) { if (!(error instanceof MailRateLimitError)) throw error; }
+      }
       return { created: true, userId: user.id };
     });
   } catch (error) {
-    if (error instanceof SignupFieldError || error instanceof SignupLimitError) throw error;
+    if (error instanceof SignupLimitError) await recordLimitHit(db, SIGNUP_CAP_HIT).catch(() => {});
     throw error;
   }
+  return result;
 }
 
 export type ResendOutcome = 'sent' | 'already-verified' | 'cooldown' | 'rate-limited' | 'inactive' | 'not-configured';

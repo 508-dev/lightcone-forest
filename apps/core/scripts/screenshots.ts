@@ -14,7 +14,9 @@ import {
   DEMO_ACCOUNTS,
   DEMO_DEFAULT_TODAY,
   DEMO_PASSWORD,
+  DEMO_RESET_TOKEN,
   DEMO_SETUP_TOKEN,
+  DEMO_WAITLIST_INVITE_TOKEN,
   seedDemoDatabase,
 } from '../src/demo/seed.ts';
 import { setupTestDb, teardownTestDb, type TestDb } from '../test/helpers.ts';
@@ -182,6 +184,8 @@ async function discoverDynamicRoutes(
     deviceRevokePath,
     feedReaderRevokePath,
     setupInvitePath: `/setup/${DEMO_SETUP_TOKEN}`,
+    signupInvitePath: `/signup?invite=${encodeURIComponent(DEMO_WAITLIST_INVITE_TOKEN)}`,
+    resetPath: `/reset/${encodeURIComponent(DEMO_RESET_TOKEN)}`,
   };
 }
 

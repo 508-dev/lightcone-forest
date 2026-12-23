@@ -306,6 +306,12 @@ export const ACCOUNT_INVENTORY: Readonly<Record<string, TableInventory>> = {
     delete: 'delete',
     note: 'Rows for the account or its address go on account deletion; a sole workspace cascade also clears its rows. Purged after 30 days.',
   },
+  limit_hit: {
+    link: 'instance (no account or address)',
+    export: { mode: 'exclude', reason: 'Hourly cap-hit counters for the operator console; no reader data.' },
+    delete: 'keep',
+    note: 'Operational counters of signup and global mail cap hits by hour; no addresses, purged after 30 days.',
+  },
 
   // Migration bookkeeping.
   kysely_migration: {

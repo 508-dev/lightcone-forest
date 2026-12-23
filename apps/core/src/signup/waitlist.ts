@@ -8,6 +8,8 @@ import {
   MailInputError, MailNotConfiguredError, MailRateLimitError, queueMailInTransaction,
 } from '../mail/send.ts';
 import { logAdminAction, type ConsoleSource } from '../console/actions.ts';
+import { mailCapHit, recordLimitHit } from '../instance/limit-hits.ts';
+import { instanceHasAdmin, InstanceNotSetUpError } from './settings.ts';
 import { waitlistRemovalToken } from './tokens.ts';
 
 export const WAITLIST_UNCONFIRMED_DAYS = 7;
@@ -43,29 +45,30 @@ export async function joinWaitlist(db: Kysely<Database>, rawEmail: string, opts:
   const env = opts.env ?? process.env;
   const mail = await resolveMailSettings(db, env);
   if (!mail.config) throw new MailNotConfiguredError(mail.problem ?? MAIL_NOT_CONFIGURED);
-  try {
-    return await db.transaction().execute(async trx => {
-      await sql`select pg_advisory_xact_lock(hashtextextended(${`waitlist:${email}`}, 43))`.execute(trx);
-      const existing = (await sql<{ id: string; confirmed_at: Date | null }>`
-        select id, confirmed_at from waitlist_entry where email = ${email} for update
-      `.execute(trx)).rows[0];
-      if (existing?.confirmed_at) return 'confirmed';
-      if (existing) {
-        await queueMailInTransaction(trx, { kind: 'waitlist-confirm', waitlistEntryId: existing.id }, { env });
-        return 'sent';
-      }
-      const id = randomUUID();
+  if (!await instanceHasAdmin(db)) throw new InstanceNotSetUpError();
+  return db.transaction().execute(async trx => {
+    await sql`select pg_advisory_xact_lock(hashtextextended(${`waitlist:${email}`}, 43))`.execute(trx);
+    const existing = (await sql<{ id: string; confirmed_at: Date | null }>`
+      select id, confirmed_at from waitlist_entry where email = ${email} for update
+    `.execute(trx)).rows[0];
+    if (existing?.confirmed_at) return 'confirmed';
+    let id = existing?.id;
+    if (!id) {
+      id = randomUUID();
       const nonce = randomUUID();
       const removalToken = waitlistRemovalToken(nonce, env);
       await sql`insert into waitlist_entry(id, email, removal_nonce, removal_token_hash)
         values (${id}, ${email}, ${nonce}, ${hashToken(removalToken)})`.execute(trx);
+    }
+    // Keep the unconfirmed entry even when a mail cap suppresses the confirmation, so it can be resent.
+    try {
       await queueMailInTransaction(trx, { kind: 'waitlist-confirm', waitlistEntryId: id }, { env });
       return 'sent';
-    });
-  } catch (error) {
-    if (error instanceof MailRateLimitError) return 'rate-limited';
-    throw error;
-  }
+    } catch (error) {
+      if (error instanceof MailRateLimitError) return 'rate-limited';
+      throw error;
+    }
+  });
 }
 
 export async function waitlistConfirmInfo(db: Kysely<Database>, token: string): Promise<{ email: string } | null> {
@@ -146,10 +149,6 @@ export async function lockValidInvite(trx: Kysely<Database>, token: string, emai
   return { entryId: row.waitlist_entry_id, email: row.email };
 }
 
-export async function consumeWaitlistInvite(trx: Kysely<Database>, invite: { entryId: string }): Promise<void> {
-  await sql`delete from waitlist_entry where id = ${invite.entryId}`.execute(trx);
-}
-
 export interface WaitlistSelect { oldest?: number; ids?: string[]; emails?: string[] }
 
 async function selectInviteTargets(db: Kysely<Database>, opts: WaitlistSelect): Promise<WaitlistRow[]> {
@@ -197,18 +196,27 @@ export async function inviteWaitlist(db: Kysely<Database>, opts: WaitlistOperato
         if (!row) throw new WaitlistInputError('The entry is no longer on the waitlist.');
         await queueMailInTransaction(trx, { kind: 'waitlist-invite', waitlistEntryId: row.id }, { env });
         await sql`update waitlist_entry set invited_at = now(), updated_at = now() where id = ${row.id}`.execute(trx);
+        await logAdminAction(trx, {
+          actorUserId: opts.actorUserId ?? null, targetUserId: null, source: opts.source ?? 'console',
+          action: 'waitlist_invite', detail: { invited: 1, entryId: row.id, ...(opts.oldest !== undefined ? { oldest: opts.oldest } : {}) },
+        });
       });
       invited++;
     } catch (error) {
-      if (error instanceof MailRateLimitError) { failed++; continue; }
-      if (error instanceof WaitlistInputError) { failed++; continue; }
+      if (error instanceof MailRateLimitError || error instanceof WaitlistInputError) {
+        if (error instanceof MailRateLimitError && error.scope === 'global') {
+          await recordLimitHit(db, mailCapHit('waitlist-invite')).catch(() => {});
+        }
+        failed++;
+        await logAdminAction(db, {
+          actorUserId: opts.actorUserId ?? null, targetUserId: null, source: opts.source ?? 'console',
+          action: 'waitlist_invite', detail: { failed: 1, entryId: target.id, ...(opts.oldest !== undefined ? { oldest: opts.oldest } : {}) },
+        }).catch(() => {});
+        continue;
+      }
       throw error;
     }
   }
-  await logAdminAction(db, {
-    actorUserId: opts.actorUserId ?? null, targetUserId: null, source: opts.source ?? 'console',
-    action: 'waitlist_invite', detail: { invited, failed, ...(opts.oldest !== undefined ? { oldest: opts.oldest } : {}) },
-  });
   return { invited, failed };
 }
 

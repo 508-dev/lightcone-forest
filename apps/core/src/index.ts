@@ -12,6 +12,7 @@ import { pipelineHandlers } from './pipeline/steps.ts';
 import { startJobs } from './pipeline/runner.ts';
 import { startScheduler } from './schedule.ts';
 import { createApp } from './server/app.ts';
+import { trustedProxyWarning } from './server/ui/protection.ts';
 import type { JobsOff } from './server/ui/system-actions.ts';
 import { configureFetchPolicyDb } from './instance/fetch-policy.ts';
 import { startMaintenance } from './operations/maintenance.ts';
@@ -25,6 +26,8 @@ export async function main(): Promise<void> {
   assertSafeConfig(config, { superuser: false });
   const warning = checkBindAddress(config);
   if (warning) console.warn(warning);
+  const proxyWarning = trustedProxyWarning(config.publicBaseUrl);
+  if (proxyWarning) console.warn(proxyWarning);
   const appPool = createPool(config.db, config.db.app);
   const systemPool = createPool(config.db, config.db.system, { max: systemPoolSize(config.jobConcurrency) });
 

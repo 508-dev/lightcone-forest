@@ -10,10 +10,11 @@ import { deletionLedgerPath, pruneDeletionLedger } from '../account/deletions.ts
 import { purgeExpiredMailSends, resolveStaleMailSends } from '../mail/send.ts';
 import { purgeWaitlist } from '../signup/waitlist.ts';
 import { purgeUnverifiedAccounts } from '../signup/accounts.ts';
+import { purgeExpiredLimitHits } from '../instance/limit-hits.ts';
 
 export interface MaintenanceResult {
   errorsPurged: number; deletionsPruned: number; mailPurged: number; mailResolved: number;
-  waitlistPurged: number; accountsPurged: number;
+  waitlistPurged: number; accountsPurged: number; limitHitsPurged: number;
 }
 
 export async function runMaintenance(db: Kysely<Database>, now: Date = new Date()): Promise<MaintenanceResult> {
@@ -24,6 +25,7 @@ export async function runMaintenance(db: Kysely<Database>, now: Date = new Date(
     mailResolved: await resolveStaleMailSends(db, now),
     waitlistPurged: await purgeWaitlist(db, now),
     accountsPurged: await purgeUnverifiedAccounts(db, now),
+    limitHitsPurged: await purgeExpiredLimitHits(db, now),
   };
 }
 
@@ -46,6 +48,7 @@ export function startMaintenance(
         if (result.mailResolved > 0) log(`Maintenance: marked ${result.mailResolved} interrupted mail sends as unknown.`);
         if (result.waitlistPurged > 0) log(`Maintenance: purged ${result.waitlistPurged} expired waitlist entries.`);
         if (result.accountsPurged > 0) log(`Maintenance: purged ${result.accountsPurged} unverified accounts.`);
+        if (result.limitHitsPurged > 0) log(`Maintenance: purged ${result.limitHitsPurged} old cap-hit records.`);
       })
       .catch(() => log('Maintenance: housekeeping failed; it will try again later.'));
   };

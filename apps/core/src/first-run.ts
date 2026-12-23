@@ -102,6 +102,7 @@ export async function createFirstAdmin(db: Kysely<Database>, token: string, inpu
     const email = input.email.trim();
     await sql`insert into login_identity (user_id, email, normalized_email, password_hash, password_changed_at, email_verified_at)
       values (${user.id}, ${email}, ${normalizeEmail(email)}, ${passwordHash}, now(), now())`.execute(trx);
+    await sql`delete from waitlist_entry where email = ${normalizeEmail(email)}`.execute(trx);
     await sql`insert into workspace_setting (workspace_id, key, value)
       values (${ws.id}, 'edition.timezone', ${JSON.stringify(input.timezone.trim())}::jsonb)`.execute(trx);
     await initializeSchedule(trx, ws.id, now);

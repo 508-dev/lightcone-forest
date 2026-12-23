@@ -287,6 +287,18 @@ export async function listWaitlistEntries(db: Kysely<Database>): Promise<Waitlis
   `.execute(db)).rows;
 }
 
+/** Hourly signup and global mail cap hits in the last 24 hours, with no addresses. */
+export interface LimitHitRow { kind: string; count: number; last_at: Date }
+
+export async function limitHits24h(db: Kysely<Database>, now: Date = new Date()): Promise<LimitHitRow[]> {
+  const since = new Date(now.getTime() - 24 * 3600_000);
+  return (await sql<LimitHitRow>`
+    select kind, sum(count)::int as count, max(last_at) as last_at
+    from limit_hit where last_at >= ${since}
+    group by kind order by kind
+  `.execute(db)).rows;
+}
+
 /** Recent operator actions with actor and target emails when those accounts still exist. */
 export async function actionLog(db: Kysely<Database>, opts: { limit?: number; offset?: number } = {}): Promise<ActionRow[]> {
   const limit = Math.min(500, Math.max(1, Math.floor(opts.limit ?? 50)));

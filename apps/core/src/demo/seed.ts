@@ -4,6 +4,7 @@ import type { Database } from '../db/types.ts';
 import { withLegacyEnv } from '../env.ts';
 import { hashPassword, normalizeEmail } from '../passwords.ts';
 import { hashToken } from '../tokens.ts';
+import { waitlistRemovalToken } from '../signup/tokens.ts';
 import { encryptSecret, secretsAvailable } from '../social/crypto.ts';
 import { inputHash } from '../enrich/hash.ts';
 import { articleSummarySchema, NEWSLETTER_BLURB } from '../enrich/article-summary.ts';
@@ -32,6 +33,8 @@ export const DEMO_DEFAULT_TODAY = '2026-12-18';
 export const DEMO_DEFAULT_BASE_URL = 'http://127.0.0.1:47811';
 export const DEMO_PASSWORD = 'demo-lightcone-2026';
 export const DEMO_SETUP_TOKEN = 'demo-setup-lightcone-forest-2026';
+export const DEMO_RESET_TOKEN = 'demo-reset-lightcone-forest-2026';
+export const DEMO_WAITLIST_INVITE_TOKEN = 'demo-waitlist-invite-lightcone-forest-2026';
 export const DEMO_FEED_TOKEN = 'lf_demo_feed_token_morning_desk_2026';
 export const DEMO_CHAT_MODEL = 'demo-chat-v1';
 export const DEMO_EMBEDDING_MODEL = 'demo-embed-v1';
@@ -109,6 +112,7 @@ const FRESHNESS_TABLES = [
   'item',
   'theme_embedding',
   'llm_usage',
+  'waitlist_entry',
 ] as const;
 
 function databaseFromUrl(raw: string | undefined): string | null {
@@ -340,7 +344,12 @@ async function populateDemoData(
       })}::jsonb, ${latestTs}::timestamptz),
       ('models.last_embedding_model', ${JSON.stringify(DEMO_EMBEDDING_MODEL)}::jsonb, ${latestTs}::timestamptz),
       ('schedule.catch_up_hours', ${JSON.stringify(12)}::jsonb, ${latestTs}::timestamptz),
-      ('feature.reader_schedules', 'true'::jsonb, ${latestTs}::timestamptz)
+      ('feature.reader_schedules', 'true'::jsonb, ${latestTs}::timestamptz),
+      ('feature.signup', ${JSON.stringify('waitlist')}::jsonb, ${latestTs}::timestamptz),
+      ('mail.smtp', ${JSON.stringify({
+        host: '127.0.0.1', port: 2525, security: 'none', username: '', fromAddress: 'noreply@demo.example',
+        fromName: 'Lightcone Forest', replyTo: '', allowSelfSigned: false, globalHourlyLimit: 100,
+      })}::jsonb, ${latestTs}::timestamptz)
     on conflict (key) do update set value = excluded.value, updated_at = excluded.updated_at
   `.execute(db);
 
@@ -415,6 +424,47 @@ async function populateDemoData(
       ${hashToken(DEMO_SETUP_TOKEN)},
       'setup',
       now() + interval '30 days',
+      ${latestTs}::timestamptz
+    )
+  `.execute(db);
+
+  // Waitlist entries for the console and waitlist pages, plus a demo reset link and invitation link.
+  const waitlistRows = [
+    { key: 'confirmed', email: 'waitlist@demo.example', confirmed: isoAt(days[2]!, 9, 0), invited: null, created: isoAt(days[3]!, 14, 0) },
+    { key: 'invited', email: 'waitlist-invite@demo.example', confirmed: isoAt(days[1]!, 10, 30), invited: isoAt(days[1]!, 11, 0), created: isoAt(days[3]!, 15, 0) },
+    { key: 'unconfirmed', email: 'waitlist-new@demo.example', confirmed: null, invited: null, created: isoAt(today, 8, 0) },
+  ] as const;
+  const waitlistIds = new Map<string, string>();
+  for (const row of waitlistRows) {
+    const id = demoUuid('waitlist', row.key);
+    waitlistIds.set(row.key, id);
+    const nonce = demoUuid('waitlist-nonce', row.key);
+    const removalHash = hashToken(waitlistRemovalToken(nonce, { LF_LINK_SECRET: opts.linkSecret }));
+    await sql`
+      insert into waitlist_entry (id, email, removal_nonce, removal_token_hash, confirmed_at, invited_at, created_at, updated_at)
+      values (${id}, ${row.email}, ${nonce}, ${removalHash},
+        ${row.confirmed}::timestamptz, ${row.invited}::timestamptz, ${row.created}::timestamptz, ${row.created}::timestamptz)
+    `.execute(db);
+  }
+  await sql`
+    insert into setup_token (id, waitlist_entry_id, token_hash, purpose, expires_at, created_at)
+    values (
+      ${demoUuid('waitlist-invite-token', 'invited')},
+      ${waitlistIds.get('invited')!},
+      ${hashToken(DEMO_WAITLIST_INVITE_TOKEN)},
+      'waitlist_invite',
+      now() + interval '365 days',
+      ${latestTs}::timestamptz
+    )
+  `.execute(db);
+  await sql`
+    insert into setup_token (id, user_id, token_hash, purpose, expires_at, created_at)
+    values (
+      ${demoUuid('reset-token', 'reader')},
+      ${readerAcc.userId},
+      ${hashToken(DEMO_RESET_TOKEN)},
+      'password_reset',
+      now() + interval '365 days',
       ${latestTs}::timestamptz
     )
   `.execute(db);

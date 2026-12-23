@@ -467,43 +467,55 @@ version 1).
 
 A self-serve account is an email address and a password; no name, phone or date of birth is
 collected. Each new account gets its own personal workspace on the `default` quota plan. The
-account can sign in at once, but no edition is built for it, by schedule, by hand or from the CLI,
-until `login_identity.email_verified_at` is set. Existing accounts, first-run admins and accounts
-made by the CLI are verified; self-serve rows start unverified with `self_registered = true`.
-Unverified accounts keep only the normal identity fields (email, password hash, timestamps and
-`last_verification_mail_at` for the resend cooldown) and their personal workspace; housekeeping
-deletes self-serve accounts still unverified after 30 days, which removes the account and its
-sole workspace through the normal account-deletion path. Verified accounts are unaffected.
+account can sign in at once, but no run step (fetch, enrich, signals or build) is queued for it,
+by schedule, by hand or from the CLI, until `login_identity.email_verified_at` is set. Existing
+accounts, first-run admins and accounts made by the CLI are verified; self-serve rows start
+unverified with `self_registered = true`. A used invitation or a completed password reset also
+marks the address verified (and an invited signup sends no second verification mail). Signup
+never grants admin: the first-run setup link or CLI creates the first admin, and signup and
+waitlist pages refuse while no admin exists. Unverified accounts keep only the normal identity
+fields (email, password hash, timestamps and `last_verification_mail_at` for the resend cooldown)
+and their personal workspace; housekeeping deletes self-serve accounts still unverified after
+7 days, which removes the account and its sole workspace through the normal account-deletion
+path. Verified accounts are unaffected.
 
 A `waitlist_entry` is personal data, not an account: it stores only the lower-cased email
 address, `removal_nonce` and `removal_token_hash` (so every mail can carry the same removal link
 without storing the raw token), and the join, confirmation and invitation dates. Only `lf_system`
 can read it. Unconfirmed entries are deleted after 7 days; confirmed entries are deleted when the
 invitation is used, after 12 months, when the removal link in a waitlist mail is used, when the
-operator removes them, or when an account with the same address is deleted. The console shows
+operator removes them, or when an account with the same address is deleted. A waitlist join keeps
+its unconfirmed entry even when a mail cap suppresses the confirmation, so it can be resent. The console shows
 waitlist emails and dates only, and the CLI `lf waitlist list|invite|remove` does the same; both
 log operator actions without putting waitlist addresses in the action detail.
 
 One-time links (verification 24 hours, password reset 1 hour, waitlist confirmation and
 invitation 7 days, plus the existing setup/reset links) live in `setup_token` with a hash only and
 either a user or a waitlist entry. Their token is created when the mail send row is rendered from
-its private nonce, never in a job payload, log or error record. Issuing a link never revokes
-existing links; using one invalidates the unused links of the same kind for that account or
-waitlist entry. Password reset revokes every session and does not sign the reader in until they
+its private nonce, never in a job payload, log or error record. Mail-issued links never revoke
+existing links (operator-issued CLI setup/reset links revoke older setup/reset links); using one
+invalidates the unused links of the same kind for that account or waitlist entry. Password reset revokes every session and does not sign the reader in until they
 submit the new password. With mail not configured, signup and the waitlist cannot be opened and
 say why; the CLI one-time links still work.
 
 Abuse limits use no third parties. Per client address (in memory, using `LF_TRUSTED_PROXIES`):
-10 signups, waitlist joins or password reset requests per hour each, overridable with
-`LF_SIGNUP_ADDRESS_HOURLY_LIMIT`, `LF_WAITLIST_ADDRESS_HOURLY_LIMIT` and
-`LF_RESET_ADDRESS_HOURLY_LIMIT`. Per normalised email address the mail module stores and locks
-each kind to five messages an hour; verification resends also have a 60-second per-account
-cooldown. The global signup cap defaults to 100 self-serve accounts an hour, is settable under
-Settings → Instance or `LF_SIGNUP_GLOBAL_HOURLY_LIMIT`, and is checked under an advisory lock
-inside the creating transaction. Public signup, waitlist and reset answers are the same for known
-and unknown addresses; a per-email mail limit gives the same answer as an accepted public
-request, while a client-address limit says plainly when to try again. A reset flood delays reset
-mails but never locks password sign-in. Terms and privacy links, when set with `LF_TERMS_URL` and
+10 signups, waitlist joins, password reset requests or signed-out verification resends per hour
+each, overridable with `LF_SIGNUP_ADDRESS_HOURLY_LIMIT`, `LF_WAITLIST_ADDRESS_HOURLY_LIMIT`,
+`LF_RESET_ADDRESS_HOURLY_LIMIT` and `LF_RESEND_ADDRESS_HOURLY_LIMIT`. IPv6 addresses are keyed by
+their /64 prefix; the map drops expired entries and then the oldest entry when full, never
+refusing a new address for a full map. With `LF_TRUSTED_PROXIES` empty behind a proxy all clients
+share one bucket, and startup logs a warning when the public URL is HTTPS and it is empty. Per
+normalised email address the mail module stores and locks each kind to five messages an hour;
+verification resends also have a 60-second per-account cooldown. The global signup cap defaults
+to 100 self-serve accounts an hour, is settable under Settings → Instance or
+`LF_SIGNUP_GLOBAL_HOURLY_LIMIT`, is checked under an advisory lock inside the creating
+transaction, and is skipped for a valid invitation. Public reset, resend and waitlist joins
+enqueue a `signup_request` job for the address lookup and send, so the HTTP path does the same
+work for known and unknown addresses; signup hashes before its lookup. A per-email mail limit
+gives the same answer as an accepted public request, while a client-address limit says plainly
+when to try again. A reset flood delays reset mails but never locks password sign-in. Per-kind
+global mail-cap hits and signup-cap hits are stored as hourly `limit_hit` counters (no addresses)
+and shown on the console overview for the last 24 hours. Terms and privacy links, when set with `LF_TERMS_URL` and
 `LF_PRIVACY_URL`, render in one marked signup section with a required checkbox (#32 will expand
 this).
 
@@ -753,7 +765,8 @@ The schema lives in `apps/core/src/db/migrations/`. At a high level:
 - **Metering and quotas:** `llm_usage` (workspace or shared/null, feature, model, tokens, cost),
   `quota_plan` (named limits), `quota_exclusion` (personal items held over a daily limit).
 - **Mail:** `mail_send` (recipient, kind, status, attempts, timestamps, sanitised error code; no
-  content; kept 30 days).
+  content; kept 30 days), `limit_hit` (hourly cap-hit counters by kind, no addresses, kept 30
+  days).
 
 Vector caches are keyed by the embedding model, and query caches by the query template too.
 Changing the embedding model never mixes vectors from two models.
