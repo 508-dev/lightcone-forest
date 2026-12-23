@@ -47,7 +47,12 @@ if [ -d "$dst/current" ] && cmp -s "$cert" "$dst/current/mx.crt" && cmp -s "$key
 fi
 
 stage=$(mktemp -d "$dst/releases/.new-XXXXXX")
-trap 'chmod -R u+w "$stage" 2>/dev/null || true; rm -rf "$stage"' EXIT
+# Whatever this run made and did not publish is removed on the way out: the stage, a release that was moved into
+# place but never became `current`, and the half-made symlink.
+unpublished=
+trap 'chmod -R u+w "$stage" 2>/dev/null || true; rm -rf "$stage"
+      if [ -n "$unpublished" ]; then chmod -R u+w "$unpublished" 2>/dev/null || true; rm -rf "$unpublished"; fi
+      rm -f "$dst/.current.new"' EXIT
 cp "$cert" "$stage/mx.crt"
 cp "$key" "$stage/mx.key"
 # The pair must load together: this fails for a key that does not belong to the certificate, or a damaged file.
@@ -64,14 +69,19 @@ chmod 0555 "$stage"
 
 release="r$(date -u +%Y%m%dT%H%M%SZ)-$$"
 mv "$stage" "$dst/releases/$release"
+unpublished="$dst/releases/$release"
 ln -s "releases/$release" "$dst/.current.new"
 mv -T "$dst/.current.new" "$dst/current"
+unpublished=
 if [ "$(id -u)" = 0 ]; then chown -h "$owner:$owner" "$dst/current"; chown "$owner:$owner" "$dst" "$dst/releases"; chmod 0555 "$dst" "$dst/releases"; fi
 trap - EXIT
 
-# Keep this release and the one before it.
-keep=$(ls -1 "$dst/releases" | sort | tail -n 2)
+# Keep this release and the newest one before it (exact names, nothing else).
+now=$(basename "$(readlink "$dst/current")")
+before=$(ls -1 "$dst/releases" | sort | grep -vxF "$now" | tail -n 1 || true)
 for name in $(ls -1 "$dst/releases"); do
-  case "$keep" in *"$name"*) ;; *) chmod -R u+w "$dst/releases/$name" 2>/dev/null || true; rm -rf "$dst/releases/$name" ;; esac
+  if [ "$name" = "$now" ] || [ "$name" = "$before" ]; then continue; fi
+  chmod -R u+w "$dst/releases/$name" 2>/dev/null || true
+  rm -rf "$dst/releases/$name"
 done
 echo "Copied the certificate for the MX host."

@@ -65,8 +65,10 @@ alias of `name@domain`: it is refused with `550`, because a forwarding address i
 nothing else should be able to reach it by adding to it.
 
 A message over a MIME limit is refused for good (`554 5.6.0`) before Python's email parser builds
-anything, and nothing is posted. The check walks the same boundaries the parser would and keeps only small
-slices.
+anything, and nothing is posted. The check reads each header block with the same header parser and policy as
+the real parser and takes the multipart boundary from it the same way, so a decoy `boundary=` inside another
+parameter, an `x-boundary=` parameter or a repeated `boundary` cannot make the two walk different boundaries.
+A boundary over 70 characters (the RFC 2046 limit) is refused too, never cut short. It keeps only small slices.
 
 `test/stress_memory.py` starts the real bridge and runs 25 connections at once: `lines` (almost 10 MB of
 one-character lines each), `mime` (a mix of near-10 MB multipart, nested, header-heavy and HTML messages and
