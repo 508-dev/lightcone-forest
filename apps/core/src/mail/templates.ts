@@ -2,11 +2,15 @@ import { createHmac } from 'node:crypto';
 import { sql, type Kysely } from 'kysely';
 import type { Database, MailSend } from '../db/types.ts';
 import { withLegacyEnv } from '../env.ts';
-import { createSetupToken } from '../login-auth.ts';
+import { createLinkToken } from '../login-auth.ts';
 import { hashToken } from '../tokens.ts';
+import { PASSWORD_RESET_TOKEN_HOURS, VERIFY_TOKEN_HOURS, WAITLIST_TOKEN_HOURS, waitlistRemovalUrl } from '../signup/tokens.ts';
 
 /** Every kind of mail the module can send. Adding a kind means adding it here and in the dispatcher. */
-export const MAIL_KINDS = ['test', 'one-time-link'] as const;
+export const MAIL_KINDS = [
+  'test', 'one-time-link', 'verification', 'password-reset', 'account-exists',
+  'waitlist-confirm', 'waitlist-invite', 'waitlist-removal',
+] as const;
 export type MailKind = typeof MAIL_KINDS[number];
 
 export interface MailJobPayload {
@@ -14,6 +18,7 @@ export interface MailJobPayload {
   sendId: string;
   /** Ids only; never a token, password or reader content. */
   userId?: string;
+  waitlistEntryId?: string;
 }
 
 export interface MailMessageContent {
@@ -60,6 +65,16 @@ function wrapHtml(paragraphs: string[]): string {
   return `<div style="${TEXT_STYLE}">${paragraphs.map(part => `<p style="margin: 0 0 12px 0;">${part}</p>`).join('')}</div>`;
 }
 
+function linkHtml(url: string, label = url): string {
+  const escaped = escapeHtml(url);
+  return `<a href="${escaped}" style="${LINK_STYLE}">${escapeHtml(label)}</a>`;
+}
+
+function pageUrl(publicBaseUrl: string, path: string): string {
+  try { return new URL(path, `${publicBaseUrl.replace(/\/+$/, '')}/`).href; }
+  catch { throw new MailRenderError('The link could not be built.'); }
+}
+
 export function testContent(publicBaseUrl: string): MailMessageContent {
   const base = publicBaseUrl.trim() || 'http://127.0.0.1:47801';
   const url = base.endsWith('/') ? base : `${base}/`;
@@ -84,6 +99,65 @@ export function oneTimeLinkContent(url: string): MailMessageContent {
   return { subject: 'Your Lightcone Forest link', text, html, autoSubmitted: true };
 }
 
+export function verificationContent(url: string): MailMessageContent {
+  const text = `Verify your email address for Lightcone Forest:\n\n${url}\n\nThis link expires in 24 hours and works once. If you did not create an account, ignore this message.\n`;
+  const html = wrapHtml([
+    'Verify your email address for Lightcone Forest:',
+    linkHtml(url),
+    'This link expires in 24 hours and works once. If you did not create an account, ignore this message.',
+  ]);
+  return { subject: 'Verify your email address', text, html, autoSubmitted: true };
+}
+
+export function passwordResetContent(url: string): MailMessageContent {
+  const text = `Someone asked to reset the password for your Lightcone Forest account.\n\n${url}\n\nThis link expires in 1 hour and works once. If you did not ask for this, ignore this message; your password has not changed.\n`;
+  const html = wrapHtml([
+    'Someone asked to reset the password for your Lightcone Forest account.',
+    linkHtml(url),
+    'This link expires in 1 hour and works once. If you did not ask for this, ignore this message; your password has not changed.',
+  ]);
+  return { subject: 'Reset your Lightcone Forest password', text, html, autoSubmitted: true };
+}
+
+export function accountExistsContent(loginUrl: string, resetUrl: string): MailMessageContent {
+  const text = `Someone tried to sign up with this address; you already have an account. Sign in or reset your password.\n\nSign in: ${loginUrl}\nReset your password: ${resetUrl}\n\nIf that was not you, you can ignore this message.\n`;
+  const html = wrapHtml([
+    'Someone tried to sign up with this address; you already have an account. Sign in or reset your password.',
+    `Sign in: ${linkHtml(loginUrl)}`,
+    `Reset your password: ${linkHtml(resetUrl)}`,
+    'If that was not you, you can ignore this message.',
+  ]);
+  return { subject: 'Someone tried to sign up with your address', text, html, autoSubmitted: true };
+}
+
+export function waitlistConfirmContent(confirmUrl: string, removeUrl: string): MailMessageContent {
+  const text = `Confirm that you want to join the Lightcone Forest waitlist:\n\n${confirmUrl}\n\nThis link expires in 7 days and works once. If you did not ask to join, ignore this message or remove this address:\n\n${removeUrl}\n`;
+  const html = wrapHtml([
+    'Confirm that you want to join the Lightcone Forest waitlist:',
+    linkHtml(confirmUrl),
+    'This link expires in 7 days and works once.',
+    `If you did not ask to join, ignore this message or <a href="${escapeHtml(removeUrl)}" style="${LINK_STYLE}">remove this address</a>.`,
+  ]);
+  return { subject: 'Confirm your Lightcone Forest waitlist email', text, html, autoSubmitted: true };
+}
+
+export function waitlistInviteContent(signupUrl: string, removeUrl: string): MailMessageContent {
+  const text = `You're invited to join Lightcone Forest. Create your account here:\n\n${signupUrl}\n\nThis invitation link expires in 7 days and works once. To leave the waitlist instead, use:\n\n${removeUrl}\n`;
+  const html = wrapHtml([
+    'You’re invited to join Lightcone Forest. Create your account here:',
+    linkHtml(signupUrl),
+    'This invitation link expires in 7 days and works once.',
+    `To leave the waitlist instead, <a href="${escapeHtml(removeUrl)}" style="${LINK_STYLE}">remove this address</a>.`,
+  ]);
+  return { subject: 'Your Lightcone Forest invitation', text, html, autoSubmitted: true };
+}
+
+export function waitlistRemovalContent(): MailMessageContent {
+  const text = 'This address has been removed from the Lightcone Forest waitlist. You will not receive any more waitlist messages.\n';
+  const html = wrapHtml(['This address has been removed from the Lightcone Forest waitlist.', 'You will not receive any more waitlist messages.']);
+  return { subject: 'You have been removed from the waitlist', text, html, autoSubmitted: true };
+}
+
 /**
  * One token per send row. Its input is the row's private random nonce (never in headers), keyed by
  * a subkey derived from LF_LINK_SECRET, so the token is not derivable from anything sent by mail.
@@ -92,6 +166,30 @@ function oneTimeTokenForSend(send: MailSend, env: NodeJS.ProcessEnv): string {
   const secret = withLegacyEnv(env).LF_LINK_SECRET ?? 'lf_link_secret_dev';
   const subkey = createHmac('sha256', secret).update('lf-mail-token-v1').digest();
   return createHmac('sha256', subkey).update(send.token_nonce).digest('base64url');
+}
+
+/** Create or reuse the token row for this send, always reusing it across retries. */
+async function ensureLinkToken(
+  context: MailRenderContext,
+  subject: { userId: string } | { waitlistEntryId: string },
+  purpose: 'verify' | 'password_reset' | 'waitlist_confirm' | 'waitlist_invite' | 'reset',
+  expiresInHours: number,
+): Promise<{ token: string; tokenId: string }> {
+  const token = oneTimeTokenForSend(context.send, context.env);
+  const tokenId = context.send.token_id;
+  if (tokenId) {
+    const existing = (await sql<{ token_hash: string; purpose: string; used_at: Date | null }>`
+      select token_hash, purpose, used_at from setup_token where id = ${tokenId}
+    `.execute(context.db)).rows[0];
+    if (!existing || existing.token_hash !== hashToken(token) || existing.purpose !== purpose) {
+      throw new MailRenderError('The one-time link could not be built.');
+    }
+    if (existing.used_at) throw new MailRenderError('The one-time link was already used.');
+    return { token, tokenId };
+  }
+  const expiresAt = new Date(Date.now() + expiresInHours * 3600_000);
+  const created = await createLinkToken(context.db, subject, purpose, { revokeOthers: false, token, expiresAt });
+  return { token, tokenId: created.id };
 }
 
 /** Render one kind. One-time tokens are created here, at send time, and only their hash is stored. */
@@ -106,24 +204,67 @@ export async function renderMailContent(kind: MailKind, context: MailRenderConte
         select l.disabled_at from login_identity l where l.user_id::text = ${userId}
       `.execute(context.db)).rows[0];
       if (!account || account.disabled_at) throw new MailRenderError('The account is not active.');
-      const token = oneTimeTokenForSend(context.send, context.env);
-      let tokenId = context.send.token_id;
-      if (tokenId) {
-        const existing = (await sql<{ token_hash: string; used_at: Date | null }>`
-          select token_hash, used_at from setup_token where id = ${tokenId}
-        `.execute(context.db)).rows[0];
-        if (!existing || existing.token_hash !== hashToken(token)) throw new MailRenderError('The one-time link could not be built.');
-        if (existing.used_at) throw new MailRenderError('The one-time link was already used.');
-      } else {
-        const created = await createSetupToken(context.db, userId, 'reset', { revokeOthers: false, token });
-        tokenId = created.id;
-      }
-      try {
-        return { content: oneTimeLinkContent(new URL(`/setup/${token}`, `${context.publicBaseUrl}/`).href), tokenId };
-      } catch {
-        throw new MailRenderError('The one-time link could not be built.');
-      }
+      const { token, tokenId } = await ensureLinkToken(context, { userId }, 'reset', 24);
+      return { content: oneTimeLinkContent(pageUrl(context.publicBaseUrl, `/setup/${token}`)), tokenId };
     }
+    case 'verification': {
+      const userId = typeof context.payload.userId === 'string' ? context.payload.userId : context.send.user_id;
+      if (!userId) throw new MailRenderError('Verification mail needs an account id.');
+      const account = (await sql<{ disabled_at: Date | null; email_verified_at: Date | null }>`
+        select disabled_at, email_verified_at from login_identity where user_id::text = ${userId}
+      `.execute(context.db)).rows[0];
+      if (!account || account.disabled_at || account.email_verified_at) throw new MailRenderError('The account cannot be verified.');
+      const { token, tokenId } = await ensureLinkToken(context, { userId }, 'verify', VERIFY_TOKEN_HOURS);
+      return { content: verificationContent(pageUrl(context.publicBaseUrl, `/verify/${token}`)), tokenId };
+    }
+    case 'password-reset': {
+      const userId = typeof context.payload.userId === 'string' ? context.payload.userId : context.send.user_id;
+      if (!userId) throw new MailRenderError('Password reset mail needs an account id.');
+      const account = (await sql<{ disabled_at: Date | null }>`
+        select disabled_at from login_identity where user_id::text = ${userId}
+      `.execute(context.db)).rows[0];
+      if (!account || account.disabled_at) throw new MailRenderError('The account is not active.');
+      const { token, tokenId } = await ensureLinkToken(context, { userId }, 'password_reset', PASSWORD_RESET_TOKEN_HOURS);
+      return { content: passwordResetContent(pageUrl(context.publicBaseUrl, `/reset/${token}`)), tokenId };
+    }
+    case 'account-exists': {
+      const userId = typeof context.payload.userId === 'string' ? context.payload.userId : context.send.user_id;
+      if (!userId) throw new MailRenderError('Account mail needs an account id.');
+      const account = (await sql<{ disabled_at: Date | null }>`
+        select disabled_at from login_identity where user_id::text = ${userId}
+      `.execute(context.db)).rows[0];
+      if (!account || account.disabled_at) throw new MailRenderError('The account is not active.');
+      return { content: accountExistsContent(
+        pageUrl(context.publicBaseUrl, '/login'), pageUrl(context.publicBaseUrl, '/forgot-password')) };
+    }
+    case 'waitlist-confirm': {
+      const entryId = typeof context.payload.waitlistEntryId === 'string' ? context.payload.waitlistEntryId : null;
+      if (!entryId) throw new MailRenderError('Waitlist mail needs an entry id.');
+      const entry = (await sql<{ confirmed_at: Date | null; removal_nonce: string }>`
+        select confirmed_at, removal_nonce from waitlist_entry where id::text = ${entryId}
+      `.execute(context.db)).rows[0];
+      if (!entry) throw new MailRenderError('The waitlist entry is gone.');
+      if (entry.confirmed_at) throw new MailRenderError('The waitlist entry is already confirmed.');
+      const { token, tokenId } = await ensureLinkToken(context, { waitlistEntryId: entryId }, 'waitlist_confirm', WAITLIST_TOKEN_HOURS);
+      const confirmUrl = pageUrl(context.publicBaseUrl, `/waitlist/confirm/${token}`);
+      const removeUrl = waitlistRemovalUrl(entry.removal_nonce, context.publicBaseUrl, context.env);
+      return { content: waitlistConfirmContent(confirmUrl, removeUrl), tokenId };
+    }
+    case 'waitlist-invite': {
+      const entryId = typeof context.payload.waitlistEntryId === 'string' ? context.payload.waitlistEntryId : null;
+      if (!entryId) throw new MailRenderError('Waitlist mail needs an entry id.');
+      const entry = (await sql<{ confirmed_at: Date | null; removal_nonce: string }>`
+        select confirmed_at, removal_nonce from waitlist_entry where id::text = ${entryId}
+      `.execute(context.db)).rows[0];
+      if (!entry) throw new MailRenderError('The waitlist entry is gone.');
+      if (!entry.confirmed_at) throw new MailRenderError('The waitlist entry is not confirmed.');
+      const { token, tokenId } = await ensureLinkToken(context, { waitlistEntryId: entryId }, 'waitlist_invite', WAITLIST_TOKEN_HOURS);
+      const signupUrl = pageUrl(context.publicBaseUrl, `/signup?invite=${encodeURIComponent(token)}`);
+      const removeUrl = waitlistRemovalUrl(entry.removal_nonce, context.publicBaseUrl, context.env);
+      return { content: waitlistInviteContent(signupUrl, removeUrl), tokenId };
+    }
+    case 'waitlist-removal':
+      return { content: waitlistRemovalContent() };
     default: {
       const never: never = kind;
       throw new MailRenderError(`Unknown mail kind: ${String(never)}`);

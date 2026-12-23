@@ -203,10 +203,21 @@ export interface AdminAction {
   actor_user_id: string | null;
   target_user_id: string | null;
   source: 'console' | 'cli';
-  action: 'suspend' | 'unsuspend' | 'plan_assign' | 'export';
+  action: 'suspend' | 'unsuspend' | 'plan_assign' | 'export' | 'waitlist_invite' | 'waitlist_remove';
   note: string | null;
   detail: unknown;
   created_at: Date;
+}
+
+export interface WaitlistEntry {
+  id: string;
+  email: string;
+  removal_nonce: string;
+  removal_token_hash: string;
+  confirmed_at: Date | null;
+  invited_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
 }
 
 export interface MailSend {
@@ -248,4 +259,5 @@ export interface Database {
   admin_action: AdminAction;
   error_event: ErrorEvent;
   mail_send: MailSend;
+  waitlist_entry: WaitlistEntry;
 }

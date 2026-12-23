@@ -105,7 +105,10 @@ export async function deleteAccount(
     // to its address, including those with no user link.
     const emails = (await sql<{ normalized_email: string }>`select normalized_email from login_identity
       where user_id = ${userId}`.execute(trx)).rows.map(row => row.normalized_email);
-    for (const email of emails) await sql`delete from mail_send where recipient = ${email}`.execute(trx);
+    for (const email of emails) {
+      await sql`delete from mail_send where recipient = ${email}`.execute(trx);
+      await sql`delete from waitlist_entry where email = ${email}`.execute(trx);
+    }
     await sql`delete from mail_send where user_id = ${userId}`.execute(trx);
 
     for (const workspaceId of sole) {

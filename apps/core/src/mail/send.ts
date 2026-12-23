@@ -23,8 +23,8 @@ export const MAIL_RATE_LIMIT = 5;
 export const MAIL_RATE_WINDOW_MS = 3600_000;
 export const MAIL_RETENTION_DAYS = 30;
 export const MAIL_TEST_TIMEOUT_MS = 15_000;
-export const MAIL_RATE_LIMITED = 'Too many messages to this address in the last hour. Try again later.';
-export const MAIL_GLOBAL_RATE_LIMITED = 'Too many messages of this kind in the last hour. Try again later.';
+export const MAIL_RATE_LIMITED = 'Too many messages to this address in the last hour. Try again in an hour.';
+export const MAIL_GLOBAL_RATE_LIMITED = 'Too many messages of this kind in the last hour. Try again in an hour.';
 
 export class MailNotConfiguredError extends Error {
   constructor(message = MAIL_NOT_CONFIGURED) { super(message); this.name = 'MailNotConfiguredError'; }
@@ -38,7 +38,13 @@ export class MailInputError extends Error {
 
 export type MailRequest =
   | { kind: 'test'; to: string; userId?: string | null; workspaceId?: string | null }
-  | { kind: 'one-time-link'; userId: string };
+  | { kind: 'one-time-link'; userId: string }
+  | { kind: 'verification'; userId: string }
+  | { kind: 'password-reset'; userId: string }
+  | { kind: 'account-exists'; userId: string }
+  | { kind: 'waitlist-confirm'; waitlistEntryId: string }
+  | { kind: 'waitlist-invite'; waitlistEntryId: string }
+  | { kind: 'waitlist-removal'; to: string };
 
 export interface QueueMailOptions { env?: NodeJS.ProcessEnv }
 export interface MailJobOptions {
@@ -49,8 +55,9 @@ export interface MailJobOptions {
 }
 
 function mailPayload(request: MailRequest, sendId: string): MailJobPayload {
-  if (request.kind === 'one-time-link') return { kind: 'one-time-link', sendId, userId: request.userId };
-  return { kind: 'test', sendId };
+  if ('waitlistEntryId' in request) return { kind: request.kind, sendId, waitlistEntryId: request.waitlistEntryId };
+  if ('userId' in request && typeof request.userId === 'string') return { kind: request.kind, sendId, userId: request.userId };
+  return { kind: request.kind, sendId };
 }
 
 /** The rate-limit key: lower-cased, surrounding spaces trimmed, +tag stripped, dots kept. */
@@ -65,10 +72,19 @@ export function mailRateKey(address: string): string {
 }
 
 async function resolveRecipient(db: Kysely<Database>, request: MailRequest): Promise<{ to: string; rateKey: string; userId: string | null; workspaceId: string | null }> {
-  if (request.kind === 'test') {
+  if (request.kind === 'test' || request.kind === 'waitlist-removal') {
     if (typeof request.to !== 'string' || !validMailAddress(request.to)) throw new MailInputError('Enter a valid email address.');
     const to = normalizeEmail(request.to);
-    return { to, rateKey: mailRateKey(to), userId: request.userId ?? null, workspaceId: request.workspaceId ?? null };
+    return { to, rateKey: mailRateKey(to), userId: null, workspaceId: null };
+  }
+  if (request.kind === 'waitlist-confirm' || request.kind === 'waitlist-invite') {
+    const row = (await sql<{ email: string }>`
+      select email from waitlist_entry where id::text = ${request.waitlistEntryId}
+    `.execute(db)).rows[0];
+    if (!row) throw new MailInputError('Waitlist entry not found.');
+    if (!validMailAddress(row.email)) throw new MailInputError('Enter a valid email address.');
+    const to = normalizeEmail(row.email);
+    return { to, rateKey: mailRateKey(to), userId: null, workspaceId: null };
   }
   const row = (await sql<{ email: string; workspace_id: string }>`
     select l.email, u.workspace_id from login_identity l join app_user u on u.id = l.user_id
@@ -106,6 +122,22 @@ async function checkMailRate(trx: Kysely<Database>, rateKey: string, kind: strin
   if (await countRecentRecipient(trx, rateKey, kind) >= MAIL_RATE_LIMIT) throw new MailRateLimitError(MAIL_RATE_LIMITED);
 }
 
+async function queueMailRow(trx: Kysely<Database>, request: MailRequest,
+  recipient: { to: string; rateKey: string; userId: string | null; workspaceId: string | null },
+  globalHourlyLimit: number): Promise<{ id: string }> {
+  await lockMailRate(trx, recipient.rateKey, request.kind);
+  await checkMailRate(trx, recipient.rateKey, request.kind, globalHourlyLimit);
+  const row = (await sql<{ id: string }>`
+    insert into mail_send(workspace_id, user_id, recipient, kind, status, attempts)
+    values (${recipient.workspaceId}, ${recipient.userId}, ${recipient.to}, ${request.kind}, 'queued', 0)
+    returning id
+  `.execute(trx)).rows[0]!;
+  const payload = mailPayload(request, row.id);
+  await sql`select graphile_worker.add_job('mail_send', ${JSON.stringify(payload)}::json,
+    queue_name := 'mail', max_attempts := ${MAIL_MAX_ATTEMPTS}, job_key := ${`mail:${row.id}`})`.execute(trx);
+  return { id: row.id };
+}
+
 /**
  * Queue one message. Throws a plain error when mail is not set up, the address is invalid or the
  * recipient/kind or global limit is reached; in those cases nothing is stored or queued.
@@ -115,19 +147,16 @@ export async function queueMail(db: Kysely<Database>, request: MailRequest, opts
   const resolved = await resolveMailSettings(db, env);
   if (!resolved.config) throw new MailNotConfiguredError(resolved.problem ?? MAIL_NOT_CONFIGURED);
   const recipient = await resolveRecipient(db, request);
-  return db.transaction().execute(async trx => {
-    await lockMailRate(trx, recipient.rateKey, request.kind);
-    await checkMailRate(trx, recipient.rateKey, request.kind, resolved.config!.globalHourlyLimit);
-    const row = (await sql<{ id: string }>`
-      insert into mail_send(workspace_id, user_id, recipient, kind, status, attempts)
-      values (${recipient.workspaceId}, ${recipient.userId}, ${recipient.to}, ${request.kind}, 'queued', 0)
-      returning id
-    `.execute(trx)).rows[0]!;
-    const payload = mailPayload(request, row.id);
-    await sql`select graphile_worker.add_job('mail_send', ${JSON.stringify(payload)}::json,
-      queue_name := 'mail', max_attempts := ${MAIL_MAX_ATTEMPTS}, job_key := ${`mail:${row.id}`})`.execute(trx);
-    return { id: row.id };
-  });
+  return db.transaction().execute(trx => queueMailRow(trx, request, recipient, resolved.config!.globalHourlyLimit));
+}
+
+/** Queue a message inside a caller's transaction (for signup and waitlist account changes). */
+export async function queueMailInTransaction(trx: Kysely<Database>, request: MailRequest, opts: QueueMailOptions = {}): Promise<{ id: string }> {
+  const env = opts.env ?? process.env;
+  const resolved = await resolveMailSettings(trx, env);
+  if (!resolved.config) throw new MailNotConfiguredError(resolved.problem ?? MAIL_NOT_CONFIGURED);
+  const recipient = await resolveRecipient(trx, request);
+  return queueMailRow(trx, request, recipient, resolved.config.globalHourlyLimit);
 }
 
 export interface MailFailureInfo { code: string; permanent: boolean; responseCode?: number }
@@ -290,6 +319,7 @@ function parseMailPayload(raw: unknown): MailJobPayload | null {
   if (typeof value.sendId !== 'string') return null;
   const payload: MailJobPayload = { kind: value.kind as MailKind, sendId: value.sendId };
   if (typeof value.userId === 'string') payload.userId = value.userId;
+  if (typeof value.waitlistEntryId === 'string') payload.waitlistEntryId = value.waitlistEntryId;
   return payload;
 }
 
