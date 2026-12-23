@@ -42,7 +42,7 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       const template = endpoint === 'embedding' ? view.embedding : null;
       const templateValue = template ? values['embedding-query_template'] ?? template.queryTemplate.value : '';
       const templateMode = values['embedding-template_mode'] ?? (templateValue ? 'template' : 'none');
-      return html`<form method="post" action="/settings/models" id="${endpoint}">${hiddenCsrf(session)}
+      return html`<form class="manage-form" method="post" action="/settings/models" id="${endpoint}">${hiddenCsrf(session)}
         <input type="hidden" name="endpoint" value="${endpoint}">
         <fieldset><legend>${ENDPOINT_LABEL[endpoint]}</legend>
         <p>${endpoint === 'chat'
@@ -92,10 +92,10 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
             <pre><code>${template.suggestedTemplate}</code></pre>
             <button name="action" value="use-suggested">Use the suggested template</button></div>` : html``}
           </fieldset>` : html``}
-        <div class="actions"><button class="btn btn--primary" name="action" value="save" aria-label="Save ${ENDPOINT_LABEL[endpoint]}">Save</button>
-          <button name="action" value="test" formnovalidate>Test</button>
+        <div class="actions"><button class="${endpoint === 'chat' ? 'btn btn--primary' : 'btn'}" name="action" value="save" aria-label="Save ${ENDPOINT_LABEL[endpoint]}">Save</button>
+          <button class="btn" name="action" value="test" formnovalidate>Test</button>
           ${v.baseUrl.source === 'saved' || v.model.source === 'saved' || key.source === 'saved' || template?.queryTemplate.source === 'saved' || v.inputPrice !== '' || v.outputPrice !== ''
-            ? html`<button name="action" value="reset" formnovalidate>Use the environment's values</button>` : html``}</div>
+            ? html`<button class="btn btn--text btn--sm" name="action" value="reset" formnovalidate>Use the environment's values</button>` : html``}</div>
         </fieldset></form>`;
     };
 
@@ -110,20 +110,22 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       ${view.notice ? html`<section class="notice" aria-labelledby="model-notice"><h2 id="model-notice">The embedding model changed</h2>
         <p>On ${localTime(new Date(view.notice.at), tz)} (UTC), from <code>${view.notice.from}</code> to <code>${view.notice.to}</code>.
           ${view.notice.reset.length ? html`Similarity thresholds that had been changed went back to their defaults in ${view.notice.reset.length} workspace${view.notice.reset.length === 1 ? '' : 's'}: ${join([...new Set(view.notice.reset.flatMap((r) => r.keys))].map((k, i) => html`${i ? ', ' : ''}${labels[k] ?? k}`))}.` : html`No threshold had been changed, so none was reset.`}</p>
-        <form method="post" action="/settings/models/dismiss">${hiddenCsrf(session)}<button>Dismiss</button></form></section>` : html``}
+        <form method="post" action="/settings/models/dismiss">${hiddenCsrf(session)}<button class="btn btn--text btn--sm">Dismiss</button></form></section>` : html``}
       ${endpointForm('chat')}
       ${endpointForm('embedding')}
       <section class="section" aria-labelledby="usage"><h2 id="usage">Model usage</h2>
         <p>Last 7 and 30 days. A group with any unpriced calls says no price set.</p>
-        ${join([7,30].map(days => html`<h3>Last ${days} days</h3>
-          <table class="table"><thead><tr><th scope="col">Workspace</th><th scope="col">Feature</th><th scope="col">Model</th><th scope="col">Calls</th><th scope="col">Input tokens</th><th scope="col">Output tokens</th><th scope="col">Cost</th></tr></thead>
-          <tbody>${join(view.usage.filter(row => row.days === days).map(row => {
+        ${join([7,30].map(days => {
+          const rows = view.usage.filter(row => row.days === days);
+          return html`<h3>Last ${days} days</h3>${rows.length ? html`<table class="table"><thead><tr><th scope="col">Workspace</th><th scope="col">Feature</th><th scope="col">Model</th><th scope="col">Calls</th><th scope="col">Input tokens</th><th scope="col">Output tokens</th><th scope="col">Cost</th></tr></thead>
+          <tbody>${join(rows.map(row => {
             const estimated = row.estimated ? ' (estimated)' : '';
             const cost = row.cost === null ? 'no price set' : /^0(?:\.0+)?$/.test(row.cost) ? '$0' : `$${row.cost}`;
             return html`<tr><td data-label="Workspace">${row.workspace}</td><td data-label="Feature">${row.feature}</td><td data-label="Model"><code>${row.model}</code></td><td class="num" data-label="Calls">${row.calls}</td><td class="num" data-label="Input tokens">${row.input_tokens}${estimated}</td><td class="num" data-label="Output tokens">${row.output_tokens}${estimated}</td><td class="num" data-label="Cost">${cost}${row.cost === null ? '' : estimated}</td></tr>`;
-          }))}</tbody></table>`))}
+          }))}</tbody></table>` : html`<div class="notice"><p>No model calls in the last ${days} days. Choose a model and make an edition to see calls here.</p><p class="actions"><a class="btn btn--text btn--sm" href="#chat">Set up a model</a></p></div>`}`;
+        }))}
       </section>
-      <section class="section"><h2>Recent price changes</h2><ul>${join(view.priceHistory.map(change => html`<li>${localTime(new Date(change.created_at), tz)} (UTC): ${change.key}: ${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}</li>`))}</ul></section>
+      <section class="section"><h2>Recent price changes</h2>${view.priceHistory.length ? html`<ul class="manage-list">${join(view.priceHistory.map(change => html`<li class="manage-row"><div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${change.key}</span></div><div class="manage-row__value"><span>${localTime(new Date(change.created_at), tz)}</span><span>${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}</span></div></div></li>`))}</ul>` : html`<div class="notice"><p>No price changes yet. Set a price for a model to record its cost per million tokens.</p><p class="actions"><a class="btn btn--text btn--sm" href="#chat">Set a price</a></p></div>`}</section>
       <section class="section" aria-labelledby="reembed" id="reembed-section" tabindex="-1" ${active ? html`data-poll="/settings/models"` : html``}>
         <h2 id="reembed">Re-embed recent items</h2>
         <p>Vectors from different embedding models are never compared. After a model change, stories and posts embedded with the old
@@ -132,7 +134,7 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <p>${view.stale ? `${view.stale} stories and posts from the last ${REEMBED_DAYS} days have vectors from another model.` : `Every story and post from the last ${REEMBED_DAYS} days has a vector from the current model, or none yet.`}</p>
         ${job ? html`<p data-result><strong>${job.status === 'done' ? 'Done' : job.status === 'failed' ? 'Stopped' : job.status === 'running' ? 'Running' : 'Waiting to start'}.</strong>
           ${job.message} ${counts.items ? html`(${(counts.done ?? 0) + (counts.failed ?? 0)} of ${counts.items})` : html``}</p>` : html``}
-        <form method="post" action="/settings/models/reembed">${hiddenCsrf(session)}<button ${active ? html`disabled` : html``}>Re-embed recent items</button></form>
+        <form method="post" action="/settings/models/reembed">${hiddenCsrf(session)}<button class="btn" ${active ? html`disabled` : html``}>Re-embed recent items</button></form>
       </section>`, session, !!active));
   });
 

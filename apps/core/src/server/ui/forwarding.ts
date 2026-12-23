@@ -58,9 +58,12 @@ function setupHelp(): Html {
 }
 
 function messageList(messages: RecentMessage[], zone: string): Html {
-  if (!messages.length) return html`<div class="notice"><p>Nothing has arrived yet.</p></div>`;
-  return html`<table class="table"><thead><tr><th scope="col">Received</th><th scope="col">From</th><th scope="col">Subject</th></tr></thead><tbody>
-    ${join(messages.map(m => html`<tr><td data-label="Received">${localTime(m.receivedAt, zone)}</td><td data-label="From">${m.sender || 'Unknown'}</td><td data-label="Subject">${m.subject || '(no subject)'}</td></tr>`))}</tbody></table>
+  if (!messages.length) return html`<div class="notice"><p>Nothing has arrived yet. Send a newsletter to the address above, or use the forwarding steps.</p><p class="actions"><a class="btn btn--text btn--sm" href="#forwarding-help">Set up forwarding in your mail</a></p></div>`;
+  return html`<ul class="manage-list forwarding-messages">
+    ${join(messages.map(m => html`<li class="manage-row"><div class="manage-row__main">
+      <div class="manage-row__title"><span class="manage-row__name">${m.subject || '(no subject)'}</span></div>
+      <div class="manage-row__value"><span>From ${m.sender || 'Unknown'}</span><span>Received ${localTime(m.receivedAt, zone)}</span></div>
+    </div></li>`))}</ul>
     ${join(messages.filter(m => m.confirmationText).map(m => html`<details class="disclosure" open><summary>Forwarding confirmation: ${m.subject || '(no subject)'}</summary>
       <p>This message came from ${m.sender || 'an unknown sender'}. Find the code or link in it and use it in your mail service. Nothing in it is opened for you; copy any link yourself if you trust it.</p>
       <pre>${m.confirmationText}</pre></details>`))}`;
@@ -75,8 +78,8 @@ export function forwardingBlock(view: ForwardingView, session: Session, zone: st
     <dl class="kv"><div><dt>Your forwarding address</dt><dd><code id="forwarding-address">${view.address}</code></dd></div></dl>
     <p class="hint">Anyone who has this address can send mail into your workspace, so keep it private. If it leaks, make a new one.</p>
     <div class="actions">
-    <a class="btn" href="/newsletters/forwarding/rotate" data-confirm>Make a new address</a>
-    <a class="btn btn--danger" href="/newsletters/forwarding/disable" data-confirm>Turn off forwarding</a>
+    <a class="btn btn--text btn--sm" href="/newsletters/forwarding/rotate" data-confirm>Make a new address</a>
+    <a class="btn btn--text btn--sm" href="/newsletters/forwarding/disable" data-confirm>Turn off forwarding</a>
     </div>
     <p class="hint">A new address stops the old one at once, so update your forwarding filter. Turning forwarding off deletes the address and its recent messages.</p>
     <h4>Recent messages</h4>

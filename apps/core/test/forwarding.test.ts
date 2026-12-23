@@ -190,10 +190,11 @@ test('the page links each provider help page and nothing else', async () => {
   assert.ok(block, 'the forwarding block');
   for (const name of ['Gmail', 'Outlook', 'Fastmail', 'Proton Mail', 'Other services']) assert.match(block, new RegExp(`<h4>${name}</h4>`));
   const all = [...block.matchAll(/<a [^>]*href="([^"]+)"/g)].map(m => m[1]!);
-  const links = all.filter(href => !href.startsWith('/'));
+  const links = all.filter(href => !href.startsWith('/') && !href.startsWith('#'));
   assert.deepEqual(links.sort(), Object.values(HELP_LINKS).sort());
   assert.ok(links.every(href => href.startsWith('https://')));
   assert.deepEqual(all.filter(href => href.startsWith('/')).sort(), ['/newsletters/forwarding/disable', '/newsletters/forwarding/rotate'], 'the only local links ask before replacing or turning off');
+  assert.ok(all.filter(href => href.startsWith('#')).every(href => href === '#forwarding-help'), 'the empty recent-messages state links to the setup help');
   assert.doesNotMatch(block, /<img|<script|<iframe/);
 });
 
