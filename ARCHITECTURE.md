@@ -692,8 +692,11 @@ missing there is no section on the page and the two inbound endpoints answer 404
   and `POST /api/v1/inbound/message` (a parsed message and its recipients). No workspace token opens
   them, and it opens nothing else. The core resolves each recipient to a workspace itself and writes
   as that workspace under the usual row-level security. A message that reaches no active address
-  stores nothing, so rotation takes effect at once even while the bridge still remembers the old
-  address for up to 60 seconds.
+  stores nothing. The bridge keeps no "yes", so the next RCPT after a rotation is refused, and a message
+  already in flight is delivered under a shared lock on the address (an advisory lock a rotation or
+  turning off takes exclusively, and a row lock): the rotation waits for the delivery and nothing is
+  delivered once it has returned. The bridge takes one recipient per SMTP transaction, so a final `250`
+  speaks for exactly that address.
 - **Confirmations.** Mail services send a confirmation message to a new forwarding address.
   `forwarding_message` keeps the last 10 messages received at an address for 7 days: sender, subject
   and time for every message and, for a message that looks like a confirmation, its plain text (cut
@@ -864,14 +867,21 @@ the Python standard library (`asyncio` streams and `ssl`) and runs as its own pr
 stack, a container of the same image with Caddy's certificate for the MX host.
 
 - It holds no mailbox, no database access and no per-workspace token. At RCPT time it asks the core
-  whether the address is active (answers cached 60 s for yes, 10 s for no); only addresses on the
+  whether the address is active (only a "no" is remembered, for 10 s); only addresses on the
   inbound domain that the core says are active are accepted, and everything else gets `550`. It never
   relays, and offers no AUTH, VRFY or EXPN. STARTTLS is offered when a certificate and key are
   configured, and the certificate is re-read when its files change.
-- It caps message size (10 MB, advertised with `SIZE`), recipients (5), line length, concurrent
-  connections and connections per client address, and every phase has a timeout.
+- It takes one recipient per transaction (a second gets `452`, and the sender retries it in a new
+  transaction), so a final `250` always covers its only recipient.
+- It caps message size (10 MB, advertised with `SIZE`), line length, concurrent connections and
+  connections per client address, and a byte budget over all messages in flight (64 MB). A message is one
+  bounded buffer, not a list of lines. Every phase has a timeout, and the whole message has one absolute
+  deadline that no read can extend. Bytes dropped inside an over-long line count toward the size cutoff.
 - DATA follows RFC 5321: dot-unstuffing, and only CRLF ends a line, so a bare LF or CR refuses the
-  message and a smuggled `\n.\n` cannot end it early.
+  message and a smuggled `\n.\n` cannot end it early. A NUL byte refuses it for good (PostgreSQL cannot
+  store one; the ingest schema refuses it too).
+- STARTTLS fails closed: any byte already buffered anywhere (the bridge's own buffer or the stream
+  reader) between the command and the handshake closes the connection.
 - It parses each message with the code the IMAP bridge uses (`bridges/lfmail.py`) and posts the item
   with its recipients. A core that is unreachable or unwell gives `4xx`, so the sender retries; a message
   the core refuses gives `5xx`.
@@ -904,7 +914,9 @@ They also run as a standalone program that pushes through the ingest API with a 
   never gets tools and always returns bounded, schema-checked values. Provider quirks are
   retried once and remembered per endpoint and model.
 - **Packaging:** a `Dockerfile` on `node:22-slim` (with Python for the IMAP bridge), run as a
-  non-root user; `compose.yaml` with Postgres and the core. The entrypoint bootstraps roles,
+  non-root user; `compose.yaml` with Postgres, the core and Caddy. Newsletter forwarding is an optional
+  override, `compose.inbound.yaml`, that adds the bridge as a user with no privileges and no access to
+  Caddy's storage; `sync-mx-cert.sh` hands it only the MX certificate. The entrypoint bootstraps roles,
   runs migrations, then drops the superuser password.
 - **Monorepo:** a pnpm workspace with `apps/core`, `apps/browser-extension`, `packages/schema`
   and `bridges/*`.
