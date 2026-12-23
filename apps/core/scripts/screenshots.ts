@@ -21,6 +21,7 @@ import {
   DEMO_WAITLIST_INVITE_TOKEN,
   seedDemoDatabase,
 } from '../src/demo/seed.ts';
+import { renderEdition } from '../src/edition/render.ts';
 import { createAddress } from '../src/forwarding/address.ts';
 import { createEditionMailToken } from '../src/mail/edition-tokens.ts';
 import { hashPassword, normalizeEmail } from '../src/passwords.ts';
@@ -155,6 +156,8 @@ async function discoverDynamicRoutes(
   const running = cookies.get('running');
 
   let latestEditionId = '';
+  let emptyEditionId = '';
+  let legacyEditionId = '';
   let feedbackPath = '';
   let sourceUnsubscribePath = '';
   let socialDisconnectPath = '';
@@ -166,6 +169,9 @@ async function discoverDynamicRoutes(
   if (reader) {
     const editionsHtml = await fetchPageHtml(baseUrl, '/editions', reader);
     latestEditionId = /href="\/editions\/([0-9a-f-]{36})"/.exec(editionsHtml)?.[1] ?? '';
+    // The two edge editions the harness seeds, found by the day in their names.
+    emptyEditionId = new RegExp(`href="/editions/([0-9a-f-]{36})">[^<]*${EDGE_EDITIONS.empty.words}`).exec(editionsHtml)?.[1] ?? '';
+    legacyEditionId = new RegExp(`href="/editions/([0-9a-f-]{36})">[^<]*${EDGE_EDITIONS.legacy.words}`).exec(editionsHtml)?.[1] ?? '';
     if (latestEditionId) {
       const editionHtml = await fetchPageHtml(baseUrl, `/editions/${latestEditionId}`, reader);
       feedbackPath = extractFeedbackPath(editionHtml);
@@ -194,6 +200,8 @@ async function discoverDynamicRoutes(
 
   return {
     latestEditionId,
+    emptyEditionId,
+    legacyEditionId,
     feedbackPath,
     runningRunProgressPath,
     sourceUnsubscribePath,
@@ -222,6 +230,33 @@ interface CapturePassOptions {
   activeBrowsers: Set<BidiFirefoxSession>;
   /** Problems found by the in-page audit and the browser's own error log, for the manifest. */
   problems: PageProblem[];
+}
+
+/**
+ * Two small editions for the states the demo days don't have: one with no stories at all, and one stored by the
+ * older renderer (flat markup, no story wrappers). They are older than the demo days, so "latest" stays the real one.
+ */
+const EDGE_EDITIONS = {
+  empty: { period: '2026-12-03', words: 'Thursday 3 December 2026' },
+  legacy: { period: '2026-12-02', words: 'Wednesday 2 December 2026' },
+};
+async function seedEdgeEditions(systemDb: Kysely<Database>): Promise<void> {
+  const reader = (await sql<{ workspace_id: string }>`select u.workspace_id from app_user u join workspace w on w.id = u.workspace_id
+    where w.slug = ${DEMO_ACCOUNTS.reader.slug} limit 1`.execute(systemDb)).rows[0]!;
+  const insert = async (period: string, html: string, trace: unknown) => sql`insert into edition(workspace_id, kind, period, title, html, trace)
+    values (${reader.workspace_id}, 'daily', ${period}, ${`Daily edition — ${period}`}, ${html}, ${JSON.stringify(trace)})`.execute(systemDb);
+  await insert(EDGE_EDITIONS.empty.period, renderEdition({ day: EDGE_EDITIONS.empty.period, leads: [], briefs: [], omittedCount: 0, models: [], style: 'editorial',
+    showThemeLinks: false, storyCount: 0, minutes: 1, sections: [] }), { stories: [], sectionOrder: [], leftOutCount: 0 });
+  const id = '00000000-0000-4000-8000-0000000000a1';
+  await insert(EDGE_EDITIONS.legacy.period, `<h2>Hacker News — ${EDGE_EDITIONS.legacy.period}</h2>\n<p>2 stories · about 2 minutes</p>
+<h2><a rel="noopener noreferrer" href="https://harbor-ledger.example/2026/12/old">An older edition keeps its plain markup</a></h2>
+<p>harbor-ledger.example · 12 points · 3 comments · <a rel="noopener noreferrer" href="https://news.ycombinator.com/item?id=1">discussion</a></p>
+<p>Editions made before the redesign were stored as flat headings and paragraphs. They still read as one column.</p>
+<h3 class="brief-section">In brief</h3>
+<p><a rel="noopener noreferrer" href="https://harbor-ledger.example/2026/12/brief">A brief from the older renderer</a> — one line (harbor-ledger.example · 8 points)</p>`,
+  { sectionOrder: ['Hacker News'], stories: [
+    { itemId: id, title: 'An older edition keeps its plain markup', section: 'Hacker News', decision: 'lead', score: 0.8, reasons: ['Hacker News: percentile 1.00 × section weight 1.00', 'coverage 1 source (+0.00)'], coverage: 1 },
+  ] });
 }
 
 /** Forwarding addresses for the demo: `reader` with two received messages (one a Gmail confirmation), `running` with none. */
@@ -365,7 +400,7 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
         await ff.evaluate(context, target.prepareJs);
       }
 
-      if (jsEnabled) {
+      if (jsEnabled && target.audit !== false) {
         for (const width of AUDIT_WIDTHS) {
           await ff.setViewport(context, width, 900, 1);
           const audit = await ff.value<PageAudit>(context, auditExpression(width === TARGET_CHECK_WIDTH));
@@ -577,6 +612,7 @@ async function main(): Promise<void> {
       process.env.LF_INBOUND_TOKEN ??= generateSecretsKey().slice(0, 48);
       await seedForwarding(systemDb);
       await seedEditionMail(systemDb);
+      await seedEdgeEditions(systemDb);
 
       const config = { ...readConfig(), db: dbConfig, port, publicBaseUrl: baseUrl };
       const app = createApp({ config, appDb, systemDb }, {}, { jobsEnabled: true });

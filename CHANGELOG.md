@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Edition page redesign (#13): the edition, "Why is this here?" and "What was left out" are set
+  in the Broadsheet design. The date is in words ("Friday 18 December 2026"; no ISO dates, and
+  editions are named by what they are); a masthead, an "In this edition" contents box with
+  counts, a 21 px opening summary, leads laid out as stories with their reactions in a rail beside
+  them (from 56em) and in reading order below, short leads, "In brief" in two columns on a wide
+  screen and "Among people you follow". Each story has two quiet feedback controls with the story
+  in their names; theme votes are behind "Tune themes (n)". The edition is about 15,000 px
+  long on a phone (it was about 21,000 on the demo edition): extra briefs, quotes and networks fold behind
+  disclosures, and every lead's headline and summary stay visible. "Why is this here?" is one line
+  until opened, then a reasons paragraph, a "How it scored" ledger that adds up, who carried it and
+  what people said, and a "Technical trace" holding every id and raw number. Each brief has a
+  "Why?" link to its entry in "Why these stories?". "What was left out" opens with a tally, then
+  "Worth a look" with what each story would have scored without the feedback, and the rest by section.
+  Stored editions keep their markup and are shown in one column; the web page fills in the new
+  parts from the stored trace. Atom and JSON titles use the date in words. Imported editions keep
+  the new markup. The email renderer is unchanged.
 - Design system (#12): every page uses one design, "Broadsheet": newsprint and warm-black
   colour schemes, Newsreader served from the app itself, one cached stylesheet, buttons, forms,
   notices, badges, tables and confirmation pages that look and behave the same everywhere, and

@@ -6,6 +6,9 @@ export const DEFAULT_SCHEMES: readonly ColorScheme[] = ['light', 'dark'];
 
 export interface DynamicRoutes {
   latestEditionId: string;
+  /** An edition with no stories, and one stored by the older renderer (seeded by the harness). */
+  emptyEditionId: string;
+  legacyEditionId: string;
   feedbackPath: string;
   runningRunProgressPath: string;
   sourceUnsubscribePath: string;
@@ -37,6 +40,8 @@ export interface ScreenshotTarget {
   jsOff?: boolean;
   /** Optional browser expression evaluated after navigation (JS-on pass only) to open a UI state. */
   prepareJs?: string;
+  /** Skip the in-page audit for this state (a page shown with its stylesheet removed breaks the layout rules on purpose). */
+  audit?: false;
 }
 
 /**
@@ -138,7 +143,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     state: 'populated',
     route: '/editions',
     account: 'reader',
-    label: 'All editions (5 days)',
+    label: 'All editions',
     resolvePath: () => '/editions',
   },
   {
@@ -160,17 +165,54 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
   },
   {
     page: 'edition',
+    state: 'why-open',
+    route: '/editions/:id',
+    account: 'reader',
+    label: 'Daily edition — "Why is this here?" open on the first lead',
+    resolvePath: (r) => `/editions/${r.latestEditionId}`,
+    prepareJs: `(() => {
+      const why = document.querySelector('article.lead details.why');
+      if (why) { why.open = true; why.scrollIntoView({block: 'start'}); }
+      return true;
+    })()`,
+  },
+  {
+    page: 'edition',
+    state: 'why-target',
+    route: '/editions/:id',
+    account: 'reader',
+    label: 'Daily edition — a "Why?" link followed to its index entry',
+    resolvePath: (r) => `/editions/${r.latestEditionId}`,
+    prepareJs: `(() => {
+      const link = document.querySelector('a.why-link');
+      if (link) link.click();
+      return true;
+    })()`,
+  },
+  {
+    page: 'edition',
+    state: 'plain',
+    route: '/editions/:id',
+    account: 'reader',
+    label: 'Daily edition with every stylesheet removed (what a feed reader sees)',
+    resolvePath: (r) => `/editions/${r.latestEditionId}`,
+    audit: false,
+    prepareJs: `(() => {
+      for (const node of document.querySelectorAll('link[rel="stylesheet"], style')) node.remove();
+      return true;
+    })()`,
+  },
+  {
+    page: 'edition',
     state: 'trace-open',
     route: '/editions/:id',
     account: 'reader',
-    label: 'Daily edition — "Why these stories?" open',
+    label: 'Daily edition — build notes open',
     resolvePath: (r) => `/editions/${r.latestEditionId}`,
     prepareJs: `(() => {
       const trace = document.querySelector('details.trace');
       if (trace) {
         trace.open = true;
-        const first = trace.querySelector('section > details');
-        if (first) first.open = true;
         for (const extra of trace.querySelectorAll(':scope > section > details')) {
           if (extra.querySelector('summary')?.textContent?.match(/^(Grouping|Social signals)/)) extra.open = true;
         }
@@ -179,12 +221,36 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     })()`,
   },
   {
+    page: 'edition',
+    state: 'empty',
+    route: '/editions/:id',
+    account: 'reader',
+    label: 'An edition with no stories',
+    resolvePath: (r) => `/editions/${r.emptyEditionId}`,
+  },
+  {
+    page: 'edition',
+    state: 'legacy',
+    route: '/editions/:id',
+    account: 'reader',
+    label: 'An edition stored by the older renderer',
+    resolvePath: (r) => `/editions/${r.legacyEditionId}`,
+  },
+  {
     page: 'left-out',
     state: 'default',
     route: '/editions/:id/left-out',
     account: 'reader',
     label: 'What was left out',
     resolvePath: (r) => `/editions/${r.latestEditionId}/left-out`,
+  },
+  {
+    page: 'left-out',
+    state: 'empty',
+    route: '/editions/:id/left-out',
+    account: 'reader',
+    label: 'What was left out — nothing was',
+    resolvePath: (r) => `/editions/${r.emptyEditionId}/left-out`,
   },
   {
     page: 'feedback',

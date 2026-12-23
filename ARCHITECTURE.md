@@ -311,15 +311,29 @@ The build turns the day's candidates into an edition:
 - **One word budget** for the whole edition (default 3,000 words), with per-section weights and
   order as settings. Leads reserve room for a brief in each remaining section; briefs fill the
   rest round-robin. A story with no summary can't lead.
-- **A lead** has a narrative summary, a discussion summary with a few verified quotes, a
-  "Reactions" line from people the reader follows, and its feedback links. Discussion themes
-  appear as "More like theme" / "Less like theme" links, the handles for theme feedback.
+- **A lead** has a narrative summary, a discussion summary with a few verified quotes, "Reactions"
+  from people the reader follows (one block per network, a real `blockquote` per quote), and its
+  feedback links: two quiet controls, with the theme votes behind "Tune themes (n)". A lead with
+  only a summary is a short lead.
 - **Style is a setting:** editorial prose by default, or bullet points.
 - **"Among people you follow"** ends the leads: the day's top social topics that matched no story.
 - Editions are plain, escaped HTML with only HTTP(S) links. They are readable in the web UI and
   published as Atom and JSON Feed at `/feeds/<token>/editions.{atom,json}`. The structured data
   stored with each edition lets the email renderer build its own HTML and plain text without
   depending on the web edition's markup.
+- **The date is in words** ("Friday 18 December 2026"), taken from the edition's calendar day. The
+  stored HTML has no day heading; the page's masthead, the list and the feed title carry it
+  (`edition/day.ts`). No ISO date is shown to a reader.
+- **What is stored.** The edition's `html` is a semantic fragment (`<article class="story">`,
+  `<aside>`, `<details>`) that begins with `<!--lf:edition:2-->`. It holds slots as HTML comments
+  for the web page's own parts, "Why is this here?" and the "Why?" links, which the page fills in
+  from the stored trace (`server/ui/editions.ts`). Feeds drop the slots. An edition stored before
+  this keeps its old markup and is shown in one column with its day heading removed and its
+  stories' notes in the "Why these stories?" index; nothing is re-rendered.
+- **"Why is this here?"** is a note at the foot of each lead and, for every brief, an entry in an
+  index at the end of the page. It gives the reasons in words, then "How it scored" as a ledger
+  whose rows (base, coverage, interest, social) add up to the score, then who carried it and what
+  people you follow said, then a nested "Technical trace" with the ids and raw numbers.
 
 ### Ranking
 
@@ -343,7 +357,10 @@ shows.
 
 `/editions/:id/left-out` renders from the trace. Every considered story that wasn't shown is
 listed with its reason: didn't fit, grouped with another story, not ready, or lowered by the
-reader's feedback. Votes there count like votes in the edition and are tagged with their origin.
+reader's feedback. It opens with a tally (the edition's colophon previews the same numbers),
+then "Worth a look" (stories lowered by feedback or not ready, with what the story would have
+scored without the feedback), then everything else by section, then muted social topics with
+Unmute. Votes there count like votes in the edition and are tagged with their origin.
 
 ### Feedback
 
