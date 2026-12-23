@@ -82,15 +82,20 @@ export function auditExpression(checkTargets: boolean): string {
   for (const el of document.querySelectorAll('[id]')) { if (seen.has(el.id)) duplicateIds.push(el.id); seen.add(el.id); }
   const unlabeledControls = [];
   const described = new Set();
+  const untiedDescriptions = [];
   for (const el of document.querySelectorAll('input, select, textarea')) {
     if (el.matches('input[type="hidden"], input[type="submit"], input[type="button"], input[type="reset"], input[type="image"]')) continue;
     const ids = (el.getAttribute('aria-describedby') || '').split(/\\s+/).filter(Boolean);
-    for (const id of ids) described.add(id);
-    const labelled = (el.labels && el.labels.length > 0) || el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby');
+    for (const id of ids) {
+      if (!document.getElementById(id)) untiedDescriptions.push('aria-describedby points at missing #' + id + ' on ' + describe(el));
+      described.add(id);
+    }
+    const ariaLabel = (el.getAttribute('aria-label') || '').trim();
+    const labelledBy = (el.getAttribute('aria-labelledby') || '').trim();
+    const labelled = (el.labels && el.labels.length > 0) || ariaLabel.length > 0 || labelledBy.length > 0;
     if (!labelled) unlabeledControls.push(describe(el));
   }
-  const untiedDescriptions = [];
-  for (const el of document.querySelectorAll('.hint, .field__error')) {
+  for (const el of document.querySelectorAll('.hint, .field__error, .field .small.muted, .field small, .field + .small.muted, .field + small, fieldset > .small.muted, fieldset > small')) {
     if (!el.id || !described.has(el.id)) untiedDescriptions.push(describe(el));
   }
   await document.fonts.ready;

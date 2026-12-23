@@ -139,6 +139,9 @@ test('feed-reader links are shown once, listed, revoked, and scoped to their own
   assert.equal((await a.app.request(new URL(atom).pathname)).status, 200);
   await assertCsrf(a.browser, a.csrf, ['/feed-reader', `/feed-reader/${id}/revoke`], {name: 'Stolen'});
   assert.equal((await sql`select id from api_token where name='Stolen'`.execute(t.systemDb)).rows.length, 0);
+  const revoke = await a.browser.get(`/feed-reader/${id}/revoke`);
+  assert.match(revoke, /<h1 class="page-title">Revoke this feed reader\?<\/h1>/);
+  assert.match(revoke, /<dt>Reader<\/dt><dd>Reader app<\/dd>/);
   assert.equal((await a.browser.post(`/feed-reader/${id}/revoke`, {}, a.csrf)).status, 303);
   assert.match(await a.browser.get('/feed-reader'), /Revoked/);
   assert.equal((await a.app.request(new URL(atom).pathname)).status, 401);

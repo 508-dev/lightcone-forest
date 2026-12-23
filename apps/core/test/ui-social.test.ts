@@ -93,7 +93,10 @@ test('toggles, confirmation disconnect, account rate limits and per-feed five-mi
   await sql`update source_credential set last_fetch_at=null where id=${id}`.execute(t.systemDb);
   await a.browser.post(`/social/${id}/fetch`,{},csrf);const fetched=fake.requests.length;assert.ok(fetched>before);
   await a.browser.post(`/social/${id}/fetch`,{},csrf);assert.equal(fake.requests.length,fetched);
-  assert.match(await a.browser.get(`/social/${id}/disconnect`),/Confirm disconnect/);
+  const disconnect = await a.browser.get(`/social/${id}/disconnect`);
+  assert.match(disconnect, /<h1 class="page-title">Disconnect this Mastodon account\?<\/h1>/);
+  assert.match(disconnect, /<dt>Mastodon account<\/dt><dd>@alice\.example\.test<\/dd>/);
+  assert.match(disconnect, /Confirm disconnect/);
   assert.equal((await a.actions.socialList(a.session)).accounts[0]!.disconnected_at,null);
   await a.browser.post(`/social/${id}/disconnect`,{},csrf);assert.ok((await a.actions.socialList(a.session)).accounts[0]!.disconnected_at);
   for(let i=0;i<7;i++)await a.browser.post(`/social/${id}/fetch`,{},csrf);

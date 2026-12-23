@@ -28,6 +28,15 @@
   parts from the stored trace. Atom and JSON titles use the date in words. Imported editions keep
   the new markup. The email renderer is unchanged.
   Times on the edition pages read like the date, "Friday 18 December 2026, 22:30 UTC", in 24-hour time in your zone.
+- Settings, sources and navigation redesign (#15): five top destinations (Today, Editions, Sources,
+  Settings, Account); moved pages have their own URLs with second-level navigation and old URLs
+  redirect with 303. Settings → Delivery holds My schedule, editions by email and feed reader links.
+  Sources leads with Add a feed, puts starter packs and OPML under Add more sources, and summarises
+  feeds that need attention with their reasons. Management pages use compact rows, accessible forms
+  with labels, tied hints/errors and an error summary, saved confirmations announced after redirect,
+  and compact empty states with one next action. Confirmation headings are short and show their
+  target below; hosted readers never see model settings. The screenshot harness captures populated
+  and empty states plus form errors and saved confirmations.
 - Design system (#12): every page uses one design, "Broadsheet": newsprint and warm-black
   colour schemes, Newsreader served from the app itself, one cached stylesheet, buttons, forms,
   notices, badges, tables and confirmation pages that look and behave the same everywhere, and
