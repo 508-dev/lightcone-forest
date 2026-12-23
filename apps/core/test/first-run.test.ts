@@ -89,7 +89,9 @@ test('setup creates the workspace and the instance admin, signs in, lands on Tod
   assert.match(done.headers.get('set-cookie')!, /lf_session=/);
   const today = await b.request('/today');
   assert.equal(today.status, 200);
-  assert.match(await today.text(), /href="\/settings\/models">Connect a model<\/a>/);
+  const todayHtml = await today.text();
+  assert.match(todayHtml, /href="\/start\/models">Connect your models<\/a>/);
+  assert.match(todayHtml, /href="\/settings\/models">Open model settings<\/a>/);
 
   const user = (await sql<{ id: string; is_admin: boolean; workspace_id: string; name: string; email: string; role: string }>`
     select u.id, u.is_admin, u.workspace_id, w.name, l.email, m.role from app_user u join workspace w on w.id=u.workspace_id
@@ -119,20 +121,21 @@ test('setup creates the workspace and the instance admin, signs in, lands on Tod
     where l.email='scripted@example.test'`.execute(t.systemDb)).rows, [{ is_admin: false }]);
 });
 
-test('admin-only pages are refused to other accounts; the checklist leads with the model and ends with the edition', async () => {
+test('admin-only pages are refused to other accounts; non-admin first run skips models and leads with sources', async () => {
   const reader = await signedIn(t, 'Checklist reader', { enrich: enrichFor(await deadUrl()) });
   assert.deepEqual((await sql`select is_admin from app_user where id=${reader.session.userId}`.execute(t.systemDb)).rows, [{ is_admin: false }]);
   assert.equal((await reader.browser.request('/settings/models')).status, 403);
+  assert.equal((await reader.browser.request('/start/models')).status, 403);
   const today = await reader.browser.get('/today');
   const words = today.replace(/<[^>]+>/g, ' ').replace(/&#39;|&#x27;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ');
-  const start = words.slice(words.indexOf('Getting started'));
-  const order = ['Connect a model', 'Sources', 'Feeds', 'Hacker News', 'Email newsletters', 'Bluesky', 'Mastodon', 'Reddit extension', "Make yesterday's edition"]
-    .map((label) => start.indexOf(label));
+  const progress = today.slice(today.indexOf('class="flow-steps"'));
+  const order = ['Password', 'Sources', 'First edition'].map((label) => progress.indexOf(label));
   assert.ok(order.every((at) => at >= 0), JSON.stringify(order));
-  assert.deepEqual(order, [...order].sort((a, b) => a - b), 'model, then sources, then the edition');
-  assert.match(start, /Connect a model: The instance admin sets them under Settings → Models\./);
-  assert.doesNotMatch(today, /href="\/settings\/models"/, 'no admin link for other accounts');
-  assert.match(start, /Make yesterday's edition ?: Not built yet\./);
+  assert.deepEqual(order, [...order].sort((a, b) => a - b), 'password, then sources, then the first edition');
+  assert.doesNotMatch(today, /href="\/settings\/models"/, 'no admin model settings link for other accounts');
+  assert.doesNotMatch(today, /href="\/start\/models"/, 'no models first-run step for other accounts');
+  assert.doesNotMatch(words, /model settings|Settings → Models/i, 'non-admin readers never see model settings');
+  assert.match(today, /href="\/start\/sources">Add your sources<\/a>/);
 });
 
 test('the setup token is compared in constant time, by its hash', () => {

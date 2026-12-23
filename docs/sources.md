@@ -1,8 +1,8 @@
 # Sources
 
 Everything starts on **Sources & feeds**. You don't need every source: an edition can be made
-from feeds alone. Each source has its own section in the edition, and Today's Getting started
-list shows which ones are connected.
+from feeds alone. Each source has its own section in the edition, and the first-run sequence on Today
+walks through picking starter packs or adding your own sources.
 
 Some sources keep a secret (a mailbox password, a Bluesky app password, a Mastodon token). Those
 need `LF_SECRETS_KEY` set (see [self-hosting.md](self-hosting.md)); the secret is stored encrypted

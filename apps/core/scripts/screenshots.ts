@@ -652,6 +652,9 @@ async function main(): Promise<void> {
     const emailByKey: Record<Exclude<DemoAccountKey, 'anon'>, string> = {
       reader: DEMO_ACCOUNTS.reader.email,
       fresh: DEMO_ACCOUNTS.fresh.email,
+      sourced: DEMO_ACCOUNTS.sourced.email,
+      unverified: DEMO_ACCOUNTS.unverified.email,
+      partial: DEMO_ACCOUNTS.partial.email,
       running: DEMO_ACCOUNTS.running.email,
       failed: DEMO_ACCOUNTS.failed.email,
       admin: DEMO_ACCOUNTS.admin.email,
