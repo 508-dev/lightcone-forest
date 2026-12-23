@@ -32,9 +32,9 @@ export function socialSection(accounts:AccountSummary[],feeds:FeedSummary[],sess
           <div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${f.title}</span>${f.enabled ? html`<span class="badge badge--done">Enabled</span>` : html`<span class="badge badge--skip">Disabled</span>`}</div>
           <div class="manage-row__value"><span>${f.kind}</span><span>${f.posts} posts in the last 7 days</span><span>Last fetched: ${localTime(f.last_fetch_at,zone)}</span>${f.last_error ? html`<span>Last error: ${f.last_error}</span>` : html``}</div></div>
           ${!a.disconnected_at ? html`<div class="manage-row__actions"><form data-swap="#main" method="post" action="/social/feeds/${f.id}/toggle">${hiddenCsrf(session)}<button class="btn btn--text btn--sm" name="enabled" value="${f.enabled?'0':'1'}" aria-label="${f.enabled?'Disable':'Enable'} ${f.title}">${f.enabled?'Disable':'Enable'}</button></form></div>` : html``}
-        </li>`))}</ul>` : html`<p class="hint">No feeds for this account yet.</p>`}
+        </li>`))}</ul>` : html`<p class="small muted">No feeds for this account yet.</p>`}
         ${!a.disconnected_at ? html`<form class="stack" data-swap="#main" method="post" action="/social/${a.id}/add">${hiddenCsrf(session)}
-        <h4>Add a feed</h4>
+        <h3>Add a feed</h3>
         <div class="field"><label for="kind-${a.id}">Feed kind</label><select id="kind-${a.id}" name="kind">${a.network==='bluesky'?html`<option value="custom">Custom feed</option><option value="list">List link or AT-URI</option>`:html`<option value="hashtag">Hashtag</option>`}</select></div>
         <div class="field"><label for="input-${a.id}">${a.network==='bluesky'?'Feed or list link / AT-URI':'Hashtag'}</label><input id="input-${a.id}" name="input" required maxlength="4096" ${invalid(`input-${a.id}`,errors)}>${fieldError(`input-${a.id}`,errors)}</div><button class="btn btn--sm">Add feed</button></form>` : html``}
       </details></li>`;
