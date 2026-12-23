@@ -457,6 +457,30 @@ class ProtocolTests(BridgeCase):
             self.assertIn('closing connection', lines[0])
         self.assertEqual(self.core.posts('/api/v1/inbound/message'), [])
 
+    async def assert_cut_off(self, flood):
+        client = await self.start_data(max_message_bytes=1024, discard_slack_bytes=512, max_line_bytes=998)
+        await client.send(flood + b'.\r\n')              # the terminator arrives in the same read as the overrun
+        code, lines = await client.reply()
+        self.assertEqual(code, 552)
+        self.assertIn('closing connection', lines[0])
+        with contextlib.suppress(ConnectionError, asyncio.IncompleteReadError):
+            client.writer.write(b'NOOP\r\n')
+            await client.writer.drain()
+            self.assertIsNone((await client.reply())[0], 'the connection was closed, not left open for more mail')
+        self.assertEqual(self.core.posts('/api/v1/inbound/message'), [])
+
+    async def test_a_flood_of_short_lines_with_the_terminator_in_the_same_read_closes_the_connection(self):
+        await self.assert_cut_off(b'x\r\n' * 10000)
+
+    async def test_a_flood_of_long_lines_with_the_terminator_in_the_same_read_closes_the_connection(self):
+        await self.assert_cut_off((b'y' * 900 + b'\r\n') * 20)
+
+    async def test_a_message_just_under_the_cutoff_that_is_over_the_size_limit_is_refused_but_the_session_stays(self):
+        client = await self.start_data(max_message_bytes=1024, discard_slack_bytes=512, max_line_bytes=998)
+        await client.send((b'z' * 100 + b'\r\n') * 12 + b'.\r\n')      # 1212 bytes: over 1024, under 1536
+        self.assertEqual((await client.reply())[0], 552)
+        self.assertEqual((await client.cmd('NOOP'))[0], 250)
+
     async def test_bytes_dropped_inside_an_over_long_line_count_toward_the_cutoff(self):
         client = await self.start_data(max_message_bytes=1000, discard_slack_bytes=500, max_line_bytes=998)
         await client.send(b'w' * 1200)                      # over the line limit: dropped
@@ -723,14 +747,14 @@ class MemoryTests(BridgeCase):
     async def test_while_the_budget_is_used_up_a_new_data_gets_452(self):
         raw = len(MESSAGE)
         self.core.delay = 0.6
-        await self.start(max_inflight_bytes=3 * raw)
+        await self.start(max_inflight_bytes=raw)       # exactly one message of this size fits
         first, second = await self.connect(), await self.connect()
         await first.greeted()
         await second.greeted()
         await first.cmd('MAIL FROM:<a@example.test>')
         await first.cmd(f'RCPT TO:<{ACTIVE_ADDRESS}>')
         await first.cmd('DATA')
-        await first.send(stuffed(MESSAGE))                 # now being handed to the slow core: 3 x its size in flight
+        await first.send(stuffed(MESSAGE))                 # now being handed to the slow core: the budget is used up
         await asyncio.sleep(0.25)
         await second.cmd('MAIL FROM:<a@example.test>')
         await second.cmd(f'RCPT TO:<{ACTIVE_ADDRESS}>')
@@ -871,6 +895,34 @@ class TlsTests(BridgeCase):
         os.utime(cert, ns=(1, cert.stat().st_mtime_ns + 9_000_000_000))
         self.assertIs(tls.current(), loaded)
 
+    def test_a_certificate_directory_that_is_switched_to_a_new_release_is_picked_up(self):
+        first, first_key = self.make_certificate('first.example.test')
+        second, second_key = self.make_certificate('second.example.test')
+        root = Path(tempfile.mkdtemp(prefix='lf-inbound-releases-'))
+        self.addCleanup(shutil.rmtree, root, True)
+        for name, (cert, key) in {'r1': (first, first_key), 'r2': (second, second_key)}.items():
+            (root / name).mkdir()
+            shutil.copy(cert, root / name / 'mx.crt')
+            shutil.copy(key, root / name / 'mx.key')
+        (root / 'current').symlink_to('r1')
+        tls = bridge.TlsContext(str(root / 'current' / 'mx.crt'), str(root / 'current' / 'mx.key'))
+        loaded = tls.current()
+        self.assertIs(tls.current(), loaded)
+        (root / 'next').symlink_to('r2')
+        os.replace(root / 'next', root / 'current')      # the atomic switch the sync script makes
+        self.assertIsNot(tls.current(), loaded, 'the new release is loaded without a restart')
+        # A pair that does not belong together never replaces the working one.
+        (root / 'r3').mkdir()
+        shutil.copy(first, root / 'r3' / 'mx.crt')
+        shutil.copy(second_key, root / 'r3' / 'mx.key')
+        working = tls.current()
+        (root / 'next').symlink_to('r3')
+        os.replace(root / 'next', root / 'current')
+        self.assertIs(tls.current(), working)
+        # And a restart on a mismatched pair does not start with it.
+        with self.assertRaises(ssl.SSLError):
+            bridge.TlsContext(str(root / 'current' / 'mx.crt'), str(root / 'current' / 'mx.key'))
+
     def test_a_missing_certificate_stops_the_start(self):
         with self.assertRaises(OSError):
             bridge.TlsContext('/nonexistent/cert.pem', '/nonexistent/key.pem')
@@ -919,7 +971,7 @@ class SettingsTests(unittest.TestCase):
         settings = bridge.settings_from_env(self.env())
         self.assertEqual((settings.max_message_bytes, settings.max_inflight_bytes, settings.max_connections,
                           settings.max_connections_per_client, settings.max_line_bytes, settings.max_command_bytes),
-                         (10 * 1024 * 1024, 64 * 1024 * 1024, 25, 3, 4096, 1024))
+                         (10 * 1024 * 1024, 32 * 1024 * 1024, 25, 3, 4096, 1024))
         self.assertEqual(settings.negative_cache_seconds, 10)
         self.assertEqual((settings.bind, settings.port), ('127.0.0.1', 2525))
         self.assertEqual(settings.greeting_name, DOMAIN)

@@ -25,7 +25,8 @@ from pathlib import Path
 
 # The message parser is shared with the IMAP bridge: bridges/lfmail.py.
 sys.path.append(str(Path(__file__).resolve().parent.parent))
-from lfmail import confirmation_text, email_item, http_url, secret  # noqa: E402
+from lfmail import (MAX_HEADER_BYTES, MAX_HEADER_LINES, MAX_MIME_DEPTH, MAX_MIME_PARTS, TooComplex,  # noqa: E402
+                    check_structure, confirmation_text, email_item, http_url, secret)
 
 MIB = 1024 * 1024
 CHUNK = 64 * 1024  # One read from the socket. Small, so a burst cannot slip past a check made between reads.
@@ -47,7 +48,13 @@ class Settings:
     tls_cert_file: str = ''
     tls_key_file: str = ''
     max_message_bytes: int = 10 * MIB
-    max_inflight_bytes: int = 64 * MIB  # Bytes of messages being received or handled, across every connection.
+    max_parse_jobs: int = 2             # Messages parsed at once. Parsing expands a message several times over in memory.
+    max_mime_parts: int = MAX_MIME_PARTS
+    max_mime_depth: int = MAX_MIME_DEPTH
+    max_header_lines: int = MAX_HEADER_LINES
+    max_header_bytes: int = MAX_HEADER_BYTES
+    max_parse_bytes: int = 10 * MIB     # Raw bytes of the messages being parsed at once (parsing needs about 10x that in memory).
+    max_inflight_bytes: int = 32 * MIB  # Bytes of messages being received or handled, across every connection.
     max_line_bytes: int = 4096          # one line of message text, without its CRLF
     max_command_bytes: int = 1024       # one command line, without its CRLF
     max_connections: int = 25
@@ -104,6 +111,12 @@ def settings_from_env(env=None):
         tls_cert_file=cert, tls_key_file=key,
         max_message_bytes=number('LF_INBOUND_MAX_MESSAGE_BYTES', defaults.max_message_bytes),
         max_inflight_bytes=number('LF_INBOUND_MAX_INFLIGHT_BYTES', defaults.max_inflight_bytes),
+        max_parse_jobs=number('LF_INBOUND_MAX_PARSE_JOBS', defaults.max_parse_jobs),
+        max_parse_bytes=number('LF_INBOUND_MAX_PARSE_BYTES', defaults.max_parse_bytes),
+        max_mime_parts=number('LF_INBOUND_MAX_MIME_PARTS', defaults.max_mime_parts),
+        max_mime_depth=number('LF_INBOUND_MAX_MIME_DEPTH', defaults.max_mime_depth),
+        max_header_lines=number('LF_INBOUND_MAX_HEADER_LINES', defaults.max_header_lines),
+        max_header_bytes=number('LF_INBOUND_MAX_HEADER_BYTES', defaults.max_header_bytes),
         max_line_bytes=number('LF_INBOUND_MAX_LINE_BYTES', defaults.max_line_bytes, minimum=998),
         max_connections=number('LF_INBOUND_MAX_CONNECTIONS', defaults.max_connections),
         max_connections_per_client=number('LF_INBOUND_MAX_CONNECTIONS_PER_CLIENT', defaults.max_connections_per_client),
@@ -227,7 +240,8 @@ class RefusedCache:
 # ---------------------------------------------------------------------------------------------------
 
 class TlsContext:
-    """The server certificate, re-read when its files change (a renewal needs no restart)."""
+    """The server certificate, re-read when its files change or the directory they are in is switched to a new
+    release (a renewal needs no restart). A pair that does not load keeps the one already loaded."""
 
     def __init__(self, cert, key):
         self.cert, self.key = cert, key
@@ -240,12 +254,22 @@ class TlsContext:
     def enabled(self):
         return bool(self.cert)
 
+    def paths(self):
+        """The certificate and key files to read. When both sit in one directory, resolve that directory (it may
+        be a symlink the certificate sync switches to a new release) once, so both files come from the same pair."""
+        cert_dir, key_dir = os.path.dirname(self.cert), os.path.dirname(self.key)
+        if cert_dir == key_dir:
+            real = os.path.realpath(cert_dir)
+            return os.path.join(real, os.path.basename(self.cert)), os.path.join(real, os.path.basename(self.key))
+        return self.cert, self.key
+
     def get(self):
-        signature = tuple(os.stat(path).st_mtime_ns for path in (self.cert, self.key))
+        cert, key = self.paths()
+        signature = (cert, key) + tuple(os.stat(path).st_mtime_ns for path in (cert, key))
         if signature != self.signature:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.minimum_version = ssl.TLSVersion.TLSv1_2
-            context.load_cert_chain(self.cert, self.key)
+            context.load_cert_chain(cert, key)
             self.context, self.signature = context, signature
         return self.context
 
@@ -585,6 +609,7 @@ class Session:
         body = bytearray()
         problem = None
         wire = 0           # every byte of message text read so far, kept or dropped
+        cutoff = limits.max_message_bytes + limits.discard_slack_bytes
         skipping = False   # inside a line already over the limit
         while True:
             # Take every complete line out of the buffer.
@@ -600,6 +625,8 @@ class Session:
                 elif line_length == 1 and buffer[position] == 0x2e:   # the lone dot ends the message
                     del buffer[:end + 2]
                     wire += line_length + 2
+                    if wire > cutoff:
+                        await self.cut_off()
                     if problem is None and not self.hold_growth(len(body)):
                         await self.reply(421, '4.3.1 Insufficient storage, closing connection')
                         raise Quit('overloaded')
@@ -623,6 +650,9 @@ class Session:
                     body = bytearray()
                 wire += line_length + 2
                 position = end + 2
+                if wire > cutoff:   # checked line by line: a terminator already in the buffer does not excuse it
+                    del buffer[:position]
+                    await self.cut_off()
             del buffer[:position]
             # What is left is part of one line, still without its CRLF.
             if skipping or len(buffer) > limits.max_line_bytes + 1:
@@ -631,13 +661,17 @@ class Session:
                     skipping = True
                 wire += len(buffer) - 1
                 del buffer[:-1]  # Keep a possible lone CR so a split CRLF is still found.
-            if wire > limits.max_message_bytes + limits.discard_slack_bytes:
-                await self.reply(552, '5.3.4 Message too big, closing connection')
-                raise Quit('too-big')
+            if wire > cutoff:
+                await self.cut_off()
             if problem is None and not self.hold_growth(len(body)):
                 await self.reply(421, '4.3.1 Insufficient storage, closing connection')
                 raise Quit('overloaded')
             await self.read_chunk(limits.data_idle_timeout, deadline)
+
+    async def cut_off(self):
+        """Too many bytes have been read for one message: say so and close, whatever is still buffered."""
+        await self.reply(552, '5.3.4 Message too big, closing connection')
+        raise Quit('too-big')
 
     def hold_growth(self, size):
         """Make the budget cover a body now `size` bytes long."""
@@ -652,13 +686,13 @@ class Session:
         return b'' if problem is not None else body
 
     async def deliver(self, recipients, raw):
-        # Parsing and posting hold a few copies of the message, so ask for room for them before starting.
-        if not self.hold(2 * len(raw)):
-            log('message', result='overloaded')
-            return await self.reply(451, '4.3.1 Insufficient storage, try again later')
         try:
-            item = await asyncio.to_thread(self.build_item, raw)
-            confirmation = await asyncio.to_thread(confirmation_text, raw)
+            # Only so many messages, and so many bytes of them, are parsed at once, however many connections wait.
+            async with self.server.parsing.hold(len(raw)):
+                item, confirmation = await asyncio.to_thread(self.build_item, raw)
+        except TooComplex:
+            log('message', result='too-complex')
+            return await self.reply(554, '5.6.0 The message has too many parts, too much nesting or too many headers')
         except Exception:
             log('message', result='unreadable')
             return await self.reply(554, '5.6.0 The message could not be read')
@@ -682,14 +716,49 @@ class Session:
         log('message', result='delivered', recipients=delivered, bytes=len(raw))
         await self.reply(250, '2.0.0 Accepted')
 
-    @staticmethod
-    def build_item(raw):
-        return email_item(raw, 'forwarding')
+    def build_item(self, raw):
+        """The ingest item and the reader-facing text, after a cheap check of the MIME structure (see lfmail)."""
+        s = self.settings
+        check_structure(raw, s.max_mime_parts, s.max_mime_depth, s.max_header_lines, s.max_header_bytes)
+        return email_item(raw, 'forwarding'), confirmation_text(raw)
 
 
 # ---------------------------------------------------------------------------------------------------
 # The server.
 # ---------------------------------------------------------------------------------------------------
+
+class ParseSlots:
+    """Limits parsing: at most `jobs` messages at once, and at most `size` raw bytes of them at once (one message
+    over that size runs alone). Python's email parser, the HTML reader and the JSON payload together hold about ten
+    times a message's size, so this, not the wire byte budget, is what keeps the process inside its memory limit."""
+
+    def __init__(self, jobs, size):
+        self.jobs, self.size = jobs, size
+        self.running, self.used = 0, 0
+        self.changed = asyncio.Condition()
+
+    def hold(self, size):
+        return _ParseSlot(self, size)
+
+
+class _ParseSlot:
+    def __init__(self, slots, size):
+        self.slots, self.size = slots, size
+
+    async def __aenter__(self):
+        slots = self.slots
+        async with slots.changed:
+            await slots.changed.wait_for(lambda: slots.running == 0 or (slots.running < slots.jobs and slots.used + self.size <= slots.size))
+            slots.running += 1
+            slots.used += self.size
+
+    async def __aexit__(self, *exc):
+        slots = self.slots
+        async with slots.changed:
+            slots.running -= 1
+            slots.used -= self.size
+            slots.changed.notify_all()
+
 
 class Server:
     def __init__(self, settings):
@@ -697,6 +766,7 @@ class Server:
         self.core = Core(settings.core_url, settings.token, settings.core_timeout)
         self.refused = RefusedCache(settings.negative_cache_seconds, settings.cache_entries)
         self.inflight = 0
+        self.parsing = ParseSlots(settings.max_parse_jobs, settings.max_parse_bytes)
         self.tls = TlsContext(settings.tls_cert_file, settings.tls_key_file)
         self.active = 0
         self.per_client = {}
