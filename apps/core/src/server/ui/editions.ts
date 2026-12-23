@@ -125,7 +125,7 @@ export function localFeedbackHref(attrs:string,feedbackBase:string):string {
     if(href.startsWith(pageBase)&&/^[0-9a-f-]{36}\/left-out$/.test(href.slice(pageBase.length)))return `${prefix}/editions/${href.slice(pageBase.length)}"`;
     if(!href.startsWith(feedbackBase))return whole;
     const token=href.slice(feedbackBase.length);
-    return /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)?`${prefix}/f/${token}"`:whole;
+    return /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?$/.test(token)?`${prefix}/f/${token}"`:whole;
   });
 }
 interface FeedToken {id:string;name:string;created_at:Date;last_used_at:Date|null;revoked_at:Date|null}

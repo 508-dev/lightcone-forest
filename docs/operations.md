@@ -72,7 +72,10 @@ there too, and verify the sending domain in the provider before sending real mai
 email, make sure the provider signs `List-Unsubscribe` and `List-Unsubscribe-Post` with DKIM;
 Gmail and Yahoo require both to be DKIM-signed for one-click unsubscribe to work. Edition mail has
 its own hourly cap (`LF_MAIL_EDITION_HOURLY_LIMIT`, default 1000) separate from
-`LF_MAIL_GLOBAL_HOURLY_LIMIT`. Check the
+`LF_MAIL_GLOBAL_HOURLY_LIMIT`; readers over the cap are deferred to later hours, and deferred sends
+give up after `LF_MAIL_EDITION_MAX_AGE_HOURS` (default 12). Only a 5xx refusal at `RCPT TO` turns a
+reader's edition mail off; auth, MAIL FROM and DATA failures are operator errors and leave reader
+settings alone. Check the
 provider's tracking settings, send a test under **Settings → Instance → Mail** (or
 `lf-entrypoint lf mail test <address>`), and inspect the received source for pixels or rewritten
 links. Mail records live in `mail_send` for 30 days without message content, and account deletion

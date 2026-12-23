@@ -65,7 +65,7 @@ test('combined HN/feed/mail front page, section order, and signed feedback on ev
  assert.ok(ed.html.indexOf('<h3 class="brief-section">Newsletters')<ed.html.indexOf('<h3 class="brief-section">Science'));
  assert.ok(ed.html.indexOf('<h3 class="brief-section">Science')<ed.html.indexOf('<h3 class="brief-section">Hacker News'));
  const app=createApp({config:{...readConfig(),db:t.config,linkSecret:opts.linkSecret},appDb:t.appDb,systemDb:t.systemDb});
- const tokens=[...ed.html.matchAll(/\/f\/([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/g)].map(m=>m[1]!);
+ const tokens=[...ed.html.matchAll(/\/f\/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?)/g)].map(m=>m[1]!);
  assert.equal(tokens.length,18);
  for(const token of tokens){
   const payload=verifyLinkToken(opts.linkSecret,token)!;assert.equal(payload.workspace,a.workspaceId);

@@ -235,7 +235,7 @@ test('the built edition embeds verifiable feedback links', async () => {
     `.execute(db);
     return r.rows[0];
   });
-  const match = edition!.html!.match(/\/f\/([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/);
+  const match = edition!.html!.match(/\/f\/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?)/);
   assert.ok(match, 'expected a feedback link in the edition HTML');
   const payload = verifyLinkToken(buildOpts.linkSecret, match![1]!);
   assert.ok(payload);

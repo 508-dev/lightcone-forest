@@ -7,7 +7,7 @@ import { localTime } from './time.ts';
 import { ExportImportError, MAX_IMPORT_ZIP_BYTES } from '../../account/import.ts';
 import { UiForbidden } from './system-actions.ts';
 import { LIMIT_KEYS, LIMIT_LABELS } from '../../quotas.ts';
-import { MAIL_ENV, MailSettingsError, type MailField } from '../../mail/settings.ts';
+import { MAIL_ENV, MAX_EDITION_MAIL_MAX_AGE_HOURS, MailSettingsError, type MailField } from '../../mail/settings.ts';
 import { MAX_SIGNUP_GLOBAL_HOURLY_LIMIT, SIGNUP_GLOBAL_LIMIT_ENV, PRIVACY_ENV, TERMS_ENV } from '../../signup/settings.ts';
 
 const labels = { signup: 'Signup', billing: 'Billing', quotas: 'Quotas', reader_schedules: 'Reader schedules', packs: 'Starter packs', shared_prefetch: 'Shared sources in the background', search_indexing: 'Search indexing', edition_mail: 'Editions by email' };
@@ -126,7 +126,11 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <div class="field"><label for="mail-editionHourlyLimit">Hourly edition mail cap (all addresses)</label>
           <input id="mail-editionHourlyLimit" name="editionHourlyLimit" type="number" min="1" max="1000000" value="${mailValue('editionHourlyLimit', mail.editionHourlyLimit.value || '1000')}" ${invalid('mail-editionHourlyLimit', mailErrors)} ${disabledField('editionHourlyLimit')}>
           ${fieldError('mail-editionHourlyLimit', mailErrors)}${envNote('editionHourlyLimit')}
-          <p class="hint">Edition mail has its own hourly cap, sized for the whole user base sending once a day. The per-recipient limit above still applies.</p></div>
+          <p class="hint">Edition mail has its own hourly cap, sized for the whole user base sending once a day. Readers over the cap are deferred to the next hourly window until they are sent or the retry window below expires. The per-recipient limit above still applies.</p></div>
+          <div class="field"><label for="mail-editionMaxAgeHours">Edition mail retry window (hours)</label>
+          <input id="mail-editionMaxAgeHours" name="editionMaxAgeHours" type="number" min="1" max="${MAX_EDITION_MAIL_MAX_AGE_HOURS}" value="${mailValue('editionMaxAgeHours', mail.editionMaxAgeHours.value || '12')}" ${invalid('mail-editionMaxAgeHours', mailErrors)} ${disabledField('editionMaxAgeHours')}>
+          ${fieldError('mail-editionMaxAgeHours', mailErrors)}${envNote('editionMaxAgeHours')}
+          <p class="hint">Deferred edition sends give up after this many hours and are recorded as skipped.</p></div>
           <label class="choice"><input id="mail-allowSelfSigned" type="checkbox" name="allowSelfSigned" value="1" ${mailValue('allowSelfSigned', mail.allowSelfSigned.value) === 'true' ? html`checked` : html``} ${disabledField('allowSelfSigned')}><span class="choice__title">Allow a self-signed certificate (loopback hosts only)</span></label>
           ${fieldError('mail-allowSelfSigned', mailErrors)}${envNote('allowSelfSigned')}
           <button>Save mail settings</button>
@@ -175,6 +179,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       allowSelfSigned: ['1', 'on', 'true'].includes(formText(form, 'allowSelfSigned')),
       globalHourlyLimit: formText(form, 'globalHourlyLimit'),
       editionHourlyLimit: formText(form, 'editionHourlyLimit'),
+      editionMaxAgeHours: formText(form, 'editionMaxAgeHours'),
       clearPassword: ['1', 'on', 'true'].includes(formText(form, 'clearPassword')),
     };
     const submitted: Record<string, string> = Object.fromEntries(

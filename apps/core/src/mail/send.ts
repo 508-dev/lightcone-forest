@@ -3,7 +3,7 @@ import nodemailer from 'nodemailer';
 import type { SendMailOptions } from 'nodemailer';
 import { sql, type Kysely } from 'kysely';
 import type { Database, MailSend } from '../db/types.ts';
-import { safeCode } from '../operations/errors.ts';
+import { recordErrorSafely, safeCode } from '../operations/errors.ts';
 import { normalizeEmail } from '../passwords.ts';
 import { mailCapHit, recordLimitHit } from '../instance/limit-hits.ts';
 import { isLoopbackMailHost, MAIL_NOT_CONFIGURED, resolveMailSettings, validMailAddress, type MailConfig } from './settings.ts';
@@ -204,35 +204,38 @@ export async function queueMailInTransaction(trx: Kysely<Database>, request: Mai
   }
 }
 
-export interface MailFailureInfo { code: string; permanent: boolean; responseCode?: number }
+export interface MailFailureInfo { code: string; permanent: boolean; responseCode?: number; command?: string }
 
 /** Turn an SMTP or connection error into a fixed code and whether retrying can help. */
 export function mailErrorInfo(error: unknown): MailFailureInfo {
-  const e = (error ?? {}) as { responseCode?: unknown; permanent?: unknown; code?: unknown; originalCode?: unknown; timeoutType?: unknown };
+  const e = (error ?? {}) as { responseCode?: unknown; permanent?: unknown; code?: unknown; originalCode?: unknown; timeoutType?: unknown; command?: unknown };
   const responseCode = typeof e.responseCode === 'number' ? e.responseCode : undefined;
+  const rawCommand = typeof e.command === 'string' ? e.command.trim().toUpperCase() : '';
+  const command = rawCommand || undefined;
+  const withCommand = (info: MailFailureInfo): MailFailureInfo => command ? { ...info, command } : info;
   const raw = String(e.originalCode ?? e.code ?? '').toUpperCase();
   const kind = String(e.code ?? '').toUpperCase();
   const certCodes = ['DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'CERT_HAS_EXPIRED',
     'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'HOSTNAME_MISMATCH', 'ERR_TLS_CERT_ALTNAME_INVALID'];
-  if (raw.startsWith('ERR_TLS') || certCodes.includes(raw)) return { code: 'smtp-tls', permanent: true };
+  if (raw.startsWith('ERR_TLS') || certCodes.includes(raw)) return withCommand({ code: 'smtp-tls', permanent: true });
   if (raw === 'ETLS' || kind === 'ETLS') {
     if (responseCode !== undefined) {
-      return { code: 'smtp-starttls', permanent: responseCode >= 500, responseCode };
+      return withCommand({ code: 'smtp-starttls', permanent: responseCode >= 500, responseCode });
     }
-    return { code: 'smtp-tls', permanent: true };
+    return withCommand({ code: 'smtp-tls', permanent: true });
   }
   if (responseCode !== undefined) {
-    return { code: safeCode(`smtp-${responseCode}`, 'smtp-error'), permanent: responseCode >= 500 && responseCode < 600, responseCode };
+    return withCommand({ code: safeCode(`smtp-${responseCode}`, 'smtp-error'), permanent: responseCode >= 500 && responseCode < 600, responseCode });
   }
   if (raw === 'ETIMEDOUT' || typeof e.timeoutType === 'string' || raw.includes('TIMEOUT') || raw === 'EABORT') {
-    return { code: 'smtp-timeout', permanent: false };
+    return withCommand({ code: 'smtp-timeout', permanent: false });
   }
-  if (raw === 'ECONNREFUSED') return { code: 'smtp-connection-refused', permanent: false };
-  if (raw === 'ENOTFOUND' || raw === 'EAI_AGAIN') return { code: 'smtp-dns', permanent: false };
-  if (raw === 'ECONNRESET' || raw === 'ECONNECTION' || raw === 'ESOCKET' || raw === 'EPIPE') return { code: 'smtp-connection-closed', permanent: false };
-  if (raw === 'EAUTH' || raw === 'ENOAUTH') return { code: 'smtp-auth', permanent: true };
-  if (e.permanent === true) return { code: 'smtp-error', permanent: true };
-  return { code: 'smtp-error', permanent: false };
+  if (raw === 'ECONNREFUSED') return withCommand({ code: 'smtp-connection-refused', permanent: false });
+  if (raw === 'ENOTFOUND' || raw === 'EAI_AGAIN') return withCommand({ code: 'smtp-dns', permanent: false });
+  if (raw === 'ECONNRESET' || raw === 'ECONNECTION' || raw === 'ESOCKET' || raw === 'EPIPE') return withCommand({ code: 'smtp-connection-closed', permanent: false });
+  if (raw === 'EAUTH' || raw === 'ENOAUTH') return withCommand({ code: 'smtp-auth', permanent: true });
+  if (e.permanent === true) return withCommand({ code: 'smtp-error', permanent: true });
+  return withCommand({ code: 'smtp-error', permanent: false });
 }
 
 /** A short explanation for a failed send, in plain words. */
@@ -460,9 +463,15 @@ export async function runMailJob(db: Kysely<Database>, rawPayload: unknown, opts
     return;
   }
   if (info.permanent || attempt >= maxAttempts) {
-    if (row.kind === 'edition' && row.user_id
-      && info.responseCode !== undefined && info.responseCode >= 500 && info.responseCode < 600) {
+    // Only a 5xx answer to RCPT TO is about this reader's address. Auth, MAIL FROM and DATA
+    // rejections are operator problems: keep the reader's setting and record an operator-visible
+    // error instead.
+    const recipientRejection = info.permanent && info.command === 'RCPT TO'
+      && info.responseCode !== undefined && info.responseCode >= 500 && info.responseCode < 600;
+    if (row.kind === 'edition' && row.user_id && recipientRejection) {
       await disableEditionMailForFailure(db, row.user_id, info.code).catch(() => {});
+    } else if (info.permanent && !recipientRejection) {
+      await recordErrorSafely(db, { place: 'mail:send', code: info.code, error: outcome.error });
     }
     await markMailFailed(db, row.id, attempt, info.code).catch(() => {});
     return;

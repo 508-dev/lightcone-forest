@@ -135,9 +135,9 @@ async function fetchPageHtml(baseUrl: string, path: string, cookie?: SessionCook
  * even when the demo DB was seeded for another port).
  */
 export function extractFeedbackPath(editionHtml: string): string {
-  const relative = /href="(\/f\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"/.exec(editionHtml)?.[1];
+  const relative = /href="(\/f\/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?)"/.exec(editionHtml)?.[1];
   if (relative) return relative;
-  const loopbackAbs = /href="https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(\/f\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"/.exec(
+  const loopbackAbs = /href="https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(\/f\/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?)"/.exec(
     editionHtml,
   )?.[1];
   return loopbackAbs ?? '';
