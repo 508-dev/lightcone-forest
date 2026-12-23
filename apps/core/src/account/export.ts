@@ -1,4 +1,5 @@
 import { sql, type Kysely } from 'kysely';
+import { resolveStoredTimezone } from '../edition/window.ts';
 import type { Database } from '../db/types.ts';
 import { exportFilter } from '../filter/file.ts';
 import { exportOpml, stripFeedCredentials } from '../feeds/opml.ts';
@@ -378,12 +379,10 @@ export async function exportAccount(db: Kysely<Database>, workspaceId: string, u
   const now = opts.now ?? new Date();
   const workspace = (await sql<{ name: string }>`select name from workspace where id = ${workspaceId}`.execute(db)).rows[0];
   if (!workspace) throw new Error('Workspace not found.');
-  const timezone = String((await sql<{ value: unknown }>`select value from workspace_setting
-    where workspace_id = ${workspaceId} and key = 'edition.timezone'`.execute(db)).rows[0]?.value ?? 'UTC');
-  let day: string;
-  try {
-    day = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
-  } catch { day = now.toISOString().slice(0, 10); }
+  const storedZone = (await sql<{ value: unknown }>`select value from workspace_setting
+    where workspace_id = ${workspaceId} and key = 'edition.timezone'`.execute(db)).rows[0]?.value ?? 'UTC';
+  const timezone = resolveStoredTimezone(storedZone).timezone;
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
   const entries = exportEntries(db, workspaceId, userId, workspace.name, now);
   return {
     fileName: `lightcone-forest-export-${day}.zip`,

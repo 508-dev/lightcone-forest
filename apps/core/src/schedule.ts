@@ -21,6 +21,8 @@ import { requestRun } from './pipeline/runs.ts';
 import { HN_SETTLE_MS } from './pipeline/steps.ts';
 import { addDays, slotInstant, wallClock } from './local-time.ts';
 import { workspaceEmailVerified } from './signup/verification.ts';
+import { resolveStoredTimezone } from './edition/window.ts';
+import { recordTimezoneFallback } from './edition/timezone-record.ts';
 export { addDays, slotInstant, wallClock };
 
 export const DEFAULT_TIME = '06:00';
@@ -122,7 +124,7 @@ export function leadOffsetMinutes(workspaceId: string, lead: number): number {
 
 /** Every workspace with its schedule, off when none was ever saved. */
 export async function listSchedules(db: Kysely<Database>, workspaceId?: string): Promise<WorkspaceSchedule[]> {
-  return (await sql<WorkspaceSchedule>`select w.id as workspace_id, w.name, w.slug,
+  const rows = (await sql<WorkspaceSchedule>`select w.id as workspace_id, w.name, w.slug,
       coalesce(tz.value #>> '{}', 'UTC') as timezone, coalesce(s.enabled, false) as enabled,
       coalesce(s.local_time, ${DEFAULT_TIME}) as local_time, s.last_day, s.last_outcome, s.last_message, s.last_run_id, s.last_at,
       exists(select 1 from subscription sub join source hn on hn.id = sub.source_id
@@ -132,6 +134,12 @@ export async function listSchedules(db: Kysely<Database>, workspaceId?: string):
     left join workspace_setting tz on tz.workspace_id = w.id and tz.key = 'edition.timezone'
     where ${workspaceId ?? null}::uuid is null or w.id = ${workspaceId ?? null}::uuid
     order by w.name, w.id`.execute(db)).rows;
+  for (const row of rows) {
+    const resolved = resolveStoredTimezone(row.timezone);
+    row.timezone = resolved.timezone;
+    if (resolved.fellBack) await recordTimezoneFallback(db, row.workspace_id);
+  }
+  return rows;
 }
 
 /**

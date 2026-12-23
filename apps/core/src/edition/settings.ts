@@ -1,4 +1,5 @@
-import { canonicalTimezone } from './window.ts';
+import { canonicalTimezone, resolveStoredTimezone } from './window.ts';
+import { recordTimezoneFallback } from './timezone-record.ts';
 import { z, type ZodType } from 'zod';
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
@@ -165,6 +166,11 @@ export async function getSetting(
   const result = await sql<{ value: unknown }>`
     select value from workspace_setting where workspace_id = ${workspaceId} and key = ${key}
   `.execute(db);
+  if (key === 'edition.timezone' && result.rows[0]?.value !== undefined) {
+    const resolved = resolveStoredTimezone(result.rows[0].value);
+    if (resolved.fellBack) await recordTimezoneFallback(db, workspaceId);
+    return resolved.timezone;
+  }
   return result.rows[0]?.value ?? DEFAULTS[key];
 }
 
@@ -203,12 +209,19 @@ export async function loadEditionSettings(
   const flag = (key: string): boolean => (stored.get(key) ?? DEFAULTS[key]) === true;
   const style = stored.get('edition.style') ?? DEFAULTS['edition.style'];
   const showThemeLinks = stored.get('edition.show_theme_links') ?? DEFAULTS['edition.show_theme_links'];
+  const storedZone = stored.get('edition.timezone');
+  let timezone = String(DEFAULTS['edition.timezone']);
+  if (storedZone !== undefined) {
+    const resolved = resolveStoredTimezone(storedZone);
+    timezone = resolved.timezone;
+    if (resolved.fellBack) await recordTimezoneFallback(db, workspaceId);
+  }
 
   return {
     wordBudget: number('edition.word_budget'),
     minSimilarity: number('scoring.min_similarity'),
     coverageWeight: number('scoring.coverage'),
-    timezone: String(stored.get('edition.timezone') ?? DEFAULTS['edition.timezone']),
+    timezone,
     sectionWeights: (stored.get('edition.section_weights') ?? {}) as Record<string,number>,
     sectionOrder: (stored.get('edition.section_order') ?? []) as string[],
     minLeads: number('edition.min_leads'),

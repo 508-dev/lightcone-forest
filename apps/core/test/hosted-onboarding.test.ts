@@ -25,6 +25,7 @@ import { startJobs } from '../src/pipeline/runner.ts';
 import { pipelineHandlers } from '../src/pipeline/steps.ts';
 import { renderEdition } from '../src/edition/render.ts';
 import { generateSecretsKey } from '../src/social/crypto.ts';
+import { IANA_TIMEZONES } from '../src/edition/window.ts';
 
 let t: TestDb;
 let models: Awaited<ReturnType<typeof fakeModels>>;
@@ -213,11 +214,15 @@ test('hosted sequence never shows model settings or the word "model", env vars, 
       where run_id = ${runId} and name = 'enrich'`.execute(t.systemDb);
     pages.push(['/start/first-edition (failed)', await reader.browser.get(runLoc)]);
 
-    // Empty-build state (done with no edition).
+    // Empty-build state (done with no edition); a done step with model text gets the neutral wording (N2).
     await sql`update pipeline_step set status = 'done', message = 'Finished.' where run_id = ${runId} and name <> 'build'`.execute(t.systemDb);
+    await sql`update pipeline_step set status = 'done', message = ${'Some model calls were skipped over today\'s model token limit.'}
+      where run_id = ${runId} and name = 'enrich'`.execute(t.systemDb);
     await sql`update pipeline_step set status = 'skipped', message = 'No stories are available for this day.' where run_id = ${runId} and name = 'build'`.execute(t.systemDb);
     await sql`update pipeline_run set status = 'done' where id = ${runId}`.execute(t.systemDb);
-    pages.push(['/start/first-edition (empty build)', await reader.browser.get(runLoc)]);
+    const emptyBuildHtml = await reader.browser.get(runLoc);
+    assert.match(emptyBuildHtml, /Some summaries were skipped today\./, 'done steps with model text use neutral wording');
+    pages.push(['/start/first-edition (empty build)', emptyBuildHtml]);
 
     // Complete state (edition exists).
     await sql`insert into edition(workspace_id, kind, period, title, html, trace)
@@ -490,7 +495,7 @@ test('time zone validation rejects offsets, wrong case, POSIX names and control 
     const reader = await signedIn(t, 'Hosted timezone validation reader', { enrich: enrichFor(models.url), jobsEnabled: true });
     await reader.browser.post('/start/sources', { hn: '1' }, reader.csrf);
 
-    for (const bad of ['+05:00', 'europe/london', 'EST5EDT', 'GMT', 'Etc/GMT+5', 'Mars/Phobos', 'UTC+5', '"><script>alert(1)</script>']) {
+    for (const bad of ['+05:00', 'europe/london', 'EST5EDT', 'GMT', 'Etc/GMT+15', 'Mars/Phobos', 'UTC+5', '"><script>alert(1)</script>']) {
       const res = await reader.browser.post('/start/timezone', { timezone: bad }, reader.csrf);
       assert.equal(res.status, 303, bad);
       assert.equal(res.headers.get('location'), '/start/timezone', bad);
@@ -510,10 +515,13 @@ test('time zone validation rejects offsets, wrong case, POSIX names and control 
     const valid = await reader.browser.post('/start/timezone', { timezone: 'Europe/Berlin' }, reader.csrf);
     assert.equal(valid.headers.get('location'), '/start/extras');
     assert.equal(await storedZone(reader.workspaceId), 'Europe/Berlin');
-    const alias = await reader.browser.post('/start/timezone', { timezone: 'Asia/Kolkata' }, reader.csrf);
+    const alias = await reader.browser.post('/start/timezone', { timezone: 'Asia/Calcutta' }, reader.csrf);
     assert.equal(alias.headers.get('location'), '/start/extras');
     assert.equal(await storedZone(reader.workspaceId), 'Asia/Kolkata',
-      'a legacy alias is stored as the modern canonical name Postgres accepts');
+      'saving Asia/Calcutta stores Asia/Kolkata, the modern canonical name Postgres accepts');
+    const fixed = await reader.browser.post('/start/timezone', { timezone: 'Etc/GMT-5' }, reader.csrf);
+    assert.equal(fixed.headers.get('location'), '/start/extras');
+    assert.equal(await storedZone(reader.workspaceId), 'Etc/GMT-5');
 
     // Settings → Edition shares the same validator and rejects control characters without a 500.
     const settingsReader = await signedIn(t, 'Hosted timezone settings reader', { enrich: enrichFor(models.url), jobsEnabled: true });
@@ -534,6 +542,25 @@ test('time zone validation rejects offsets, wrong case, POSIX names and control 
     const nulRes = await settingsReader.browser.post(editionPath, nulSettings, nulSettings.csrf!);
     assert.equal(nulRes.status, 400);
     assert.equal(await settingsStored(settingsReader.workspaceId), 'Asia/Tokyo');
+
+    // A stored non-canonical zone is preselected as its resolved canonical zone, and saving works unchanged.
+    const storedReader = await signedIn(t, 'Stored zone settings reader', { enrich: enrichFor(models.url), jobsEnabled: true });
+    for (const [raw, expected] of [
+      ['GMT', 'UTC'], ['Etc/GMT+5', 'Etc/GMT+5'], ['EST5EDT', 'America/New_York'],
+      ['europe/london', 'Europe/London'], ['+05:00', 'UTC'], ['Asia/Calcutta', 'Asia/Kolkata'],
+    ] as const) {
+      await sql`insert into workspace_setting(workspace_id, key, value)
+        values (${storedReader.workspaceId}, 'edition.timezone', ${JSON.stringify(raw)}::jsonb)
+        on conflict (workspace_id, key) do update set value = excluded.value`.execute(t.systemDb);
+      const page = await storedReader.browser.get(editionPath);
+      const select = new JSDOM(page).window.document.querySelector('select[name="edition.timezone"]') as HTMLSelectElement;
+      assert.equal(select.value, expected, `stored ${raw} is shown as ${expected}`);
+      const values = formValues(page, editionPath);
+      const save = await storedReader.browser.post(editionPath, values, values.csrf!);
+      assert.equal(save.status, 303);
+      assert.match(await storedReader.browser.get(editionPath), /Edition saved/);
+      assert.equal(await settingsStored(storedReader.workspaceId), expected);
+    }
   } finally {
     await setHostedMode(false);
   }
@@ -720,6 +747,45 @@ test('first-build exception is capped at 3 attempts on limit-0 plans, never exce
     assert.ok(concurrent.every(res => res.status === 303));
     assert.equal(new Set(concurrent.map(runIdOf)).size, 1, 'all concurrent requests point at the same active run');
     assert.equal(await countRuns(concurrentReader.workspaceId), 1, 'only one run row is created');
+  } finally {
+    await setHostedMode(false);
+  }
+});
+
+test('first-build cap holds over rolling 24 hours across a time-zone change', async () => {
+  await setHostedMode(true);
+  try {
+    const plan = `onboarding-rolling-${process.pid}`;
+    await createPlan(t.systemDb, plan, { manual_builds_per_day: 0, active_feeds: 50 });
+    const reader = await signedIn(t, 'Rolling cap reader', { enrich: enrichFor(models.url), jobsEnabled: true });
+    await assignPlan(t.systemDb, reader.workspaceId, plan);
+    await reader.browser.post('/start/sources', { hn: '1' }, reader.csrf);
+    const hourIn = (zone: string) => Number(new Intl.DateTimeFormat('en', {
+      timeZone: zone, hour: 'numeric', hourCycle: 'h23',
+    }).format(new Date()));
+    const zoneA = IANA_TIMEZONES.find(zone => zone !== 'UTC' && hourIn(zone) >= 4 && hourIn(zone) <= 20)!;
+    const zoneB = IANA_TIMEZONES.find(zone => hourIn(zone) <= 1)!;
+    assert.ok(zoneA && zoneB && zoneA !== zoneB);
+    await reader.browser.post('/start/timezone', { timezone: zoneA }, reader.csrf);
+    for (let i = 0; i < 3; i++) {
+      await sql`insert into pipeline_run(workspace_id, day, origin, status, requested_steps, created_at, finished_at)
+        values (${reader.workspaceId}, '2026-12-17', 'manual', 'failed', array['build'], now() - interval '2 hours', now() - interval '2 hours')`.execute(t.systemDb);
+    }
+    const refusedA = await reader.browser.post('/start/first-edition', { day: '2026-12-18' }, reader.csrf);
+    assert.equal(refusedA.headers.get('location'), '/start/first-edition');
+    const switched = await reader.browser.post('/start/timezone', { timezone: zoneB }, reader.csrf);
+    assert.equal(switched.headers.get('location'), '/start/extras');
+    const refusedB = await reader.browser.post('/start/first-edition', { day: '2026-12-18' }, reader.csrf);
+    assert.equal(refusedB.headers.get('location'), '/start/first-edition', 'a time-zone change does not reset the rolling cap');
+    assert.match(parse(await reader.browser.get('/start/first-edition')).words, /limit of 0 manual editions/);
+    const runCount = Number((await sql<{ n: number }>`select count(*)::int as n from pipeline_run where workspace_id=${reader.workspaceId}`.execute(t.systemDb)).rows[0]!.n);
+    assert.equal(runCount, 3, 'the fourth attempt is refused after switching zones');
+
+    // Once the old attempts are older than 24 hours, the allowance opens again.
+    await sql`update pipeline_run set created_at = now() - interval '48 hours', finished_at = now() - interval '48 hours'
+      where workspace_id=${reader.workspaceId}`.execute(t.systemDb);
+    const allowed = await reader.browser.post('/start/first-edition', { day: '2026-12-18' }, reader.csrf);
+    assert.match(allowed.headers.get('location')!, /^\/start\/first-edition\?run=/);
   } finally {
     await setHostedMode(false);
   }
