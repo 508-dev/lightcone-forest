@@ -70,12 +70,16 @@ function feedRow(row: SourceRow, session: Session, timezone: string, folders: st
   const editable = row.kind==='rss' && row.id;
   const moveId = `folder-${row.id}`;
   const failing = !!config.dead || (config.consecutiveErrors ?? 0) > 0;
-  return html`<tr><td data-label="Source">${sourceTitle(row)}</td>
+  const health = config.dead ? html`<span class="badge badge--fail">Dead</span>`
+    : config.deferredReason && config.nextPollAt ? html`<span class="badge badge--wait">Deferred</span>`
+    : failing ? html`<span class="badge badge--fail">Failing</span>`
+    : config.lastPollAt ? html`<span class="badge badge--done">Working</span>` : html`<span class="badge badge--wait">Not fetched</span>`;
+  return html`<tr><td data-label="Source">${sourceTitle(row)}${row.kind==='rss'?html`<p>${health}</p>`:html``}</td>
     <td data-label="Details">${row.scope==='personal'?'Personal':'Shared'} · ${row.items} ${row.platform==='reddit'?'posts captured':'items'} in the last 7 days${config.dead?' · Dead':''}
     ${row.kind==='rss' ? html`<p><code class="mono">${maskFeedUrl(config.url)}</code></p>${feedHealth(config, timezone)}` : html`<p>Read-only source; managed by its bridge.</p>${['reddit','email'].includes(row.platform)?html`<p>Last received: ${localTime(row.last_capture, timezone)}${row.last_device?html` · Device: ${row.last_device}`:html``}</p>`:html``}`}</td>
     <td data-label="Actions">${editable ? row.ended_at ? html`<form data-swap="#main" method="post" action="/sources/${row.id}/resubscribe">${hiddenCsrf(session)}<button class="btn btn--sm" aria-label="Resubscribe ${row.config.title || 'feed'}">Resubscribe</button></form>` : html`
-      <div class="actions"><form data-swap="#main" method="post" action="/sources/${row.id}/fetch">${hiddenCsrf(session)}<button class="btn btn--sm" aria-label="${failing ? 'Try again now' : 'Fetch now'} ${row.config.title || 'feed'}">${failing ? 'Try again now' : 'Fetch now'}</button></form><a class="btn btn--danger btn--sm" aria-label="Unsubscribe ${row.config.title || 'feed'}" data-confirm href="/sources/${row.id}/unsubscribe">Unsubscribe</a></div>
-      <details class="disclosure"><summary>Move feed</summary><form data-swap="#main" method="post" action="/sources/${row.id}/move">${hiddenCsrf(session)}${folderInput(moveId,row.folder ?? '',folders,errors)}<button class="btn btn--sm">Move feed</button></form></details>` : html``}</td></tr>`;
+      <form data-swap="#main" method="post" action="/sources/${row.id}/fetch">${hiddenCsrf(session)}<button class="btn btn--sm" aria-label="${failing ? 'Try again now' : 'Fetch now'} ${row.config.title || 'feed'}">${failing ? 'Try again now' : 'Fetch now'}</button></form><details class="disclosure" ${errors?.[moveId]?html`open`:html``}><summary>Manage feed</summary><a class="btn btn--danger btn--sm" aria-label="Unsubscribe ${row.config.title || 'feed'}" data-confirm href="/sources/${row.id}/unsubscribe">Unsubscribe</a>
+      <form data-swap="#main" method="post" action="/sources/${row.id}/move">${hiddenCsrf(session)}${folderInput(moveId,row.folder ?? '',folders,errors)}<button class="btn btn--sm">Move feed</button></form></details>` : html``}</td></tr>`;
 }
 
 export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
@@ -97,13 +101,15 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const folders = folderNames(rows);
     const [social, packs, forwarding] = await Promise.all([ctx.actions.socialList(session), ctx.actions.listPacks(session), ctx.actions.forwardingView(session)]);
     const groups = folders.map((folder,index) => html`<section class="section" aria-labelledby="folder-heading-${index}"><h2 id="folder-heading-${index}">${folder || 'Feeds'}</h2>
-      <form data-swap="#main" method="post" action="/sources/folders/order">${hiddenCsrf(session)}<input type="hidden" name="folder" value="${folder}">
+      <details class="disclosure" ${flash.errors?.[`rename-${index}`]?html`open`:html``}><summary>Manage folder</summary><form data-swap="#main" method="post" action="/sources/folders/order">${hiddenCsrf(session)}<input type="hidden" name="folder" value="${folder}">
       <button class="btn btn--sm" name="direction" value="up" ${index===0?html`disabled`:html``} aria-label="Move ${folder || 'Feeds'} up">↑ Up</button>
       <button class="btn btn--sm" name="direction" value="down" ${index===folders.length-1?html`disabled`:html``} aria-label="Move ${folder || 'Feeds'} down">↓ Down</button></form>
       <form data-swap="#main" method="post" action="/sources/folders/rename">${hiddenCsrf(session)}<input type="hidden" name="folder" value="${folder}">
-      <input type="hidden" name="errorField" value="rename-${index}"><div class="field"><label for="rename-${index}">Rename folder</label><input id="rename-${index}" name="name" value="${folder}" maxlength="200" ${invalid(`rename-${index}`,flash.errors)}>${fieldError(`rename-${index}`,flash.errors)}</div><button class="btn btn--sm">Rename</button></form>
+      <input type="hidden" name="errorField" value="rename-${index}"><div class="field"><label for="rename-${index}">Rename folder</label><input id="rename-${index}" name="name" value="${folder}" maxlength="200" ${invalid(`rename-${index}`,flash.errors)}>${fieldError(`rename-${index}`,flash.errors)}</div><button class="btn btn--sm">Rename</button></form></details>
       ${feedTable(rows.filter(r=>r.kind==='rss'&&!r.ended_at&&(r.folder ?? '')===folder).map(r=>feedRow(r,session,settings.timezone,folders,flash.errors)))}</section>`);
     return c.html(page('Sources & feeds',html`${notices(flash)}
+      <nav class="manage-index" aria-label="Sources"><ul><li><a href="#add-feed">Feeds and OPML</a></li><li><a href="#social">Social</a></li><li><a href="#newsletters">Newsletters</a></li><li><a href="/devices">Devices</a></li><li><a href="/feed-reader">Feed reader</a></li></ul></nav>
+      ${join(groups)}${!rows.length?html`<div class="notice"><p>No sources yet. Add a feed to get started.</p><p class="actions"><a class="btn btn--primary" href="#add-feed">Add a feed</a></p></div>`:html``}
       ${packs.length ? html`<section class="section source-packs" id="starter-packs" aria-labelledby="starter-packs-heading"><h2 id="starter-packs-heading">Starter packs</h2>
         <p>Add a set of good feeds in one click. Each pack subscribes its public feeds in folders, and shared sources are reused.</p>
         ${join(packs.map(pack => html`<article class="stack"><h3>${pack.name}</h3>
@@ -125,7 +131,6 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <form class="stack" method="get" action="/sources/export-opml"><label class="choice"><input type="checkbox" name="personal" value="1"><span class="choice__title">Include my personal feeds (their addresses may be private)</span></label>
       <button>Export OPML</button></form></section>
       ${rows.some(r=>r.kind==='hn'&&!r.ended_at)?html`<section class="section"><h2>Hacker News</h2>${feedTable(rows.filter(r=>r.kind==='hn'&&!r.ended_at).map(r=>feedRow(r,session,settings.timezone,folders)))}</section>`:html``}
-      ${join(groups)}${!rows.length?html`<div class="notice"><p>No sources yet. ${packs.length?'Choose a starter pack above, add a feed':'Add a feed'} or import an OPML file to get started.</p><p class="actions"><a class="btn btn--primary" href="#add-feed">Add a feed</a></p></div>`:html``}
       ${rows.some(r=>r.platform==='email'&&!r.ended_at)?html`<section class="section"><h2>Newsletters</h2>${feedTable(rows.filter(r=>r.platform==='email'&&!r.ended_at).map(r=>feedRow(r,session,settings.timezone,folders)))}</section>`:html``}
       ${rows.some(r=>r.platform==='reddit')?html`<section class="section"><h2>Reddit</h2>${feedTable(rows.filter(r=>r.platform==='reddit').map(r=>feedRow(r,session,settings.timezone,folders)))}</section>`:html``}
       ${rows.some(r=>r.kind==='rss'&&r.ended_at)?html`<section class="section"><h2>Unsubscribed</h2>${feedTable(rows.filter(r=>r.kind==='rss'&&r.ended_at).map(r=>feedRow(r,session,settings.timezone,folders)))}</section>`:html``}`,session));

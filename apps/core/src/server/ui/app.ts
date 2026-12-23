@@ -142,6 +142,22 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
     await next();
   });
   app.get('/', c => c.redirect('/today', 303));
+  app.get('/settings', async c => {
+    const session = c.get('session');
+    const usage = await ctx.actions.usageView(session);
+    const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
+    return c.html(page('Settings', html`<p>Choose what you want to change.</p>
+      <ul class="rows manage-settings">
+        <li><span class="rows__name"><a href="/settings/edition">Edition</a></span><span class="rows__facts">Appearance, sections and ranking</span></li>
+        <li><span class="rows__name"><a href="/settings/interests">Interests</a></span><span class="rows__facts">Review the topics that guide your edition</span></li>
+        ${readerSchedules ? html`<li><span class="rows__name"><a href="/settings/my-schedule">My schedule</a></span><span class="rows__facts">When to make your edition</span></li>` : html``}
+        ${usage ? html`<li><span class="rows__name"><a href="/settings/usage">Usage</a></span><span class="rows__facts">Your plan and limits</span></li>` : html``}
+        ${session.isAdmin ? html`<li><span class="rows__name"><a href="/settings/models">Models</a></span><span class="rows__facts">Model endpoints and usage</span></li>
+        <li><span class="rows__name"><a href="/settings/schedule">Schedule</a></span><span class="rows__facts">Instance scheduling</span></li>
+        <li><span class="rows__name"><a href="/settings/instance">Instance</a></span><span class="rows__facts">Instance settings and administration</span></li>
+        <li><span class="rows__name"><a href="/admin">Operator console</a></span></li>` : html``}
+      </ul>`, session));
+  });
   app.post('/logout', async c => {
     await auth.revoke(c.get('session')); sessionCookie(c, config, ''); return c.redirect('/login', 303);
   });
@@ -157,7 +173,7 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
         <ul class="rows">
         <li><span class="rows__name"><a href="/settings/export">Export your data</a></span><span class="rows__facts"><span>Download a zip of your workspace's data.</span></span></li>
         <li><span class="rows__name"><a href="/settings/account/delete">Delete account</a></span><span class="rows__facts"><span>Permanently delete your account and personal data.</span></span></li></ul>
-      </section>`, session));
+      </section><section class="section"><h2>Session</h2><form method="post" action="/logout">${hiddenCsrf(session)}<button>Sign out</button></form></section>`, session));
   });
   app.post('/account', async c => {
     const session = c.get('session'); const form = c.get('form');
