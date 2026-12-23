@@ -8,7 +8,7 @@
 #
 # Variables (can live in the LF_ENV_FILE outside the repository; only the keys listed below are read):
 #   LF_ENV_FILE             env file to read keys from
-#   LF_COMPOSE_FILE         compose file (default: this directory's compose.yaml)
+#   LF_COMPOSE_FILE         compose file, or colon-separated files with their overrides (default: this directory's compose.yaml)
 #   LF_DB_NAME              database name (default lightcone)
 #   LF_BACKUP_DIR           absolute local backup directory (default: ./backups beside this script)
 #   LF_BACKUP_STAMP_FILE    absolute stamp file (default: $LF_BACKUP_DIR/last-good)
@@ -42,12 +42,13 @@ fi
 RECIPIENT=${LF_BACKUP_GPG_RECIPIENT:?Set LF_BACKUP_GPG_RECIPIENT to the public key fingerprint}
 OFFSITE=${LF_BACKUP_OFFSITE:?Set LF_BACKUP_OFFSITE to the off-site rsync target}
 COMPOSE_FILE=${LF_COMPOSE_FILE:-$here/compose.yaml}
+compose_file_args "$COMPOSE_FILE"
 
 compose() {
   if [ -n "${LF_ENV_FILE:-}" ]; then
-    docker compose --env-file "$LF_ENV_FILE" -f "$COMPOSE_FILE" "$@"
+    docker compose --env-file "$LF_ENV_FILE" "${COMPOSE_FILE_ARGS[@]}" "$@"
   else
-    docker compose -f "$COMPOSE_FILE" "$@"
+    docker compose "${COMPOSE_FILE_ARGS[@]}" "$@"
   fi
 }
 

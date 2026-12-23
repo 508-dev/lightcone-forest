@@ -20,11 +20,12 @@ load_env_keys "$LF_ENV_FILE" LF_DB_NAME LF_COMPOSE_FILE LF_DEPLOY_READY_TIMEOUT_
 
 DB_NAME=${LF_DB_NAME:-lightcone}
 COMPOSE_FILE=${LF_COMPOSE_FILE:-$here/compose.yaml}
+compose_file_args "$COMPOSE_FILE"
 WAIT_SECONDS=${LF_DEPLOY_READY_TIMEOUT_SECONDS:-180}
 case "$WAIT_SECONDS" in (*[!0-9]*|'') WAIT_SECONDS=180 ;; esac
 
 compose() {
-  docker compose --env-file "$LF_ENV_FILE" -f "$COMPOSE_FILE" "$@"
+  docker compose --env-file "$LF_ENV_FILE" "${COMPOSE_FILE_ARGS[@]}" "$@"
 }
 
 # Back up before anything changes, except on a first deploy with no db container yet. Only an
@@ -57,7 +58,7 @@ tries=0
 until compose exec -T core node -e "fetch('http://127.0.0.1:47801/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))" >/dev/null 2>&1; do
   tries=$((tries + 1))
   if [ "$tries" -ge $(( (WAIT_SECONDS + 1) / 2 )) ]; then
-    echo "Deploy failed: the core did not become ready within ${WAIT_SECONDS}s. Run: docker compose --env-file \"$LF_ENV_FILE\" -f \"$COMPOSE_FILE\" logs core" >&2
+    echo "Deploy failed: the core did not become ready within ${WAIT_SECONDS}s. Run: docker compose --env-file \"$LF_ENV_FILE\" ${COMPOSE_FILE_ARGS[*]} logs core" >&2
     exit 1
   fi
   sleep 2

@@ -1,0 +1,11 @@
+# Copies the MX host's certificate to the inbound bridge. Install with the timer; see docs/operations.md.
+# Edit the paths to match the checkout and the env file.
+[Unit]
+Description=Copy the newsletter-forwarding MX certificate to the inbound bridge
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+Environment=LF_ENV_FILE=/etc/lightcone-forest/env
+ExecStart=/opt/lightcone-forest/deploy/hosted/sync-mx-cert.sh
