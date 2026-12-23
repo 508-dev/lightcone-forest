@@ -133,15 +133,21 @@ by removing the override from `LF_COMPOSE_FILE` and the three variables, then `u
   that volume. So `deploy/hosted/sync-mx-cert.sh` copies just the MX host's certificate and key into a
   volume of the bridge's own (`mx_cert`), owned by the bridge's unprivileged user (UID 10025), with the
   key at mode 0400, using a throwaway container with no network that mounts Caddy's volume read-only.
-  It does nothing when the files are unchanged. Run it once by hand after Caddy has the certificate,
+  A new pair is first checked (the key must match the certificate; python3's `ssl` module does it), then
+  written into a new release directory, and `current` is switched to it by one atomic rename, so the bridge
+  never sees half of a renewal, also after a crash. The previous release is kept and older ones removed;
+  two syncs at once take turns (`flock`); a pair that does not check out changes nothing. The UID is fixed
+  in the script and in `compose.inbound.yaml`, not a setting. It does nothing when the files are unchanged. Run it once by hand after Caddy has the certificate,
   then daily with the systemd units in `deploy/hosted/systemd/` (edit the two paths and
   `systemctl enable --now lightcone-mx-cert.timer`) or cron; Caddy renews about 30 days before expiry,
-  so daily is plenty. The bridge checks the files' modification times at every STARTTLS and loads a
-  renewed certificate without a restart; if the new pair does not load it keeps the old one and logs
-  `tls-reload`. It refuses to start if the files are missing, so it restarts until the first copy.
+  so daily is plenty. The bridge reads `/mx-cert/current/mx.crt` and `mx.key`, resolves `current` once so both
+  come from one release, and at every STARTTLS notices a switch (or changed files) and loads the new pair
+  without a restart; if a pair does not load it keeps the old one and logs `tls-reload`. It refuses to start
+  if the pair is missing or mismatched, so it restarts until the first copy.
   Senders use STARTTLS opportunistically and most do not check the certificate, but offer one.
   The bridge runs as UID 10025 with a read-only root filesystem, no capabilities,
-  `no-new-privileges`, 256 MB of memory and 128 processes; container port 2525 needs no privilege, and the
+  `no-new-privileges`, 256 MB of memory (the container limit; under the worst mix of hostile messages I could
+  build the bridge peaked at about 160 MB, see below) and 128 processes; container port 2525 needs no privilege, and the
   host's port 25 is published to it.
 
 **Check it** after deploying (from another machine, with a throwaway address on the inbound domain):
@@ -163,13 +169,26 @@ Then create an address on Sources & feeds → Email newsletters and forward a te
 |---|---|
 | Message size (advertised with `SIZE`); bytes dropped inside an over-long line count, and past this plus 4 MiB the connection is closed | 10 MB |
 | Recipients per transaction | 1 (a second distinct RCPT gets `452 4.5.3`; the sender retries it in a new transaction) |
-| Bytes of messages in flight, all connections | 64 MB (`452` at DATA, or `421` and close mid-message) |
+| Bytes of messages in flight, all connections | 32 MB (`452` at DATA, or `421` and close mid-message) |
+| Messages parsed at once, and raw bytes of them | 2, and 10 MB (a larger message is parsed alone); parsing needs about ten times a message's size in memory |
+| MIME parts, nesting depth, header lines and bytes per header block | 200, 8, 500, 100,000 (over any: `554 5.6.0`, nothing posted); checked before the message is parsed |
 | Message text line | 4096 bytes (`554`); command line 1024 bytes (`500`); a NUL byte (`554`) |
 | Connections at once, and per client address | 25, and 3 (`421` over the limit) |
 | Idle between commands, idle while receiving a message, and the whole message (one absolute deadline) | 60 s, 60 s, 300 s |
 | STARTTLS handshake, and the whole connection | 30 s, 30 min |
 | Unknown recipients, and refused commands, per connection | 10, 20 (then `421` and close) |
 | Address answers from the core remembered | no "yes" is ever kept (asked at every RCPT); a "no" for 10 s |
+
+**Memory.** The container limit is 256 MB. The wire bytes of messages being received or handled are
+counted against the in-flight budget (32 MB). Parsing is what multiplies a message in memory (about ten
+times its size for a large HTML or header-heavy message, measured), so it is limited separately: two
+messages and 10 MB of raw text at a time, after a cheap check of the MIME structure that refuses a
+message with too many parts, too deep nesting or too many headers before anything is built. The two
+budgets and `MALLOC_ARENA_MAX=2` (set by the entrypoint and in compose) give the peaks measured with
+`bridges/inbound/test/stress_memory.py`: 25 connections sending near-10 MB hostile messages of five kinds at
+once, **132 to 162 MB** (six runs); 25 connections of 10 MB one-character lines **82 MB**; 25 connections
+of 20,000-part messages **53 MB**. Resets and `421` for the largest messages in these floods are the
+budget doing its job. Raise the container limit before raising any of these limits.
 
 **What is stored, and for how long.** Nothing of a message is stored by the bridge, which keeps it in
 memory until the core has it. For each message received at a forwarding address the core keeps the

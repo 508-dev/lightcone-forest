@@ -693,9 +693,13 @@ missing there is no section on the page and the two inbound endpoints answer 404
   them, and it opens nothing else. The core resolves each recipient to a workspace itself and writes
   as that workspace under the usual row-level security. A message that reaches no active address
   stores nothing. The bridge keeps no "yes", so the next RCPT after a rotation is refused, and a message
-  already in flight is delivered under a shared lock on the address (an advisory lock a rotation or
-  turning off takes exclusively, and a row lock): the rotation waits for the delivery and nothing is
-  delivered once it has returned. The bridge takes one recipient per SMTP transaction, so a final `250`
+  already in flight is delivered in one transaction on one connection (lf_app, scoped to the workspace),
+  which takes the shared advisory lock on the address (a rotation or turning off takes it exclusively until
+  it commits), re-reads the address under row-level security, ingests the item and records the message. The
+  cross-workspace lookup by local part is only a pre-check. A rotation therefore waits for the delivery or
+  finishes first and delivers nothing, and a connection that dies mid-delivery aborts the ingest instead of
+  leaving it committed. `lf_app` may insert a `forwarding_message` row only for its own workspace and that
+  workspace's own address (and cannot update or delete one). The bridge takes one recipient per SMTP transaction, so a final `250`
   speaks for exactly that address.
 - **Confirmations.** Mail services send a confirmation message to a new forwarding address.
   `forwarding_message` keeps the last 10 messages received at an address for 7 days: sender, subject
@@ -704,7 +708,7 @@ missing there is no section on the page and the two inbound endpoints answer 404
   subject is about forwarding and confirming. Such a message is shown on the reader's Email newsletters
   page and is not ingested as a newsletter. Text is shown as plain text and nothing in it becomes a
   link; the core fetches nothing. Rows are read by their own workspace under row-level security
-  (`lf_app` can only select), go with the address when it is rotated or turned off and with the
+  (`lf_app` can select them and insert its own workspace's, nothing more), go with the address when it is rotated or turned off and with the
   workspace, and are purged hourly after 7 days (reads ignore older rows at once).
 - **What the core stores for a forwarded newsletter** is what it stores for an IMAP one: the item
   (text, title, sender, time, link to the web version if the message names one). The HTML is read to
@@ -874,7 +878,9 @@ stack, a container of the same image with Caddy's certificate for the MX host.
 - It takes one recipient per transaction (a second gets `452`, and the sender retries it in a new
   transaction), so a final `250` always covers its only recipient.
 - It caps message size (10 MB, advertised with `SIZE`), line length, concurrent connections and
-  connections per client address, and a byte budget over all messages in flight (64 MB). A message is one
+  connections per client address, a byte budget over all messages in flight (32 MB), a separate budget for how much is parsed at once (two
+  messages, 10 MB of raw text), and MIME limits (200 parts, depth 8, 500 header lines and 100 KB per header
+  block) checked before the email parser runs. A message is one
   bounded buffer, not a list of lines. Every phase has a timeout, and the whole message has one absolute
   deadline that no read can extend. Bytes dropped inside an over-long line count toward the size cutoff.
 - DATA follows RFC 5321: dot-unstuffing, and only CRLF ends a line, so a bare LF or CR refuses the
@@ -916,7 +922,8 @@ They also run as a standalone program that pushes through the ingest API with a 
 - **Packaging:** a `Dockerfile` on `node:22-slim` (with Python for the IMAP bridge), run as a
   non-root user; `compose.yaml` with Postgres, the core and Caddy. Newsletter forwarding is an optional
   override, `compose.inbound.yaml`, that adds the bridge as a user with no privileges and no access to
-  Caddy's storage; `sync-mx-cert.sh` hands it only the MX certificate. The entrypoint bootstraps roles,
+  Caddy's storage; `sync-mx-cert.sh` hands it only the MX certificate, as a checked pair in a new release directory behind an
+  atomically switched `current` symlink. The entrypoint bootstraps roles,
   runs migrations, then drops the superuser password.
 - **Monorepo:** a pnpm workspace with `apps/core`, `apps/browser-extension`, `packages/schema`
   and `bridges/*`.
