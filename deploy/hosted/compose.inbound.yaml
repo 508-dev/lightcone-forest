@@ -15,7 +15,7 @@
 # (10025), with a read-only root filesystem, no capabilities and a memory limit. It listens on 2525 inside
 # the container, which needs no privilege; the host's port 25 is published to it. It has no access to
 # Caddy's data: sync-mx-cert.sh copies only the MX host's certificate and key into the mx_cert volume,
-# owned by that user, and the bridge mounts that volume read-only.
+# owned by that user (the UID is fixed here and in sync-mx-cert.sh), and the bridge mounts that volume read-only.
 services:
   inbound:
     image: ${LF_IMAGE:-ghcr.io/508-dev/lightcone-forest:0.1.0}
@@ -45,8 +45,9 @@ services:
       LF_INBOUND_CORE_URL: http://core:47801
       LF_INBOUND_BIND: 0.0.0.0
       LF_INBOUND_PORT: "2525"
-      LF_INBOUND_TLS_CERT_FILE: /mx-cert/mx.crt
-      LF_INBOUND_TLS_KEY_FILE: /mx-cert/mx.key
+      MALLOC_ARENA_MAX: "2"
+      LF_INBOUND_TLS_CERT_FILE: /mx-cert/current/mx.crt
+      LF_INBOUND_TLS_KEY_FILE: /mx-cert/current/mx.key
     ports:
       - "25:2525"
     volumes:
