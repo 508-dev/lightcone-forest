@@ -129,14 +129,14 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <p>One place for accounts, plan usage and instance health. It shows counts, dates, statuses and account emails only,
         never what readers read. Times are UTC. <a href="/admin/accounts">Manage accounts</a>.</p>
       <section class="section" id="health-queue" aria-labelledby="health-queue-heading"><h2 id="health-queue-heading">Queue</h2>
-        ${queue.rows.length ? html`<table class="table console-table"><caption>Waiting jobs by task</caption>
+        ${queue.rows.length ? html`<table class="table"><caption>Waiting jobs by task</caption>
           <thead><tr><th scope="col">Task</th><th scope="col">Waiting</th><th scope="col">Oldest waiting</th></tr></thead>
           <tbody>${join(queue.rows.map(row => html`<tr><th scope="row">${row.task}</th><td class="num" data-label="Waiting">${row.waiting}</td><td data-label="Oldest waiting">${localTime(row.oldest_at, 'UTC')}</td></tr>`))}</tbody>
         </table>` : html`<p>No waiting jobs.</p>`}
         <p>Oldest waiting job: ${queue.oldest ? html`${queue.oldest.task}, waiting since ${localTime(queue.oldest.at, 'UTC')}` : html`none`}.</p>
       </section>
       <section class="section" id="health-runs" aria-labelledby="health-runs-heading"><h2 id="health-runs-heading">Runs in the last 24 hours</h2>
-        ${runs.length ? html`<table class="table console-table"><caption>Pipeline runs by status</caption>
+        ${runs.length ? html`<table class="table"><caption>Pipeline runs by status</caption>
           <thead><tr><th scope="col">Status</th><th scope="col">Runs</th></tr></thead>
           <tbody>${join(runs.map(row => html`<tr><th scope="row">${row.status}</th><td class="num" data-label="Runs">${row.count}</td></tr>`))}</tbody>
         </table>` : html`<p>No runs in the last 24 hours.</p>`}
@@ -149,7 +149,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         ${otherHostCount ? html`<p>${otherHostCount} other host${otherHostCount === 1 ? '' : 's'}.</p>` : html``}
       </section>
       <section class="section" id="health-models" aria-labelledby="health-models-heading"><h2 id="health-models-heading">Model errors in the last 24 hours</h2>
-        ${errors.length ? html`<table class="table console-table"><caption>Model errors by code</caption>
+        ${errors.length ? html`<table class="table"><caption>Model errors by code</caption>
           <thead><tr><th scope="col">Code</th><th scope="col">Errors</th></tr></thead>
           <tbody>${join(errors.map(row => html`<tr><th scope="row">${row.code}</th><td class="num" data-label="Errors">${row.count}</td></tr>`))}</tbody>
         </table>` : html`<p>No model errors in the last 24 hours.</p>`}
@@ -159,7 +159,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           request is made. A host is named only when shared-source evidence (never a personal source) crosses the threshold and
           at least 3 workspaces follow a source on the host, or it was reached through Hacker News; other shared hosts are
           counted only, and hosts known only from personal sources are neither named nor counted.</p>
-        ${namedBlocked.length ? html`<table class="table console-table"><caption>Hosts currently blocked or refused</caption>
+        ${namedBlocked.length ? html`<table class="table"><caption>Hosts currently blocked or refused</caption>
           <thead><tr><th scope="col">Host</th><th scope="col">Reason</th><th scope="col">Until</th></tr></thead>
           <tbody>${join(namedBlocked.map(host => html`<tr><th scope="row">${host.host}</th><td data-label="Reason">${host.reason}</td><td data-label="Until">${localTime(new Date(host.until), 'UTC')}</td></tr>`))}</tbody>
         </table>` : blocked.length ? html`<p>No named blocked hosts.</p>` : html`<p>No hosts are currently blocked.</p>`}
@@ -167,7 +167,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       </section>
       <section class="section" id="health-limits" aria-labelledby="health-limits-heading"><h2 id="health-limits-heading">Signup and global mail caps in the last 24 hours</h2>
         <p>Counts of requests refused by the global signup cap and by each mail kind's global hourly cap. No addresses are stored.</p>
-        ${limitHits.length ? html`<table class="table console-table"><caption>Cap hits in the last 24 hours</caption>
+        ${limitHits.length ? html`<table class="table"><caption>Cap hits in the last 24 hours</caption>
           <thead><tr><th scope="col">Cap</th><th scope="col">Hits</th><th scope="col">Last hit</th></tr></thead>
           <tbody>${join(limitHits.map(row => html`<tr><th scope="row">${row.kind === 'signup-cap' ? 'Signup cap' : row.kind.startsWith('mail-cap:') ? `Global mail cap: ${row.kind.slice('mail-cap:'.length)}` : row.kind}</th><td>${row.count}</td><td>${localTime(row.last_at, 'UTC')}</td></tr>`))}</tbody>
         </table>` : html`<p>No signup or global mail caps were hit in the last 24 hours.</p>`}
@@ -177,14 +177,14 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       </section>
       <section class="section" id="health-errors" aria-labelledby="health-errors-heading"><h2 id="health-errors-heading">Recorded errors in the last 24 hours</h2>
         <p>Unexpected errors with a time, a place, a sanitised code and stack frames only; no message text or reader data is stored. Kept for 14 days.</p>
-        ${errorGroups.length ? html`<table class="table console-table"><caption>Recorded errors by code</caption>
+        ${errorGroups.length ? html`<table class="table"><caption>Recorded errors by code</caption>
           <thead><tr><th scope="col">Code</th><th scope="col">Count</th><th scope="col">Last</th></tr></thead>
           <tbody>${join(errorGroups.map(row => html`<tr><th scope="row">${row.code}</th><td class="num" data-label="Count">${row.count}</td><td data-label="Last">${localTime(row.last_at, 'UTC')}</td></tr>`))}</tbody>
         </table>` : html`<p>No recorded errors in the last 24 hours.</p>`}
       </section>
       <section class="section" id="action-log" aria-labelledby="action-log-heading"><h2 id="action-log-heading">Action log</h2>
         <p>The 50 most recent operator actions.</p>
-        ${actions.length ? html`<table class="table console-table"><caption>Operator actions</caption>
+        ${actions.length ? html`<table class="table"><caption>Operator actions</caption>
           <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">What</th><th scope="col">Account</th><th scope="col">Note</th></tr></thead>
           <tbody>${join(actionRows)}</tbody></table>` : html`<p>No operator actions yet.</p>`}
       </section>`, session));
@@ -224,7 +224,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <input type="hidden" name="sort" value="${q.sort}"><input type="hidden" name="dir" value="${q.dir}">
         <button class="btn btn--text">Export CSV</button>
       </form>
-      ${result.rows.length ? html`<table class="table console-table"><caption>Accounts</caption>
+      ${result.rows.length ? html`<table class="table"><caption>Accounts</caption>
         <thead><tr>
           <th scope="col">${sortHeader(q, 'email', 'Email')}</th>
           <th scope="col">${sortHeader(q, 'created', 'Created')}</th>
@@ -322,12 +322,12 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <section class="section" id="usage" aria-labelledby="usage-heading"><h2 id="usage-heading">Usage</h2>
         <p>Plan <strong>${view.usage.plan}</strong>. Today is ${view.usage.day} in ${view.usage.timezone}.
           Daily limits reset ${localTime(view.usage.dayEnd, view.usage.timezone)}.</p>
-        <table class="table console-table"><caption>Plan limits and usage</caption>
+        <table class="table"><caption>Plan limits and usage</caption>
           <thead><tr><th scope="col">Limit</th><th scope="col">Used</th><th scope="col">Resets</th></tr></thead>
           <tbody>${join(usageRows)}</tbody></table>
       </section>
       <section class="section" id="runs" aria-labelledby="runs-heading"><h2 id="runs-heading">Recent runs</h2>
-        ${runRows.length ? html`<table class="table console-table"><caption>Recent pipeline runs (status, date and step names only)</caption>
+        ${runRows.length ? html`<table class="table"><caption>Recent pipeline runs (status, date and step names only)</caption>
           <thead><tr><th scope="col">Date</th><th scope="col">Status</th><th scope="col">Steps</th></tr></thead>
           <tbody>${join(runRows)}</tbody></table>` : html`<p>No runs yet.</p>`}
       </section>`, session));
@@ -424,7 +424,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <form id="invite-selected" method="post" action="/admin/waitlist/invite">${hiddenCsrf(session)}
         <div class="actions"><button class="btn btn--primary" name="mode" value="selected">Invite selected</button></div>
       </form>
-      <table class="table console-table"><caption>Waitlist entries</caption>
+      <table class="table"><caption>Waitlist entries</caption>
         <thead><tr><th scope="col">Select</th><th scope="col">Email</th><th scope="col">Added</th><th scope="col">Confirmed</th><th scope="col">Invited</th><th scope="col">Remove</th></tr></thead>
         <tbody>${join(rows)}</tbody></table></section>
       <section class="section" aria-labelledby="oldest-heading"><h2 id="oldest-heading">Invite in order</h2>

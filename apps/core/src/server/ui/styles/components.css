@@ -15,7 +15,7 @@
 .btn, button {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--s-2);
   min-block-size: var(--target);
-  padding: 0 var(--s-5);
+  padding: var(--s-2) var(--s-5);
   font: inherit; font-size: 1.0625rem; font-weight: 600; line-height: 1.2;
   color: var(--ink); background: transparent;
   border: 2px solid var(--control-border); border-radius: var(--radius);
@@ -25,7 +25,7 @@
 .btn--primary { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
 .btn--primary:hover { color: var(--on-accent); background: color-mix(in srgb, var(--accent) 86%, var(--ink)); border-color: color-mix(in srgb, var(--accent) 86%, var(--ink)); }
 .btn--big { min-block-size: 3.25rem; padding-inline: var(--s-6); font-size: 1.1875rem; }
-.btn--sm { min-block-size: var(--target-min); padding-inline: var(--s-3); font-size: var(--fs-meta); }
+.btn--sm { min-block-size: var(--target-min); padding: var(--s-1) var(--s-3); font-size: var(--fs-meta); }
 @media (pointer: coarse) { .btn--sm { min-block-size: var(--target); } }
 .btn--text {
   color: var(--link); border-color: transparent;
@@ -82,7 +82,10 @@ select { appearance: none; padding-inline-end: 2.25rem;
 fieldset { border: 0; padding: 0; margin: 0; min-inline-size: 0; }
 legend { padding: 0; margin-block-end: var(--s-3); font-weight: 700; font-size: var(--fs-label); font-variant-caps: all-small-caps; letter-spacing: 0.14em; }
 /* A button or an action row under a field, a choice or a group sits a clear line below it. */
-:is(.field, .choice, .choices, fieldset) + :is(button, .btn, .actions) { margin-block-start: var(--s-4); }
+:is(.field, .choice, .choices, fieldset, details, label, section) + :is(button, .btn, .actions) { margin-block-start: var(--s-4); }
+.field > .btn--text { justify-self: start; margin-inline-start: calc(var(--s-2) * -1); margin-block-start: 0; }
+/* Children of a grid that sets its own gap take no flow margin. */
+.field > *, .choice > *, .step > *, .out > *, .rows > li > *, .kv > div > *, .votes > * { margin-block: 0; }
 form > fieldset { padding-block-start: var(--s-2); }
 form > fieldset + fieldset, form > .field + fieldset, form > fieldset + .field { margin-block-start: var(--s-6); }
 .table input:not([type="checkbox"], [type="radio"]), .table select { min-block-size: var(--target-min); padding-block: var(--s-1); }
@@ -110,19 +113,21 @@ form > fieldset + fieldset, form > .field + fieldset, form > fieldset + .field {
 /* Inside a table or a dense row the card loses its box but keeps its hit area. */
 .choice--plain { padding: var(--s-1) 0; border: 0; background: none; min-block-size: var(--target-min); align-items: center; }
 .choice--plain:hover { background: none; }
-.choice--plain:has(input:checked) { background: none; box-shadow: none; }
+.choice--plain:has(input:checked), .choice--plain:has(input:disabled) { background: none; box-shadow: none; border-color: transparent; }
 .choice--plain input { margin: 0; grid-row: auto; }
 
 /* ── Notices ─────────────────────────────────────────────────────────────
  * Colour never carries the meaning alone: each kind has a glyph (CSS only) and a left bar.
  * An empty state is a plain .notice with one next action. */
 .notice {
-  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--s-1) var(--s-3);
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-1) var(--s-3);
   padding: var(--s-4); border-inline-start: 5px solid var(--hairline);
   background: var(--paper-2); border-radius: var(--radius);
 }
 .notice::before { grid-row: 1 / span 6; font-weight: 700; line-height: 1.55; color: var(--muted); }
-.notice > * { grid-column: 2; max-inline-size: none; }
+.notice > * { max-inline-size: none; }
+.notice[class*="notice--"] { grid-template-columns: auto minmax(0, 1fr); }
+.notice[class*="notice--"] > * { grid-column: 2; }
 .notice > :is(p, ul, ol, pre, details, form, .actions) { color: var(--ink-2); }
 .notice > :is(h2, h3) { font-family: var(--font-text); font-size: var(--fs-h4); font-weight: 650; color: var(--ink); }
 .notice > .actions { margin-block-start: var(--s-2); }
@@ -179,7 +184,7 @@ details[open] > summary::before { transform: translateY(-0.2em) rotate(45deg); }
 .disclosure > summary { display: flex; align-items: center; min-block-size: var(--target); padding-block: var(--s-2); font-weight: 600; }
 .disclosure > summary .muted { margin-inline-start: auto; font-weight: 400; font-size: var(--fs-meta); padding-inline-start: var(--s-3); }
 .disclosure > :not(summary) { padding-block-end: var(--s-4); }
-.disclosure + .disclosure { border-block-start: 0; }
+.disclosure + .disclosure { border-block-start: 0; margin-block-start: 0; }
 
 /* ── Tables become stacked lists below 40em ────────────────────────────── */
 .table { inline-size: 100%; border-collapse: collapse; font-size: var(--fs-small); }
@@ -187,6 +192,7 @@ details[open] > summary::before { transform: translateY(-0.2em) rotate(45deg); }
 .table thead th { font-size: var(--fs-label); font-weight: 600; font-variant-caps: all-small-caps; letter-spacing: var(--tracking-caps); color: var(--muted); border-block-end-color: var(--rule); }
 .table tbody th { font-weight: 600; }
 .table .num { text-align: end; }
+.table thead th a { overflow-wrap: normal; white-space: nowrap; }
 .table caption { text-align: start; color: var(--muted); font-size: var(--fs-meta); padding-block-end: var(--s-2); }
 @media (max-width: 40em) {
   .table thead { position: absolute; clip-path: inset(50%); inline-size: 1px; block-size: 1px; overflow: hidden; }
@@ -194,12 +200,13 @@ details[open] > summary::before { transform: translateY(-0.2em) rotate(45deg); }
   .table tr { padding-block: var(--s-3); border-block-end: 1px solid var(--hairline); }
   .table th, .table td { border: 0; padding: var(--s-1) 0; }
   .table .num { text-align: start; }
-  .table td[data-label]:has(> .field, > .choice)::before { content: none; }
+  .table td[data-label]:has(> .field, > .choice)::before, .table td[data-label]:empty::before { content: none; }
   .table td[data-label]::before { content: attr(data-label) ": "; font-weight: 600; color: var(--muted); font-size: var(--fs-meta); }
 }
 
 /* Key–value rows: a setting's label, its value and one quiet action. */
 .kv { border-block-start: 3px solid var(--rule); }
+.section > h2 + :is(.kv, .rows) { border-block-start: 0; }
 .kv > div { display: grid; grid-template-columns: minmax(0, 12rem) minmax(0, 1fr) auto; gap: var(--s-1) var(--s-4); align-items: baseline; padding-block: var(--s-3); border-block-end: 1px solid var(--hairline); }
 .kv dt { font-weight: 600; font-size: var(--fs-small); }
 .kv dd { margin: 0; overflow-wrap: anywhere; }
@@ -264,7 +271,7 @@ details[open] > summary::before { transform: translateY(-0.2em) rotate(45deg); }
 .vote[aria-pressed="true"] { color: var(--ink); background: var(--accent-wash); border-color: var(--accent); font-weight: 600; }
 .vote[aria-pressed="true"]::before { content: "\2713" / ""; color: var(--accent); }
 .vote[aria-busy="true"] { color: var(--muted); cursor: progress; }
-@media (max-width: 40em), (pointer: coarse) { .vote { min-block-size: var(--target); } }
+@media (max-width: 40em), (pointer: coarse) { .vote, .tune > summary { min-block-size: var(--target); } }
 
 /* Theme tuning: behind a disclosure, so a story shows two controls, never eight. */
 .tune > summary { display: inline-flex; align-items: center; min-block-size: var(--target-min); font-size: var(--fs-meta); font-weight: 500; color: var(--ink-2); }
@@ -315,7 +322,8 @@ details[open] > summary::before { transform: translateY(-0.2em) rotate(45deg); }
 .brief__acts .vote:hover { color: var(--ink); }
 
 /* ── The confirmation page: the heading names the target; one danger action, one way out ─ */
-.confirm { max-inline-size: var(--narrow); display: grid; gap: var(--s-4); }
+.confirm { max-inline-size: var(--narrow); display: grid; justify-items: start; gap: var(--s-4); }
+.confirm form[method="dialog"] { display: contents; }
 .confirm .btn--danger { color: var(--paper); background: var(--err); }
 .confirm .btn--danger:hover { background: color-mix(in srgb, var(--err) 86%, var(--ink)); }
 

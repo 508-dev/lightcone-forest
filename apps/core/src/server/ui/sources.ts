@@ -101,7 +101,7 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <button class="btn btn--sm" name="direction" value="up" ${index===0?html`disabled`:html``} aria-label="Move ${folder || 'Feeds'} up">↑ Up</button>
       <button class="btn btn--sm" name="direction" value="down" ${index===folders.length-1?html`disabled`:html``} aria-label="Move ${folder || 'Feeds'} down">↓ Down</button></form>
       <form data-swap="#main" method="post" action="/sources/folders/rename">${hiddenCsrf(session)}<input type="hidden" name="folder" value="${folder}">
-      <div class="field"><label for="rename-${index}">Rename folder</label><input id="rename-${index}" name="name" value="${folder}" maxlength="200" ${invalid(`rename-${index}`,flash.errors)}>${fieldError(`rename-${index}`,flash.errors)}</div><input type="hidden" name="errorField" value="rename-${index}"><button class="btn btn--sm">Rename</button></form>
+      <input type="hidden" name="errorField" value="rename-${index}"><div class="field"><label for="rename-${index}">Rename folder</label><input id="rename-${index}" name="name" value="${folder}" maxlength="200" ${invalid(`rename-${index}`,flash.errors)}>${fieldError(`rename-${index}`,flash.errors)}</div><button class="btn btn--sm">Rename</button></form>
       ${feedTable(rows.filter(r=>r.kind==='rss'&&!r.ended_at&&(r.folder ?? '')===folder).map(r=>feedRow(r,session,settings.timezone,folders,flash.errors)))}</section>`);
     return c.html(page('Sources & feeds',html`${notices(flash)}
       ${packs.length ? html`<section class="section source-packs" id="starter-packs" aria-labelledby="starter-packs-heading"><h2 id="starter-packs-heading">Starter packs</h2>
@@ -128,7 +128,7 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       ${join(groups)}${!rows.length?html`<div class="notice"><p>No sources yet. ${packs.length?'Choose a starter pack above, add a feed':'Add a feed'} or import an OPML file to get started.</p><p class="actions"><a class="btn btn--primary" href="#add-feed">Add a feed</a></p></div>`:html``}
       ${rows.some(r=>r.platform==='email'&&!r.ended_at)?html`<section class="section"><h2>Newsletters</h2>${feedTable(rows.filter(r=>r.platform==='email'&&!r.ended_at).map(r=>feedRow(r,session,settings.timezone,folders)))}</section>`:html``}
       ${rows.some(r=>r.platform==='reddit')?html`<section class="section"><h2>Reddit</h2>${feedTable(rows.filter(r=>r.platform==='reddit').map(r=>feedRow(r,session,settings.timezone,folders)))}</section>`:html``}
-      <section class="section"><h2>Unsubscribed</h2>${feedTable(rows.filter(r=>r.kind==='rss'&&r.ended_at).map(r=>feedRow(r,session,settings.timezone,folders)))}</section>`,session));
+      ${rows.some(r=>r.kind==='rss'&&r.ended_at)?html`<section class="section"><h2>Unsubscribed</h2>${feedTable(rows.filter(r=>r.kind==='rss'&&r.ended_at).map(r=>feedRow(r,session,settings.timezone,folders)))}</section>`:html``}`,session));
   });
   app.post('/sources/hn/subscribe',async c=> {
     await ctx.actions.subscribeHn(c.get('session'));

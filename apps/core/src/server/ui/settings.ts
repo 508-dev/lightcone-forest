@@ -113,9 +113,9 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       else if(key==='edition.timezone') {
         const zones=[...new Set(['UTC',...Intl.supportedValuesOf('timeZone'),String(value)])].sort();
         input=html`<select id="${key}" name="${key}" ${invalid(key,errors)}>${join(zones.map(v=>html`<option value="${v}" ${v===value?html`selected`:html``}>${v}</option>`))}</select>`;
-      } else if(BOOLEAN_KEYS.includes(key)) return html`<div class="field settings-field"><label class="choice" for="${key}"><input id="${key}" name="${key}" type="checkbox" value="true" ${value===true||value==='true'?html`checked`:html``} ${invalid(key,errors)}><span class="choice__title">${label}</span></label>${fieldError(key,errors)}${resetButton(key,label)}</div>`;
+      } else if(BOOLEAN_KEYS.includes(key)) return html`<div class="field"><label class="choice" for="${key}"><input id="${key}" name="${key}" type="checkbox" value="true" ${value===true||value==='true'?html`checked`:html``} ${invalid(key,errors)}><span class="choice__title">${label}</span></label>${fieldError(key,errors)}${resetButton(key,label)}</div>`;
       else input=html`<input id="${key}" name="${key}" type="number" value="${value}" step="${INTEGER_KEYS.includes(key)?'1':'any'}" required ${invalid(key,errors)}>`;
-      return html`<div class="field settings-field"><label for="${key}">${label}</label>${input}${fieldError(key,errors)}${key==='edition.word_budget'&&Number.isFinite(Number(value))&&Number(value)>0?html`<p class="hint">About ${Math.max(1,Math.ceil(Number(value)/230))} minutes at this budget.</p>`:html``} ${resetButton(key,label)}</div>`;
+      return html`<div class="field"><label for="${key}">${label}</label>${input}${fieldError(key,errors)}${key==='edition.word_budget'&&Number.isFinite(Number(value))&&Number(value)>0?html`<p class="hint">About ${Math.max(1,Math.ceil(Number(value)/230))} minutes at this budget.</p>`:html``} ${resetButton(key,label)}</div>`;
     };
     const weights=values['edition.section_weights'] as Record<string,number>;
     const feedWeights=values['social.feed_weights'] as Record<string,number>;
@@ -162,7 +162,7 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       <button class="btn btn--primary">Save settings</button></form>
       <section class="section"><h2>Preview</h2><p>Uses saved settings and existing enrichments. No fetching, model calls or edition is saved. Links are plain text.</p>
       <form data-swap="#main" method="post" action="/settings/edition/preview">${hiddenCsrf(session)}<div class="field"><label for="day">Edition date</label><input id="day" name="day" type="date" value="${day}" required ${invalid('day',errors)}>${fieldError('day',errors)}</div><button>Build preview</button></form>
-      ${flash.previewDay?html`<div class="preview">${preview?raw(preview):html`<p>No stories are available for this date.</p>`}</div>`:html``}</section>
+      ${flash.previewDay?html`<div class="preview edition">${preview?raw(preview):html`<p>No stories are available for this date.</p>`}</div>`:html``}</section>
       <section class="section" id="muted-topics" aria-labelledby="muted-heading"><h2 id="muted-heading">Muted topics</h2>
       <p>A muted topic, and topics close to it, no longer appear under “Among people you follow”. Muting never changes how stories are ranked.</p>
       ${data.mutes.length?html`<ul>${join(data.mutes.map(m=>html`<li>${m.title} · muted ${localTime(m.created_at,String(values['edition.timezone']))}

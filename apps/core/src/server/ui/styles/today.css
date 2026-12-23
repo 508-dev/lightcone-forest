@@ -5,7 +5,7 @@
 /* ── Run progress: one row per step, a badge and plain words ───────────── */
 #run-progress { margin-block-start: var(--s-7); display: grid; gap: var(--s-3); justify-items: start; }
 #run-progress > h2 { font-size: var(--fs-h3); }
-#run-progress [data-result] { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) var(--s-2); }
+#run-progress [data-result] .badge { margin-inline-end: var(--s-2); }
 .steps { display: grid; inline-size: 100%; border-block-start: 3px solid var(--rule); }
 .step { display: grid; gap: var(--s-1); padding: var(--s-3); border-block-end: 1px solid var(--hairline); border-inline-start: 4px solid transparent; }
 .step__name { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-3); font-weight: 600; max-inline-size: none; }

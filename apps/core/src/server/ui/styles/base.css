@@ -55,6 +55,8 @@ h1, h2, h3, h4, h5, h6 {
 p, ul, ol, dl, figure, blockquote, pre { margin: 0; }
 p { max-inline-size: 42rem; }
 ul, ol { padding: 0; list-style: none; }
+/* Plain lists in prose keep their bullets; classed lists (rows, nav, steps) are laid out by their component. */
+main :where(:not(.notice, .edition, .trace, .tune, nav)) > ul:not([class]) { list-style: disc; padding-inline-start: 1.25em; display: grid; gap: var(--s-2); }
 img, svg { max-inline-size: 100%; display: block; }
 hr { border: 0; border-block-start: 1px solid var(--hairline); margin-block: var(--s-5); }
 
@@ -201,8 +203,8 @@ pre code { font-size: 1em; }
 .lede { font-size: 1.1875rem; color: var(--ink-2); max-inline-size: 40rem; }
 /* Default flow in a page: blocks that follow each other are a line apart, and a heading sits further from
  * what is above it. Zero-ish specificity: any component rule that sets a margin wins. */
-main :where(p, ul, ol, dl, pre, form, fieldset, details, table, .notice, .choices, .actions, .field)
-  + :where(p, ul, ol, dl, pre, form, fieldset, details, table, .notice, .choices, .actions, .field) { margin-block-start: var(--s-4); }
+main :where(p, ul, ol, dl, pre, form, fieldset, details, table, section, .notice, .choice, .choices, .actions, .field)
+  + :where(p, ul, ol, dl, pre, form, fieldset, details, table, section, .notice, .choice, .choices, .actions, .field) { margin-block-start: var(--s-4); }
 main :where(p, ul, ol, dl, pre, form, fieldset, details, table, .notice, .choices, .actions, .field)
   + :where(h2, h3, h4) { margin-block-start: var(--s-6); }
 .stack > * + * { margin-block-start: var(--s-4); }
