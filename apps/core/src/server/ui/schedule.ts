@@ -1,6 +1,5 @@
 import type { Hono } from 'hono';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
-import { UiForbidden } from './system-actions.ts';
 import { html, join, page, notices, invalid, fieldError, settingsSubnav, type Html } from './html.ts';
 import { localTime } from './time.ts';
 import { addDays, DEFAULT_TIME, MAX_LEAD_MINUTES } from '../../schedule.ts';
@@ -22,31 +21,6 @@ export function nextEditionText(schedule: { enabled: boolean; timezone: string; 
 }
 
 export function scheduleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
-  app.get('/settings/my-schedule', async c => {
-    const session = c.get('session');
-    if (!await ctx.actions.readerSchedulesEnabled(session)) throw new UiForbidden();
-    const schedule = await ctx.actions.scheduleFor(session);
-    const flash = await ctx.auth.takeFlash(session);
-    const usage = await ctx.actions.usageView(session);
-    return c.html(page('My schedule', html`${settingsSubnav(session, 'my-schedule', { readerSchedules: true, usage: !!usage })}${notices(flash)}
-      <p>Make yesterday's edition every day in your workspace's time zone.</p>
-      <form method="post">${hiddenCsrf(session)}
-        <label class="choice" for="enabled"><input id="enabled" name="enabled" type="checkbox" value="1" ${schedule?.enabled ? html`checked` : html``}><span class="choice__title">Make the edition every day</span></label>
-        <div class="field"><label for="time">Time (${schedule?.timezone ?? 'UTC'})</label>
-        <input id="time" name="time" type="time" required value="${schedule?.local_time ?? DEFAULT_TIME}" ${invalid('time', flash.errors)}>${fieldError('time', flash.errors)}</div>
-        <button class="btn btn--primary">Save</button></form><p>${nextEditionText(schedule, ctx.actions.jobsEnabled())}</p>`, session));
-  });
-  app.post('/settings/my-schedule', async c => {
-    const session = c.get('session'), form = c.get('form');
-    try {
-      await ctx.actions.saveOwnSchedule(session, { enabled: formText(form, 'enabled') === '1', time: formText(form, 'time') });
-      await ctx.auth.flash(session, { message: 'Schedule saved.' });
-    } catch (error) {
-      if (!(error instanceof Error) || !/^Enter a time such as/.test(error.message)) throw error;
-      await ctx.auth.flash(session, { errors: { time: error.message } });
-    }
-    return c.redirect('/settings/my-schedule', 303);
-  });
   app.get('/settings/schedule', async (c) => {
     const session = c.get('session');
     const flash = await ctx.auth.takeFlash(session);

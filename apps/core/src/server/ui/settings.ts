@@ -9,9 +9,8 @@ import { validateDay } from '../../edition/window.ts';
 import { sourceRows, type SourceRow } from './sources.ts';
 import { DEFAULT_FEED_WEIGHTS } from '../../signals/load.ts';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
-import { html, raw, join, page, notices, invalid, fieldError, callout, settingsSubnav, type Html } from './html.ts';
+import { html, raw, join, page, notices, invalid, fieldError, settingsSubnav, type Html } from './html.ts';
 import { UiNotFound } from './system-actions.ts';
-import { plainMailFailure } from '../../mail/send.ts';
 
 export const labels: Record<string,string> = {
   'interests.min_support':'Minimum supporting clicks','interests.cluster_threshold':'Click grouping closeness',
@@ -127,7 +126,6 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
     const preview=flash.previewDay ? await ctx.actions.preview(session,flash.previewDay) : undefined;
     const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
     const usage = await ctx.actions.usageView(session);
-    const editionMail = await ctx.actions.editionMailSettings(session);
     return c.html(page('Edition settings',html`${settingsSubnav(session, 'edition', { readerSchedules, usage: !!usage })}${notices(flash)}
       <form class="manage-form" id="edition-top" data-swap="#main" method="post" action="/settings/edition">${hiddenCsrf(session)}
       <fieldset><legend>Length</legend>${field('edition.word_budget')}${field('edition.min_leads')}${field('edition.max_leads')}<p class="small muted">A tight budget may produce fewer leads than the minimum.</p></fieldset>
@@ -168,15 +166,6 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       ${join(['edition.weight.engagement','edition.weight.story','edition.weight.theme','scoring.coverage','scoring.min_similarity'].map(field))}</fieldset></details>
       <details class="disclosure"><summary>Interest proposals (advanced)</summary><p>Minimum support keeps small groups as clicks. Similarity settings depend on your embedding model; higher values require closer matches.</p>${join(['interests.min_support','interests.cluster_threshold','interests.grounding_floor','interests.match_threshold'].map(field))}</details>
       <div class="actions"><button class="btn btn--primary">Save settings</button></div></form>
-      <section class="section" id="edition-mail" aria-labelledby="edition-mail-heading"><h2 id="edition-mail-heading">Editions by email</h2>
-      ${editionMail ? html`<p>Get each new scheduled edition by email, sent to ${editionMail.email}. Manual builds are not sent by email.</p>
-      ${editionMail.errorCode ? html`<div id="edition-mail-error">${callout('warn', html`<p>Edition email was turned off: ${plainMailFailure(editionMail.errorCode)}</p>
-      ${editionMail.canEnable ? html`<div class="actions"><form method="post" action="/settings/edition/email">${hiddenCsrf(session)}<input type="hidden" name="enabled" value="1"><button class="btn" type="submit">Turn edition email back on</button></form></div>` : html``}`, 'status')}</div>` : html``}
-      <form data-swap="#main" method="post" action="/settings/edition/email">${hiddenCsrf(session)}
-      <div class="field"><label class="choice" for="edition-mail-enabled"><input id="edition-mail-enabled" name="enabled" type="checkbox" value="1" ${editionMail.enabled ? html`checked` : html``} ${editionMail.canEnable ? html`` : html`disabled`} aria-describedby="edition-mail-reason"><span class="choice__title">Send each new edition by email</span></label>
-      <p class="hint" id="edition-mail-reason">${editionMail.reason ?? 'Edition mail has no tracking pixels or images, and links go straight to the site.'}</p></div>
-      <div class="actions"><button class="btn" ${editionMail.canEnable ? html`` : html`disabled`}>Save email setting</button></div></form>` : html``}
-      </section>
       <section class="section"><h2>Preview</h2><p>Uses saved settings and existing enrichments. No fetching, model calls or edition is saved. Links are plain text.</p>
       <form class="manage-inline-form" data-swap="#main" method="post" action="/settings/edition/preview">${hiddenCsrf(session)}<div class="field"><label for="day">Edition date</label><input id="day" name="day" type="date" value="${day}" required ${invalid('day',errors)}>${fieldError('day',errors)}</div><button class="btn">Build preview</button></form>
       ${flash.previewDay?html`<div class="preview edition">${preview?raw(preview):html`<div class="notice"><p>No stories are available for this date. Try another date.</p><p class="actions"><a class="btn btn--text btn--sm" href="#day">Choose another date</a></p></div>`}</div>`:html``}</section>
@@ -250,14 +239,6 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
     if(Object.keys(errors).length) await ctx.auth.flash(session,{errors,values});
     else await ctx.auth.flash(session,{message:reset?'Default restored.':'Edition settings saved.'});
     return c.redirect('/settings/edition',303);
-  });
-  app.post('/settings/edition/email',async c=>{
-    const session=c.get('session');
-    const enabled=formText(c.get('form'),'enabled')==='1';
-    const result=await ctx.actions.saveEditionMailSetting(session,enabled);
-    if(result.ok) await ctx.auth.flash(session,{message:enabled?'Editions by email are on.':'Editions by email are off.'});
-    else await ctx.auth.flash(session,{errors:{'edition-mail-enabled':result.error}});
-    return c.redirect('/settings/edition#edition-mail',303);
   });
   app.post('/settings/edition/mutes/:id/unmute',async c=>{
     const session=c.get('session');
