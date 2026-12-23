@@ -8,7 +8,7 @@ import { ExportImportError, MAX_IMPORT_ZIP_BYTES } from '../../account/import.ts
 import { UiForbidden } from './system-actions.ts';
 import { LIMIT_KEYS, LIMIT_LABELS } from '../../quotas.ts';
 
-const labels = { signup: 'Signup', billing: 'Billing', quotas: 'Quotas', reader_schedules: 'Reader schedules', packs: 'Starter packs', shared_prefetch: 'Shared sources in the background' };
+const labels = { signup: 'Signup', billing: 'Billing', quotas: 'Quotas', reader_schedules: 'Reader schedules', packs: 'Starter packs', shared_prefetch: 'Shared sources in the background', search_indexing: 'Search indexing' };
 const outcomeLabels: Record<string, string> = {
   done: 'Finished a batch.', idle: 'Nothing was waiting.', deferred: 'Waiting for model capacity or budget.',
   'models-unset': 'Waiting for model settings.', error: 'Stopped early; it will retry.', stopped: 'Stopped with the core.',
@@ -33,6 +33,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           ${join(options.map(option => html`<option value="${option}" ${value === option ? html`selected` : html``}>${option}</option>`))}</select>
           ${overridden ? html`<p>Set by the environment (${FEATURE_ENV[key]}).</p>` : html``}`;
       }))}<button>Save</button></form>
+      <p>Search indexing is off by default: the core serves a deny-all <code>/robots.txt</code>, sends <code>X-Robots-Tag: noindex, nofollow</code> on every response and adds a robots meta tag to pages. Turn it on only if you want search engines to index this instance.</p>
       <section><h2>Fetching</h2>
         <form method="post" action="/settings/instance/fetching">${hiddenCsrf(session)}
           <label for="fetch-info">Information URL for site owners</label>
@@ -148,18 +149,18 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const view = await ctx.actions.instanceFeatures(session);
     const form = c.get('form');
     const signup = view.environment.includes('signup') ? view.values.signup : formText(form, 'signup');
-    const flag = (key: 'billing' | 'quotas' | 'reader_schedules' | 'packs' | 'shared_prefetch'): boolean | null => {
+    const flag = (key: 'billing' | 'quotas' | 'reader_schedules' | 'packs' | 'shared_prefetch' | 'search_indexing'): boolean | null => {
       if (view.environment.includes(key)) return view.values[key];
       const value = formText(form, key);
       if (key === 'shared_prefetch' && value === '') return view.values[key];
       return value === 'on' ? true : value === 'off' ? false : null;
     };
     const billing = flag('billing'), quotas = flag('quotas'), reader_schedules = flag('reader_schedules'), packs = flag('packs');
-    const shared_prefetch = flag('shared_prefetch');
-    if (!['closed', 'waitlist', 'open'].includes(signup) || billing === null || quotas === null || reader_schedules === null || packs === null || shared_prefetch === null) {
+    const shared_prefetch = flag('shared_prefetch'), search_indexing = flag('search_indexing');
+    if (!['closed', 'waitlist', 'open'].includes(signup) || billing === null || quotas === null || reader_schedules === null || packs === null || shared_prefetch === null || search_indexing === null) {
       await ctx.auth.flash(session, { message: 'Choose a valid setting.' });
     } else {
-      await ctx.actions.saveInstanceFeatures(session, { signup, billing, quotas, reader_schedules, packs, shared_prefetch } as Features);
+      await ctx.actions.saveInstanceFeatures(session, { signup, billing, quotas, reader_schedules, packs, shared_prefetch, search_indexing } as Features);
       await ctx.auth.flash(session, { message: 'Instance settings saved.' });
     }
     return c.redirect('/settings/instance', 303);

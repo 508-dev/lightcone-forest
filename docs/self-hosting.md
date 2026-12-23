@@ -89,6 +89,16 @@ forms from any other origin are refused.
 Feed readers fetch editions from `/feeds/<token>/editions.atom`, and the Reddit extension posts to
 `/api/v1/ingest`. Both must be able to reach the address you chose.
 
+## Crawlers and search indexing
+
+By default the core tells search engines and crawlers to stay away: it serves a deny-all
+`/robots.txt` (`User-agent: *` / `Disallow: /`), sends `X-Robots-Tag: noindex, nofollow` on every
+response (including errors, feeds and API responses), and every HTML page carries
+`<meta name="robots" content="noindex, nofollow">`. This does not change how the core's own fetcher
+and its handling of other sites' `robots.txt` (#25) work. To let search engines index the instance,
+turn on **Search indexing** under **Settings → Instance** or set `LF_SEARCH_INDEXING=on`. With
+indexing allowed, the core serves no `/robots.txt` (404) and omits the header and meta tag.
+
 ## Backups
 
 Back up the database; everything is in it except `.env` and the newsletter cursors.
@@ -367,7 +377,8 @@ Starter packs are on by default. Setting them to off hides them on Sources & fee
 makes their add and remove routes refuse requests.
 
 Environment variables override the saved settings: `LF_SIGNUP` is `closed`, `waitlist`, or `open`;
-`LF_BILLING`, `LF_QUOTAS`, `LF_READER_SCHEDULES`, `LF_PACKS`, and `LF_SHARED_PREFETCH` are `on` or `off`. Invalid
+`LF_BILLING`, `LF_QUOTAS`, `LF_READER_SCHEDULES`, `LF_PACKS`, `LF_SHARED_PREFETCH`, and
+`LF_SEARCH_INDEXING` are `on` or `off`. Invalid
 values fail closed. The settings page identifies environment overrides. Changes to saved settings
 are recorded in the instance setting history.
 
