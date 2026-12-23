@@ -35,7 +35,8 @@
 
 /* Sources: inline add form, OPML panel and starter packs. */
 .manage-inline-form { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s-3); max-inline-size: 44rem; }
-.manage-inline-form .field { flex: 1 1 18rem; }
+.manage-inline-form .field { flex: 1 1 18rem; max-inline-size: 28rem; }
+.manage-inline-form .field:has(input[type="date"], input[type="time"]) { flex: 0 1 12rem; max-inline-size: 12rem; }
 .manage-inline-form .field + button { margin-block-start: 0; }
 .source-opml__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: var(--s-5); }
 .source-opml h3, .source-add-more h3 { font-size: var(--fs-h3); margin-block-end: var(--s-2); }
@@ -76,6 +77,10 @@
 
 /* Page width for management forms and compact list details. */
 .manage-form { max-inline-size: 48rem; }
+/* Pages whose main content is a management form keep every section in the same 48rem column. */
+main:has(> #edition-top) > :not(.page-title):not(.subnav),
+main:has(> #chat) > :not(.page-title):not(.subnav),
+main:has(> #my-schedule) > :not(.page-title):not(.subnav) { max-inline-size: 48rem; }
 .manage-row--head { padding-block: var(--s-1); color: var(--muted); font-size: var(--fs-label); font-variant-caps: all-small-caps; letter-spacing: var(--tracking-caps); }
 .manage-row--head .manage-row__name { font-weight: 600; }
 .schedule-form { max-inline-size: 32rem; }
@@ -104,6 +109,7 @@ main.page--narrow:has(.confirm) .page-title { overflow-wrap: break-word; text-wr
 main.page--narrow .confirm { max-inline-size: 100%; }
 .confirm .kv > div { grid-template-columns: minmax(0, 8rem) minmax(0, 1fr); }
 .confirm .kv dd { overflow-wrap: anywhere; }
+.kv [data-copy] { justify-self: start; }
 .rows__name--danger a { color: var(--err); }
 .account-identity { margin-block-end: var(--s-5); }
 .fieldset > .hint { margin-block-start: var(--s-3); }
@@ -117,3 +123,14 @@ main.page--narrow .confirm { max-inline-size: 100%; }
 .folder-disclosure > summary { font-size: var(--fs-meta); font-weight: 500; color: var(--muted); padding-block: var(--s-1); min-block-size: var(--target-min); }
 .source-add-more > section + section, .source-add-more > div { margin-block-start: var(--s-6); }
 #social.feed_weights input[type="number"], #social.feed_kind_weights input[type="number"] { max-inline-size: 7rem; }
+
+/* Quota plans has ten columns; stack it into two columns before it gets cramped. */
+@media (min-width: 40.01em) and (max-width: 56em) {
+  #plans .table thead { position: absolute; clip-path: inset(50%); inline-size: 1px; block-size: 1px; overflow: hidden; }
+  #plans .table, #plans .table tbody, #plans .table tr, #plans .table th, #plans .table td, #plans .table caption { display: block; }
+  #plans .table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-1) var(--s-4); padding-block: var(--s-3); border-block-end: 1px solid var(--hairline); }
+  #plans .table th, #plans .table td { border: 0; padding: var(--s-1) 0; }
+  #plans .table th[scope="row"] { grid-column: 1 / -1; font-size: var(--fs-h3); }
+  #plans .table .num { text-align: start; }
+  #plans .table td[data-label]::before { content: attr(data-label) ": "; font-weight: 600; color: var(--muted); font-size: var(--fs-meta); }
+}
