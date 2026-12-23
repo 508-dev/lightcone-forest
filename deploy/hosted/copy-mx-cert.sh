@@ -14,10 +14,15 @@
 # Concurrent runs take turns (flock). Exit 0: up to date or updated. 1: Caddy has no certificate for the host
 # yet. 2: bad arguments. 3: another run is in progress. 4: the new pair did not check out; nothing changed.
 set -eu
-src=${1:?caddy storage directory}
-dst=${2:?destination directory}
-host=${3:?mx host}
-owner=${4:?owner uid}
+# Arguments are checked here rather than with ${N:?}, whose exit status differs between shells (dash 2, bash 1).
+if [ $# -ne 4 ] || [ -z "$1" ] || [ -z "$2" ]; then
+  echo "Usage: copy-mx-cert.sh <caddy-storage-dir> <destination-dir> <mx-host> <owner-uid>" >&2
+  exit 2
+fi
+src=$1
+dst=$2
+host=$3
+owner=$4
 
 case "$host" in
   ''|*[!A-Za-z0-9.-]*|.*|*..*) echo "The MX host is not a plain host name." >&2; exit 2 ;;
