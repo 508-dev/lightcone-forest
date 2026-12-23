@@ -294,7 +294,7 @@ export async function renderMailContent(kind: MailKind, context: MailRenderConte
       if (!editionDataHasContent(data)) throw new MailRenderError('The edition is empty.');
       const editionUrl = pageUrl(context.publicBaseUrl, `/editions/${row.id}`);
       const unsubscribeUrl = editionUnsubscribeUrl(context.publicBaseUrl, linkSecretFromEnv(context.env), userId);
-      const settingsUrl = pageUrl(context.publicBaseUrl, '/settings/edition#edition-mail');
+      const settingsUrl = pageUrl(context.publicBaseUrl, '/settings/delivery#edition-mail');
       const rendered = renderEditionEmail({
         editionId: row.id, day: row.period, title: row.title, data,
         editionUrl, unsubscribeUrl, settingsUrl,

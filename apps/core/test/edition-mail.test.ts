@@ -280,12 +280,12 @@ beforeEach(async () => {
 
 test('scheduled build emails the opted-in reader once with HTML, plain text, headers and content', { timeout: 60000 }, async () => {
   // Turn the setting on through the UI, as a reader would.
-  const settingsPage = await ownerBrowser.get('/settings/edition');
+  const settingsPage = await ownerBrowser.get('/settings/delivery');
   const csrf = field(settingsPage, 'csrf');
   assert.match(settingsPage, /id="edition-mail"/);
-  const saved = await ownerBrowser.post('/settings/edition/email', { enabled: '1' }, csrf);
+  const saved = await ownerBrowser.post('/settings/delivery/email', { enabled: '1' }, csrf);
   assert.equal(saved.status, 303);
-  assert.equal(saved.headers.get('location'), '/settings/edition#edition-mail');
+  assert.equal(saved.headers.get('location'), '/settings/delivery#edition-mail');
   const flag = (await sql<{ edition_mail_enabled: boolean }>`select edition_mail_enabled from login_identity where user_id = ${ws.userId}`.execute(t.systemDb)).rows[0]!;
   assert.equal(flag.edition_mail_enabled, true);
 
@@ -339,7 +339,7 @@ test('scheduled build emails the opted-in reader once with HTML, plain text, hea
   assert.match(mail.text, /Less like this: https:\/\/forest\.example\.test\/f\/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?/);
   assert.match(mail.text, /Why is this here\?: https:\/\/forest\.example\.test\/editions\/[0-9a-f-]+#story-[0-9a-f-]+/);
   assert.match(mail.text, /Unsubscribe from edition emails: https:\/\/forest\.example\.test\/unsubscribe\/edition\//);
-  assert.match(mail.text, /Change this setting: https:\/\/forest\.example\.test\/settings\/edition#edition-mail/);
+  assert.match(mail.text, /Change this setting: https:\/\/forest\.example\.test\/settings\/delivery#edition-mail/);
   assert.match(mail.text, /To tune themes, open the edition on the web\./);
 
   // Mail anchors carry no rel attributes, and the encoded HTML part on the wire is within budget.
@@ -775,7 +775,7 @@ test('no tracking: the HTML has no images, remote CSS or fonts, and only allowed
     if (url.origin === TEST_BASE) {
       const allowed = /^\/f\/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?$/.test(url.pathname)
         || (/^\/editions\/[0-9a-f-]{36}$/.test(url.pathname) && (url.hash === '' || /^#story-[0-9a-f-]+$/.test(url.hash)))
-        || (url.pathname === '/settings/edition' && url.hash === '#edition-mail')
+        || (url.pathname === '/settings/delivery' && url.hash === '#edition-mail')
         || /^\/unsubscribe\/edition\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(url.pathname);
       assert.ok(allowed, `internal URL not allowed in edition mail: ${href}`);
     } else {
@@ -803,17 +803,17 @@ test('a permanent 5xx at RCPT TO turns edition mail off and Settings shows why w
     select edition_mail_enabled, edition_mail_error_code from login_identity where user_id = ${ws.userId}`.execute(t.systemDb)).rows[0]!;
   assert.deepEqual(identity, { edition_mail_enabled: false, edition_mail_error_code: 'smtp-550' });
 
-  const page = await ownerBrowser.get('/settings/edition');
+  const page = await ownerBrowser.get('/settings/delivery');
   assert.match(page, /Edition email was turned off/);
   assert.match(page, /550/);
   assert.match(page, /Turn edition email back on/);
   const csrf = field(page, 'csrf');
-  const reenabled = await ownerBrowser.post('/settings/edition/email', { enabled: '1' }, csrf);
+  const reenabled = await ownerBrowser.post('/settings/delivery/email', { enabled: '1' }, csrf);
   assert.equal(reenabled.status, 303);
   const after = (await sql<{ edition_mail_enabled: boolean; edition_mail_error_code: string | null }>`
     select edition_mail_enabled, edition_mail_error_code from login_identity where user_id = ${ws.userId}`.execute(t.systemDb)).rows[0]!;
   assert.deepEqual(after, { edition_mail_enabled: true, edition_mail_error_code: null });
-  const pageAfter = await ownerBrowser.get('/settings/edition');
+  const pageAfter = await ownerBrowser.get('/settings/delivery');
   assert.doesNotMatch(pageAfter, /Edition email was turned off/);
 });
 
@@ -896,28 +896,28 @@ test('temporary SMTP failures retry and leave edition mail on', { timeout: 30000
 });
 
 test('the setting is disabled with plain reasons and the operator switch turns edition mail off for everyone', { timeout: 30000 }, async () => {
-  const csrf = field(await ownerBrowser.get('/settings/edition'), 'csrf');
+  const csrf = field(await ownerBrowser.get('/settings/delivery'), 'csrf');
   // On by default when mail is configured and the address is verified.
-  let page = await ownerBrowser.get('/settings/edition');
+  let page = await ownerBrowser.get('/settings/delivery');
   let input = new JSDOM(page).window.document.querySelector('#edition-mail-enabled') as HTMLInputElement;
   assert.equal(input.disabled, false);
-  await ownerBrowser.post('/settings/edition/email', { enabled: '1' }, csrf);
+  await ownerBrowser.post('/settings/delivery/email', { enabled: '1' }, csrf);
   assert.equal((await sql<{ edition_mail_enabled: boolean }>`select edition_mail_enabled from login_identity where user_id = ${ws.userId}`.execute(t.systemDb)).rows[0]!.edition_mail_enabled, true);
-  await ownerBrowser.post('/settings/edition/email', {}, csrf);
+  await ownerBrowser.post('/settings/delivery/email', {}, csrf);
   assert.equal((await sql<{ edition_mail_enabled: boolean }>`select edition_mail_enabled from login_identity where user_id = ${ws.userId}`.execute(t.systemDb)).rows[0]!.edition_mail_enabled, false);
 
   // Mail not configured: disabled with the reason in plain words.
   await sql`delete from instance_setting where key = 'mail.smtp'`.execute(t.systemDb);
-  page = await ownerBrowser.get('/settings/edition');
+  page = await ownerBrowser.get('/settings/delivery');
   input = new JSDOM(page).window.document.querySelector('#edition-mail-enabled') as HTMLInputElement;
   assert.equal(input.disabled, true);
   assert.match(page, /Mail is not set up on this instance/);
-  await ownerBrowser.post('/settings/edition/email', { enabled: '1' }, field(page, 'csrf'));
+  await ownerBrowser.post('/settings/delivery/email', { enabled: '1' }, field(page, 'csrf'));
   assert.equal((await sql<{ edition_mail_enabled: boolean }>`select edition_mail_enabled from login_identity where user_id = ${ws.userId}`.execute(t.systemDb)).rows[0]!.edition_mail_enabled, false);
 
   // The operator switch in Settings -> Instance (features table) turns it off for everyone.
   await configureMail();
-  const feature = await ownerBrowser.post('/settings/edition/email', { enabled: '1' }, field(await ownerBrowser.get('/settings/edition'), 'csrf'));
+  const feature = await ownerBrowser.post('/settings/delivery/email', { enabled: '1' }, field(await ownerBrowser.get('/settings/delivery'), 'csrf'));
   assert.equal(feature.status, 303);
   await sql`update app_user set is_admin = true where id = ${ws.userId}`.execute(t.systemDb);
   const instancePage = await ownerBrowser.get('/settings/instance');
@@ -928,7 +928,7 @@ test('the setting is disabled with plain reasons and the operator switch turns e
   }, field(instancePage, 'csrf'));
   assert.equal(saveInstance.status, 303);
   assert.equal((await sql<{ value: unknown }>`select value from instance_setting where key = 'feature.edition_mail'`.execute(t.systemDb)).rows[0]!.value, false);
-  page = await ownerBrowser.get('/settings/edition');
+  page = await ownerBrowser.get('/settings/delivery');
   input = new JSDOM(page).window.document.querySelector('#edition-mail-enabled') as HTMLInputElement;
   assert.equal(input.disabled, true);
   assert.match(page, /operator has turned off editions by email/);
@@ -937,7 +937,7 @@ test('the setting is disabled with plain reasons and the operator switch turns e
   // Unverified address: disabled with that reason too.
   await sql`delete from instance_setting where key = 'feature.edition_mail'`.execute(t.systemDb);
   await sql`update login_identity set email_verified_at = null where user_id = ${ws.userId}`.execute(t.systemDb);
-  page = await ownerBrowser.get('/settings/edition');
+  page = await ownerBrowser.get('/settings/delivery');
   input = new JSDOM(page).window.document.querySelector('#edition-mail-enabled') as HTMLInputElement;
   assert.equal(input.disabled, true);
   assert.match(page, /Verify your email address before editions can be sent/);
@@ -976,7 +976,7 @@ test('edition mail renders leads, social topics and briefs, with a dateline and 
   };
   const editionUrl = 'https://forest.example.test/editions/00000000-0000-0000-0000-000000000001';
   const unsubscribeUrl = 'https://forest.example.test/unsubscribe/edition/token.sig';
-  const settingsUrl = 'https://forest.example.test/settings/edition#edition-mail';
+  const settingsUrl = 'https://forest.example.test/settings/delivery#edition-mail';
   const rendered = renderEditionEmail({ editionId: 'id', day: data.day, title: 'Daily edition — 2026-12-16', data, editionUrl, unsubscribeUrl, settingsUrl });
   assert.equal(rendered.subject, 'Daily edition: Wednesday 16 December 2026');
   assert.ok(rendered.html.includes('<title>Daily edition: Wednesday 16 December 2026</title>'));
@@ -1074,7 +1074,7 @@ test('mail omits a /f/ link that does not verify instead of passing it through',
   const rendered = renderEditionEmail({
     editionId: 'id', day: DAY, title: null, data,
     editionUrl: `${TEST_BASE}/editions/id`, unsubscribeUrl: `${TEST_BASE}/unsubscribe/edition/token`,
-    settingsUrl: `${TEST_BASE}/settings/edition#edition-mail`,
+    settingsUrl: `${TEST_BASE}/settings/delivery#edition-mail`,
     feedbackBaseUrl: TEST_BASE, linkSecret: TEST_SECRET, recipientUserId: member,
   });
   assert.equal(rendered.html.includes(foreign), false, 'foreign link is omitted from HTML');
@@ -1117,7 +1117,7 @@ test('oversized leads drop discussion and reactions from the lowest-ranked leads
   const rendered = renderEditionEmail({
     editionId: 'id', day: DAY, title: null, data,
     editionUrl: `${TEST_BASE}/editions/id`, unsubscribeUrl: `${TEST_BASE}/unsubscribe/edition/token`,
-    settingsUrl: `${TEST_BASE}/settings/edition#edition-mail`,
+    settingsUrl: `${TEST_BASE}/settings/delivery#edition-mail`,
   });
   assert.ok(rendered.leadsTrimmed > 0, 'some leads had detail dropped');
   assert.ok(rendered.leadsTrimmed < count, 'higher-ranked leads keep their detail');
@@ -1161,7 +1161,7 @@ test('the demo data\'s largest edition stays at or under 90 KB encoded HTML with
         editionId: row.id, day: row.period, title: row.title, data: row.data,
         editionUrl: `http://127.0.0.1:47811/editions/${row.id}`,
         unsubscribeUrl: 'http://127.0.0.1:47811/unsubscribe/edition/token.sig',
-        settingsUrl: 'http://127.0.0.1:47811/settings/edition#edition-mail',
+        settingsUrl: 'http://127.0.0.1:47811/settings/delivery#edition-mail',
       });
       assert.ok(rendered.encodedHtmlBytes <= 90 * 1024, `edition ${row.period} encoded HTML is ${rendered.encodedHtmlBytes} bytes`);
       assert.ok(rendered.encodedHtmlBytes <= EDITION_EMAIL_MAX_ENCODED_BYTES);
