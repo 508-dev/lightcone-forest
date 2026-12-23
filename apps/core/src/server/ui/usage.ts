@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
 import { localTime } from './time.ts';
 import type { UiContext, UiEnv } from './context.ts';
-import { html, join, notices, page } from './html.ts';
+import { html, join, notices, page, settingsSubnav } from './html.ts';
 import { UiNotFound } from './system-actions.ts';
 
 /** Settings → Usage, shown only while quotas are on (hosted mode). */
@@ -18,7 +18,8 @@ export function usageRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       const resets = entry.daily ? html`Daily` : html`Not daily`;
       return html`<tr><th scope="row">${entry.label}</th><td data-label="Used">${used}</td><td data-label="Resets">${resets}</td></tr>`;
     });
-    return c.html(page('Usage', html`${notices(flash)}
+    const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
+    return c.html(page('Usage', html`${settingsSubnav(session, 'usage', { readerSchedules, usage: true })}${notices(flash)}
       <p>Your workspace is on the <strong>${view.plan}</strong> plan. Today is ${view.day} in ${view.timezone}.
         Daily limits reset ${localTime(view.dayEnd, view.timezone)}.</p>
       <table class="table" id="usage"><caption>Plan limits and usage</caption>

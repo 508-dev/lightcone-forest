@@ -24,7 +24,7 @@ import { instanceRoutes } from './instance.ts';
 import { usageRoutes } from './usage.ts';
 import { consoleRoutes } from './console.ts';
 import { componentsRoutes } from './components-page.ts';
-import { html, page, notices, callout, invalid, fieldError, withRequestPath } from './html.ts';
+import { html, page, notices, callout, invalid, fieldError, withRequestPath, settingsSubnav } from './html.ts';
 import { fonts, IMMUTABLE_CACHE, stylesheet, stylesheetEtag, stylesheetVersion } from './assets.ts';
 import { setupPages } from './setup.ts';
 import { publicSignupRoutes } from './signup.ts';
@@ -146,7 +146,8 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
     const session = c.get('session');
     const usage = await ctx.actions.usageView(session);
     const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
-    return c.html(page('Settings', html`<p>Choose what you want to change.</p>
+    return c.html(page('Settings', html`${settingsSubnav(session, 'settings', { readerSchedules, usage: !!usage })}
+      <p>Choose what you want to change.</p>
       <ul class="rows manage-settings">
         <li><span class="rows__name"><a href="/settings/edition">Edition</a></span><span class="rows__facts">Appearance, sections and ranking</span></li>
         <li><span class="rows__name"><a href="/settings/interests">Interests</a></span><span class="rows__facts">Review the topics that guide your edition</span></li>

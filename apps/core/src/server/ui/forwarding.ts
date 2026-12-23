@@ -88,7 +88,7 @@ export function forwardingBlock(view: ForwardingView, session: Session, zone: st
 export function forwardingRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
   const back = async (c: Context<UiEnv>, message: string) => {
     await ctx.auth.flash(c.get('session'), { message });
-    return c.redirect('/sources#forwarding', 303);
+    return c.redirect('/sources/newsletters#forwarding', 303);
   };
   const off = 'Forwarding is not set up on this instance.';
   // The two actions that cannot be taken back ask first, on a page of their own (a dialog when scripts run).
@@ -97,17 +97,17 @@ export function forwardingRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <dl class="kv"><div><dt>Address</dt><dd><code>${view.address}</code></dd></div></dl>
       <p>${consequence}</p>
       <form method="post" action="${action}">${hiddenCsrf(c.get('session'))}<button class="btn btn--danger">${danger}</button></form>
-      <a class="btn btn--text" href="/sources#forwarding">${keep}</a></div>`, c.get('session'), false, 'narrow'));
+      <a class="btn btn--text" href="/sources/newsletters#forwarding">${keep}</a></div>`, c.get('session'), false, 'narrow'));
   app.get('/newsletters/forwarding/rotate', async c => {
     const view = await ctx.actions.forwardingView(c.get('session'));
-    if (!view?.address) return c.redirect('/sources#forwarding', 303);
+    if (!view?.address) return c.redirect('/sources/newsletters#forwarding', 303);
     return confirmPage(c, view, 'Replace your forwarding address?',
       html`The new address works at once and this one stops at once. Update the forwarding filter in your mail, or newsletters will not arrive.`,
       '/newsletters/forwarding/rotate', 'Make a new address', 'Keep this address');
   });
   app.get('/newsletters/forwarding/disable', async c => {
     const view = await ctx.actions.forwardingView(c.get('session'));
-    if (!view?.address) return c.redirect('/sources#forwarding', 303);
+    if (!view?.address) return c.redirect('/sources/newsletters#forwarding', 303);
     return confirmPage(c, view, 'Turn off forwarding?',
       html`This deletes the address and its recent messages, and it stops working at once. Newsletters already in your editions stay.`,
       '/newsletters/forwarding/disable', 'Turn off forwarding', 'Keep forwarding on');

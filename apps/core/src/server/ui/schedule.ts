@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
 import { UiForbidden } from './system-actions.ts';
-import { html, join, page, notices, invalid, fieldError, type Html } from './html.ts';
+import { html, join, page, notices, invalid, fieldError, settingsSubnav, type Html } from './html.ts';
 import { localTime } from './time.ts';
 import { addDays, DEFAULT_TIME, MAX_LEAD_MINUTES } from '../../schedule.ts';
 
@@ -27,7 +27,8 @@ export function scheduleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     if (!await ctx.actions.readerSchedulesEnabled(session)) throw new UiForbidden();
     const schedule = await ctx.actions.scheduleFor(session);
     const flash = await ctx.auth.takeFlash(session);
-    return c.html(page('My schedule', html`${notices(flash)}
+    const usage = await ctx.actions.usageView(session);
+    return c.html(page('My schedule', html`${settingsSubnav(session, 'my-schedule', { readerSchedules: true, usage: !!usage })}${notices(flash)}
       <p>Make yesterday's edition every day in your workspace's time zone.</p>
       <form method="post">${hiddenCsrf(session)}
         <label class="choice" for="enabled"><input id="enabled" name="enabled" type="checkbox" value="1" ${schedule?.enabled ? html`checked` : html``}><span class="choice__title">Make the edition every day</span></label>
@@ -52,7 +53,9 @@ export function scheduleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const view = await ctx.actions.scheduleView(session);
     const errors = flash.errors ?? {};
     const jobs = ctx.actions.jobsEnabled();
-    return c.html(page('Schedule', html`${notices(flash)}
+    const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
+    const usage = await ctx.actions.usageView(session);
+    return c.html(page('Schedule', html`${settingsSubnav(session, 'schedule', { readerSchedules, usage: !!usage })}${notices(flash)}
       <p>When a workspace's schedule is on, its edition for yesterday is made every day at the time below, in the workspace's
         time zone (Edition settings), by the same steps as Today's button. Schedules are off until you turn them on.</p>
       ${jobs ? html`` : html`<p class="notice" role="status">Jobs are off on this server, so nothing runs on a schedule until they are on again.</p>`}

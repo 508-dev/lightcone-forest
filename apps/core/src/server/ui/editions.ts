@@ -7,7 +7,7 @@ import { sql } from 'kysely';
 import type { Session } from '../../login-auth.ts';
 import { withUserScope } from '../../db/scope.ts';
 import { type UiEnv, type UiContext, formText, hiddenCsrf } from './context.ts';
-import { html, join, raw, page, notices, LOGO } from './html.ts';
+import { html, join, raw, page, notices, LOGO, sourcesSubnav } from './html.ts';
 import { UiNotFound } from './system-actions.ts';
 import { leftOutRoutes } from './left-out.ts';
 interface StoryTrace {
@@ -149,7 +149,7 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
     const session=c.get('session'); const zone=await workspaceZone(ctx,session);
     const rows=(await scoped(session,db=>sql<EditionRow>`select id,kind,period,title,updated_at,trace from edition
       where workspace_id=${session.workspaceId} order by period desc,updated_at desc`.execute(db))).rows;
-    return c.html(page('Editions',html`<p><a href="/feed-reader">Read in a feed reader</a></p>
+    return c.html(page('Editions',html`<p><a href="/sources/feed-reader">Read in a feed reader</a></p>
       ${rows.length?html`<ul class="rows">${join(rows.map(row=>html`<li><a class="rows__name" href="/editions/${row.id}">${editionName(row.kind,row.period,row.title)}</a><span class="rows__facts">
         <span>Built <time datetime="${new Date(row.updated_at).toISOString()}">${momentInWords(row.updated_at,zone)}</time></span> <span class="num">${plural(editionStories(row.trace).filter(s=>s.decision==='lead').length,'lead','leads')}</span></span></li>`))}</ul>`:
         html`<div class="notice"><p>No editions yet.</p><p class="actions"><a class="btn btn--primary" href="/today">Make one on Today</a></p></div>`}`,session));
@@ -182,18 +182,24 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
   });
   const tokens=(s:Session)=>scoped(s,async db=>(await sql<FeedToken>`select id,name,created_at,last_used_at,revoked_at from api_token
     where workspace_id=${s.workspaceId} and user_id=${s.userId} and scopes=array['feed']::text[] order by created_at desc`.execute(db)).rows);
-  const render=async(s:Session,token?:string,error?:string)=> { const zone=await workspaceZone(ctx,s); return page('Read in a feed reader',html`
+  const render=async(s:Session,token?:string,error?:string)=> { const zone=await workspaceZone(ctx,s); return page('Read in a feed reader',html`${sourcesSubnav('feed-reader')}
     <p>Add either link to your feed reader. Each link gives access to this workspace’s editions.</p>
     ${token?html`<section class="section" aria-labelledby="copy-links"><h2 id="copy-links">Copy your links now</h2><p>These links are shown only once.</p>
       <p>Atom: <a id="atom-url" href="${new URL(`/feeds/${token}/editions.atom`,ctx.config.publicBaseUrl).href}"><code class="mono">${new URL(`/feeds/${token}/editions.atom`,ctx.config.publicBaseUrl).href}</code></a></p>
       <p>JSON: <a id="json-url" href="${new URL(`/feeds/${token}/editions.json`,ctx.config.publicBaseUrl).href}"><code class="mono">${new URL(`/feeds/${token}/editions.json`,ctx.config.publicBaseUrl).href}</code></a></p>
-      <a href="/feed-reader">Done</a></section>`:html``}
+      <a href="/sources/feed-reader">Done</a></section>`:html``}
     ${notices(error?{errors:{name:error}}:{})}
-    <form class="stack" data-swap="#main" method="post" action="/feed-reader">${hiddenCsrf(s)}<div class="field"><label for="name">Reader name</label><input id="name" name="name" required maxlength="100" ${error?html`aria-invalid="true" aria-describedby="name-error"`:html``}>${error?html`<p class="field__error" id="name-error">${error}</p>`:html``}</div><div class="actions"><button class="btn btn--primary">Create reader links</button></div></form>
+    <form class="stack" data-swap="#main" method="post" action="/sources/feed-reader">${hiddenCsrf(s)}<div class="field"><label for="name">Reader name</label><input id="name" name="name" required maxlength="100" ${error?html`aria-invalid="true" aria-describedby="name-error"`:html``}>${error?html`<p class="field__error" id="name-error">${error}</p>`:html``}</div><div class="actions"><button class="btn btn--primary">Create reader links</button></div></form>
     <section class="section" aria-labelledby="readers-heading"><h2 id="readers-heading">Readers</h2><ul class="rows">${join((await tokens(s)).map(t=>html`<li><span class="rows__name">${t.name}</span><span class="rows__facts"><span>Created ${localTime(t.created_at,zone)}</span>
       <span>${t.last_used_at?html`Last read ${localTime(t.last_used_at,zone)}`:'Not read yet'}</span>${t.revoked_at?html`<span>Revoked</span>`:html``}</span>${t.revoked_at?html``:html`<span class="actions">
       <a class="btn btn--danger btn--sm" data-confirm href="/feed-reader/${t.id}/revoke">Revoke ${t.name}</a></span>`}</li>`))}</ul></section>`,s); };
-  app.get('/feed-reader',async c=>c.html(await render(c.get('session'))));
+  app.get('/feed-reader', c => c.redirect('/sources/feed-reader', 303));
+  app.get('/sources/feed-reader', async c => c.html(await render(c.get('session'))));
+  app.post('/sources/feed-reader', async c => {
+    const session=c.get('session'),name=formText(c.get('form'),'name').trim();
+    if(!name||name.length>100)return c.html(await render(session,undefined,'Enter a reader name of 1–100 characters.'),400);
+    return c.html(await render(session,await ctx.actions.createFeedToken(session,name)));
+  });
   app.post('/feed-reader',async c=> {
     const session=c.get('session'),name=formText(c.get('form'),'name').trim();
     if(!name||name.length>100)return c.html(await render(session,undefined,'Enter a reader name of 1–100 characters.'),400);
@@ -206,7 +212,7 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
     if(!token)throw new UiNotFound();
     return c.html(page(`Revoke ${token.name}?`,html`<div class="confirm"><p>Its feed links will stop working.</p>
       <form data-swap="#main" method="post">${hiddenCsrf(session)}<button class="btn btn--danger">Confirm revoke</button></form>
-      <a class="btn btn--text" href="/feed-reader">Keep reader</a></div>`,session,false,'narrow'));
+      <a class="btn btn--text" href="/sources/feed-reader">Keep reader</a></div>`,session,false,'narrow'));
   });
   app.post('/feed-reader/:id/revoke',async c=> {
     const session=c.get('session');
@@ -214,6 +220,6 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
       where id::text=${c.req.param('id')} and workspace_id=${session.workspaceId} and user_id=${session.userId}
       and scopes=array['feed']::text[] returning id`.execute(db));
     if(!result.rows.length)throw new UiNotFound();
-    return c.redirect('/feed-reader',303);
+    return c.redirect('/sources/feed-reader',303);
   });
 }

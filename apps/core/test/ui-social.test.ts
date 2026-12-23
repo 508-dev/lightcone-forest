@@ -25,7 +25,7 @@ async function fixture(name:string) {
 }
 test('connect forms, PRG, CSRF, escaping and secrets absent from pages and captured logs',async()=> {
   const a=await fixture('Social UI connect');
-  let body=await a.browser.get('/sources');const csrf=field(body,'csrf');
+  let body=await a.browser.get('/sources/social');const csrf=field(body,'csrf');
   assert.match(body,/without direct-message access/);assert.match(body,/read:statuses, read:lists and read:accounts/);
   const logs:string[]=[];const original={log:console.log,warn:console.warn,error:console.error};
   console.log=console.warn=console.error=(...args:unknown[])=>{logs.push(args.map(String).join(' '));};
@@ -33,22 +33,22 @@ test('connect forms, PRG, CSRF, escaping and secrets absent from pages and captu
     assert.equal((await a.browser.post('/social/connect/bluesky',{identity:'alice.example.test',secret:APP_PASSWORD},'bad')).status,403);
     for(const network of ['bluesky','mastodon']) {
       const response=await a.browser.post(`/social/connect/${network}`,{identity:network==='bluesky'?'alice.example.test':'https://social.example.test',secret:network==='bluesky'?APP_PASSWORD:MASTODON_TOKEN},csrf);
-      assert.equal(response.status,303);assert.equal(response.headers.get('location'),'/sources');
+      assert.equal(response.status,303);assert.equal(response.headers.get('location'),'/sources/social');
     }
     const accounts=(await a.actions.socialList(a.session)).accounts;assert.equal(accounts.length,2);
     const bsky=accounts.find(a=>a.network==='bluesky')!;
     assert.equal((await a.browser.post(`/social/${bsky.id}/add`,{input:FEED_URI,kind:'custom'},csrf)).status,303);
-    body=await a.browser.get('/sources');assert.match(body,/Personal &lt;feed&gt;/);
+    body=await a.browser.get('/sources/social');assert.match(body,/Personal &lt;feed&gt;/);
     const lists=await a.browser.get(`/social/${bsky.id}/lists`);assert.match(lists,/Science &lt;list&gt;/);
     for(const account of accounts) {
       assert.equal((await a.browser.post(`/social/${account.id}/fetch`,{},csrf)).status,303);
     }
-    body+=await a.browser.get('/sources');assert.match(body,/post appearances stored/);
+    body+=await a.browser.get('/sources/social');assert.match(body,/post appearances stored/);
     fake.timelineStatus=401;
     await sql`update social_feed set last_claim_at=null where workspace_id=${a.workspaceId}`.execute(t.systemDb);
     await sql`update source_credential set last_fetch_at=null where workspace_id=${a.workspaceId}`.execute(t.systemDb);
     const mastodon=accounts.find(a=>a.network==='mastodon')!;
-    await a.browser.post(`/social/${mastodon.id}/fetch`,{},csrf);body+=await a.browser.get('/sources');
+    await a.browser.post(`/social/${mastodon.id}/fetch`,{},csrf);body+=await a.browser.get('/sources/social');
     assert.match(body,/Account authorization failed/);
     assert.equal((await a.browser.request('/sources')).headers.get('content-security-policy')?.includes("default-src 'none'"),true);
     assert.doesNotMatch(body,/<script(?! type="module" src="\/static\/app.js")/);
@@ -61,9 +61,9 @@ test('connect forms, PRG, CSRF, escaping and secrets absent from pages and captu
 test('missing key disables forms and refuses storing or contacting a network',async()=> {
   const a=await fixture('Missing social key');const key=process.env.LF_SECRETS_KEY;delete process.env.LF_SECRETS_KEY;
   try {
-    const page=await a.browser.get('/sources');assert.match(page,/Set LF_SECRETS_KEY to connect accounts/);assert.doesNotMatch(page,/action="\/social\/connect/);
+    const page=await a.browser.get('/sources/social');assert.match(page,/Set LF_SECRETS_KEY to connect accounts/);assert.doesNotMatch(page,/action="\/social\/connect/);
     const count=fake.requests.length;
-    const response=await a.browser.post('/social/connect/bluesky',{identity:'alice.example.test',secret:APP_PASSWORD},field(page,'csrf'));
+    const response=await a.browser.post('/social/connect/bluesky',{identity:'alice.example.test',secret:APP_PASSWORD},field(await a.browser.get('/account'),'csrf'));
     assert.equal(response.status,303);assert.equal(fake.requests.length,count);
     assert.equal((await a.actions.socialList(a.session)).accounts.length,0);
   } finally {process.env.LF_SECRETS_KEY=key;}
@@ -72,7 +72,7 @@ test('workspace B cannot see fetch toggle disconnect add to or list workspace A 
   const a=await fixture('Social owner A'),b=await fixture('Social outsider B');
   const id=await a.actions.socialConnect(a.session,'bluesky','alice.example.test',APP_PASSWORD);
   const feed=(await a.actions.socialList(a.session)).feeds[0]!;
-  const page=await b.browser.get('/sources'),csrf=field(page,'csrf'),start=fake.requests.length;
+  const page=await b.browser.get('/sources/social'),csrf=field(page,'csrf'),start=fake.requests.length;
   assert.ok(!page.includes(id));assert.ok(!page.includes('alice.example.test on'));
   for(const path of [`/social/${id}/fetch`,`/social/${id}/disconnect`,`/social/feeds/${feed.id}/toggle`,`/social/${id}/add`]) {
     assert.equal((await b.browser.post(path,{enabled:'0',input:FEED_URI,kind:'custom',workspace:a.workspaceId},csrf)).status,404);
@@ -86,7 +86,7 @@ test('workspace B cannot see fetch toggle disconnect add to or list workspace A 
 });
 test('toggles, confirmation disconnect, account rate limits and per-feed five-minute claims',async()=> {
   const a=await fixture('Social controls');const id=await a.actions.socialConnect(a.session,'mastodon','https://social.example.test',MASTODON_TOKEN);
-  const feed=(await a.actions.socialList(a.session)).feeds[0]!;const csrf=field(await a.browser.get('/sources'),'csrf');
+  const feed=(await a.actions.socialList(a.session)).feeds[0]!;const csrf=field(await a.browser.get('/sources/social'),'csrf');
   await a.browser.post(`/social/feeds/${feed.id}/toggle`,{enabled:'0'},csrf);
   const before=fake.requests.length;await a.browser.post(`/social/${id}/fetch`,{},csrf);assert.equal(fake.requests.length,before);
   await a.browser.post(`/social/feeds/${feed.id}/toggle`,{enabled:'1'},csrf);
@@ -120,14 +120,14 @@ test('a blocked social request holds no database lock and disconnect wins before
 });
 test('Bluesky feed links from an address bar or share sheet are accepted; a malformed link is not an account error',async()=> {
   fake.resetPosts();const a=await fixture('Feed link forms');
-  let page=await a.browser.get('/sources');const csrf=field(page,'csrf');
+  let page=await a.browser.get('/sources/social');const csrf=field(page,'csrf');
   await a.browser.post('/social/connect/bluesky',{identity:'alice.example.test',secret:APP_PASSWORD},csrf);
   const bsky=(await a.actions.socialList(a.session)).accounts[0]!;
   // No scheme, www., a trailing slash, a share query and a fragment all name the same feed.
   for(const input of ['bsky.app/profile/did:plc:alicefixture/feed/personal',' https://www.bsky.app/profile/alice.example.test/feed/personal/ ',
     'https://bsky.app/profile/did:plc:alicefixture/feed/personal?ref=share#top']) {
     assert.equal((await a.browser.post(`/social/${bsky.id}/add`,{input,kind:'custom'},csrf)).status,303);
-    page=await a.browser.get('/sources');assert.doesNotMatch(page,/isn’t a feed link/,input);
+    page=await a.browser.get('/sources/social');assert.doesNotMatch(page,/isn’t a feed link/,input);
   }
   const feeds=(await a.actions.socialList(a.session)).feeds.filter(f=>f.kind==='custom');
   assert.equal(feeds.length,1);assert.equal(feeds[0]!.external_id,FEED_URI);
@@ -135,7 +135,7 @@ test('Bluesky feed links from an address bar or share sheet are accepted; a malf
   for(const input of ['https://evil.example.test/profile/did:plc:alicefixture/feed/personal','http://bsky.app/profile/did:plc:alicefixture/feed/personal',
     'https://bsky.app:444/profile/did:plc:alicefixture/feed/personal','https://bsky.app/profile/did:plc:alicefixture/lists/personal','bsky.app/profile/%E0%A4%A/feed/x','not a link']) {
     assert.equal((await a.browser.post(`/social/${bsky.id}/add`,{input,kind:'custom'},csrf)).status,303);
-    page=await a.browser.get('/sources');assert.match(page,/isn’t a feed link/,input);
+    page=await a.browser.get('/sources/social');assert.match(page,/isn’t a feed link/,input);
   }
   assert.equal(fake.requests.length,sent,'a malformed link contacts no server');
   const account=(await a.actions.socialList(a.session)).accounts[0]!;assert.equal(account.last_error,null);

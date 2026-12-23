@@ -2,7 +2,7 @@ import type { Hono } from 'hono';
 import { FEATURE_ENV, FEATURE_KEYS, type Features } from '../../instance/features.ts';
 import { PREFETCH_ENV, PREFETCH_LIMITS, validatePrefetchSettings, type PrefetchSettings } from '../../prefetch/settings.ts';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
-import { fieldError, html, invalid, join, notices, page } from './html.ts';
+import { fieldError, html, invalid, join, notices, page, settingsSubnav } from './html.ts';
 import { localTime } from './time.ts';
 import { ExportImportError, MAX_IMPORT_ZIP_BYTES } from '../../account/import.ts';
 import { UiForbidden } from './system-actions.ts';
@@ -36,8 +36,9 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const passwordStatus = mail.password.set
       ? html`Set (${mail.password.source === 'saved' ? html`saved here` : html`from <code>${MAIL_ENV.password}</code>`}).`
       : html`Not set.`;
-    return c.html(page('Instance', html`${notices(flash)}
-      <p><a href="/admin">Operator console</a> · Accounts, plan usage and instance health.</p>
+    const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
+    const usage = await ctx.actions.usageView(session);
+    return c.html(page('Instance', html`${settingsSubnav(session, 'instance', { readerSchedules, usage: !!usage })}${notices(flash)}
       <p>These settings apply to the whole instance. Signup defaults to closed, and needs mail to be opened; billing is off unless configured with Stripe keys in the environment and turned on here.</p>
       <form method="post">${hiddenCsrf(session)}
       ${join(FEATURE_KEYS.map(key => {
