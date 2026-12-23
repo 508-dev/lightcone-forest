@@ -76,11 +76,27 @@ removes that account's records.
 
 ## Inbound mail (newsletter forwarding)
 
-The hosted service runs its own MX for readers' private forwarding addresses (#23): no inbound mail
-provider sees a reader's mail. The `inbound` service in `compose.yaml` is the same image as the core,
-started as `lf-entrypoint inbound`. It receives mail on port 25, asks the core which addresses are
-active, and posts each accepted message to the core. See [ARCHITECTURE.md](../ARCHITECTURE.md) for the
-design.
+The hosted service can run its own MX for readers' private forwarding addresses (#23): no inbound mail
+provider sees a reader's mail. It is **optional and off by default**: the normal `compose.yaml` and
+Caddyfile have no inbound variables, no mail service and no port 25, so an existing deployment is
+unchanged. The `inbound` service lives in the override `deploy/hosted/compose.inbound.yaml`. It is the same
+image as the core, started as `lf-entrypoint inbound`; it receives mail on port 25, asks the core which
+addresses are active, and posts each accepted message to the core. See [ARCHITECTURE.md](../ARCHITECTURE.md)
+for the design.
+
+**Turn it on** (after the decisions below): put `LF_INBOUND_DOMAIN`, `LF_INBOUND_MX_HOST` and
+`LF_INBOUND_TOKEN` in `LF_ENV_FILE`, list the override after the base file, and deploy:
+
+```sh
+export LF_COMPOSE_FILE=deploy/hosted/compose.yaml:deploy/hosted/compose.inbound.yaml
+LF_ENV_FILE=/etc/lightcone-forest/env deploy/hosted/deploy.sh        # backup.sh and restore.sh read LF_COMPOSE_FILE too
+# or by hand: docker compose --env-file "$LF_ENV_FILE" -f deploy/hosted/compose.yaml -f deploy/hosted/compose.inbound.yaml up -d
+```
+
+The scripts accept a colon-separated list in `LF_COMPOSE_FILE` (or in the env file). The bridge restarts
+until it has a certificate: once Caddy has obtained the one for the MX host (look for it in
+`docker compose ... logs caddy`), run `LF_ENV_FILE=... deploy/hosted/sync-mx-cert.sh` (below). **Turn it off**
+by removing the override from `LF_COMPOSE_FILE` and the three variables, then `up -d --remove-orphans`.
 
 **Decide and provide before the first deploy:**
 
@@ -112,16 +128,21 @@ design.
   only inbound 25. Compose publishes the host's port 25 to the bridge's 2525, so nothing else on the
   host can use 25.
 - **The TLS certificate.** Caddy obtains and renews the certificate for `LF_INBOUND_MX_HOST` (the
-  Caddyfile has a block for it, which serves only a 404, and needs ports 80 and 443). The bridge reads
-  it from Caddy's data volume (mounted read-only) and offers it with STARTTLS; it picks up a renewal on
-  its own. The private key is written by Caddy, as root, with mode 0600, so the bridge container runs
-  as root with every capability dropped and a read-only filesystem. If you would rather not, get the
-  certificate another way (for example certbot or your own CA), put the files where a non-root user can
-  read them, mount them into the container, set `LF_INBOUND_TLS_CERT_FILE` and `LF_INBOUND_TLS_KEY_FILE`
-  to their paths and remove the `user: "0:0"` line. Senders use STARTTLS opportunistically and most do
-  not check the certificate, so a missing certificate delays nothing, but offer one.
-  The bridge refuses to start if the certificate files are missing; on the first deploy it may restart
-  a few times until Caddy has obtained the certificate.
+  override mounts `Caddyfile.inbound`, a site block that serves only a 404; it needs ports 80 and 443).
+  Caddy keeps the private key readable by root only in its own data volume, and the bridge must not see
+  that volume. So `deploy/hosted/sync-mx-cert.sh` copies just the MX host's certificate and key into a
+  volume of the bridge's own (`mx_cert`), owned by the bridge's unprivileged user (UID 10025), with the
+  key at mode 0400, using a throwaway container with no network that mounts Caddy's volume read-only.
+  It does nothing when the files are unchanged. Run it once by hand after Caddy has the certificate,
+  then daily with the systemd units in `deploy/hosted/systemd/` (edit the two paths and
+  `systemctl enable --now lightcone-mx-cert.timer`) or cron; Caddy renews about 30 days before expiry,
+  so daily is plenty. The bridge checks the files' modification times at every STARTTLS and loads a
+  renewed certificate without a restart; if the new pair does not load it keeps the old one and logs
+  `tls-reload`. It refuses to start if the files are missing, so it restarts until the first copy.
+  Senders use STARTTLS opportunistically and most do not check the certificate, but offer one.
+  The bridge runs as UID 10025 with a read-only root filesystem, no capabilities,
+  `no-new-privileges`, 256 MB of memory and 128 processes; container port 2525 needs no privilege, and the
+  host's port 25 is published to it.
 
 **Check it** after deploying (from another machine, with a throwaway address on the inbound domain):
 
@@ -140,14 +161,15 @@ Then create an address on Sources & feeds → Email newsletters and forward a te
 
 | Limit | Default |
 |---|---|
-| Message size (advertised with `SIZE`) | 10 MB |
-| Recipients per message | 5 (`452` after that) |
-| Message text line | 4096 bytes (`554`); command line 1024 bytes (`500`) |
+| Message size (advertised with `SIZE`); bytes dropped inside an over-long line count, and past this plus 4 MiB the connection is closed | 10 MB |
+| Recipients per transaction | 1 (a second distinct RCPT gets `452 4.5.3`; the sender retries it in a new transaction) |
+| Bytes of messages in flight, all connections | 64 MB (`452` at DATA, or `421` and close mid-message) |
+| Message text line | 4096 bytes (`554`); command line 1024 bytes (`500`); a NUL byte (`554`) |
 | Connections at once, and per client address | 25, and 3 (`421` over the limit) |
-| Idle between commands, while receiving a message, and the whole message | 60 s, 60 s, 300 s |
+| Idle between commands, idle while receiving a message, and the whole message (one absolute deadline) | 60 s, 60 s, 300 s |
 | STARTTLS handshake, and the whole connection | 30 s, 30 min |
 | Unknown recipients, and refused commands, per connection | 10, 20 (then `421` and close) |
-| Address answers from the core cached | 60 s for yes, 10 s for no |
+| Address answers from the core remembered | no "yes" is ever kept (asked at every RCPT); a "no" for 10 s |
 
 **What is stored, and for how long.** Nothing of a message is stored by the bridge, which keeps it in
 memory until the core has it. For each message received at a forwarding address the core keeps the
@@ -165,12 +187,16 @@ connections and sends nothing shows as outcome `timeout`. A `421` outcome `limit
 hit.
 
 **Rotate the inbound token** by changing `LF_INBOUND_TOKEN` in the env file and running
-`docker compose --env-file "$LF_ENV_FILE" up -d` so the core and the bridge restart with it. Mail that
-arrives meanwhile gets a `451` and is retried by the sender.
+`deploy/hosted/deploy.sh` (or `docker compose ... up -d` with both files) so the core and the bridge restart
+with it. Mail that arrives meanwhile gets a `451` and is retried by the sender.
 
-**Turn forwarding off** by removing `LF_INBOUND_DOMAIN` (and stopping the `inbound` service). The
-section disappears from the page and the endpoints answer 404; existing addresses and their rows
-remain and work again if the setting returns.
+**Turn forwarding off** by removing the override from `LF_COMPOSE_FILE` and `LF_INBOUND_DOMAIN` from the
+env file, then `up -d --remove-orphans`. The section disappears from the page and the endpoints answer
+404; existing addresses and their rows remain and work again if the setting returns.
+
+**Addresses.** An address is matched exactly, ignoring case. A plus-tagged address (`name+tag@domain`) is
+not an alias of `name@domain`: it is refused with `550`, since a forwarding address is a random secret
+and nothing should reach it by adding to it.
 
 ## First deploy
 

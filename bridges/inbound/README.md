@@ -13,8 +13,15 @@ Full documentation is in [docs/self-hosting.md](../../docs/self-hosting.md#newsl
 - Listens for SMTP, offers STARTTLS when a certificate and key are set, and offers no AUTH, VRFY or
   EXPN. It never relays.
 - At RCPT time it asks the core whether the address is active. Only addresses on `LF_INBOUND_DOMAIN`
-  that the core says are active are accepted; everything else gets `550`. Answers are cached for 60
-  seconds when yes and 10 seconds when no.
+  that the core says are active are accepted; everything else gets `550`. The core is asked for every
+  RCPT, so a rotated or switched-off address stops at once. Only a "no" is remembered, for 10 seconds.
+- It accepts **one recipient per transaction**. Another distinct RCPT gets `452 4.5.3`, which tells the
+  sending server to retry that recipient in a new transaction. A final `250` therefore always means the
+  one recipient got the message. At the end of DATA the core looks the address up again and ingests under
+  a lock, so an address rotated meanwhile gets `550` and nothing is stored.
+- The text of a message is one bounded buffer, under an absolute deadline for the whole message. A NUL
+  byte, a bare LF or CR or an over-long line refuses the message for good (`554`/`550`); a message or
+  line that never ends is cut off when the bytes read pass the size limit plus a 4 MiB slack.
 - It parses each accepted message with the same code as the IMAP bridge (`bridges/lfmail.py`), so a
   forwarded newsletter and an IMAP-fetched one become the same ingest payload, and posts it with its
   recipients to the core. The core finds the workspace; the bridge never knows it.
@@ -36,16 +43,23 @@ Full documentation is in [docs/self-hosting.md](../../docs/self-hosting.md#newsl
 | `LF_INBOUND_HOSTNAME` | the domain | Name used in the greeting. |
 | `LF_INBOUND_TLS_CERT_FILE`, `LF_INBOUND_TLS_KEY_FILE` | off | Enable STARTTLS. Both or neither. Re-read when the files change. |
 | `LF_INBOUND_MAX_MESSAGE_BYTES` | 10485760 | Largest message. Advertised with `SIZE`. |
-| `LF_INBOUND_MAX_RECIPIENTS` | 5 | Recipients per message (`452` after that). |
+| `LF_INBOUND_MAX_INFLIGHT_BYTES` | 67108864 | Bytes of messages being received or handled, over all connections. Over it: `452` at DATA, or `421` and close mid-message. |
 | `LF_INBOUND_MAX_LINE_BYTES` | 4096 | Longest line of message text. |
 | `LF_INBOUND_MAX_CONNECTIONS` | 25 | Connections at once. |
 | `LF_INBOUND_MAX_CONNECTIONS_PER_CLIENT` | 3 | Connections at once from one client address (an IPv6 /64 counts as one). |
 | `LF_INBOUND_COMMAND_TIMEOUT_SECONDS` | 60 | Idle time between commands. |
 | `LF_INBOUND_DATA_TIMEOUT_SECONDS` | 300 | Total time for one message. |
 
-Other limits are fixed: 1024 bytes per command line, 60 seconds of silence while a message is
-sent, 30 seconds for the TLS handshake, 30 minutes per connection, 10 unknown recipients or 20
-refused commands per connection.
+Other limits are fixed: one recipient per transaction, 1024 bytes per command line, 60 seconds of
+silence while a message is sent, 30 seconds for the TLS handshake, 30 minutes per connection, 10 unknown
+recipients or 20 refused commands per connection.
+
+Addresses are matched exactly, ignoring case. A plus-tagged address (`name+tag@domain`) is **not** an
+alias of `name@domain`: it is refused with `550`, because a forwarding address is a random secret and
+nothing else should be able to reach it by adding to it.
+
+`stress_memory.py` in `test/` runs 25 connections that each send almost 10 MB of one-character lines at
+the real bridge and prints its peak resident memory.
 
 ## Run it
 

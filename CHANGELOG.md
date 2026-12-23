@@ -3,16 +3,27 @@
 ## Unreleased
 
 - Newsletter forwarding (#23): a workspace can make a private forwarding address, rotate it (the
-  old one stops at once) or turn it off, on Sources & feeds → Email newsletters, and send or forward
-  newsletters to it instead of connecting a mailbox. The hosted service receives them with its own
-  inbound SMTP bridge (`bridges/inbound`, Python standard library; STARTTLS, size, recipient and
-  connection limits, no relaying), which accepts only active addresses and passes each message
-  to the core over a token that can do nothing else. Items go through the IMAP path, so quotas, digest
-  splitting and export work as before. Mail services' confirmation messages are shown as plain text
-  for 7 days, not ingested. Off unless `LF_INBOUND_DOMAIN` and `LF_INBOUND_TOKEN` are set; the
-  hosted compose file gains an `inbound` service and Caddy a block for the MX host. Needs an
-  MX record, a certificate and port 25 (see the operations guide). The IMAP bridge and the new one
-  share a parser, `bridges/lfmail.py`.
+  old one stops at the next RCPT) or turn it off, on Sources & feeds → Email newsletters, and send or
+  forward newsletters to it instead of connecting a mailbox. The hosted service receives them with its
+  own inbound SMTP bridge (`bridges/inbound`, Python standard library; STARTTLS, size, connection and
+  memory limits, one recipient per transaction, no relaying), which accepts only active addresses and
+  passes each message to the core over a token that can do nothing else. The core looks the address up
+  again and ingests under a lock, so a rotation either finishes first (nothing is delivered) or waits
+  for the delivery. Items go through the IMAP path, so quotas, digest splitting and export work as
+  before. Mail services' confirmation messages are shown as plain text (a link behind a label is
+  written out as `label (https://…)`; nothing is fetched) for 7 days, not ingested. Off unless
+  `LF_INBOUND_DOMAIN` and `LF_INBOUND_TOKEN` are set; the hosted stack gets the bridge only through the
+  optional `compose.inbound.yaml` (unprivileged user, no access to Caddy's storage, certificate copied
+  by `sync-mx-cert.sh`). Needs an MX record, a certificate and port 25 (see the operations guide).
+  The ingest schema now refuses text containing a NUL character per item (it used to fail the whole
+  request with a 500).
+- **IMAP newsletters, deliberate changes** (the IMAP bridge and the new one share one parser,
+  `bridges/lfmail.py`, with one size policy): a subject over 4096 characters and text over 1,000,000
+  characters are cut instead of being refused by the core; a message with a character set Python does
+  not know, or a body that does not decode, is read with replacement characters instead of failing;
+  and the HTML is dropped, keeping the text, when the whole item would pass 4 MiB (it already was above
+  2 MB of HTML). Everything else, for ordinary messages, is byte for byte what it was; a regression test
+  compares the shared parser with the old IMAP one.
 - Starter source packs (#21): Sources & feeds lists curated packs of public feeds (Tech news,
   Science, Open source, AI policy, Climate, Cybersecurity and World news). Adding a pack
   subscribes its feeds in folders, reuses shared sources, leaves feeds you already follow alone

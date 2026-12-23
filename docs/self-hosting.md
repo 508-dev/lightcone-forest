@@ -300,6 +300,7 @@ port 25 open to the world. If you can't do that, keep using IMAP.
 
    ```sh
    docker run -d --name lf-inbound --restart unless-stopped \
+     --user 10025:10025 --read-only --cap-drop ALL --memory 256m \
      --network <the compose network> -p 25:2525 \
      -e LF_INBOUND_DOMAIN=in.example.net -e LF_INBOUND_TOKEN="$LF_INBOUND_TOKEN" \
      -e LF_INBOUND_CORE_URL=http://core:47801 -e LF_INBOUND_BIND=0.0.0.0 -e LF_INBOUND_PORT=2525 \
@@ -319,8 +320,10 @@ What it accepts and keeps:
 
 - It accepts mail only for addresses the core says are active, and answers `550` to everything else
   while the sender is still talking. It never relays and offers no login, `VRFY` or `EXPN`.
-- Limits: 10 MB a message, 5 recipients, 25 connections at once and 3 per client address, with a
-  timeout on every step. All can be changed with `LF_INBOUND_*` settings.
+- Limits: 10 MB a message, one recipient per SMTP transaction (a sender with several retries the rest
+  in new transactions), 25 connections at once and 3 per client address, 64 MB of messages in flight at
+  once, with a timeout on every step and one absolute deadline for each message. Most can be changed
+  with `LF_INBOUND_*` settings. A plus-tagged address is refused, not treated as an alias.
 - A forwarded newsletter becomes the same item an IMAP one does: summarized from its own text, no
   link or image fetched, and the HTML read only to split link digests and never stored.
 - For each message received the core keeps the sender, subject and time for 7 days (the last 10 per
