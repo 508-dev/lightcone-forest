@@ -92,10 +92,11 @@ const NOTICE_KINDS = { info: 'info', ok: 'ok', warn: 'warn', err: 'err' } as con
 export function callout(kind: keyof typeof NOTICE_KINDS, body: Html, role?: 'status' | 'alert'): Html {
   return html`<div class="notice notice--${NOTICE_KINDS[kind]}"${role ? raw(` role="${role}"`) : raw('')}>${body}</div>`;
 }
-/** Saved confirmation and the form-level error summary, from the flash. */
-export function notices(flash: Flash): Html {
-  const errors = Object.entries(flash.errors ?? {});
-  return html`${flash.message ? html`<div class="notice notice--ok" data-announce="${flash.message}"><p>${flash.message}</p></div>` : html``}
+/** Saved confirmation and the form-level error summary, from the flash. Pass the section id to place a redirected notice inside that section. */
+export function notices(flash: Flash, section?: string): Html {
+  const errors = section === undefined ? Object.entries(flash.errors ?? {}) : [];
+  const showMessage = Boolean(flash.message) && (section === undefined ? !flash.section : flash.section === section);
+  return html`${showMessage ? html`<div class="notice notice--ok" data-announce="${flash.message}"><p>${flash.message}</p></div>` : html``}
     ${errors.length ? html`<section class="notice notice--err" role="alert" aria-labelledby="error-heading"><h2 id="error-heading">Please check the form</h2><ul>${join(errors.map(([field, message]) => html`<li><a href="#${field}">${message}</a></li>`))}</ul></section>` : html``}`;
 }
 /** aria-invalid and aria-describedby for a control. Pass the hint's id or ids so one attribute lists the error and every hint. */

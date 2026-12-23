@@ -1,4 +1,4 @@
-import { localTime } from './time.ts';
+import { localTimeShort } from './time.ts';
 import type { Hono } from 'hono';
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../../db/types.ts';
@@ -170,12 +170,12 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       <details class="disclosure" ${flash.previewDay || errors.day ? html`open` : html``}><summary>Preview an edition</summary><p>Uses saved settings and existing enrichments. No fetching, model calls or edition is saved. Links are plain text.</p>
       <form class="manage-inline-form" data-swap="#main" method="post" action="/settings/edition/preview">${hiddenCsrf(session)}<div class="field"><label for="day">Edition date</label><input id="day" name="day" type="date" value="${day}" required ${invalid('day',errors)}>${fieldError('day',errors)}</div><button class="btn">Build preview</button></form>
       ${flash.previewDay?html`<div class="preview edition">${preview?raw(preview):html`<div class="notice"><p>No stories are available for this date. Try another date.</p><p class="actions"><a class="btn btn--text btn--sm" href="#day">Choose another date</a></p></div>`}</div>`:html``}</details>
-      <section class="section" id="muted-topics" aria-labelledby="muted-heading"><h2 id="muted-heading">Muted topics</h2>
+      <section class="section" id="muted-topics" aria-labelledby="muted-heading"><h2 id="muted-heading">Muted topics</h2>${notices(flash, 'muted-topics')}
       <p>A muted topic, and topics close to it, no longer appear under “Among people you follow”. Muting never changes how stories are ranked.</p>
-      ${data.mutes.length?html`<ul class="manage-list">${join(data.mutes.map(m=>html`<li class="manage-row"><div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${m.title}</span></div><div class="manage-row__value"><span>Muted ${localTime(m.created_at,String(values['edition.timezone']))}</span></div></div>
+      ${data.mutes.length?html`<ul class="manage-list">${join(data.mutes.map(m=>html`<li class="manage-row"><div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${m.title}</span></div><div class="manage-row__value"><span>Muted ${localTimeShort(m.created_at,String(values['edition.timezone']))}</span></div></div>
         <div class="manage-row__actions"><form data-swap="#main" method="post" action="/settings/edition/mutes/${m.id}/unmute">${hiddenCsrf(session)}<button class="btn btn--text btn--sm" aria-label="Unmute ${m.title}">Unmute</button></form></div></li>`))}</ul>`
         :html`<div class="notice"><p>No muted topics. Mute a topic from “Among people you follow” in an edition to hide it and close topics.</p><p class="actions"><a class="btn btn--text btn--sm" href="/editions">Open an edition</a></p></div>`}</section>
-      <details class="disclosure"><summary>Recent changes</summary>${data.history.length?html`<ul class="manage-list">${join(data.history.map(row=>{const who=row.user_id===null?(row.reason?'Automatic':'Former member'):row.user_id===session.userId?'You':row.handle;return html`<li class="manage-row"><div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${who}: ${labels[row.key] ?? row.key}</span></div><div class="manage-row__value"><span>${localTime(row.created_at,String(values['edition.timezone']))}</span><span>${JSON.stringify(row.old_value)} → ${JSON.stringify(row.new_value)}</span>${row.reason?html`<span>${row.reason}</span>`:html``}</div></div></li>`;}))}</ul>`:html`<div class="notice"><p>No setting changes yet. Save a setting to see its history here.</p><p class="actions"><a class="btn btn--text btn--sm" href="#edition-top">Change a setting</a></p></div>`}</details>`,session));
+      <details class="disclosure"><summary>Recent changes</summary>${data.history.length?html`<ul class="manage-list">${join(data.history.map(row=>{const who=row.user_id===null?(row.reason?'Automatic':'Former member'):row.user_id===session.userId?'You':row.handle;return html`<li class="manage-row"><div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${who}: ${labels[row.key] ?? row.key}</span></div><div class="manage-row__value"><span>${localTimeShort(row.created_at,String(values['edition.timezone']))}</span><span>${JSON.stringify(row.old_value)} → ${JSON.stringify(row.new_value)}</span>${row.reason?html`<span>${row.reason}</span>`:html``}</div></div></li>`;}))}</ul>`:html`<div class="notice"><p>No setting changes yet. Save a setting to see its history here.</p><p class="actions"><a class="btn btn--text btn--sm" href="#edition-top">Change a setting</a></p></div>`}</details>`,session));
   });
   app.post('/settings/edition',async c=>{
     const session=c.get('session');const form=c.get('form');const reset=formText(form,'reset');
@@ -253,10 +253,11 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       return mute.title;
     });
     if(done===null)throw new UiNotFound();
-    await ctx.auth.flash(session,{message:`Unmuted “${done}”. Topics like it can appear again from the next edition you build.`});
     // From an edition's left-out page (M8), go back there; nothing else is a valid destination.
     const back=formText(c.get('form'),'back');
-    return c.redirect(/^\/editions\/[0-9a-f-]{36}\/left-out$/.test(back)?back:'/settings/edition#muted-topics',303);
+    const target=/^\/editions\/[0-9a-f-]{36}\/left-out$/.test(back)?back:'/settings/edition#muted-topics';
+    await ctx.auth.flash(session,{message:`Unmuted “${done}”. Topics like it can appear again from the next edition you build.`, ...(target.startsWith('/settings/edition') ? { section: 'muted-topics' } : {})});
+    return c.redirect(target,303);
   });
   app.post('/settings/edition/preview',async c=>{
     const session=c.get('session');const day=formText(c.get('form'),'day');

@@ -65,6 +65,8 @@ test('a saved confirmation is announced through the live region, and several err
   assert.equal(savedNotice.getAttribute('role'), null, 'the visible notice is not a second live region');
   assert.equal(savedNotice.getAttribute('data-announce'), 'Schedule saved.');
   assert.match(savedNotice.textContent ?? '', /Schedule saved/);
+  assert.ok(afterSave.querySelector('#my-schedule .notice--ok[data-announce]'), 'the visible saved notice sits inside the targeted section');
+  assert.equal(afterSave.querySelector('#main > .notice--ok'), null, 'the saved notice is not above the fold outside the section');
   assert.match(afterSave.querySelector('#live-status')?.getAttribute('role') ?? '', /status/);
   const appJs = await readFile(new URL('../src/server/ui/app.js', import.meta.url), 'utf8');
   assert.match(appJs, /notice--ok\[data-announce\]/);

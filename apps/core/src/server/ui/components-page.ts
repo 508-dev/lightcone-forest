@@ -2,6 +2,8 @@ import type { Hono } from 'hono';
 import { UiForbidden } from './system-actions.ts';
 import type { UiContext, UiEnv } from './context.ts';
 import { callout, html, join, page, statusBadge, type Html } from './html.ts';
+import { localTimeShort } from './time.ts';
+import { dayInWords } from '../../edition/day.ts';
 
 /**
  * /admin/components: every component in every state, in light and dark (it follows the reader's colour
@@ -106,7 +108,7 @@ Local-first software and sync engines</textarea></div>
 function notices(): Html {
   return html`
     ${spec('Notices', 'Info, success, warning and error. Each has a glyph, a left bar and words; none relies on colour.', html`
-      ${callout('info', html`<p>Next edition: tomorrow at 06:30 (the edition of 2026-12-22). <a href="#notices">Change the schedule</a>.</p>`)}
+      ${callout('info', html`<p>Next edition: tomorrow at 06:30 (the edition of ${dayInWords('2026-12-22')}). <a href="#notices">Change the schedule</a>.</p>`)}
       ${callout('ok', html`<p>Password changed. Other sessions have been signed out.</p>`)}
       ${callout('warn', html`<p>You're near your plan's limit: 4 of 5 feeds. <a href="#notices">See your usage</a>.</p>`)}
       ${callout('err', html`<h2>Unable to fetch Boreal Observatory Journal</h2><p>The feed timed out twice. The next attempt is in an hour.</p>`)}`)}
@@ -144,8 +146,8 @@ function tables(): Html {
       <div><dt>Word budget</dt><dd class="num">2,400 words</dd><dd><a href="#tables">Change</a></dd></div>
       <div><dt>Feed link</dt><dd><code>https://demo.example/feeds/lfr_3Rk9.../editions.atom</code></dd><dd><button type="button" class="btn btn--sm">Revoke</button></dd></div></dl>`)}
     ${spec('Rows', 'A list of things: a name, some facts, quiet actions.', html`
-      <ul class="rows"><li><span class="rows__name">Kitchen tablet</span><span class="rows__facts"><span>Created 2026-12-02</span><span>Last read 2026-12-18</span></span><span class="actions"><button type="button" class="btn btn--sm btn--danger">Revoke Kitchen tablet</button></span></li>
-      <li><span class="rows__name">Reddit extension</span><span class="rows__facts"><span>Created 2026-11-20</span><span>Not read yet</span></span><span class="actions"><button type="button" class="btn btn--sm btn--danger">Revoke Reddit extension</button></span></li></ul>`)}`;
+      <ul class="rows"><li><span class="rows__name">Kitchen tablet</span><span class="rows__facts"><span>Created ${localTimeShort('2026-12-02T06:00:00Z', 'UTC')}</span><span>Last read ${localTimeShort('2026-12-18T06:30:00Z', 'UTC')}</span></span><span class="actions"><button type="button" class="btn btn--sm btn--danger">Revoke Kitchen tablet</button></span></li>
+      <li><span class="rows__name">Reddit extension</span><span class="rows__facts"><span>Created ${localTimeShort('2026-11-20T06:00:00Z', 'UTC')}</span><span>Not read yet</span></span><span class="actions"><button type="button" class="btn btn--sm btn--danger">Revoke Reddit extension</button></span></li></ul>`)}`;
 }
 
 function others(): Html {

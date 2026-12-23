@@ -196,7 +196,7 @@ test('Settings → Schedule is admin-only; Today shows the next edition or "Sche
   const saved = await admin.browser.post('/settings/schedule', { ...values, enabled: '1', time: '07:15' }, values.csrf!);
   assert.equal(saved.status, 303);
   assert.match(await admin.browser.get('/settings/schedule'), /Schedule saved: every day at 07:15\./);
-  assert.match(await reader.browser.get('/today'), /Next edition: <time datetime="[^"]+">[^<]+7:15[^<]*\(UTC\)<\/time>, the edition of \d{4}-\d{2}-\d{2}\./);
+  assert.match(await reader.browser.get('/today'), /Next edition: <time datetime="[^"]+">[A-Z][a-z]+ \d{1,2} [A-Z][a-z]+ at 07:15<\/time>, the edition of [A-Z][a-z]+ \d{1,2} [A-Z][a-z]+ \d{4}\./);
   const bad = await admin.browser.post('/settings/schedule', { ...values, enabled: '1', time: '25:00' }, values.csrf!);
   assert.equal(bad.status, 303);
   assert.match(await admin.browser.get('/settings/schedule'), /Enter a time such as 06:00\./);

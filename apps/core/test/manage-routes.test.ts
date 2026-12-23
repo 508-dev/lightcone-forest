@@ -11,6 +11,9 @@ import { Browser } from './ui-helpers.ts';
 import { csrfToken } from '../src/server/ui/protection.ts';
 import { features } from '../src/instance/features.ts';
 import { addFeed } from '../src/feeds/admin.ts';
+import { SCREENSHOT_TARGETS } from '../src/screenshots/plan.ts';
+import { DEMO_ACCOUNTS, DEMO_DEFAULT_TODAY, DEMO_PASSWORD, seedDemoDatabase } from '../src/demo/seed.ts';
+import { demoUuid } from '../src/demo/vectors.ts';
 
 let t: TestDb;
 before(async () => { t = await setupTestDb(); });
@@ -171,6 +174,7 @@ test('Today, first-run and edition pages link to new paths and not redirects', a
     ['Start sources', await admin.browser.get('/start/sources')],
     ['Start schedule', await admin.browser.get('/start/schedule')],
     ['Start first edition', await admin.browser.get('/start/first-edition')],
+    ['Editions', await reader.browser.get('/editions')],
     ['Edition', await reader.browser.get(`/editions/${editionId}`)],
     ['Left out', await reader.browser.get(`/editions/${editionId}/left-out`)],
   ];
@@ -187,5 +191,68 @@ test('Today, first-run and edition pages link to new paths and not redirects', a
     }
     const text = d.body.textContent ?? '';
     assert.doesNotMatch(text, /Sources & feeds|Edition settings|Email newsletters|Connected devices/, `${label}: old page name`);
+  }
+});
+
+test('Today in every state, run progress and first-run pages link to no redirects', async () => {
+  const scratch = await setupTestDb();
+  try {
+    const origin = 'http://127.0.0.1:47811';
+    const config = { ...readConfig(), db: scratch.config, port: 47811, publicBaseUrl: origin };
+    await seedDemoDatabase(scratch.systemDb, { databaseName: scratch.name, publicBaseUrl: origin, linkSecret: config.linkSecret });
+    const app = createApp({ config, appDb: scratch.appDb, systemDb: scratch.systemDb }, {}, {
+      jobsEnabled: true, now: () => new Date(`${DEMO_DEFAULT_TODAY}T22:00:00.000Z`),
+    });
+    const auth = createLoginAuth(scratch.systemDb);
+    const tokens = new Map<string, string>();
+    const cookieFor = async (account: string) => {
+      if (account === 'anon') return '';
+      if (!tokens.has(account)) {
+        const email = DEMO_ACCOUNTS[account as keyof typeof DEMO_ACCOUNTS].email;
+        const outcome = await auth.loginAttempt(email, DEMO_PASSWORD);
+        assert.equal(outcome.ok, true, `login ${account}`);
+        if (outcome.ok) tokens.set(account, outcome.session.token);
+      }
+      return `lf_session=${tokens.get(account)}`;
+    };
+    const get = async (path: string, account: string) => {
+      const cookie = await cookieFor(account);
+      const response = await app.request(origin + path, { headers: cookie ? { cookie } : {} });
+      assert.equal(response.status, 200, `${account} ${path}`);
+      return response.text();
+    };
+    const todayAccounts = [...new Set(SCREENSHOT_TARGETS.filter(t => t.page === 'today').map(t => t.account))];
+    assert.ok(todayAccounts.includes('running') && todayAccounts.includes('failed') && todayAccounts.includes('unverified'));
+    const pages: Array<[string, string]> = [];
+    for (const account of todayAccounts) pages.push([`Today (${account})`, await get('/today', account)]);
+    const editions = await get('/editions', 'reader');
+    pages.push(['Editions populated', editions], ['Editions empty', await get('/editions', 'fresh')]);
+    const latest = /href="\/editions\/([0-9a-f-]{36})"/.exec(editions)?.[1];
+    assert.ok(latest, 'a latest edition link');
+    pages.push(['Edition', await get(`/editions/${latest}`, 'reader')], ['Left out', await get(`/editions/${latest}/left-out`, 'reader')]);
+    const runningToday = pages.find(([label]) => label === 'Today (running)')?.[1] ?? '';
+    const runningProgress = /data-poll="(\/runs\/[0-9a-f-]{36}\/progress)"/.exec(runningToday)?.[1];
+    assert.ok(runningProgress, 'a running progress path');
+    pages.push(['Run progress running', await get(runningProgress, 'running')]);
+    pages.push(['Run progress done', await get(`/runs/${demoUuid('run', `reader:${DEMO_DEFAULT_TODAY}`)}/progress`, 'reader')]);
+    pages.push(['Run progress failed', await get(`/runs/${demoUuid('run', `failed:${DEMO_DEFAULT_TODAY}`)}/progress`, 'failed')]);
+    for (const [path, account] of [
+      ['/start/models', 'admin'], ['/start/sources', 'admin'], ['/start/sources', 'fresh'],
+      ['/start/schedule', 'admin'], ['/start/schedule', 'fresh'], ['/start/first-edition', 'sourced'],
+    ] as const) pages.push([`First run ${path} (${account})`, await get(path, account)]);
+    const redirecting = new Set(['/devices', '/social', '/newsletters', '/feed-reader', '/sources/feed-reader', '/settings/my-schedule']);
+    const oldSourceAnchors = new Set(['#newsletters', '#social', '#devices']);
+    for (const [label, html] of pages) {
+      const d = doc(html);
+      for (const anchor of d.querySelectorAll('a[href]')) {
+        const href = anchor.getAttribute('href') ?? '';
+        const url = new URL(href, 'https://example.test');
+        if (url.origin !== 'https://example.test') continue;
+        assert.ok(!redirecting.has(url.pathname), `${label}: links to redirect ${href}`);
+        if (url.pathname === '/sources') assert.ok(!oldSourceAnchors.has(url.hash), `${label}: uses old Sources anchor ${href}`);
+      }
+    }
+  } finally {
+    await teardownTestDb(scratch);
   }
 });
