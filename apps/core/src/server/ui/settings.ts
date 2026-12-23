@@ -11,6 +11,7 @@ import { DEFAULT_FEED_WEIGHTS } from '../../signals/load.ts';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
 import { html, raw, join, page, notices, invalid, fieldError, type Html } from './html.ts';
 import { UiNotFound } from './system-actions.ts';
+import { plainMailFailure } from '../../mail/send.ts';
 
 export const labels: Record<string,string> = {
   'interests.min_support':'Minimum supporting clicks','interests.cluster_threshold':'Click grouping closeness',
@@ -123,6 +124,7 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
     const preview=flash.previewDay ? await ctx.actions.preview(session,flash.previewDay) : undefined;
     const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
     const usage = await ctx.actions.usageView(session);
+    const editionMail = await ctx.actions.editionMailSettings(session);
     return c.html(page('Edition settings',html`${notices(flash)}${session.isAdmin?html`<p><a href="/admin">Operator console</a> · Accounts, plan usage and instance health.</p>`:html``}<p><a href="/settings/interests">Interests</a> · Review and edit what your filter looks for.</p>
       ${readerSchedules ? html`<p><a href="/settings/my-schedule">My schedule</a> · Choose when this workspace's edition is made.</p>` : html``}
       ${usage ? html`<p><a href="/settings/usage">Usage</a> · See your plan limits and today's usage.</p>` : html``}
@@ -160,6 +162,15 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       ${join(['edition.weight.engagement','edition.weight.story','edition.weight.theme','scoring.coverage','scoring.min_similarity'].map(field))}</fieldset></details>
       <details class="disclosure"><summary>Interest proposals (advanced)</summary><p>Minimum support keeps small groups as clicks. Similarity settings depend on your embedding model; higher values require closer matches.</p>${join(['interests.min_support','interests.cluster_threshold','interests.grounding_floor','interests.match_threshold'].map(field))}</details>
       <button class="btn btn--primary">Save settings</button></form>
+      <section class="section" id="edition-mail" aria-labelledby="edition-mail-heading"><h2 id="edition-mail-heading">Editions by email</h2>
+      ${editionMail ? html`<p>Get each new scheduled edition by email, sent to ${editionMail.email}. Manual builds are not sent by email.</p>
+      ${editionMail.errorCode ? html`<section class="notice" role="status" id="edition-mail-error"><p>Edition email was turned off: ${plainMailFailure(editionMail.errorCode)}</p>
+      ${editionMail.canEnable ? html`<form method="post" action="/settings/edition/email">${hiddenCsrf(session)}<input type="hidden" name="enabled" value="1"><button>Turn edition email back on</button></form>` : html``}</section>` : html``}
+      <form data-swap="#main" method="post" action="/settings/edition/email">${hiddenCsrf(session)}
+      <label for="edition-mail-enabled"><input id="edition-mail-enabled" name="enabled" type="checkbox" value="1" ${editionMail.enabled ? html`checked` : html``} ${editionMail.canEnable ? html`` : html`disabled`}> Send each new edition by email</label>
+      ${editionMail.reason ? html`<p id="edition-mail-reason">${editionMail.reason}</p>` : html`<p>Edition mail has no tracking pixels or images, and links go straight to the site.</p>`}
+      <button ${editionMail.canEnable ? html`` : html`disabled`}>Save email setting</button></form>` : html``}
+      </section>
       <section class="section"><h2>Preview</h2><p>Uses saved settings and existing enrichments. No fetching, model calls or edition is saved. Links are plain text.</p>
       <form data-swap="#main" method="post" action="/settings/edition/preview">${hiddenCsrf(session)}<div class="field"><label for="day">Edition date</label><input id="day" name="day" type="date" value="${day}" required ${invalid('day',errors)}>${fieldError('day',errors)}</div><button>Build preview</button></form>
       ${flash.previewDay?html`<div class="preview edition">${preview?raw(preview):html`<p>No stories are available for this date.</p>`}</div>`:html``}</section>
@@ -233,6 +244,14 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
     if(Object.keys(errors).length) await ctx.auth.flash(session,{errors,values});
     else await ctx.auth.flash(session,{message:reset?'Default restored.':'Edition settings saved.'});
     return c.redirect('/settings/edition',303);
+  });
+  app.post('/settings/edition/email',async c=>{
+    const session=c.get('session');
+    const enabled=formText(c.get('form'),'enabled')==='1';
+    const result=await ctx.actions.saveEditionMailSetting(session,enabled);
+    if(result.ok) await ctx.auth.flash(session,{message:enabled?'Editions by email are on.':'Editions by email are off.'});
+    else await ctx.auth.flash(session,{errors:{'edition-mail-enabled':result.error}});
+    return c.redirect('/settings/edition#edition-mail',303);
   });
   app.post('/settings/edition/mutes/:id/unmute',async c=>{
     const session=c.get('session');

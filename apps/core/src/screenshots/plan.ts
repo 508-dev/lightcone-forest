@@ -432,6 +432,7 @@ export const EXCLUDED_ROUTES: Readonly<Record<string, string>> = {
   '/verify/resend': 'Public resend-verification form needs mail configured and an unverified account; not in the demo.',
   '/waitlist/confirm/:token': 'Waitlist confirmation page requires a live one-time token sent by mail; not part of the seeded demo.',
   '/waitlist/remove/:token': 'Waitlist removal page requires a live removal token from a waitlist mail; not part of the seeded demo.',
+  '/unsubscribe/edition/:token': 'Edition mail unsubscribe page requires a live signed token from an edition mail; not part of the seeded demo.',
 };
 
 /** Exact filename format required by #9: `page--state--width--scheme.png`. */

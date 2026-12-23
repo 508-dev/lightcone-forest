@@ -18,7 +18,7 @@ import { canonicalUrl } from '../feeds/canonical.ts';
 import { dayCandidate, groupDay, modelJudge } from './group-store.ts';
 import type { StoryGroup } from './group.ts';
 import type { DayCandidate } from './group-store.ts';
-import { renderLead, renderBrief, renderedWords, type LeadStory, type BriefStory, type EditionSection, type SocialRender, type RenderReaction } from './render.ts';
+import { renderLead, renderBrief, renderedWords, type LeadStory, type BriefStory, type EditionSection, type SocialRender, type RenderReaction, type EditionRenderInput } from './render.ts';
 import type { SocialSettings } from './settings.ts';
 import { recheckSummary, summaryInput } from '../signals/summary.ts';
 import { words } from '../signals/text.ts';
@@ -726,9 +726,13 @@ export async function buildEditionForWorkspace(
   for (const t of snapshots) await sql`insert into edition_topic(id,workspace_id,day,title,centroid,embedding_model)
     values (${t.id},${workspaceId},${day},${t.title.slice(0,500)},${`{${t.centroid.map(Number).join(',')}}`}::real[],${digest?.embeddingModel ?? null})
     on conflict (id) do nothing`.execute(db);
-  const result=await sql<{id:string}>`insert into edition(id,workspace_id,kind,period,title,html,trace)
-    values (${editionId},${workspaceId},${EDITION_KIND},${day},${title},${html},${JSON.stringify(trace)})
-    on conflict(workspace_id,kind,period) do update set title=excluded.title,html=excluded.html,trace=excluded.trace,updated_at=now()
+  const editionData: EditionRenderInput = {
+    day, leads, sections, briefs: [], omittedCount: 0, models, style: settings.style,
+    showThemeLinks: settings.showThemeLinks, storyCount, minutes, social, leftOut,
+  };
+  const result=await sql<{id:string}>`insert into edition(id,workspace_id,kind,period,title,html,trace,data)
+    values (${editionId},${workspaceId},${EDITION_KIND},${day},${title},${html},${JSON.stringify(trace)},${JSON.stringify(editionData)}::jsonb)
+    on conflict(workspace_id,kind,period) do update set title=excluded.title,html=excluded.html,trace=excluded.trace,data=excluded.data,updated_at=now()
     returning id`.execute(db);
   return {editionId:result.rows[0]!.id,storyCount,wordCount:totalWords,models,leadIds:allocation.leads.map(i=>i.id),
     ...(heldBack.length?{overLimit:heldBack.length}:{})};

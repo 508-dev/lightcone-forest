@@ -126,6 +126,8 @@ export interface Edition {
   title: string | null;
   html: string | null;
   trace: unknown;
+  /** Structured render input for editions built since #22; older editions have null. */
+  data: unknown;
   created_at: Date;
   updated_at: Date;
 }
@@ -238,6 +240,7 @@ export interface MailSend {
   id: string;
   workspace_id: string | null;
   user_id: string | null;
+  edition_id: string | null;
   token_id: string | null;
   token_nonce: string;
   message_id: string;

@@ -6,6 +6,7 @@ import { inboundMessageHandler, inboundRecipientHandler } from './inbound-handle
 import { feedHandler } from './feed-handler.ts';
 import { bodyLimit } from 'hono/body-limit';
 import { feedbackHandler, FEEDBACK_MAX_FORM_BYTES } from './feedback-handler.ts';
+import { editionUnsubscribeHandler } from './unsubscribe-handler.ts';
 import { createLoginAuth } from '../login-auth.ts';
 import { createUi } from './ui/app.ts';
 import { createSystemActions } from './ui/system-actions.ts';
@@ -92,6 +93,9 @@ export function createApp(ctx: AppContext, uiFeedDeps: SocialDeps = {}, imapDeps
     (c) => feedbackHandler(c, ctx, 'post'),
   );
   app.all('/f/:token', c => { c.header('Allow','GET, HEAD, POST'); return c.text('Method not allowed.',405); });
+  app.get('/unsubscribe/edition/:token', c => editionUnsubscribeHandler(c, ctx, 'get'));
+  app.post('/unsubscribe/edition/:token', c => editionUnsubscribeHandler(c, ctx, 'post'));
+  app.all('/unsubscribe/edition/:token', c => { c.header('Allow','GET, HEAD, POST'); return c.text('Method not allowed.',405); });
   app.route('/', createUi({ config: ctx.config, appDb: ctx.appDb, systemDb: ctx.systemDb, auth: createLoginAuth(ctx.systemDb), actions: createSystemActions(ctx.appDb,ctx.systemDb,uiFeedDeps,imapDeps) }));
   return app;
 }

@@ -120,7 +120,7 @@ test('CSRF: every signed-in POST refuses a missing or wrong token, a foreign ori
   const csrf = field(await f.browser.get('/sources'), 'csrf');
   const paths = ['/logout', '/account', '/sources/discover', '/sources/add', '/sources/import', `/sources/${id}/move`,
     `/sources/${id}/unsubscribe`, `/sources/${id}/resubscribe`, `/sources/${id}/fetch`, '/sources/folders/rename',
-    '/sources/folders/order', '/settings/edition', '/settings/edition/preview'];
+    '/sources/folders/order', '/settings/edition', '/settings/edition/preview', '/settings/edition/email'];
   const body = {url: 'https://example.test/website', folder: 'Kept', name: 'Stolen', direction: 'up', 'edition.word_budget': '1', day: '2026-12-01'};
   for (const path of paths) {
     const attempts: Array<[string, RequestInit]> = [

@@ -10,7 +10,7 @@ import { LIMIT_KEYS, LIMIT_LABELS } from '../../quotas.ts';
 import { MAIL_ENV, MailSettingsError, type MailField } from '../../mail/settings.ts';
 import { MAX_SIGNUP_GLOBAL_HOURLY_LIMIT, SIGNUP_GLOBAL_LIMIT_ENV, PRIVACY_ENV, TERMS_ENV } from '../../signup/settings.ts';
 
-const labels = { signup: 'Signup', billing: 'Billing', quotas: 'Quotas', reader_schedules: 'Reader schedules', packs: 'Starter packs', shared_prefetch: 'Shared sources in the background', search_indexing: 'Search indexing' };
+const labels = { signup: 'Signup', billing: 'Billing', quotas: 'Quotas', reader_schedules: 'Reader schedules', packs: 'Starter packs', shared_prefetch: 'Shared sources in the background', search_indexing: 'Search indexing', edition_mail: 'Editions by email' };
 const outcomeLabels: Record<string, string> = {
   done: 'Finished a batch.', idle: 'Nothing was waiting.', deferred: 'Waiting for model capacity or budget.',
   'models-unset': 'Waiting for model settings.', error: 'Stopped early; it will retry.', stopped: 'Stopped with the core.',
@@ -123,6 +123,10 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <input id="mail-globalHourlyLimit" name="globalHourlyLimit" type="number" min="1" max="1000000" value="${mailValue('globalHourlyLimit', mail.globalHourlyLimit.value || '100')}" ${invalid('mail-globalHourlyLimit', mailErrors)} ${disabledField('globalHourlyLimit')}>
           ${fieldError('mail-globalHourlyLimit', mailErrors)}${envNote('globalHourlyLimit')}
           <p class="hint">At most five messages of one kind to one address are allowed per hour regardless; this caps all addresses together for one kind.</p></div>
+          <div class="field"><label for="mail-editionHourlyLimit">Hourly edition mail cap (all addresses)</label>
+          <input id="mail-editionHourlyLimit" name="editionHourlyLimit" type="number" min="1" max="1000000" value="${mailValue('editionHourlyLimit', mail.editionHourlyLimit.value || '1000')}" ${invalid('mail-editionHourlyLimit', mailErrors)} ${disabledField('editionHourlyLimit')}>
+          ${fieldError('mail-editionHourlyLimit', mailErrors)}${envNote('editionHourlyLimit')}
+          <p class="hint">Edition mail has its own hourly cap, sized for the whole user base sending once a day. The per-recipient limit above still applies.</p></div>
           <label class="choice"><input id="mail-allowSelfSigned" type="checkbox" name="allowSelfSigned" value="1" ${mailValue('allowSelfSigned', mail.allowSelfSigned.value) === 'true' ? html`checked` : html``} ${disabledField('allowSelfSigned')}><span class="choice__title">Allow a self-signed certificate (loopback hosts only)</span></label>
           ${fieldError('mail-allowSelfSigned', mailErrors)}${envNote('allowSelfSigned')}
           <button>Save mail settings</button>
@@ -170,6 +174,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       replyTo: formText(form, 'replyTo'),
       allowSelfSigned: ['1', 'on', 'true'].includes(formText(form, 'allowSelfSigned')),
       globalHourlyLimit: formText(form, 'globalHourlyLimit'),
+      editionHourlyLimit: formText(form, 'editionHourlyLimit'),
       clearPassword: ['1', 'on', 'true'].includes(formText(form, 'clearPassword')),
     };
     const submitted: Record<string, string> = Object.fromEntries(
@@ -260,19 +265,19 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const view = await ctx.actions.instanceFeatures(session);
     const form = c.get('form');
     const signup = view.environment.includes('signup') ? view.values.signup : formText(form, 'signup');
-    const flag = (key: 'billing' | 'quotas' | 'reader_schedules' | 'packs' | 'shared_prefetch' | 'search_indexing'): boolean | null => {
+    const flag = (key: 'billing' | 'quotas' | 'reader_schedules' | 'packs' | 'shared_prefetch' | 'search_indexing' | 'edition_mail'): boolean | null => {
       if (view.environment.includes(key)) return view.values[key];
       const value = formText(form, key);
-      if (key === 'shared_prefetch' && value === '') return view.values[key];
+      if ((key === 'shared_prefetch' || key === 'edition_mail') && value === '') return view.values[key];
       return value === 'on' ? true : value === 'off' ? false : null;
     };
     const billing = flag('billing'), quotas = flag('quotas'), reader_schedules = flag('reader_schedules'), packs = flag('packs');
-    const shared_prefetch = flag('shared_prefetch'), search_indexing = flag('search_indexing');
-    if (!['closed', 'waitlist', 'open'].includes(signup) || billing === null || quotas === null || reader_schedules === null || packs === null || shared_prefetch === null || search_indexing === null) {
+    const shared_prefetch = flag('shared_prefetch'), search_indexing = flag('search_indexing'), edition_mail = flag('edition_mail');
+    if (!['closed', 'waitlist', 'open'].includes(signup) || billing === null || quotas === null || reader_schedules === null || packs === null || shared_prefetch === null || search_indexing === null || edition_mail === null) {
       await ctx.auth.flash(session, { message: 'Choose a valid setting.' });
     } else {
       try {
-        await ctx.actions.saveInstanceFeatures(session, { signup, billing, quotas, reader_schedules, packs, shared_prefetch, search_indexing } as Features);
+        await ctx.actions.saveInstanceFeatures(session, { signup, billing, quotas, reader_schedules, packs, shared_prefetch, search_indexing, edition_mail } as Features);
         const current = await ctx.actions.signupSettings(session);
         const rawLimit = formText(form, 'signupGlobalHourlyLimit');
         if (!current.globalLimit.environment && rawLimit.trim() !== '') {

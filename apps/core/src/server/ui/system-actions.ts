@@ -55,6 +55,7 @@ import { checkSocialAccountAllowed, listPlans, workspaceUsage, type WorkspaceUsa
 import { fetchPolicy, saveFetchPolicy, type FetchPolicy } from '../../instance/fetch-policy.ts';
 import { describeMailSettings, resolveMailSettings, saveMailSettings as saveSmtpSettings, type MailInput } from '../../mail/settings.ts';
 import { recentMailCounts, sendTestMessage } from '../../mail/send.ts';
+import { editionMailView, setEditionMailEnabled } from '../../mail/edition-state.ts';
 import { describeSignupGlobalLimit, saveSignupGlobalLimit, signupLegal } from '../../signup/settings.ts';
 import { deleteAccount as deleteAccountInDb, isLastInstanceAdmin } from '../../account/delete.ts';
 import { exportAccount } from '../../account/export.ts';
@@ -297,6 +298,14 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       const saved = await savePrefetchSettings(systemDb, input, session.userId);
       await applyPrefetchModelLimits(systemDb);
       return saved;
+    },
+    async editionMailSettings(session: Session) {
+      await scoped(session, db => authorizeWorkspace(db, session));
+      return editionMailView(systemDb, session.userId);
+    },
+    async saveEditionMailSetting(session: Session, enabled: boolean) {
+      await scoped(session, db => authorizeWorkspace(db, session));
+      return setEditionMailEnabled(systemDb, session.userId, enabled);
     },
     async mailView(session: Session) {
       await requireAdmin(session);

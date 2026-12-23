@@ -298,7 +298,8 @@ The build turns the day's candidates into an edition:
 3. **Score** each story (§5).
 4. **Allocate** stories to a front page of leads and per-section "In brief" lines, within one word
    budget.
-5. **Render** the edition HTML and store it with its **trace**.
+5. **Render** the edition HTML and store it with its **trace** and structured data (`edition.data`).
+   Scheduled builds queue the edition's email; manual builds do not.
 
 ## 5. The edition, ranking, feedback and interests
 
@@ -316,7 +317,9 @@ The build turns the day's candidates into an edition:
 - **Style is a setting:** editorial prose by default, or bullet points.
 - **"Among people you follow"** ends the leads: the day's top social topics that matched no story.
 - Editions are plain, escaped HTML with only HTTP(S) links. They are readable in the web UI and
-  published as Atom and JSON Feed at `/feeds/<token>/editions.{atom,json}`.
+  published as Atom and JSON Feed at `/feeds/<token>/editions.{atom,json}`. The structured data
+  stored with each edition lets the email renderer build its own HTML and plain text without
+  depending on the web edition's markup.
 
 ### Ranking
 
@@ -650,7 +653,8 @@ one-time-link token once per send row at send time and store only its hash, and 
 the sender's domain, a Date and `Auto-Submitted: auto-generated` (with per-kind headers possible).
 There are no tracking pixels, click tracking or link rewriting. Recipients are checked against a
 strict single-mailbox addr-spec before queueing, and nodemailer gets an explicit one-recipient
-envelope.
+envelope. The text of a message passes through the outbound mail provider, which is a
+sub-processor (listed for #32 in the privacy policy).
 
 Before sending, a row is committed as `sending`; a job that finds a row that is not `queued` never
 sends it again. Temporary SMTP failures before DATA (4xx, connection errors, timeouts) retry with
@@ -665,8 +669,31 @@ and a derived subkey; the Message-ID uses a separate random value, so nothing in
 reveals token input. Messages of one kind to one address are limited to five an hour, with a global
 hourly cap per kind (default 100, operator-settable). Kinds cover test messages, the CLI one-time
 link, verification, password reset, "you already have an account", waitlist confirmation,
-waitlist invitation and waitlist removal confirmation; waitlist mails carry the entry's removal
-link.
+waitlist invitation, waitlist removal confirmation and edition mail; waitlist mails carry the
+entry's removal link.
+
+**Edition mail.** Each account can opt in to getting scheduled editions by email (off by default);
+the flag and any permanent SMTP rejection code are columns on `login_identity`, kept while the
+account exists and removed with it. The account needs a verified address, mail configured and the
+instance feature `edition_mail` on (default on whenever mail is configured). A scheduled build that
+produces a non-empty edition queues one `edition` send per opted-in account when it completes;
+manual builds and empty editions are not sent. Edition mail has its own hourly cap across all
+addresses (default 1000, operator-settable) besides the per-address limit. A permanent 5xx rejection
+for an address turns edition mail off for that account and Settings → Edition settings shows why,
+with a way to turn it back on; temporary failures retry as other mail. `mail_send.edition_id` records
+which edition a send was for, with a unique index on (account, edition) so a retried build or a
+re-run job cannot send twice; these records and the recipient address are kept 30 days and deleted
+with the account. Each message has inline-styled HTML (Broadsheet look, system serif stack, no web
+fonts or images) and plain text rendered from `edition.data`, with a web-edition link, signed
+feedback links (GET shows confirmation, POST votes) and a footer with unsubscribe and setting links.
+The HTML is kept under 100 KB on the demo data's largest edition by trimming In brief first and
+saying how many more items are on the web. Edition mail carries `List-Id`, `List-Unsubscribe` (an
+HTTPS URL) and `List-Unsubscribe-Post: List-Unsubscribe=One-Click`; the mail provider must DKIM-sign
+those two unsubscribe headers for one-click unsubscribe at Gmail and Yahoo. The unsubscribe URL uses
+a token signed under a labelled subkey of `LF_LINK_SECRET` for (account, `edition-mail`), valid while
+the account exists; POST turns the setting off without sign-in and GET only shows a button. There
+are no pixels, images, remote CSS/fonts, redirects, link rewriting or per-recipient third-party URL
+parameters, and nothing is logged about opens or clicks.
 
 `mail_send` records each send as the recipient address, kind, status, attempts, timestamps and a
 sanitised error code, never the subject, body, links or tokens. Only `lf_system` can read it.
@@ -793,9 +820,10 @@ See [SECURITY.md](SECURITY.md) for the threat model.
 
 The schema lives in `apps/core/src/db/migrations/`. At a high level:
 
-- **Tenancy:** `workspace`, `app_user`, `membership`, `login_identity` (with verification state),
-  `user_session`, `setup_token` (user or waitlist one-time links), `waitlist_entry` (email, removal
-  token hash/nonce and dates; only `lf_system` reads it), `api_token`.
+- **Tenancy:** `workspace`, `app_user`, `membership`, `login_identity` (with verification state and
+  the edition-mail opt-in flag), `user_session`, `setup_token` (user or waitlist one-time links),
+  `waitlist_entry` (email, removal token hash/nonce and dates; only `lf_system` reads it),
+  `api_token`.
 - **Sources:** `source` (kind, platform, key, scope, owner if personal, config including feed
   health), `subscription` (workspace ↔ source, folder, ended), `source_credential` (encrypted),
   `social_feed`, `newsletter_connection`.
@@ -806,7 +834,7 @@ The schema lives in `apps/core/src/db/migrations/`. At a high level:
 - **Derived data:** `enrichment` (item, kind, input hash, model, prompt version, output),
   `theme_embedding`, `workspace_theme_embedding`, `story_pair_answer`, `story_pair_answer_shared`
   (pairs of shared items), `social_digest`, `edition_topic`.
-- **Editions:** `edition` (workspace, day, HTML, trace).
+- **Editions:** `edition` (workspace, day, HTML, trace, structured data for email).
 - **The reader's taste:** `preference_event` (votes, with origin and undo), `interest`,
   `interest_proposal`, `text_mute`.
 - **Settings:** `workspace_setting`, `setting_change` (history), `instance_setting` (models and
@@ -816,9 +844,9 @@ The schema lives in `apps/core/src/db/migrations/`. At a high level:
   schema.
 - **Metering and quotas:** `llm_usage` (workspace or shared/null, feature, model, tokens, cost),
   `quota_plan` (named limits), `quota_exclusion` (personal items held over a daily limit).
-- **Mail:** `mail_send` (recipient, kind, status, attempts, timestamps, sanitised error code; no
-  content; kept 30 days), `limit_hit` (hourly cap-hit counters by kind, no addresses, kept 30
-  days).
+- **Mail:** `mail_send` (recipient, kind, status, attempts, timestamps, sanitised error code and
+  for edition mail the edition id; no content; kept 30 days), `limit_hit` (hourly cap-hit counters
+  by kind, no addresses, kept 30 days).
 - **Forwarding:** `forwarding_address` (one random address per workspace, with its newsletter
   source) and `forwarding_message` (the last 10 messages at an address, 7 days: sender, subject,
   time, and the text of a forwarding confirmation).
