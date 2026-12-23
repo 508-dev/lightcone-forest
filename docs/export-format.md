@@ -48,7 +48,7 @@ the exporting member's own mute events and other votes.
 | `schedules.json` | `{ "schedule": { "enabled", "localTime", ... } \| null }`: the workspace edition schedule. |
 | `sources.json` | `{ "subscriptions": [...] }`: active subscription metadata (kind, platform, source key, scope, title, sanitised URL, folder, order). Starter-pack provenance is not included. |
 | `usage.json` | `{ "usage": [...] }`: model usage counts for the workspace, without a workspace link. |
-| `billing.json` | `{ "billing": { "state", "word", "plan", "comped", "customerId", "subscriptionId", "subscriptionStatus", "currentPeriodEnd", "graceEndsAt", "pausedAt", "deletionWarnedAt", "deletionDueAt", "trialEndsAt", "freeUntil" } \| null }`: the workspace's billing state and dates when hosted billing applies, with Stripe ids but no card data or addresses. |
+| `billing.json` | `{ "billing": { "state", "word", "plan", "comped", "customerId", "subscriptionId", "subscriptionStatus", "currentPeriodEnd", "cancelAtPeriodEnd", "graceEndsAt", "pausedAt", "deletionWarnedAt", "deletionDueAt", "trialEndsAt", "freeUntil" } \| null }`: the workspace's billing state and dates when hosted billing applies, with Stripe ids but no card data or addresses. |
 
 The exact shapes are the zod schemas in `apps/core/src/account/export-schema.ts`.
 

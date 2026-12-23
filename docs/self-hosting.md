@@ -756,8 +756,12 @@ environment. When off, the Billing page and navigation link, lapsed-payment noti
 and the console billing controls do not appear, and nothing calls out to Stripe. It exists for the
 hosted service (see [ARCHITECTURE.md](../ARCHITECTURE.md#billing) and
 [operations.md](operations.md#billing-with-stripe)); self-hosters have no reason to configure it.
-Deleting an account or workspace still runs the normal deletion path; if billing was never on,
-there is no Stripe customer or subscription to cancel.
+When it is first turned on, existing workspaces are not locked out: the moment is recorded,
+instance admins' workspaces are comped, and existing workspaces get the trial or free beta (or
+grace if neither is set). Comping keeps the Stripe customer and only cancels the subscription at
+period end; deleting a workspace cancels immediately and deletes the customer. Deleting an account
+or workspace still runs the normal deletion path; if billing was never on, there is no Stripe
+customer or subscription to cancel.
 
 ## Quotas and plans
 

@@ -22,6 +22,10 @@ import { disableEditionMailForFailure } from './edition-state.ts';
  */
 export const MAIL_MAX_ATTEMPTS = 8;
 export const MAIL_RATE_LIMIT = 5;
+/** Account-state notices are exempt from the global per-kind cap (per-recipient limit still applies). */
+export const MAIL_CRITICAL_KINDS: ReadonlySet<string> = new Set([
+  'billing-grace', 'billing-paused', 'billing-deletion-warning',
+]);
 export const MAIL_RATE_WINDOW_MS = 3600_000;
 export const MAIL_RETENTION_DAYS = 30;
 export const MAIL_TEST_TIMEOUT_MS = 15_000;
@@ -155,7 +159,9 @@ async function lockMailRate(trx: Kysely<Database>, rateKey: string, kind: string
 }
 
 async function checkMailRate(trx: Kysely<Database>, rateKey: string, kind: string, globalLimit: number): Promise<void> {
-  if (await countRecentKind(trx, kind) >= globalLimit) throw new MailRateLimitError(MAIL_GLOBAL_RATE_LIMITED, 'global');
+  if (!MAIL_CRITICAL_KINDS.has(kind) && await countRecentKind(trx, kind) >= globalLimit) {
+    throw new MailRateLimitError(MAIL_GLOBAL_RATE_LIMITED, 'global');
+  }
   if (await countRecentRecipient(trx, rateKey, kind) >= MAIL_RATE_LIMIT) throw new MailRateLimitError(MAIL_RATE_LIMITED);
 }
 

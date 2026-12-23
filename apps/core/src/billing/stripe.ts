@@ -3,10 +3,13 @@ import type { StripeConfig } from './config.ts';
 
 /**
  * A small Stripe REST client using fetch and form-encoded bodies. No SDK dependency.
- * Every POST carries an Idempotency-Key header and every request has a timeout. Errors carry a
- * fixed code and HTTP status only: never a key, response body or message text that might echo one.
+ * Every request pins Stripe-Version and has a timeout covering the response body too. Every POST
+ * carries an Idempotency-Key header. Errors carry a fixed code and HTTP status only: never a key,
+ * response body or message text that might echo one.
  */
 export const STRIPE_TIMEOUT_MS = 10_000;
+/** Pinned so object shapes are stable: item-level period ends and invoice parent links (Basil). */
+export const STRIPE_API_VERSION = '2025-03-31.basil';
 
 export class StripeError extends Error {
   readonly code: string;
@@ -43,13 +46,25 @@ export interface StripePortalSession {
   url: string;
 }
 
+export interface StripeSubscriptionItem {
+  id?: string;
+  current_period_end?: number;
+  current_period_start?: number;
+}
+
 export interface StripeSubscription {
   id: string;
   status: string;
   customer?: string | { id: string };
+  /** Older API versions only; Basil moved this to items.data[].current_period_end. */
   current_period_end?: number;
-  metadata?: Record<string, string>;
+  /** API 2025-03-31.basil shape: billing periods live on the subscription items. */
+  items?: { data?: StripeSubscriptionItem[] };
+  created?: number;
+  ended_at?: number | null;
+  canceled_at?: number | null;
   cancel_at_period_end?: boolean;
+  metadata?: Record<string, string>;
 }
 
 export interface StripeFormValues {
@@ -76,7 +91,7 @@ function safeApiCode(raw: unknown): string | null {
 
 /**
  * One Stripe REST call. `body` is form-encoded; POST requests require an idempotency key.
- * A timeout aborts the request and is reported as `stripe-timeout`.
+ * The timeout aborts both waiting for headers and reading/parsing the response body.
  */
 export async function stripeRequest<T>(
   config: StripeConfig,
@@ -91,7 +106,10 @@ export async function stripeRequest<T>(
   if (method === 'POST' && !options.idempotencyKey) throw new StripeError('stripe-missing-idempotency-key');
   const url = new URL(`${config.apiBase}${path.startsWith('/') ? path : `/${path}`}`);
   for (const [key, value] of Object.entries(options.query ?? {})) url.searchParams.set(key, value);
-  const headers: Record<string, string> = { Authorization: `Bearer ${config.secretKey}` };
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${config.secretKey}`,
+    'Stripe-Version': STRIPE_API_VERSION,
+  };
   if (method !== 'GET') headers['Content-Type'] = 'application/x-www-form-urlencoded';
   if (method === 'POST' && options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
   const fetchImpl = options.fetchFn ?? fetch;
@@ -100,7 +118,9 @@ export async function stripeRequest<T>(
   const timeoutMs = Math.max(1, options.timeoutMs ?? STRIPE_TIMEOUT_MS);
   const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
   timer.unref?.();
-  let response: Response;
+  let response: Response | null = null;
+  let parsed: unknown = null;
+  let bodyError: unknown = null;
   try {
     response = await fetchImpl(url.toString(), {
       method,
@@ -108,6 +128,11 @@ export async function stripeRequest<T>(
       body: method === 'GET' ? undefined : encodeForm(options.body),
       signal: controller.signal,
     });
+    try {
+      parsed = await response.json();
+    } catch (error) {
+      bodyError = error;
+    }
   } catch (error) {
     if (timedOut || (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))) {
       throw new StripeError('stripe-timeout');
@@ -116,12 +141,13 @@ export async function stripeRequest<T>(
   } finally {
     clearTimeout(timer);
   }
-  let parsed: unknown = null;
-  try { parsed = await response.json(); } catch { parsed = null; }
+  if (timedOut || (bodyError instanceof Error && (bodyError.name === 'AbortError' || bodyError.name === 'TimeoutError'))) {
+    throw new StripeError('stripe-timeout');
+  }
   if (!response.ok) {
     throw new StripeError(`stripe-http-${response.status}`, response.status, safeApiCode(parsed));
   }
-  if (!parsed || typeof parsed !== 'object') throw new StripeError('stripe-invalid-response', response.status);
+  if (bodyError || !parsed || typeof parsed !== 'object') throw new StripeError('stripe-invalid-response', response.status);
   return parsed as T;
 }
 
@@ -130,8 +156,9 @@ export async function createStripeCustomer(
 ): Promise<StripeCustomer> {
   const result = await stripeRequest<StripeCustomer>(config, 'POST', '/v1/customers', {
     ...options,
-    // Stable per workspace: two concurrent subscribes cannot create two customers.
-    idempotencyKey: `lf-customer-${input.workspaceId}`,
+    // Callers serialise customer creation in the database; a random key avoids Stripe's 24-hour
+    // idempotency cache rejecting a retry when the account email changed.
+    idempotencyKey: `lf-customer-${input.workspaceId}-${randomUUID()}`,
     body: {
       email: input.email,
       'metadata[workspace_id]': input.workspaceId,
@@ -214,6 +241,22 @@ export async function cancelStripeSubscription(
     await stripeRequest<unknown>(config, 'DELETE', `/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
       ...options,
       body: { invoice_now: true, prorate: false },
+    });
+  } catch (error) {
+    if (error instanceof StripeError && (error.status === 404 || error.apiCode === 'resource_missing')) return;
+    throw error;
+  }
+}
+
+/** Schedule cancellation at period end (comped workspaces keep their Stripe customer and history). */
+export async function cancelStripeSubscriptionAtPeriodEnd(
+  config: StripeConfig, subscriptionId: string, options: StripeRequestOptions = {},
+): Promise<void> {
+  try {
+    await stripeRequest<unknown>(config, 'POST', `/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
+      ...options,
+      idempotencyKey: `lf-comp-cancel-${subscriptionId}`,
+      body: { cancel_at_period_end: true },
     });
   } catch (error) {
     if (error instanceof StripeError && (error.status === 404 || error.apiCode === 'resource_missing')) return;

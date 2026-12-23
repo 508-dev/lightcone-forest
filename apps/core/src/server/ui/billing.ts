@@ -45,7 +45,7 @@ function summarizeDates(view: NonNullable<Awaited<ReturnType<UiContext['actions'
   }
   let dates = html``;
   if (s.state === 'active') {
-    dates = html`<div><dt>Current period ends</dt><dd>${formatBillingDate(s.currentPeriodEnd)}</dd></div>`;
+    dates = html`<div><dt>${s.cancelAtPeriodEnd ? 'Ends on' : 'Renews on'}</dt><dd>${formatBillingDate(s.currentPeriodEnd)}</dd></div>`;
   } else if (s.state === 'free_beta') {
     dates = html`<div><dt>Free period ends</dt><dd>${formatBillingDate(s.freeUntilEnd ?? freeBetaEnd(s.freeUntil))}</dd></div>`;
   } else if (s.state === 'trial') {
@@ -89,7 +89,7 @@ export function billingRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const s = view.summary;
     const checkout = c.req.query('checkout');
     const checkoutNotice = checkout === 'success'
-      ? callout('info', html`<p>Payment received. Stripe will confirm the subscription shortly; this page shows the new status when its webhook arrives.</p>`, 'status')
+      ? callout('info', html`<p>Thanks. Waiting for Stripe to confirm the subscription; this page shows the new status when its webhook arrives.</p>`, 'status')
       : checkout === 'cancelled'
         ? callout('info', html`<p>Checkout cancelled. Nothing was changed.</p>`, 'status')
         : html``;

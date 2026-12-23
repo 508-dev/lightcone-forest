@@ -255,6 +255,8 @@ test('the full lapse path: grace with editions, paused with read/export only, wa
   const warningPage = await reader.browser.get('/settings/billing');
   assert.match(warningPage, /will be deleted/);
   assert.match(await reader.browser.get('/today'), /will be deleted/);
+  await assert.rejects(requestRun(t.systemDb, reader.workspaceId, reader.userId, '2026-12-20', ['build']),
+    error => error instanceof BillingRunError && error.state === 'deletion_warning' && /scheduled for deletion/i.test(error.message));
 
   // Deletion through #28's deleteAccount, with its ledger record.
   const deletionTime = new Date(row.deletion_due_at!.getTime() + 3600_000);
@@ -399,4 +401,130 @@ test('trial days for new workspaces and the free beta date behave as subscribed,
   const instancePage = await admin.browser.get('/settings/instance');
   assert.match(instancePage, /Save billing settings/);
   assert.match(instancePage, /Stripe billing is/);
+});
+
+test('deletion is postponed while Stripe is unreachable and retried on the next run', { timeout: 60000 }, async () => {
+  await saveBillingSettings(t.systemDb, { graceDays: 1, pausedDays: 2, deletionWarningDays: 1 }, null);
+  const { reader, subscription } = await activeWorkspace('Deletion stripe down');
+  await lapse(reader, subscription.id);
+  let row = await billingRows(reader.workspaceId);
+  await runMaintenance(t.systemDb, new Date(row.grace_ends_at!.getTime() + 3600_000), process.env);
+  row = await billingRows(reader.workspaceId);
+  assert.ok(row.paused_at);
+  assert.equal(row.deletion_warned_at, null, 'warning is not due until one day before deletion');
+  await runMaintenance(t.systemDb, new Date(row.deletion_due_at!.getTime() - DAY + 3600_000), process.env);
+  row = await billingRows(reader.workspaceId);
+  assert.ok(row.deletion_warned_at);
+  const deletionTime = new Date(row.deletion_due_at!.getTime() + 3600_000);
+
+  fake.down = true;
+  const postponed = await runMaintenance(t.systemDb, deletionTime, process.env);
+  assert.equal(postponed.billingDeletions, 0);
+  assert.equal((await sql`select 1 from workspace where id = ${reader.workspaceId}`.execute(t.systemDb)).rows.length, 1,
+    'workspace is not deleted on an unknown Stripe answer');
+  const error = (await sql<{ code: string }>`select code from error_event where place = 'billing:deletion'`.execute(t.systemDb)).rows[0];
+  assert.equal(error?.code, 'stripe-http-503');
+
+  fake.down = false;
+  const retried = await runMaintenance(t.systemDb, deletionTime, process.env);
+  assert.equal(retried.billingDeletions, 1);
+  assert.equal((await sql`select 1 from workspace where id = ${reader.workspaceId}`.execute(t.systemDb)).rows.length, 0);
+  const ledger = await readFile(join(ledgerDir, 'ledger.log'), 'utf8');
+  assert.ok(ledger.includes(reader.userId), 'deletion ledger records the account id');
+});
+
+test('a failed lapse mail queue leaves the step unnotified and retries on the next run', async () => {
+  const savedMail = (await sql<{ value: unknown }>`select value from instance_setting where key = 'mail.smtp'`.execute(t.systemDb)).rows[0]?.value;
+  assert.ok(savedMail, 'test mail settings are saved');
+  await sql`delete from instance_setting where key = 'mail.smtp'`.execute(t.systemDb);
+  try {
+    const { reader, subscription } = await activeWorkspace('Mail retry');
+    await lapse(reader, subscription.id);
+    const row = await billingRows(reader.workspaceId);
+    const time = new Date(row.lapse_started_at!.getTime() + 3600_000);
+    await runMaintenance(t.systemDb, time, process.env);
+    assert.equal((await billingRows(reader.workspaceId)).grace_notified_at, null, 'failed queue does not mark notified');
+    assert.deepEqual(await mailRows(reader.workspaceId), []);
+    assert.equal((await sql<{ code: string }>`select code from error_event where place = 'billing:mail'`.execute(t.systemDb)).rows[0]?.code,
+      'billing-mail-not-configured');
+  } finally {
+    await sql`insert into instance_setting(key, value) values ('mail.smtp', ${JSON.stringify(savedMail)}::jsonb)
+      on conflict (key) do update set value = excluded.value, updated_at = now()`.execute(t.systemDb);
+  }
+  const { reader, subscription } = await activeWorkspace('Mail retry success');
+  await lapse(reader, subscription.id);
+  const row = await billingRows(reader.workspaceId);
+  const time = new Date(row.lapse_started_at!.getTime() + 3600_000);
+  await runMaintenance(t.systemDb, time, process.env);
+  assert.ok((await billingRows(reader.workspaceId)).grace_notified_at);
+  assert.deepEqual((await mailRows(reader.workspaceId)).map(m => m.kind), ['billing-grace']);
+});
+
+test('a very late maintenance run skips the grace mail and sends only the paused notice', async () => {
+  const { reader, subscription } = await activeWorkspace('Late run reader');
+  await lapse(reader, subscription.id);
+  const row = await billingRows(reader.workspaceId);
+  await runMaintenance(t.systemDb, new Date(row.grace_ends_at!.getTime() + 3600_000), process.env);
+  const after = await billingRows(reader.workspaceId);
+  assert.ok(after.paused_at);
+  assert.ok(after.grace_notified_at);
+  assert.deepEqual((await mailRows(reader.workspaceId)).map(m => m.kind), ['billing-paused']);
+});
+
+test('turning billing on records the moment, comps admin workspaces, and gives existing workspaces a trial', async () => {
+  await sql`delete from instance_setting where key = 'feature.billing' or key like 'billing.%'`.execute(t.systemDb);
+  await saveBillingSettings(t.systemDb, { trialDays: 14, freeUntil: null }, null);
+  const admin = await signedIn(t, 'Enable billing admin', { jobsEnabled: false });
+  await sql`update app_user set is_admin = true where id = ${admin.userId}`.execute(t.systemDb);
+  const existing = await signedIn(t, 'Existing before billing', { jobsEnabled: false });
+  await sql`update app_user set is_admin = false where id = ${existing.userId}`.execute(t.systemDb);
+  assert.equal((await sql`select 1 from workspace_billing where workspace_id = ${existing.workspaceId}`.execute(t.systemDb)).rows.length, 0);
+  assert.equal((await sql`select 1 from instance_setting where key = 'billing.started_at'`.execute(t.systemDb)).rows.length, 0);
+
+  const csrf = field(await admin.browser.get('/settings/instance'), 'csrf');
+  const before = Date.now();
+  const response = await admin.browser.post('/settings/instance', {
+    signup: 'closed', billing: 'on', quotas: 'off', reader_schedules: 'off', packs: 'on',
+    shared_prefetch: 'off', search_indexing: 'off', edition_mail: 'on',
+  }, csrf);
+  assert.equal(response.status, 303);
+  const after = Date.now();
+  const startedRaw = (await sql<{ value: string }>`select value #>> '{}' as value from instance_setting
+    where key = 'billing.started_at'`.execute(t.systemDb)).rows[0]?.value;
+  assert.ok(startedRaw, 'billing start moment recorded');
+  const startedAt = new Date(startedRaw);
+  assert.ok(startedAt.getTime() >= before - 1000 && startedAt.getTime() <= after + 1000);
+
+  const adminSummary = (await loadWorkspaceBilling(t.systemDb, admin.workspaceId))!.summary;
+  assert.equal(adminSummary.state, 'comped');
+  assert.equal(adminSummary.canRun, true);
+  assert.equal((await sql<{ plan: string }>`select plan from workspace where id = ${admin.workspaceId}`.execute(t.systemDb)).rows[0]!.plan, 'hosted');
+  const trialEnd = (await sql<{ trial_ends_at: Date }>`select trial_ends_at from workspace_billing
+    where workspace_id = ${existing.workspaceId}`.execute(t.systemDb)).rows[0]!.trial_ends_at;
+  assert.ok(Math.abs(trialEnd.getTime() - (startedAt.getTime() + 14 * DAY)) < 2000, 'existing workspace trial starts when billing is enabled');
+  const existingSummary = (await loadWorkspaceBilling(t.systemDb, existing.workspaceId))!.summary;
+  assert.equal(existingSummary.state, 'trial');
+  assert.equal(existingSummary.canRun, true);
+});
+
+test('turning billing on during a free beta gives existing workspaces the free beta and comps admins', async () => {
+  await sql`delete from instance_setting where key = 'feature.billing' or key like 'billing.%'`.execute(t.systemDb);
+  const freeDate = new Date(Date.now() + 10 * DAY).toISOString().slice(0, 10);
+  await saveBillingSettings(t.systemDb, { trialDays: 0, freeUntil: freeDate }, null);
+  const admin = await signedIn(t, 'Free enable admin', { jobsEnabled: false });
+  await sql`update app_user set is_admin = true where id = ${admin.userId}`.execute(t.systemDb);
+  const existing = await signedIn(t, 'Existing free beta', { jobsEnabled: false });
+  await sql`update app_user set is_admin = false where id = ${existing.userId}`.execute(t.systemDb);
+  const csrf = field(await admin.browser.get('/settings/instance'), 'csrf');
+  assert.equal((await admin.browser.post('/settings/instance', {
+    signup: 'closed', billing: 'on', quotas: 'off', reader_schedules: 'off', packs: 'on',
+    shared_prefetch: 'off', search_indexing: 'off', edition_mail: 'on',
+  }, csrf)).status, 303);
+  const existingSummary = (await loadWorkspaceBilling(t.systemDb, existing.workspaceId))!.summary;
+  assert.equal(existingSummary.state, 'free_beta');
+  assert.equal(existingSummary.canRun, true);
+  assert.equal((await sql<{ plan: string }>`select plan from workspace where id = ${existing.workspaceId}`.execute(t.systemDb)).rows[0]!.plan, 'hosted');
+  const adminSummary = (await loadWorkspaceBilling(t.systemDb, admin.workspaceId))!.summary;
+  assert.equal(adminSummary.state, 'comped');
+  assert.equal(adminSummary.canRun, true);
 });

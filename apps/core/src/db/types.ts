@@ -217,6 +217,10 @@ export interface WorkspaceBilling {
   subscription_id: string | null;
   subscription_status: 'active' | 'trialing' | 'past_due' | 'unpaid' | 'canceled' | 'incomplete' | 'incomplete_expired' | 'paused' | null;
   current_period_end: Date | null;
+  cancel_at_period_end: boolean;
+  subscription_created_at: Date | null;
+  subscription_ended_at: Date | null;
+  sync_seq: number;
   lapse_started_at: Date | null;
   grace_ends_at: Date | null;
   grace_notified_at: Date | null;

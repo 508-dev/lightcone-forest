@@ -123,7 +123,8 @@ export async function loadBillingSettings(db: Kysely<Database>): Promise<Billing
   try {
     return validateBillingSettings(input, DEFAULT_BILLING_SETTINGS);
   } catch {
-    // A bad saved value falls back to defaults rather than breaking billing reads.
+    // A bad saved value falls back to defaults rather than breaking billing reads, with a fixed log line.
+    console.warn('Billing: saved settings are invalid; using defaults.');
     return { ...DEFAULT_BILLING_SETTINGS };
   }
 }

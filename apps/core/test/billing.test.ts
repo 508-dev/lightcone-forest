@@ -9,12 +9,17 @@ import { signedIn } from './run-fixtures.ts';
 import { field } from './ui-helpers.ts';
 import { FakeStripe } from './fake-stripe.ts';
 import {
-  DEFAULT_STRIPE_API_BASE, redactStripeSecrets, validateStripeApiBase,
+  DEFAULT_STRIPE_API_BASE, redactStripeSecrets, stripeConfig, validateStripeApiBase,
 } from '../src/billing/config.ts';
 import {
   handleStripeWebhook, signStripePayload, verifyStripeSignature, STRIPE_WEBHOOK_MAX_BYTES,
 } from '../src/billing/webhook.ts';
 import { runBillingCleanupJob, runBillingCleanupTask } from '../src/billing/cleanup.ts';
+import { startCheckout, setWorkspaceComp } from '../src/billing/actions.ts';
+import { loadWorkspaceBilling } from '../src/billing/state.ts';
+import {
+  createStripeCustomer, StripeError, STRIPE_API_VERSION,
+} from '../src/billing/stripe.ts';
 import { deleteAccount } from '../src/account/delete.ts';
 import { exportAccount } from '../src/account/export.ts';
 import { readZip } from '../src/archive/zip.ts';
@@ -175,12 +180,14 @@ test('subscribe creates one reusable customer, opens Checkout with the minimum a
   assert.equal(first.headers.get('location'), checkout.url);
   const customerCreate = fake.requests.find(r => r.method === 'POST' && r.path === '/v1/customers')!;
   assert.ok(customerCreate.headers['idempotency-key'], 'customer POST has an idempotency key');
+  assert.equal(customerCreate.headers['stripe-version'], STRIPE_API_VERSION, 'every request pins Stripe-Version');
   assert.equal(customerCreate.form.email, reader.email);
   assert.equal(customerCreate.form['metadata[workspace_id]'], reader.workspaceId);
   assert.deepEqual(Object.keys(customerCreate.form).sort(), ['email', 'metadata[workspace_id]']);
   assert.ok(!JSON.stringify(customerCreate.form).includes('Private Name Marker'));
   const checkoutRequest = fake.requests.find(r => r.method === 'POST' && r.path === '/v1/checkout/sessions')!;
   assert.ok(checkoutRequest.headers['idempotency-key'], 'checkout POST has an idempotency key');
+  assert.equal(checkoutRequest.headers['stripe-version'], STRIPE_API_VERSION);
   assert.equal(checkoutRequest.headers['content-type'], 'application/x-www-form-urlencoded');
   assert.equal(checkoutRequest.headers.authorization, `Bearer ${SECRET}`);
   const createdCustomer = [...fake.customers.values()][0]!;
@@ -209,7 +216,7 @@ test('subscribe creates one reusable customer, opens Checkout with the minimum a
 
   // The redirect message is plain and never changes state on its own.
   const success = await reader.browser.get('/settings/billing?checkout=success');
-  assert.match(success, /Payment received\. Stripe will confirm/);
+  assert.match(success, /Thanks\. Waiting for Stripe to confirm/);
   assert.match(success, /Not subscribed/);
   const cancelled = await reader.browser.get('/settings/billing?checkout=cancelled');
   assert.match(cancelled, /Checkout cancelled\. Nothing was changed\./);
@@ -237,8 +244,10 @@ test('subscribe creates one reusable customer, opens Checkout with the minimum a
   const activePage = await reader.browser.get('/settings/billing');
   assert.match(activePage, /Active/);
   assert.match(activePage, /Plan<\/dt><dd>hosted/);
+  assert.match(activePage, /Renews on/);
   assert.match(activePage, /Manage billing/);
   assert.doesNotMatch(activePage, />Subscribe</);
+  for (const request of fake.requests) assert.equal(request.headers['stripe-version'], STRIPE_API_VERSION);
 });
 
 test('Manage billing opens the Customer Portal; cancellation at period end stays active until the period ends', async () => {
@@ -257,10 +266,15 @@ test('Manage billing opens the Customer Portal; cancellation at period end stays
   fake.setSubscription(subscription.id, { status: 'active', cancel_at_period_end: true, current_period_end: Math.floor(periodEnd.getTime() / 1000) });
   const updated = await postWebhook(reader.app, eventFor('customer.subscription.updated', { ...subscription, status: 'active' }));
   assert.equal(updated.status, 200);
-  assert.equal((await sql<{ subscription_status: string; lapse_started_at: Date | null }>`
-    select subscription_status, lapse_started_at from workspace_billing where workspace_id = ${reader.workspaceId}`.execute(t.systemDb)).rows[0]!.subscription_status, 'active');
-  assert.equal((await sql<{ lapse_started_at: Date | null }>`select lapse_started_at from workspace_billing where workspace_id = ${reader.workspaceId}`.execute(t.systemDb)).rows[0]!.lapse_started_at, null);
-  assert.match(await reader.browser.get('/settings/billing'), /Active/);
+  const activeRow = (await sql<{ subscription_status: string; lapse_started_at: Date | null; cancel_at_period_end: boolean }>`
+    select subscription_status, lapse_started_at, cancel_at_period_end from workspace_billing where workspace_id = ${reader.workspaceId}`.execute(t.systemDb)).rows[0]!;
+  assert.equal(activeRow.subscription_status, 'active');
+  assert.equal(activeRow.cancel_at_period_end, true, 'cancel_at_period_end stored from Stripe');
+  assert.equal(activeRow.lapse_started_at, null);
+  const endingPage = await reader.browser.get('/settings/billing');
+  assert.match(endingPage, /Active/);
+  assert.match(endingPage, /Ends on/);
+  assert.doesNotMatch(endingPage, /Renews on/);
   assert.equal((await sql<{ plan: string }>`select plan from workspace where id = ${reader.workspaceId}`.execute(t.systemDb)).rows[0]!.plan, 'hosted');
 
   // At the end of the period Stripe sends deleted; the workspace starts grace rather than losing data.
@@ -386,10 +400,12 @@ test('comp and uncomp through the console are logged and change the workspace bi
   assert.equal((await sql<{ plan: string }>`select plan from workspace where id = ${reader.workspaceId}`.execute(t.systemDb)).rows[0]!.plan, 'hosted');
   assert.match(await reader.browser.get('/settings/billing'), /Comped/);
   assert.doesNotMatch(await reader.browser.get('/settings/billing'), />Subscribe<|Manage billing/);
-  const job = (await sql<{ payload: { customerId?: string; subscriptionId?: string; workspaceId?: string } }>`
+  const job = (await sql<{ payload: { customerId?: string; subscriptionId?: string; workspaceId?: string; action?: string } }>`
     select payload from graphile_worker._private_jobs j join graphile_worker._private_tasks k on k.id = j.task_id
     where k.identifier = 'billing_cleanup'` .execute(t.systemDb)).rows[0]!;
-  assert.deepEqual(job.payload, { workspaceId: reader.workspaceId, customerId, subscriptionId: subscription.id });
+  assert.deepEqual(job.payload, {
+    workspaceId: reader.workspaceId, customerId, subscriptionId: subscription.id, action: 'comp',
+  });
 
   const afterComp = await admin.browser.get(`/admin/accounts/${reader.userId}`);
   assert.match(afterComp, /Workspace comped\./);
@@ -439,6 +455,7 @@ test('workspace deletion queues cleanup without waiting on Stripe and retries wh
   await assert.rejects(runBillingCleanupTask(t.systemDb, job.payload), /stripe-http-503/);
   const error = (await sql<{ code: string; stack: string }>`select code, stack from error_event where place = 'task:billing_cleanup'`.execute(t.systemDb)).rows[0]!;
   assert.equal(error.code, 'stripe-http-503');
+  assert.equal(error.stack, '', 'cleanup error records the fixed code without an exception stack');
   for (const secret of [SECRET, WEBHOOK]) assert.ok(!JSON.stringify(error).includes(secret));
 
   fake.down = false;
@@ -449,6 +466,129 @@ test('workspace deletion queues cleanup without waiting on Stripe and retries wh
   // Retrying again after success is harmless.
   await runBillingCleanupTask(t.systemDb, job.payload);
   await runBillingCleanupJob(t.systemDb, job.payload);
+});
+
+test('comp cleanup schedules cancellation at period end, keeps the customer, and late events stay ignored', async () => {
+  await enableBilling();
+  const { reader, customerId, subscription } = await activeWorkspace('Comp cleanup');
+  const comped = await setWorkspaceComp(t.systemDb, reader.workspaceId, true, { note: 'Keep customer comp' });
+  assert.equal(comped.ok, true);
+  const job = (await sql<{ payload: { customerId?: string; subscriptionId?: string; workspaceId?: string; action?: string } }>`
+    select payload from graphile_worker._private_jobs j join graphile_worker._private_tasks k on k.id = j.task_id
+    where k.identifier = 'billing_cleanup'`.execute(t.systemDb)).rows[0]!;
+  assert.equal(job.payload.action, 'comp');
+  fake.calls.length = 0;
+  await runBillingCleanupJob(t.systemDb, job.payload);
+  assert.deepEqual(fake.calls, ['subscription.cancel_at_period_end']);
+  assert.equal(fake.customers.get(customerId)!.deleted, undefined, 'Stripe customer is kept for invoice history');
+  assert.equal(fake.subscriptions.get(subscription.id)!.cancel_at_period_end, true);
+  assert.equal(fake.invoices.length, 0, 'comp does not cancel immediately or invoice now');
+
+  fake.setSubscription(subscription.id, { status: 'canceled' });
+  const late = await postWebhook(reader.app, eventFor('customer.subscription.deleted', {
+    id: subscription.id, customer: customerId, metadata: { workspace_id: reader.workspaceId },
+  }, 'evt_fake_comp_late'));
+  assert.equal(late.status, 200);
+  const row = (await sql<{
+    comped_at: Date | null; customer_id: string | null; subscription_id: string | null; subscription_status: string | null; plan: string;
+  }>`select b.comped_at, b.customer_id, b.subscription_id, b.subscription_status, w.plan
+    from workspace_billing b join workspace w on w.id = b.workspace_id where b.workspace_id = ${reader.workspaceId}`
+    .execute(t.systemDb)).rows[0]!;
+  assert.ok(row.comped_at);
+  assert.equal(row.customer_id, null, 'late event does not write ids onto a comped workspace');
+  assert.equal(row.subscription_id, null);
+  assert.equal(row.subscription_status, null);
+  assert.equal(row.plan, 'hosted');
+  assert.equal((await sql`select 1 from stripe_event where id = 'evt_fake_comp_late'`.execute(t.systemDb)).rows.length, 1,
+    'late event is recorded');
+  assert.equal((await loadWorkspaceBillingSummary(reader.workspaceId)).state, 'comped');
+});
+
+async function loadWorkspaceBillingSummary(workspaceId: string) {
+  return (await loadWorkspaceBilling(t.systemDb, workspaceId))!.summary;
+}
+
+test('a comped workspace cannot start Checkout', async () => {
+  await enableBilling();
+  const { reader } = await activeWorkspace('Comped checkout');
+  await setWorkspaceComp(t.systemDb, reader.workspaceId, true, {});
+  fake.requests.length = 0;
+  fake.calls.length = 0;
+  const response = await reader.browser.post('/settings/billing/subscribe', { price: 'monthly' }, reader.csrf);
+  assert.equal(response.status, 303);
+  assert.equal(fake.requests.length, 0, 'no Stripe calls for a comped workspace');
+  assert.match(await reader.browser.get('/settings/billing'), /comped/i);
+});
+
+test('cleanup reports not configured, console shows failed cleanup jobs, and Stripe errors never contain keys', async () => {
+  await enableBilling();
+  await assert.rejects(
+    runBillingCleanupJob(t.systemDb, { workspaceId: 'ws', customerId: 'cus_fake_x', subscriptionId: 'sub_fake_x' }, { env: {} }),
+    error => error instanceof StripeError && error.code === 'stripe-not-configured',
+  );
+  const admin = await signedIn(t, 'Cleanup fail admin', { jobsEnabled: false });
+  await sql`update app_user set is_admin = true where id = ${admin.userId}`.execute(t.systemDb);
+  const { reader, customerId, subscription } = await activeWorkspace('Cleanup fail target');
+  await sql`delete from error_event`.execute(t.systemDb);
+  fake.down = true;
+  await assert.rejects(runBillingCleanupTask(t.systemDb, {
+    workspaceId: reader.workspaceId, customerId, subscriptionId: subscription.id,
+  }), /stripe-http-503/);
+  const config = stripeConfig(process.env).config!;
+  let caught: unknown;
+  try {
+    await createStripeCustomer(config, { email: reader.email, workspaceId: reader.workspaceId });
+  } catch (error) {
+    caught = error;
+  }
+  fake.down = false;
+  assert.ok(caught instanceof StripeError);
+  assert.ok(!caught.message.includes(SECRET), 'Stripe error message has no secret key');
+  assert.ok(!caught.message.includes(WEBHOOK), 'Stripe error message has no webhook secret');
+  const overview = await admin.browser.get('/admin');
+  assert.match(overview, /Failed cleanup jobs \(24 hours\)<\/dt><dd>1<\/dd>/);
+});
+
+test('concurrent checkout starts create one Stripe customer', async () => {
+  await enableBilling();
+  const reader = await signedIn(t, 'Concurrent customer', { jobsEnabled: false });
+  await sql`update app_user set is_admin = false where id = ${reader.userId}`.execute(t.systemDb);
+  fake.delayMs = 100;
+  const start = () => startCheckout(t.systemDb, {
+    workspaceId: reader.workspaceId, userId: reader.userId, email: reader.email,
+    priceKey: 'monthly', publicBaseUrl: 'https://forest.example.test',
+  });
+  const [first, second] = await Promise.all([start(), start()]);
+  fake.delayMs = 0;
+  assert.match(first.url, /^https:\/\//);
+  assert.match(second.url, /^https:\/\//);
+  assert.equal(fake.calls.filter(call => call === 'customer.create').length, 1);
+  assert.equal((await sql<{ n: number }>`select count(*)::int as n from workspace_billing where workspace_id = ${reader.workspaceId}`
+    .execute(t.systemDb)).rows[0]!.n, 1);
+});
+
+test('incomplete and incomplete_expired subscriptions count as not subscribed without starting grace', async () => {
+  await enableBilling();
+  for (const status of ['incomplete', 'incomplete_expired'] as const) {
+    const reader = await signedIn(t, `Incomplete ${status}`, { jobsEnabled: false });
+    await sql`update app_user set is_admin = false where id = ${reader.userId}`.execute(t.systemDb);
+    const order = await reader.browser.post('/settings/billing/subscribe', { price: 'monthly' }, reader.csrf);
+    assert.equal(order.status, 303);
+    const customerId = (await sql<{ customer_id: string }>`select customer_id from workspace_billing
+      where workspace_id = ${reader.workspaceId}`.execute(t.systemDb)).rows[0]!.customer_id;
+    const subscription = fake.addSubscription({
+      customer: customerId, status, currentPeriodEnd: new Date(Date.now() + 30 * 86400_000),
+      metadata: { workspace_id: reader.workspaceId },
+    });
+    const event = eventFor('customer.subscription.created', {
+      id: subscription.id, customer: customerId, metadata: { workspace_id: reader.workspaceId },
+    });
+    assert.equal((await postWebhook(reader.app, event)).status, 200);
+    const summary = (await loadWorkspaceBilling(t.systemDb, reader.workspaceId))!.summary;
+    assert.equal(summary.state, 'not_subscribed', `${status}: no grace for a never-paid workspace`);
+    assert.equal(summary.canRun, false);
+    assert.equal(summary.lapseStartedAt, null);
+  }
 });
 
 test('the export includes billing state and no Stripe secret appears in logs, errors, payloads or pages', async () => {
@@ -465,6 +605,7 @@ test('the export includes billing state and no Stripe secret appears in logs, er
   assert.equal(billing.plan, 'hosted');
   assert.equal(billing.customerId, customerId);
   assert.equal(billing.subscriptionId, subscription.id);
+  assert.equal(billing.cancelAtPeriodEnd, false);
   assert.ok(!files.get('billing.json')!.toString('utf8').includes(SECRET));
 
   // Capture console output while forcing failures in subscribe, webhook fetch and cleanup.

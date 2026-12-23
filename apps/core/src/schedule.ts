@@ -21,7 +21,7 @@ import { requestRun } from './pipeline/runs.ts';
 import { HN_SETTLE_MS } from './pipeline/steps.ts';
 import { addDays, slotInstant, wallClock } from './local-time.ts';
 import { workspaceEmailVerified } from './signup/verification.ts';
-import { billingRunCheck } from './billing/state.ts';
+import { billingRunCheck, BillingRunError } from './billing/state.ts';
 export { addDays, slotInstant, wallClock };
 
 export const DEFAULT_TIME = '06:00';
@@ -219,7 +219,18 @@ export async function tick(db: Kysely<Database>, now: Date, log: (message: strin
       if (!members.length) { await record('no-account', 'This workspace has no account to run as.'); continue; }
       const owner = members.find(member => !member.suspended);
       if (!owner) { await record('no-account', 'This workspace has no account to run as.'); continue; }
-      const run = await requestRun(db, ws.workspace_id, owner.user_id, editionDay, undefined, false, { origin: 'schedule' });
+      let run;
+      try {
+        run = await requestRun(db, ws.workspace_id, owner.user_id, editionDay, undefined, false, { origin: 'schedule' });
+      } catch (error) {
+        if (error instanceof BillingRunError) {
+          const message = `Paused the ${ws.local_time} edition of ${day}: the workspace's subscription has lapsed or is not active.`;
+          await record('billing-paused', message);
+          log(`Schedule: ${message}`);
+          continue;
+        }
+        throw error;
+      }
       if ((run as { existing?: boolean }).existing) { outcomes.push({ workspaceId: ws.workspace_id, day, outcome: 'waiting' }); break; }
       await record('queued', `Made the edition of ${editionDay}.`, run.id);
       log(`Schedule: queued the edition of ${editionDay}.`);

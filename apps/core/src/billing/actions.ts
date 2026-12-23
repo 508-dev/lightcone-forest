@@ -2,6 +2,7 @@ import { sql, type Kysely } from 'kysely';
 import type { Database, WorkspaceBilling } from '../db/types.ts';
 import { billingEnabled, stripeConfig, type StripeConfig } from './config.ts';
 import { loadBillingSettings } from './settings.ts';
+import { lockBillingWorkspace } from './state.ts';
 import {
   createCheckoutSession, createPortalSession, createStripeCustomer, StripeError, type StripeRequestOptions,
 } from './stripe.ts';
@@ -17,6 +18,13 @@ function stripeFailure(error: unknown): BillingActionError {
   if (error instanceof BillingActionError) return error;
   if (error instanceof StripeError) return new BillingActionError(error.code, 'Billing is temporarily unavailable. Try again in a moment.');
   return new BillingActionError('billing-unavailable', 'Billing is temporarily unavailable. Try again in a moment.');
+}
+
+function requireHttpsRedirect(value: string): string {
+  let url: URL;
+  try { url = new URL(value); } catch { throw new BillingActionError('invalid-redirect', 'Billing returned an unexpected link.'); }
+  if (url.protocol !== 'https:') throw new BillingActionError('invalid-redirect', 'Billing returned an unexpected link.');
+  return url.href;
 }
 
 export function availablePriceKeys(config: StripeConfig): Array<'monthly' | 'yearly'> {
@@ -49,7 +57,7 @@ export interface StartCheckoutOptions {
   fetchOptions?: StripeRequestOptions;
 }
 
-/** Create (once) or reuse the workspace's Stripe customer, then open Checkout for one subscription. */
+/** Create (once, serialised under a workspace lock) or reuse the workspace's Stripe customer. */
 export async function startCheckout(
   db: Kysely<Database>, opts: StartCheckoutOptions,
 ): Promise<{ url: string; customerId: string; priceKey: 'monthly' | 'yearly' }> {
@@ -57,22 +65,24 @@ export async function startCheckout(
   if (!await billingEnabled(db, env)) throw new BillingActionError('billing-off', 'Billing is not available.');
   const config = stripeConfig(env).config;
   if (!config) throw new BillingActionError('billing-off', 'Billing is not available.');
-  const existing = (await sql<WorkspaceBilling>`select * from workspace_billing where workspace_id = ${opts.workspaceId}`.execute(db)).rows[0];
-  if (existing?.comped_at) throw new BillingActionError('comped', 'This workspace is comped and does not need a subscription.');
-  if (existing?.subscription_id && (existing.subscription_status === 'active' || existing.subscription_status === 'trialing')) {
-    throw new BillingActionError('already-subscribed', 'This workspace already has a subscription. Use Manage billing to change it.');
-  }
   const price = priceFor(config, opts.priceKey);
-  let customerId = existing?.customer_id ?? null;
+  let customerId: string;
   try {
-    if (!customerId) {
+    customerId = await db.transaction().execute(async trx => {
+      await lockBillingWorkspace(trx, opts.workspaceId);
+      const existing = (await sql<WorkspaceBilling>`select * from workspace_billing where workspace_id = ${opts.workspaceId} for update`.execute(trx)).rows[0];
+      if (existing?.comped_at) throw new BillingActionError('comped', 'This workspace is comped and does not need a subscription.');
+      if (existing?.subscription_id && (existing.subscription_status === 'active' || existing.subscription_status === 'trialing')) {
+        throw new BillingActionError('already-subscribed', 'This workspace already has a subscription. Use Manage billing to change it.');
+      }
+      if (existing?.customer_id) return existing.customer_id;
       const customer = await createStripeCustomer(config, { email: opts.email, workspaceId: opts.workspaceId }, opts.fetchOptions);
-      customerId = customer.id;
       await sql`insert into workspace_billing(workspace_id, customer_id)
-        values (${opts.workspaceId}, ${customerId})
+        values (${opts.workspaceId}, ${customer.id})
         on conflict (workspace_id) do update set
-          customer_id = coalesce(workspace_billing.customer_id, excluded.customer_id), updated_at = now()`.execute(db);
-    }
+          customer_id = coalesce(workspace_billing.customer_id, excluded.customer_id), updated_at = now()`.execute(trx);
+      return customer.id;
+    });
     const base = opts.publicBaseUrl.replace(/\/+$/, '');
     const session = await createCheckoutSession(config, {
       workspaceId: opts.workspaceId,
@@ -81,7 +91,7 @@ export async function startCheckout(
       successUrl: `${base}/settings/billing?checkout=success`,
       cancelUrl: `${base}/settings/billing?checkout=cancelled`,
     }, opts.fetchOptions);
-    return { url: session.url, customerId, priceKey: price.key };
+    return { url: requireHttpsRedirect(session.url), customerId, priceKey: price.key };
   } catch (error) {
     throw stripeFailure(error);
   }
@@ -110,7 +120,7 @@ export async function startPortal(
       workspaceId: opts.workspaceId,
       returnUrl: `${base}/settings/billing`,
     }, opts.fetchOptions);
-    return { url: session.url };
+    return { url: requireHttpsRedirect(session.url) };
   } catch (error) {
     throw stripeFailure(error);
   }
@@ -132,15 +142,16 @@ export interface CompOutcome {
 }
 
 /**
- * Mark a workspace comped (free, no Stripe) or remove the comp. Comping clears any Stripe ids and
- * enqueues the cleanup job so an existing subscription stops charging; un-comping returns it to
- * the default plan with no subscription. Both actions are written to admin_action.
+ * Mark a workspace comped (free, no Stripe) or remove the comp. Comping clears the workspace's
+ * Stripe ids and enqueues a comp cleanup job that schedules cancellation at period end and keeps
+ * the Stripe customer (invoice and tax history stay at Stripe). Un-comping returns to the default
+ * plan with no subscription. Both actions are written to admin_action.
  */
 export async function setWorkspaceComp(
   db: Kysely<Database>, workspaceId: string, comped: boolean, opts: CompOptions = {},
 ): Promise<CompOutcome> {
   return db.transaction().execute(async trx => {
-    await sql`select pg_advisory_xact_lock(hashtextextended(${`billing:comp:${workspaceId}`}, 0))`.execute(trx);
+    await lockBillingWorkspace(trx, workspaceId);
     const workspace = (await sql<{ id: string; plan: string }>`
       select id, plan from workspace where id::text = ${workspaceId} for update
     `.execute(trx)).rows[0];
@@ -155,21 +166,27 @@ export async function setWorkspaceComp(
     const row = (await sql<WorkspaceBilling>`select * from workspace_billing where workspace_id = ${workspace.id} for update`.execute(trx)).rows[0] ?? null;
     const already = comped ? Boolean(row?.comped_at) : !row?.comped_at;
     if (comped) {
-      const cleanup: Array<{ workspaceId: string; customerId: string | null; subscriptionId: string | null }> = [];
-      if (row?.customer_id || row?.subscription_id) cleanup.push({ workspaceId: workspace.id, customerId: row.customer_id, subscriptionId: row.subscription_id });
+      const cleanup: Array<{ workspaceId: string; customerId: string | null; subscriptionId: string | null; action: 'comp' }> = [];
+      if (row?.customer_id || row?.subscription_id) {
+        cleanup.push({ workspaceId: workspace.id, customerId: row.customer_id, subscriptionId: row.subscription_id, action: 'comp' });
+      }
       await sql`insert into workspace_billing(workspace_id, comped_at, customer_id, subscription_id, subscription_status,
-          current_period_end, lapse_started_at, grace_ends_at, grace_notified_at, paused_at,
-          deletion_warned_at, deletion_due_at)
-        values (${workspace.id}, now(), null, null, null, null, null, null, null, null, null, null)
+          current_period_end, cancel_at_period_end, subscription_created_at, subscription_ended_at,
+          lapse_started_at, grace_ends_at, grace_notified_at, paused_at,
+          deletion_warned_at, deletion_due_at, sync_seq)
+        values (${workspace.id}, now(), null, null, null, null, false, null, null, null, null, null, null, null, null, 1)
         on conflict (workspace_id) do update set comped_at = now(), customer_id = null, subscription_id = null,
-          subscription_status = null, current_period_end = null, lapse_started_at = null, grace_ends_at = null,
-          grace_notified_at = null, paused_at = null, deletion_warned_at = null, deletion_due_at = null,
-          updated_at = now()`.execute(trx);
+          subscription_status = null, current_period_end = null, cancel_at_period_end = false,
+          subscription_created_at = null, subscription_ended_at = null,
+          lapse_started_at = null, grace_ends_at = null, grace_notified_at = null, paused_at = null,
+          deletion_warned_at = null, deletion_due_at = null,
+          sync_seq = workspace_billing.sync_seq + 1, updated_at = now()`.execute(trx);
       if (cleanup.length) await enqueueBillingCleanup(trx, cleanup);
       const planExists = (await sql`select 1 from quota_plan where name = ${settings.paidPlan}`.execute(trx)).rows.length > 0;
       if (planExists) await sql`update workspace set plan = ${settings.paidPlan}, updated_at = now() where id = ${workspace.id}`.execute(trx);
     } else {
-      await sql`update workspace_billing set comped_at = null, updated_at = now() where workspace_id = ${workspace.id}`.execute(trx);
+      await sql`update workspace_billing set comped_at = null, sync_seq = sync_seq + 1, updated_at = now()
+        where workspace_id = ${workspace.id}`.execute(trx);
       await sql`update workspace set plan = 'default', updated_at = now()
         where id = ${workspace.id} and plan = ${settings.paidPlan}`.execute(trx);
     }

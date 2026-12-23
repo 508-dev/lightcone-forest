@@ -2,8 +2,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 
 /**
  * A tiny fake Stripe REST server for tests. Loopback only, ephemeral port, obviously fake ids
- * and fake prices. It implements only the endpoints the app calls and records every request so
- * tests can check parameters, order, idempotency keys and that nothing unexpected was sent.
+ * and fake prices. It returns API 2025-03-31.basil shapes (item-level current_period_end and
+ * invoice parent subscription links) and records every request.
  */
 export interface FakeStripeRequest {
   method: string;
@@ -28,7 +28,10 @@ export interface FakeStripeSubscription {
   status: 'active' | 'trialing' | 'past_due' | 'unpaid' | 'canceled' | 'incomplete' | 'incomplete_expired' | 'paused';
   current_period_end: number;
   metadata: Record<string, string>;
-  cancel_at_period_end?: boolean;
+  cancel_at_period_end: boolean;
+  created: number;
+  ended_at?: number | null;
+  canceled_at?: number | null;
 }
 
 export interface FakeStripeSession {
@@ -114,16 +117,25 @@ export class FakeStripe {
   addSubscription(input: {
     id?: string; customer: string; status?: FakeStripeSubscription['status'];
     currentPeriodEnd?: Date | number; metadata?: Record<string, string>; cancelAtPeriodEnd?: boolean;
+    created?: number; endedAt?: number | null;
   }): FakeStripeSubscription {
     const id = input.id ?? `sub_fake_${++this.counter}`;
     const period = input.currentPeriodEnd instanceof Date
       ? Math.floor(input.currentPeriodEnd.getTime() / 1000)
       : input.currentPeriodEnd ?? Math.floor(Date.now() / 1000) + 30 * 24 * 3600;
+    const created = input.created ?? Math.floor(Date.now() / 1000) + this.counter;
+    const status = input.status ?? 'active';
     const subscription: FakeStripeSubscription = {
-      id, object: 'subscription', customer: input.customer, status: input.status ?? 'active',
+      id, object: 'subscription', customer: input.customer, status,
       current_period_end: period, metadata: input.metadata ?? {},
-      ...(input.cancelAtPeriodEnd !== undefined ? { cancel_at_period_end: input.cancelAtPeriodEnd } : {}),
+      cancel_at_period_end: input.cancelAtPeriodEnd === true,
+      created,
+      ...(input.endedAt !== undefined ? { ended_at: input.endedAt } : {}),
     };
+    if (status === 'canceled' || status === 'incomplete_expired') {
+      subscription.ended_at ??= Math.floor(Date.now() / 1000);
+      subscription.canceled_at = subscription.ended_at;
+    }
     this.subscriptions.set(id, subscription);
     return subscription;
   }
@@ -132,6 +144,34 @@ export class FakeStripe {
     const existing = this.subscriptions.get(id);
     if (!existing) throw new Error(`No fake subscription ${id}`);
     Object.assign(existing, patch);
+    if (existing.status === 'canceled' || existing.status === 'incomplete_expired') {
+      existing.ended_at ??= Math.floor(Date.now() / 1000);
+      existing.canceled_at ??= existing.ended_at;
+    }
+  }
+
+  /** The 2025-03-31.basil subscription object: item-level billing period, no top-level period. */
+  private serializeSubscription(subscription: FakeStripeSubscription): Record<string, unknown> {
+    return {
+      id: subscription.id,
+      object: 'subscription',
+      customer: subscription.customer,
+      status: subscription.status,
+      metadata: subscription.metadata,
+      cancel_at_period_end: subscription.cancel_at_period_end,
+      created: subscription.created,
+      ...(subscription.ended_at ? { ended_at: subscription.ended_at } : {}),
+      ...(subscription.canceled_at ? { canceled_at: subscription.canceled_at } : {}),
+      items: {
+        object: 'list',
+        data: [{
+          id: `si_fake_${subscription.id}`,
+          object: 'subscription_item',
+          current_period_start: subscription.created,
+          current_period_end: subscription.current_period_end,
+        }],
+      },
+    };
   }
 
   private readBody(req: IncomingMessage): Promise<string> {
@@ -216,17 +256,29 @@ export class FakeStripe {
       const subscription = this.subscriptions.get(id);
       if (method === 'GET') {
         if (!subscription) return this.error(res, 404, 'resource_missing');
-        return respond(200, subscription);
+        return respond(200, this.serializeSubscription(subscription));
+      }
+      if (method === 'POST') {
+        if (!subscription || subscription.status === 'canceled') return this.error(res, 404, 'resource_missing');
+        if (form.cancel_at_period_end === 'true') {
+          subscription.cancel_at_period_end = true;
+          this.calls.push('subscription.cancel_at_period_end');
+          return respond(200, this.serializeSubscription(subscription));
+        }
+        return this.error(res, 400, 'invalid_request_error');
       }
       if (method === 'DELETE') {
         if (!subscription || subscription.status === 'canceled') return this.error(res, 404, 'resource_missing');
         subscription.status = 'canceled';
+        subscription.cancel_at_period_end = false;
+        subscription.ended_at = Math.floor(Date.now() / 1000);
+        subscription.canceled_at = subscription.ended_at;
         this.invoices.push({
           id: `in_fake_${++this.counter}`, customer: subscription.customer,
           subscription: subscription.id, status: 'finalized',
         });
         this.calls.push('subscription.cancel');
-        return respond(200, subscription);
+        return respond(200, this.serializeSubscription(subscription));
       }
     }
     const customerMatch = /^\/v1\/customers\/([^/]+)$/.exec(path);
