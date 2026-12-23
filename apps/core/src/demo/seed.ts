@@ -262,10 +262,10 @@ async function seedAccount(
     values (${membershipId}, ${workspaceId}, ${userId}, 'owner', ${spec.createdAt}::timestamptz)
   `.execute(db);
   await sql`
-    insert into login_identity (user_id, email, normalized_email, password_hash, password_changed_at, created_at, updated_at)
+    insert into login_identity (user_id, email, normalized_email, password_hash, password_changed_at, email_verified_at, created_at, updated_at)
     values (
       ${userId}, ${spec.email}, ${normalizeEmail(spec.email)}, ${spec.passwordHash},
-      ${spec.passwordHash ? spec.createdAt : null}::timestamptz, ${spec.createdAt}::timestamptz, ${spec.createdAt}::timestamptz
+      ${spec.passwordHash ? spec.createdAt : null}::timestamptz, ${spec.createdAt}::timestamptz, ${spec.createdAt}::timestamptz, ${spec.createdAt}::timestamptz
     )
   `.execute(db);
   return { workspaceId, userId };

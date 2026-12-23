@@ -5,7 +5,7 @@ import { cancelRun } from '../pipeline/runs.ts';
 import type { AccountRow } from './queries.ts';
 
 export type ConsoleSource = 'console' | 'cli';
-export type ConsoleAction = 'suspend' | 'unsuspend' | 'plan_assign' | 'export';
+export type ConsoleAction = 'suspend' | 'unsuspend' | 'plan_assign' | 'export' | 'waitlist_invite' | 'waitlist_remove';
 
 export interface ActionInput {
   /** Signed-in admin for web actions; null for the CLI or a deleted account. */
@@ -200,11 +200,11 @@ const iso = (value: Date | null): string => value ? value.toISOString() : '';
 
 /** The accounts CSV, with the same columns as the accounts table. */
 export function accountsCsv(rows: readonly AccountRow[]): string {
-  const header = ['Email', 'Created', 'Plan', 'Billing status', 'Last edition', 'Workspaces', 'Suspended', 'Last sign-in'];
+  const header = ['Email', 'Created', 'Verified', 'Plan', 'Billing status', 'Last edition', 'Workspaces', 'Suspended', 'Last sign-in'];
   const lines = [header.map(csvCell).join(',')];
   for (const row of rows) {
     lines.push([
-      row.email, iso(row.created_at), row.plan, row.billing_status ?? '', iso(row.last_edition_at),
+      row.email, iso(row.created_at), iso(row.verified_at), row.plan, row.billing_status ?? '', iso(row.last_edition_at),
       row.workspaces, row.suspended_at ? 'yes' : 'no', iso(row.last_sign_in_at),
     ].map(csvCell).join(','));
   }

@@ -60,10 +60,17 @@ export const ACCOUNT_INVENTORY: Readonly<Record<string, TableInventory>> = {
     delete: 'delete',
   },
   setup_token: {
-    link: 'user (through login_identity)',
+    link: 'user (through login_identity) or waitlist entry',
     ownedBy: 'user',
     export: { mode: 'exclude', reason: 'One-time link token hashes are credentials.' },
     delete: 'delete',
+    note: 'User tokens cascade from the account; waitlist tokens cascade when the waitlist entry goes.',
+  },
+  waitlist_entry: {
+    link: 'email address only; no user or workspace',
+    export: { mode: 'exclude', reason: 'Waitlist entries are personal data, not account content; removed via the link, the operator or expiry.' },
+    delete: 'delete',
+    note: 'Deleted on request by link or operator, after the invitation is used, after 7 days unconfirmed or 12 months confirmed, and when an account with the same address is deleted.',
   },
   llm_usage: {
     link: 'workspace (nullable)',
