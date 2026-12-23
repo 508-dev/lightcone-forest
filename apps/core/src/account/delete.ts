@@ -15,10 +15,11 @@ export interface DeleteAccountOutcome {
 }
 
 /**
- * Billing cancellation (#34). Runs inside the account-deletion transaction before any row is removed.
+ * Billing cleanup (#34). Runs inside the account-deletion transaction before any row is removed.
  * It never calls Stripe: each workspace with Stripe ids gets a `billing_cleanup` job carrying only
- * those ids, and the row cascades away with the workspace. The job cancels the subscription and
- * deletes the customer, retrying if Stripe is unreachable, so deletion never waits on Stripe.
+ * those ids, and the row cascades away with the workspace. For a deletion the job cancels the
+ * subscription and deletes the customer, retrying if Stripe is unreachable, so deletion never waits
+ * on Stripe.
  */
 export async function cancelBilling(db: Kysely<Database>, workspaceIds: readonly string[]): Promise<void> {
   const entries = await billingCleanupEntriesForWorkspaces(db, workspaceIds);
@@ -38,7 +39,8 @@ export async function isLastInstanceAdmin(db: Kysely<Database>, userId: string):
 }
 
 /**
- * Delete one account in a single transaction:
+ * The deletion body, for callers that already hold a transaction (lapse deletion re-checks billing
+ * in it):
  * - each workspace where the user is the only member is deleted with its personal data;
  * - each shared workspace stays for the other members, while the user's votes, devices, sessions,
  *   credentials and membership go and history that named the user is anonymised by foreign keys;
@@ -46,7 +48,6 @@ export async function isLastInstanceAdmin(db: Kysely<Database>, userId: string):
  * With `password` set the password is checked like sign-in (including backoff) inside the same
  * transaction; a wrong password deletes nothing. Operators using the CLI omit it.
  */
-/** The deletion body, for callers that already hold a transaction (lapse deletion re-checks billing in it). */
 export async function deleteAccountInTransaction(
   trx: Kysely<Database>,
   userId: string,

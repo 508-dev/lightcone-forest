@@ -179,7 +179,8 @@ test('subscribe creates one reusable customer, opens Checkout with the minimum a
   const checkout = fake.checkoutSessions[0]!;
   assert.equal(first.headers.get('location'), checkout.url);
   const customerCreate = fake.requests.find(r => r.method === 'POST' && r.path === '/v1/customers')!;
-  assert.ok(customerCreate.headers['idempotency-key'], 'customer POST has an idempotency key');
+  assert.equal(customerCreate.headers['idempotency-key'], `lf-customer-${reader.workspaceId}-1`,
+    'customer POST has a deterministic per-workspace creation key');
   assert.equal(customerCreate.headers['stripe-version'], STRIPE_API_VERSION, 'every request pins Stripe-Version');
   assert.equal(customerCreate.form.email, reader.email);
   assert.equal(customerCreate.form['metadata[workspace_id]'], reader.workspaceId);
@@ -395,7 +396,7 @@ test('comp and uncomp through the console are logged and change the workspace bi
   const row = (await sql<{ comped_at: Date | null; customer_id: string | null; subscription_id: string | null }>`
     select comped_at, customer_id, subscription_id from workspace_billing where workspace_id = ${reader.workspaceId}`.execute(t.systemDb)).rows[0]!;
   assert.ok(row.comped_at, 'workspace is comped');
-  assert.equal(row.customer_id, null);
+  assert.equal(row.customer_id, customerId, 'comp keeps the Stripe customer id');
   assert.equal(row.subscription_id, null);
   assert.equal((await sql<{ plan: string }>`select plan from workspace where id = ${reader.workspaceId}`.execute(t.systemDb)).rows[0]!.plan, 'hosted');
   assert.match(await reader.browser.get('/settings/billing'), /Comped/);
@@ -495,13 +496,22 @@ test('comp cleanup schedules cancellation at period end, keeps the customer, and
     from workspace_billing b join workspace w on w.id = b.workspace_id where b.workspace_id = ${reader.workspaceId}`
     .execute(t.systemDb)).rows[0]!;
   assert.ok(row.comped_at);
-  assert.equal(row.customer_id, null, 'late event does not write ids onto a comped workspace');
-  assert.equal(row.subscription_id, null);
+  assert.equal(row.customer_id, customerId, 'comp keeps the customer id; late event does not overwrite it');
+  assert.equal(row.subscription_id, null, 'late event does not write a subscription id onto a comped workspace');
   assert.equal(row.subscription_status, null);
   assert.equal(row.plan, 'hosted');
   assert.equal((await sql`select 1 from stripe_event where id = 'evt_fake_comp_late'`.execute(t.systemDb)).rows.length, 1,
     'late event is recorded');
   assert.equal((await loadWorkspaceBillingSummary(reader.workspaceId)).state, 'comped');
+
+  // Removing the comp and subscribing again reuses the retained Stripe customer.
+  await setWorkspaceComp(t.systemDb, reader.workspaceId, false, {});
+  fake.calls.length = 0;
+  const subscribeAgain = await reader.browser.post('/settings/billing/subscribe', { price: 'monthly' }, reader.csrf);
+  assert.equal(subscribeAgain.status, 303);
+  assert.ok(!fake.calls.includes('customer.create'), 'resubscribe reuses the retained customer');
+  assert.equal((await sql<{ customer_id: string }>`select customer_id from workspace_billing
+    where workspace_id = ${reader.workspaceId}`.execute(t.systemDb)).rows[0]!.customer_id, customerId);
 });
 
 async function loadWorkspaceBillingSummary(workspaceId: string) {

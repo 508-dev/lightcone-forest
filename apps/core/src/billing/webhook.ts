@@ -292,17 +292,31 @@ export async function handleStripeWebhook(
   const settings = await loadBillingSettings(db);
   const outcome = await db.transaction().execute(async trx => {
     await lockBillingWorkspace(trx, workspaceId);
-    const inserted = await sql<{ id: string }>`insert into stripe_event(id) values (${event.id})
-      on conflict (id) do nothing returning id`.execute(trx);
-    if (!inserted.rows.length) return 'replay' as const;
     const workspace = (await sql<{ id: string }>`select id from workspace where id = ${workspaceId}`.execute(trx)).rows[0];
-    if (!workspace) return 'ignored' as const;
+    if (!workspace) {
+      await sql`insert into stripe_event(id) values (${event.id}) on conflict (id) do nothing`.execute(trx);
+      return 'ignored' as const;
+    }
     const row = (await sql<WorkspaceBilling>`select * from workspace_billing where workspace_id = ${workspaceId} for update`.execute(trx)).rows[0];
-    if (!row || Number(row.sync_seq) !== syncSeq) return 'stale' as const;
+    // A later-reserved snapshot was already applied: this older fetch is superseded. Record the
+    // event id so a replay is a no-op, but do not apply the stale snapshot.
+    if (!row || syncSeq <= Number(row.applied_seq)) {
+      await sql`insert into stripe_event(id) values (${event.id}) on conflict (id) do nothing`.execute(trx);
+      return 'superseded' as const;
+    }
     const applied = await applySubscriptionState(trx, workspaceId, subscriptionFromStripe(subscription), settings, now);
-    return applied.accepted ? 'applied' as const : 'ignored' as const;
+    if (!applied.accepted) {
+      // Definite ignore (comped or older subscription): record the event, leave applied_seq alone
+      // so an older in-flight valid sync is not blocked by this ignored reservation.
+      await sql`insert into stripe_event(id) values (${event.id}) on conflict (id) do nothing`.execute(trx);
+      return 'ignored' as const;
+    }
+    await sql`update workspace_billing set applied_seq = ${syncSeq}, updated_at = now()
+      where workspace_id = ${workspaceId}`.execute(trx);
+    // Insert with on conflict do nothing and never let an event-id conflict skip the apply above.
+    await sql`insert into stripe_event(id) values (${event.id}) on conflict (id) do nothing`.execute(trx);
+    return 'applied' as const;
   });
-  if (outcome === 'replay') return { status: 200, body: { received: true, replay: true } };
   if (outcome === 'applied') return { status: 200, body: { received: true } };
   return { status: 200, body: { received: true, ignored: true } };
 }

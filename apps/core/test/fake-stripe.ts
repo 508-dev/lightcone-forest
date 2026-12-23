@@ -250,6 +250,14 @@ export class FakeStripe {
       this.calls.push('portal.create');
       return respond(200, { id, object: 'billing_portal.session', url: session.url });
     }
+    if (method === 'GET' && path === '/v1/subscriptions') {
+      const customerId = query.customer ?? '';
+      if (!customerId) return this.error(res, 400, 'missing_customer');
+      const data = [...this.subscriptions.values()]
+        .filter(subscription => subscription.customer === customerId)
+        .map(subscription => this.serializeSubscription(subscription));
+      return respond(200, { object: 'list', data, has_more: false, url: '/v1/subscriptions' });
+    }
     const subMatch = /^\/v1\/subscriptions\/([^/]+)$/.exec(path);
     if (subMatch) {
       const id = decodeURIComponent(subMatch[1]!);

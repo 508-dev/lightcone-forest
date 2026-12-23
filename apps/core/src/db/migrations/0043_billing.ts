@@ -6,7 +6,8 @@ import type { Database } from '../types.ts';
  *
  * `workspace_billing` holds one row per workspace that has a Stripe customer or subscription, a
  * comp, or a trial: the Stripe customer and subscription ids, subscription status, current period
- * end, the lapse dates (grace, paused, deletion warning and deletion due) and a trial/comp date.
+ * end, cancel-at-period-end, subscription created/ended times, sync/applied sequence and
+ * customer-creation counters, the lapse dates and a trial/comp date.
  * No names, postal addresses or card data are stored; nothing comes from the database for Stripe
  * credentials (those live only in the environment). The row goes with its workspace.
  *
@@ -35,6 +36,12 @@ export async function up(db: Kysely<Database>): Promise<void> {
     subscription_status text check (subscription_status is null or subscription_status in
       ('active','trialing','past_due','unpaid','canceled','incomplete','incomplete_expired','paused')),
     current_period_end timestamptz,
+    cancel_at_period_end boolean not null default false,
+    subscription_created_at timestamptz,
+    subscription_ended_at timestamptz,
+    sync_seq integer not null default 0,
+    applied_seq integer not null default 0,
+    customer_creation_seq integer not null default 0,
     lapse_started_at timestamptz,
     grace_ends_at timestamptz,
     grace_notified_at timestamptz,

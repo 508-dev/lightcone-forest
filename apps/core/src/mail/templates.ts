@@ -168,16 +168,28 @@ export function waitlistRemovalContent(): MailMessageContent {
   return { subject: 'You have been removed from the waitlist', text, html, autoSubmitted: true };
 }
 
-export function billingGraceContent(graceEndsAt: Date, billingUrl: string): MailMessageContent {
+export function billingGraceContent(
+  graceEndsAt: Date, billingUrl: string, reason: 'free_period' | 'payment' = 'free_period',
+): MailMessageContent {
   const date = formatBillingDate(graceEndsAt);
-  const text = `We could not collect the latest payment for your Lightcone Forest workspace.\n\nYour editions will keep being made until ${date} while you update your payment details.\n\nManage billing: ${billingUrl}\n\nIf payment is not updated by then, new editions will pause. You will still be able to sign in, read old editions and export your data.\n`;
+  if (reason === 'payment') {
+    const text = `We could not collect the latest payment for your Lightcone Forest workspace.\n\nYour editions will keep being made until ${date} while you update your payment details.\n\nManage billing: ${billingUrl}\n\nIf payment is not updated by then, new editions will pause. You will still be able to sign in, read old editions and export your data.\n`;
+    const html = wrapHtml([
+      'We could not collect the latest payment for your Lightcone Forest workspace.',
+      `Your editions will keep being made until <strong>${escapeHtml(date)}</strong> while you update your payment details.`,
+      `Manage billing: ${linkHtml(billingUrl)}`,
+      'If payment is not updated by then, new editions will pause. You will still be able to sign in, read old editions and export your data.',
+    ]);
+    return { subject: 'Payment failed for your Lightcone Forest workspace', text, html, autoSubmitted: true };
+  }
+  const text = `The free period for your Lightcone Forest workspace has ended.\n\nYour editions will keep being made until ${date} while you subscribe.\n\nSubscribe: ${billingUrl}\n\nIf you do not subscribe by then, new editions will pause. You will still be able to sign in, read old editions and export your data.\n`;
   const html = wrapHtml([
-    'We could not collect the latest payment for your Lightcone Forest workspace.',
-    `Your editions will keep being made until <strong>${escapeHtml(date)}</strong> while you update your payment details.`,
-    `Manage billing: ${linkHtml(billingUrl)}`,
-    'If payment is not updated by then, new editions will pause. You will still be able to sign in, read old editions and export your data.',
+    'The free period for your Lightcone Forest workspace has ended.',
+    `Your editions will keep being made until <strong>${escapeHtml(date)}</strong> while you subscribe.`,
+    `Subscribe: ${linkHtml(billingUrl)}`,
+    'If you do not subscribe by then, new editions will pause. You will still be able to sign in, read old editions and export your data.',
   ]);
-  return { subject: 'Payment failed for your Lightcone Forest workspace', text, html, autoSubmitted: true };
+  return { subject: 'Your Lightcone Forest free period has ended', text, html, autoSubmitted: true };
 }
 
 export function billingPausedContent(pausedAt: Date, deletionDueAt: Date | null, billingUrl: string): MailMessageContent {
@@ -321,14 +333,15 @@ export async function renderMailContent(kind: MailKind, context: MailRenderConte
       if (!workspaceId) throw new MailRenderError('Billing mail needs a workspace id.');
       const row = (await sql<{
         grace_ends_at: Date | null; paused_at: Date | null; deletion_due_at: Date | null; lapse_started_at: Date | null;
-      }>`select grace_ends_at, paused_at, deletion_due_at, lapse_started_at
+        subscription_status: string | null;
+      }>`select grace_ends_at, paused_at, deletion_due_at, lapse_started_at, subscription_status
         from workspace_billing where workspace_id::text = ${workspaceId}`.execute(context.db)).rows[0];
       if (!row) throw new MailRenderError('Billing mail cannot be built.');
       const billingUrl = pageUrl(context.publicBaseUrl, '/settings/billing');
       if (kind === 'billing-grace') {
         const graceEnds = row.grace_ends_at ?? row.lapse_started_at;
         if (!graceEnds) throw new MailRenderError('Billing mail cannot be built.');
-        return { content: billingGraceContent(graceEnds, billingUrl) };
+        return { content: billingGraceContent(graceEnds, billingUrl, row.subscription_status ? 'payment' : 'free_period') };
       }
       if (kind === 'billing-paused') {
         const pausedAt = row.paused_at ?? row.grace_ends_at ?? row.lapse_started_at;
