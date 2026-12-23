@@ -6,6 +6,7 @@ import {
 import type { StripeSubscription } from './stripe.ts';
 
 export const DAY_MS = 24 * 3600_000;
+export const BILLING_STARTED_KEY = 'billing.started_at';
 
 export type BillingState =
   | 'active' | 'comped' | 'free_beta' | 'trial'
@@ -23,6 +24,7 @@ export interface BillingDates {
   warningDueAt: Date | null;
   trialEndsAt: Date | null;
   currentPeriodEnd: Date | null;
+  cancelAtPeriodEnd: boolean;
   freeUntil: string | null;
   freeUntilEnd: Date | null;
 }
@@ -48,6 +50,9 @@ export interface BillingRowForState {
   subscription_id: string | null;
   subscription_status: WorkspaceBilling['subscription_status'];
   current_period_end: Date | null;
+  cancel_at_period_end?: boolean;
+  subscription_created_at?: Date | null;
+  subscription_ended_at?: Date | null;
   lapse_started_at: Date | null;
   grace_ends_at: Date | null;
   grace_notified_at: Date | null;
@@ -66,6 +71,11 @@ function subscriptionActive(row: BillingRowForState | null): boolean {
   return row?.subscription_status === 'active' || row?.subscription_status === 'trialing';
 }
 
+/** One per-workspace advisory lock key for all billing state changes. */
+export async function lockBillingWorkspace(db: Kysely<Database>, workspaceId: string): Promise<void> {
+  await sql`select pg_advisory_xact_lock(hashtextextended(${`billing:workspace:${workspaceId}`}, 0))`.execute(db);
+}
+
 /**
  * Work out which billing state a workspace is in from its stored row, the operator settings,
  * when the workspace was created and the current time. This is pure: the caller persists lapse
@@ -80,6 +90,7 @@ export function computeBillingSummary(
   const freeUntilEnd = freeBetaEnd(settings.freeUntil);
   const trialEndsAt = row?.trial_ends_at ?? null;
   const currentPeriodEnd = row?.current_period_end ?? null;
+  const cancelAtPeriodEnd = row?.cancel_at_period_end === true;
   const comped = Boolean(row?.comped_at);
   let rawLapseStart: Date | null = row?.lapse_started_at ?? null;
   if (!rawLapseStart && !comped && !subscriptionActive(row)) {
@@ -135,7 +146,7 @@ export function computeBillingSummary(
     hasStripeSubscription: Boolean(row?.subscription_id),
     rawLapseStart, lapseStartedAt, graceEndsAt, pausedAt,
     deletionWarnedAt: row?.deletion_warned_at ?? null,
-    deletionDueAt, warningDueAt, trialEndsAt, currentPeriodEnd,
+    deletionDueAt, warningDueAt, trialEndsAt, currentPeriodEnd, cancelAtPeriodEnd,
     freeUntil: settings.freeUntil, freeUntilEnd,
   };
 }
@@ -229,21 +240,112 @@ export class BillingRunError extends Error {
 export async function billingRunCheck(
   db: Kysely<Database>, workspaceId: string, now: Date = new Date(),
 ): Promise<BillingRunBlock> {
-  // Imported lazily to keep the state helpers usable without the DB feature read.
   const { billingEnabled } = await import('./config.ts');
   if (!await billingEnabled(db)) return { blocked: false, state: 'active', message: null };
+  await ensureBillingStarted(db, now, process.env);
   const view = await loadWorkspaceBilling(db, workspaceId, { now });
   if (!view) return { blocked: false, state: 'active', message: null };
   return billingRunBlock(view.summary);
 }
 
+function inTransaction(db: Kysely<Database>): boolean {
+  return (db as unknown as { isTransaction?: boolean }).isTransaction === true;
+}
+
+async function withBillingTransaction<T>(db: Kysely<Database>, fn: (trx: Kysely<Database>) => Promise<T>): Promise<T> {
+  return inTransaction(db) ? fn(db) : db.transaction().execute(fn);
+}
+
+async function ensureBillingStartedInTrx(
+  trx: Kysely<Database>, now: Date, env: NodeJS.ProcessEnv, excludeWorkspaceId?: string,
+): Promise<boolean> {
+  await sql`select pg_advisory_xact_lock(5151, 15)`.execute(trx);
+  const existing = (await sql<{ value: unknown }>`select value from instance_setting where key = ${BILLING_STARTED_KEY}`.execute(trx)).rows[0]?.value;
+  if (typeof existing === 'string' && existing.length > 0) return false;
+  await sql`insert into instance_setting(key, value) values (${BILLING_STARTED_KEY}, ${JSON.stringify(now.toISOString())}::jsonb)
+    on conflict (key) do update set value = excluded.value, updated_at = now()`.execute(trx);
+  const settings = await loadBillingSettings(trx);
+  const workspaces = (await sql<{ id: string; plan: string; created_at: Date }>`
+    select id, plan, created_at from workspace order by created_at, id
+  `.execute(trx)).rows;
+  const planExists = (await sql`select 1 from quota_plan where name = ${settings.paidPlan}`.execute(trx)).rows.length > 0;
+  const freeEnd = freeBetaEnd(settings.freeUntil);
+  const freeActive = Boolean(freeEnd && now.getTime() < freeEnd.getTime());
+  for (const workspace of workspaces) {
+    if (excludeWorkspaceId && workspace.id === excludeWorkspaceId) continue;
+    const admin = (await sql<{ found: boolean }>`select exists(select 1 from app_user where workspace_id = ${workspace.id} and is_admin) as found`.execute(trx)).rows[0]?.found === true;
+    const row = await getWorkspaceBillingRow(trx, workspace.id);
+    const hasState = Boolean(row && (row.customer_id || row.subscription_id || row.comped_at || row.trial_ends_at || row.lapse_started_at || row.subscription_status));
+    if (admin) {
+      if (!row?.comped_at) {
+        await sql`insert into workspace_billing(workspace_id, comped_at) values (${workspace.id}, ${now})
+          on conflict (workspace_id) do update set comped_at = coalesce(workspace_billing.comped_at, excluded.comped_at), updated_at = now()`.execute(trx);
+      }
+      if (planExists && workspace.plan === 'default') {
+        await sql`update workspace set plan = ${settings.paidPlan}, updated_at = now() where id = ${workspace.id}`.execute(trx);
+      }
+      continue;
+    }
+    if (hasState) continue;
+    if (freeActive) {
+      if (planExists && workspace.plan === 'default') {
+        await sql`update workspace set plan = ${settings.paidPlan}, updated_at = now() where id = ${workspace.id}`.execute(trx);
+      }
+    } else if (settings.trialDays > 0) {
+      const trialEnd = addDaysFrom(now, settings.trialDays);
+      await sql`insert into workspace_billing(workspace_id, trial_ends_at) values (${workspace.id}, ${trialEnd})
+        on conflict (workspace_id) do update set trial_ends_at = coalesce(workspace_billing.trial_ends_at, excluded.trial_ends_at), updated_at = now()`.execute(trx);
+      if (planExists && workspace.plan === 'default') {
+        await sql`update workspace set plan = ${settings.paidPlan}, updated_at = now() where id = ${workspace.id}`.execute(trx);
+      }
+    } else {
+      // Never block every existing workspace at once when billing is first turned on: start grace
+      // from this moment. The next maintenance run sends the grace notice.
+      await sql`insert into workspace_billing(workspace_id, lapse_started_at, grace_ends_at)
+        values (${workspace.id}, ${now}, ${addDaysFrom(now, settings.graceDays)})
+        on conflict (workspace_id) do update set lapse_started_at = coalesce(workspace_billing.lapse_started_at, excluded.lapse_started_at),
+          grace_ends_at = coalesce(workspace_billing.grace_ends_at, excluded.grace_ends_at), updated_at = now()`.execute(trx);
+      await sql`update workspace set plan = 'default', updated_at = now()
+        where id = ${workspace.id} and plan = ${settings.paidPlan}`.execute(trx);
+    }
+  }
+  return true;
+}
+
+/**
+ * Record the moment billing is first enabled and give existing workspaces a starting entitlement
+ * (admin workspaces comped, trial/free beta when configured, otherwise grace), so turning billing
+ * on never locks every existing workspace out at once. Idempotent: runs once.
+ */
+export async function ensureBillingStarted(
+  db: Kysely<Database>, now: Date = new Date(), env: NodeJS.ProcessEnv = process.env,
+  options: { excludeWorkspaceId?: string } = {},
+): Promise<boolean> {
+  const { billingEnabled } = await import('./config.ts');
+  if (!await billingEnabled(db, env)) return false;
+  const existing = (await sql<{ value: unknown }>`select value from instance_setting where key = ${BILLING_STARTED_KEY}`.execute(db)).rows[0]?.value;
+  if (typeof existing === 'string' && existing.length > 0) return false;
+  return withBillingTransaction(db, trx => ensureBillingStartedInTrx(trx, now, env, options.excludeWorkspaceId));
+}
+
 /** New workspaces get a trial when the operator enabled trial days; free-beta workspaces get the paid plan. */
 export async function initializeBilling(db: Kysely<Database>, workspaceId: string, now: Date = new Date()): Promise<void> {
+  const { billingEnabled } = await import('./config.ts');
+  if (!await billingEnabled(db, process.env)) return;
+  await ensureBillingStarted(db, now, process.env, { excludeWorkspaceId: workspaceId });
   const settings = await loadBillingSettings(db);
   const workspace = (await sql<{ plan: string; created_at: Date }>`
     select plan, created_at from workspace where id = ${workspaceId}
   `.execute(db)).rows[0];
   if (!workspace) return;
+  const admin = (await sql<{ found: boolean }>`select exists(select 1 from app_user where workspace_id = ${workspaceId} and is_admin) as found`.execute(db)).rows[0]?.found === true;
+  if (admin) {
+    await sql`insert into workspace_billing(workspace_id, comped_at) values (${workspaceId}, ${now})
+      on conflict (workspace_id) do update set comped_at = coalesce(workspace_billing.comped_at, excluded.comped_at), updated_at = now()`.execute(db);
+    const planExists = (await sql`select 1 from quota_plan where name = ${settings.paidPlan}`.execute(db)).rows.length > 0;
+    if (planExists) await sql`update workspace set plan = ${settings.paidPlan}, updated_at = now() where id = ${workspaceId}`.execute(db);
+    return;
+  }
   const row = await getWorkspaceBillingRow(db, workspaceId);
   const freeEnd = freeBetaEnd(settings.freeUntil);
   const freeActive = Boolean(freeEnd && now.getTime() < freeEnd.getTime());
@@ -266,39 +368,88 @@ export interface StripeSubscriptionInput {
   current_period_end: Date | null;
   customer_id: string | null;
   subscription_id: string;
+  created_at: Date | null;
+  ended_at: Date | null;
+  cancel_at_period_end: boolean;
 }
 
 const STRIPE_STATUSES = new Set(['active', 'trialing', 'past_due', 'unpaid', 'canceled', 'incomplete', 'incomplete_expired', 'paused']);
 
+function unixDate(value: unknown): Date | null {
+  return typeof value === 'number' && Number.isFinite(value) ? new Date(value * 1000) : null;
+}
+
 export function subscriptionFromStripe(subscription: StripeSubscription): StripeSubscriptionInput {
   const status = String(subscription.status ?? '');
   if (!STRIPE_STATUSES.has(status)) throw new Error('stripe-invalid-subscription');
-  const period = typeof subscription.current_period_end === 'number' && Number.isFinite(subscription.current_period_end)
-    ? new Date(subscription.current_period_end * 1000) : null;
+  const items = Array.isArray(subscription.items?.data) ? subscription.items!.data! : [];
+  const itemPeriod = items.find(item => typeof item.current_period_end === 'number')?.current_period_end;
+  const period = itemPeriod ?? subscription.current_period_end;
   const customerId = typeof subscription.customer === 'string'
     ? subscription.customer
     : subscription.customer && typeof subscription.customer === 'object' && typeof subscription.customer.id === 'string'
       ? subscription.customer.id : null;
   return {
     status: status as WorkspaceBilling['subscription_status'],
-    current_period_end: period,
+    current_period_end: unixDate(period),
     customer_id: customerId,
     subscription_id: subscription.id,
+    created_at: unixDate(subscription.created),
+    ended_at: unixDate(subscription.ended_at) ?? unixDate(subscription.canceled_at),
+    cancel_at_period_end: subscription.cancel_at_period_end === true,
   };
+}
+
+const ENDED_STATUSES = new Set(['canceled', 'incomplete_expired']);
+
+/**
+ * Accept a fetched subscription as the workspace's current one only when it is the stored current
+ * subscription, or when it is a newer replacement: an active/trialing newer subscription, or any
+ * subscription created after the stored one ended. A late event for an older subscription is ignored.
+ */
+export function acceptsFetchedSubscription(row: WorkspaceBilling | BillingRowForState | null, fetched: StripeSubscriptionInput): boolean {
+  if (!row?.subscription_id || row.subscription_id === fetched.subscription_id) return true;
+  const storedEnded = Boolean(row.subscription_ended_at) || (row.subscription_status !== null && ENDED_STATUSES.has(row.subscription_status));
+  const fetchedActive = fetched.status === 'active' || fetched.status === 'trialing';
+  const storedCreated = row.subscription_created_at ?? null;
+  if (storedEnded) {
+    if (row.subscription_ended_at && fetched.created_at && fetched.created_at.getTime() < row.subscription_ended_at.getTime()) return false;
+    if (storedCreated && fetched.created_at && fetched.created_at.getTime() <= storedCreated.getTime()) return false;
+    return true;
+  }
+  if (!fetchedActive) return false;
+  if (storedCreated && fetched.created_at && fetched.created_at.getTime() <= storedCreated.getTime()) return false;
+  return true;
 }
 
 /** Apply the fetched current subscription to the workspace row and quota plan. */
 export async function applySubscriptionState(
   trx: Kysely<Database>, workspaceId: string, subscription: StripeSubscriptionInput, settings: BillingSettings, now: Date,
-): Promise<void> {
+): Promise<{ accepted: boolean; reason?: string }> {
+  const existing = await getWorkspaceBillingRow(trx, workspaceId);
+  if (existing?.comped_at) return { accepted: false, reason: 'comped' };
+  if (!acceptsFetchedSubscription(existing, subscription)) return { accepted: false, reason: 'older-subscription' };
   const active = subscription.status === 'active' || subscription.status === 'trialing';
-  await sql`insert into workspace_billing(workspace_id, customer_id, subscription_id, subscription_status, current_period_end)
-    values (${workspaceId}, ${subscription.customer_id}, ${subscription.subscription_id}, ${subscription.status}, ${subscription.current_period_end})
+  const previouslyActiveOrLapsed = Boolean(
+    existing && ((existing.subscription_status === 'active' || existing.subscription_status === 'trialing') || existing.lapse_started_at),
+  );
+  const neverPaidIncomplete = !active && (subscription.status === 'incomplete' || subscription.status === 'incomplete_expired')
+    && !previouslyActiveOrLapsed;
+  const endedAt = subscription.status && ENDED_STATUSES.has(subscription.status)
+    ? (subscription.ended_at ?? now) : null;
+  await sql`insert into workspace_billing(workspace_id, customer_id, subscription_id, subscription_status, current_period_end,
+      cancel_at_period_end, subscription_created_at, subscription_ended_at)
+    values (${workspaceId}, ${subscription.customer_id}, ${subscription.subscription_id}, ${subscription.status},
+      ${subscription.current_period_end}, ${subscription.cancel_at_period_end},
+      ${subscription.created_at}, ${endedAt})
     on conflict (workspace_id) do update set
       customer_id = coalesce(excluded.customer_id, workspace_billing.customer_id),
       subscription_id = excluded.subscription_id,
       subscription_status = excluded.subscription_status,
       current_period_end = excluded.current_period_end,
+      cancel_at_period_end = excluded.cancel_at_period_end,
+      subscription_created_at = coalesce(excluded.subscription_created_at, workspace_billing.subscription_created_at),
+      subscription_ended_at = excluded.subscription_ended_at,
       updated_at = now()`.execute(trx);
   if (active) {
     await sql`update workspace_billing set
@@ -309,22 +460,27 @@ export async function applySubscriptionState(
     if (planExists) {
       await sql`update workspace set plan = ${settings.paidPlan}, updated_at = now() where id = ${workspaceId}`.execute(trx);
     }
-  } else {
-    const row = await getWorkspaceBillingRow(trx, workspaceId);
-    if (!row?.lapse_started_at) {
-      await sql`update workspace_billing set
-        lapse_started_at = ${now}, grace_ends_at = ${addDaysFrom(now, settings.graceDays)},
-        grace_notified_at = null, paused_at = null, deletion_warned_at = null, deletion_due_at = null,
-        updated_at = now()
-        where workspace_id = ${workspaceId}`.execute(trx);
-      // Move a lapsed paid workspace back to the default plan; leave an operator-assigned custom plan alone.
-      await sql`update workspace set plan = 'default', updated_at = now()
-        where id = ${workspaceId} and plan = ${settings.paidPlan}`.execute(trx);
-    } else {
-      // Keep the original lapse dates so repeated out-of-order events cannot extend grace.
-      await sql`update workspace_billing set
-        grace_ends_at = coalesce(grace_ends_at, ${addDaysFrom(row.lapse_started_at, settings.graceDays)}),
-        updated_at = now() where workspace_id = ${workspaceId}`.execute(trx);
-    }
+    return { accepted: true };
   }
+  if (neverPaidIncomplete) {
+    // A checkout that was never completed counts as not subscribed and does not start grace.
+    return { accepted: true };
+  }
+  const row = await getWorkspaceBillingRow(trx, workspaceId);
+  if (!row?.lapse_started_at) {
+    await sql`update workspace_billing set
+      lapse_started_at = ${now}, grace_ends_at = ${addDaysFrom(now, settings.graceDays)},
+      grace_notified_at = null, paused_at = null, deletion_warned_at = null, deletion_due_at = null,
+      updated_at = now()
+      where workspace_id = ${workspaceId}`.execute(trx);
+    // Move a lapsed paid workspace back to the default plan; leave an operator-assigned custom plan alone.
+    await sql`update workspace set plan = 'default', updated_at = now()
+      where id = ${workspaceId} and plan = ${settings.paidPlan}`.execute(trx);
+  } else {
+    // Keep the original lapse dates so repeated out-of-order events cannot extend grace.
+    await sql`update workspace_billing set
+      grace_ends_at = coalesce(grace_ends_at, ${addDaysFrom(row.lapse_started_at, settings.graceDays)}),
+      updated_at = now() where workspace_id = ${workspaceId}`.execute(trx);
+  }
+  return { accepted: true };
 }

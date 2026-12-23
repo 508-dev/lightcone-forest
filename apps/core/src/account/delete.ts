@@ -46,94 +46,107 @@ export async function isLastInstanceAdmin(db: Kysely<Database>, userId: string):
  * With `password` set the password is checked like sign-in (including backoff) inside the same
  * transaction; a wrong password deletes nothing. Operators using the CLI omit it.
  */
+/** The deletion body, for callers that already hold a transaction (lapse deletion re-checks billing in it). */
+export async function deleteAccountInTransaction(
+  trx: Kysely<Database>,
+  userId: string,
+  opts: { password?: string; recordDeletion?: boolean; now?: Date; ledgerPath?: string | null } = {},
+): Promise<DeleteAccountOutcome> {
+  const user = (await sql<{ id: string; workspace_id: string; is_admin: boolean }>`
+    select id, workspace_id, is_admin from app_user where id = ${userId} for update
+  `.execute(trx)).rows[0];
+  if (!user) return { ok: false, error: 'not-found', deletedWorkspaces: 0, leftWorkspaces: 0 };
+
+  if (opts.password !== undefined) {
+    const identity = (await sql<{
+      password_hash: string | null; disabled_at: Date | null; failed_attempts: number; next_allowed_at: Date | null;
+    }>`select password_hash, disabled_at, failed_attempts, next_allowed_at
+      from login_identity where user_id = ${userId} for update`.execute(trx)).rows[0];
+    const valid = await verifyPassword(opts.password, identity?.password_hash ?? DUMMY_HASH);
+    if (!identity || identity.disabled_at || (identity.next_allowed_at && identity.next_allowed_at.getTime() > Date.now())) {
+      return { ok: false, error: 'invalid-password', deletedWorkspaces: 0, leftWorkspaces: 0 };
+    }
+    if (!valid || !identity.password_hash) {
+      const seconds = Math.min(900, 2 ** Math.min(identity.failed_attempts, 10));
+      await sql`update login_identity set failed_attempts = failed_attempts + 1,
+        next_allowed_at = now() + ${seconds} * interval '1 second', updated_at = now()
+        where user_id = ${userId}`.execute(trx);
+      return { ok: false, error: 'invalid-password', deletedWorkspaces: 0, leftWorkspaces: 0 };
+    }
+  }
+
+  // Serialize the last-admin check against concurrent deletions and disables.
+  await sql`select pg_advisory_xact_lock(5151, 7)`.execute(trx);
+  if (user.is_admin) {
+    const others = Number((await sql<{ n: string }>`
+      select count(*)::text as n from app_user a join login_identity l on l.user_id = a.id
+      where a.is_admin and a.id <> ${userId} and l.disabled_at is null
+    `.execute(trx)).rows[0]!.n);
+    if (others === 0) return { ok: false, error: 'last-admin', deletedWorkspaces: 0, leftWorkspaces: 0 };
+  }
+
+  const memberships = (await sql<{ workspace_id: string }>`
+    select workspace_id from membership where user_id = ${userId} order by created_at, workspace_id
+  `.execute(trx)).rows.map(row => row.workspace_id);
+  const workspaceIds = [...new Set([...memberships, user.workspace_id])];
+  const sole: string[] = [];
+  const shared: string[] = [];
+  for (const workspaceId of workspaceIds) {
+    const other = (await sql<{ found: boolean }>`
+      select (
+        exists(select 1 from membership where workspace_id = ${workspaceId} and user_id <> ${userId})
+        or exists(select 1 from app_user where workspace_id = ${workspaceId} and id <> ${userId})
+      ) as found
+    `.execute(trx)).rows[0]!.found;
+    (other ? shared : sole).push(workspaceId);
+  }
+
+  await cancelBilling(trx, workspaceIds);
+  // Notes on actions targeting this account may contain its email or other personal details.
+  await sql`update admin_action set note = null where target_user_id = ${userId}`.execute(trx);
+  // Mail delivery records carry the recipient address; clear the account's rows and any row sent
+  // to its address, including those with no user link.
+  const emails = (await sql<{ normalized_email: string }>`select normalized_email from login_identity
+    where user_id = ${userId}`.execute(trx)).rows.map(row => row.normalized_email);
+  for (const email of emails) {
+    await sql`delete from mail_send where recipient = ${email}`.execute(trx);
+    await sql`delete from waitlist_entry where email = ${email}`.execute(trx);
+    await sql`delete from signup_request where email = ${email}`.execute(trx);
+  }
+  await sql`delete from mail_send where user_id = ${userId}`.execute(trx);
+
+  for (const workspaceId of sole) {
+    await sql`delete from workspace where id = ${workspaceId}`.execute(trx);
+  }
+  // If the home workspace was sole, its cascade has already removed the account row.
+  await sql`delete from app_user where id = ${userId}`.execute(trx);
+
+  return { ok: true, deletedWorkspaces: sole.length, leftWorkspaces: shared.length };
+}
+
+/** Record a committed deletion in the opt-in ledger; never undone, fixed error code on failure. */
+export async function recordDeletionLedger(
+  db: Kysely<Database>, userId: string,
+  opts: { recordDeletion?: boolean; now?: Date; ledgerPath?: string | null } = {},
+): Promise<void> {
+  try {
+    await appendDeletion(userId, { at: opts.now, path: opts.ledgerPath, enabled: opts.recordDeletion });
+  } catch {
+    // The deletion has committed; keep it successful for the reader and record a fixed error so
+    // lf check can warn that a restore could bring this account back.
+    await recordErrorSafely(db, {
+      place: 'account:deletion-ledger',
+      code: safeCode('deletion-ledger-write-failed'),
+    });
+  }
+}
+
 export async function deleteAccount(
   db: Kysely<Database>,
   userId: string,
   opts: { password?: string; recordDeletion?: boolean; now?: Date; ledgerPath?: string | null } = {},
 ): Promise<DeleteAccountOutcome> {
-  const outcome: DeleteAccountOutcome = await db.transaction().execute(async trx => {
-    const user = (await sql<{ id: string; workspace_id: string; is_admin: boolean }>`
-      select id, workspace_id, is_admin from app_user where id = ${userId} for update
-    `.execute(trx)).rows[0];
-    if (!user) return { ok: false, error: 'not-found', deletedWorkspaces: 0, leftWorkspaces: 0 };
-
-    if (opts.password !== undefined) {
-      const identity = (await sql<{
-        password_hash: string | null; disabled_at: Date | null; failed_attempts: number; next_allowed_at: Date | null;
-      }>`select password_hash, disabled_at, failed_attempts, next_allowed_at
-        from login_identity where user_id = ${userId} for update`.execute(trx)).rows[0];
-      const valid = await verifyPassword(opts.password, identity?.password_hash ?? DUMMY_HASH);
-      if (!identity || identity.disabled_at || (identity.next_allowed_at && identity.next_allowed_at.getTime() > Date.now())) {
-        return { ok: false, error: 'invalid-password', deletedWorkspaces: 0, leftWorkspaces: 0 };
-      }
-      if (!valid || !identity.password_hash) {
-        const seconds = Math.min(900, 2 ** Math.min(identity.failed_attempts, 10));
-        await sql`update login_identity set failed_attempts = failed_attempts + 1,
-          next_allowed_at = now() + ${seconds} * interval '1 second', updated_at = now()
-          where user_id = ${userId}`.execute(trx);
-        return { ok: false, error: 'invalid-password', deletedWorkspaces: 0, leftWorkspaces: 0 };
-      }
-    }
-
-    // Serialize the last-admin check against concurrent deletions and disables.
-    await sql`select pg_advisory_xact_lock(5151, 7)`.execute(trx);
-    if (user.is_admin) {
-      const others = Number((await sql<{ n: string }>`
-        select count(*)::text as n from app_user a join login_identity l on l.user_id = a.id
-        where a.is_admin and a.id <> ${userId} and l.disabled_at is null
-      `.execute(trx)).rows[0]!.n);
-      if (others === 0) return { ok: false, error: 'last-admin', deletedWorkspaces: 0, leftWorkspaces: 0 };
-    }
-
-    const memberships = (await sql<{ workspace_id: string }>`
-      select workspace_id from membership where user_id = ${userId} order by created_at, workspace_id
-    `.execute(trx)).rows.map(row => row.workspace_id);
-    const workspaceIds = [...new Set([...memberships, user.workspace_id])];
-    const sole: string[] = [];
-    const shared: string[] = [];
-    for (const workspaceId of workspaceIds) {
-      const other = (await sql<{ found: boolean }>`
-        select (
-          exists(select 1 from membership where workspace_id = ${workspaceId} and user_id <> ${userId})
-          or exists(select 1 from app_user where workspace_id = ${workspaceId} and id <> ${userId})
-        ) as found
-      `.execute(trx)).rows[0]!.found;
-      (other ? shared : sole).push(workspaceId);
-    }
-
-    await cancelBilling(trx, workspaceIds);
-    // Notes on actions targeting this account may contain its email or other personal details.
-    await sql`update admin_action set note = null where target_user_id = ${userId}`.execute(trx);
-    // Mail delivery records carry the recipient address; clear the account's rows and any row sent
-    // to its address, including those with no user link.
-    const emails = (await sql<{ normalized_email: string }>`select normalized_email from login_identity
-      where user_id = ${userId}`.execute(trx)).rows.map(row => row.normalized_email);
-    for (const email of emails) {
-      await sql`delete from mail_send where recipient = ${email}`.execute(trx);
-      await sql`delete from waitlist_entry where email = ${email}`.execute(trx);
-      await sql`delete from signup_request where email = ${email}`.execute(trx);
-    }
-    await sql`delete from mail_send where user_id = ${userId}`.execute(trx);
-
-    for (const workspaceId of sole) {
-      await sql`delete from workspace where id = ${workspaceId}`.execute(trx);
-    }
-    // If the home workspace was sole, its cascade has already removed the account row.
-    await sql`delete from app_user where id = ${userId}`.execute(trx);
-
-    return { ok: true, deletedWorkspaces: sole.length, leftWorkspaces: shared.length };
-  });
-  if (outcome.ok) {
-    try {
-      await appendDeletion(userId, { at: opts.now, path: opts.ledgerPath, enabled: opts.recordDeletion });
-    } catch {
-      // The deletion has committed; keep it successful for the reader and record a fixed error so
-      // lf check can warn that a restore could bring this account back.
-      await recordErrorSafely(db, {
-        place: 'account:deletion-ledger',
-        code: safeCode('deletion-ledger-write-failed'),
-      });
-    }
-  }
+  const outcome = await db.transaction().execute(trx => deleteAccountInTransaction(trx, userId, opts));
+  if (outcome.ok) await recordDeletionLedger(db, userId, opts);
   return outcome;
 }

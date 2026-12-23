@@ -2,8 +2,9 @@ import type { Hono } from 'hono';
 import { statfs } from 'node:fs/promises';
 import type { Session } from '../../login-auth.ts';
 import {
-  ACCOUNT_SORTS, accountView, actionLog, databaseSize, errorSummary24h, feedHealthCounts, getAccount, limitHits24h,
-  listAccounts, listWaitlistEntries, modelErrors24h, queueDepth, runsLast24h, sharedFeedHosts, type AccountSort,
+  ACCOUNT_SORTS, accountView, actionLog, billingCleanupFailures, databaseSize, errorSummary24h, feedHealthCounts,
+  getAccount, limitHits24h, listAccounts, listWaitlistEntries, modelErrors24h, queueDepth, runsLast24h, sharedFeedHosts,
+  type AccountSort,
 } from '../../console/queries.ts';
 import { accountsCsv, assignAccountPlan, logAdminAction, suspendAccount, unsuspendAccount } from '../../console/actions.ts';
 import { blockedHosts } from '../../enrich/host-limit.ts';
@@ -100,10 +101,10 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const session = c.get('session');
     await requireAdmin(ctx, session);
     const flash = await ctx.auth.takeFlash(session);
-    const [queue, runs, feeds, hostRows, errors, errorGroups, dbBytes, actions, disk, limitHits, billingConfig, billingSettings] = await Promise.all([
+    const [queue, runs, feeds, hostRows, errors, errorGroups, dbBytes, actions, disk, limitHits, billingConfig, billingSettings, cleanupFailures] = await Promise.all([
       queueDepth(db), runsLast24h(db), feedHealthCounts(db), sharedFeedHosts(db),
       modelErrors24h(db), errorSummary24h(db), databaseSize(db), actionLog(db, { limit: 50 }), diskFree(),
-      limitHits24h(db), billingConfigSummary(db), loadBillingSettings(db),
+      limitHits24h(db), billingConfigSummary(db), loadBillingSettings(db), billingCleanupFailures(db),
     ]);
     const blocked = blockedHosts();
     // A host is named only with shared-source evidence and either at least 3 workspaces following
@@ -185,6 +186,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <div><dt>Deletion warning</dt><dd>${billingSettings.deletionWarningDays} days before deletion</dd></div>
           <div><dt>Free beta</dt><dd>${billingSettings.freeUntil ? html`Until ${formatBillingDay(new Date(`${billingSettings.freeUntil}T00:00:00.000Z`))} (ends ${formatBillingDate(new Date(`${billingSettings.freeUntil}T00:00:00.000Z`))})` : 'Off'}</dd></div>
           <div><dt>Trial</dt><dd>${billingSettings.trialDays > 0 ? `${billingSettings.trialDays} days for new workspaces` : 'Off'}</dd></div>
+          <div><dt>Failed cleanup jobs (24 hours)</dt><dd>${cleanupFailures}</dd></div>
         </dl>
         <p>Periods, the paid plan, the free beta date and trial days are set under <a href="/settings/instance#billing-settings">Settings → Instance</a>. Each workspace's state is on its account page.</p>
       </section>
@@ -338,7 +340,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <div><dt>Paused</dt><dd>${formatBillingDate(view.billing.summary.pausedAt)}</dd></div>
           <div><dt>Deletion warning</dt><dd>${formatBillingDate(view.billing.summary.deletionWarnedAt)}</dd></div>
           <div><dt>Deletion due</dt><dd>${formatBillingDate(view.billing.summary.deletionDueAt)}</dd></div>
-          <div><dt>Free period ends</dt><dd>${formatBillingDate(view.billing.summary.trialEndsAt ?? view.billing.summary.freeUntilEnd)}</dd></div>
+          <div><dt>Free period ends</dt><dd>${formatBillingDate(view.billing.summary.trialEndsAt ?? (view.billing.summary.freeUntilEnd && view.billing.createdAt.getTime() < view.billing.summary.freeUntilEnd.getTime() ? view.billing.summary.freeUntilEnd : null))}</dd></div>
           <div><dt>Comped</dt><dd>${view.billing.summary.comped ? 'Yes' : 'No'}</dd></div>
           <div><dt>Stripe customer</dt><dd class="mono">${view.billing.summary.customerId ?? '—'}</dd></div>
           <div><dt>Stripe subscription</dt><dd class="mono">${view.billing.summary.subscriptionId ?? '—'}</dd></div>

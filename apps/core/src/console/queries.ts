@@ -333,6 +333,13 @@ export async function databaseSize(db: Kysely<Database>): Promise<number> {
   return Number(row?.bytes ?? 0);
 }
 
+/** Failed billing cleanup jobs recorded in the last 24 hours (fixed task code, no secrets). */
+export async function billingCleanupFailures(db: Kysely<Database>, now: Date = new Date()): Promise<number> {
+  const since = new Date(now.getTime() - 24 * 3600_000);
+  return Number((await sql<{ n: number }>`select coalesce(sum(count), 0)::int as n from error_event
+    where place = 'task:billing_cleanup' and created_at >= ${since} and created_at <= ${now}`.execute(db)).rows[0]?.n ?? 0);
+}
+
 export interface ErrorSummaryRow { code: string; count: number; last_at: Date }
 
 

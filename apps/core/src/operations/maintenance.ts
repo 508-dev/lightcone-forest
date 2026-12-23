@@ -28,7 +28,7 @@ export async function runMaintenance(
   db: Kysely<Database>, now: Date = new Date(), env: NodeJS.ProcessEnv = process.env,
 ): Promise<MaintenanceResult> {
   const billing = await runBillingMaintenance(db, now, env).catch(() => ({
-    lapsedStarted: 0, graceMails: 0, paused: 0, warnings: 0, deletions: 0,
+    lapsedStarted: 0, graceMails: 0, paused: 0, warnings: 0, deletions: 0, mailFailures: 0,
   }));
   return {
     errorsPurged: await purgeExpiredErrors(db, now),

@@ -369,6 +369,7 @@ async function* exportEntries(db: Kysely<Database>, workspaceId: string, userId:
         subscriptionId: billing.summary.subscriptionId,
         subscriptionStatus: billing.summary.subscriptionStatus,
         currentPeriodEnd: iso(billing.summary.currentPeriodEnd),
+        cancelAtPeriodEnd: billing.summary.cancelAtPeriodEnd,
         graceEndsAt: iso(billing.summary.graceEndsAt),
         pausedAt: iso(billing.summary.pausedAt),
         deletionWarnedAt: iso(billing.summary.deletionWarnedAt),

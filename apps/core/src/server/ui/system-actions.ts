@@ -62,7 +62,7 @@ import { exportAccount } from '../../account/export.ts';
 import { importAccountExport } from '../../account/import.ts';
 import { billingConfigSummary, billingEnabled, stripeConfig } from '../../billing/config.ts';
 import { availablePriceKeys, startCheckout, startPortal } from '../../billing/actions.ts';
-import { loadWorkspaceBilling } from '../../billing/state.ts';
+import { ensureBillingStarted, loadWorkspaceBilling } from '../../billing/state.ts';
 import { freeBetaEnd, loadBillingSettings, saveBillingSettings, type BillingSettings } from '../../billing/settings.ts';
 
 export class UiNotFound extends Error {
@@ -295,6 +295,7 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       await requireAdmin(session);
       await saveFeatures(systemDb,input,session.userId);
       await syncPrefetchSchedule(systemDb);
+      await ensureBillingStarted(systemDb, new Date());
     },
     async signupSettings(session:Session) {
       await requireAdmin(session);

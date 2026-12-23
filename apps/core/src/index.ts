@@ -18,6 +18,8 @@ import { configureFetchPolicyDb } from './instance/fetch-policy.ts';
 import { startMaintenance } from './operations/maintenance.ts';
 import { recordError } from './operations/errors.ts';
 import { recordCrashAndExit } from './operations/crash.ts';
+import { billingEnabled } from './billing/config.ts';
+import { ensureBillingStarted } from './billing/state.ts';
 
 export async function main(): Promise<void> {
   applyLegacyEnv();
@@ -43,6 +45,12 @@ export async function main(): Promise<void> {
   }
   // No account yet: a one-time link for the first run in the browser, new at each start until it is used.
   const setupToken = jobsOff === 'migrations' ? null : await issueFirstRunToken(systemDb);
+  if (jobsOff !== 'migrations') {
+    await ensureBillingStarted(systemDb).catch(() => {});
+    if (await billingEnabled(systemDb).catch(() => false) && !config.publicBaseUrl.startsWith('https://')) {
+      console.warn('Billing is on but LF_PUBLIC_BASE_URL is not HTTPS; Stripe Checkout and Customer Portal will return to a plain HTTP address.');
+    }
+  }
   const jobs = await startJobs(systemPool, systemDb, pipelineHandlers(systemDb, config), !jobsOff, undefined, { concurrency: config.jobConcurrency });
   // The daily schedule runs beside the job runner, never without it (LF_JOBS=off or pending migrations).
   const scheduler = startScheduler(systemDb, { active: jobs.active });

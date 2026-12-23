@@ -1,9 +1,9 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { sql, type Kysely } from 'kysely';
-import type { Database } from '../db/types.ts';
+import type { Database, WorkspaceBilling } from '../db/types.ts';
 import { billingEnabled, stripeConfig } from './config.ts';
 import { loadBillingSettings } from './settings.ts';
-import { applySubscriptionState, subscriptionFromStripe } from './state.ts';
+import { applySubscriptionState, lockBillingWorkspace, subscriptionFromStripe } from './state.ts';
 import { fetchStripeSubscription, StripeError, type StripeRequestOptions, type StripeSubscription } from './stripe.ts';
 
 export const STRIPE_SIGNATURE_TOLERANCE_SECONDS = 300;
@@ -113,19 +113,50 @@ function workspaceIdFrom(value: unknown): string | null {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value) ? value : null;
 }
 
+/** Accept both the old top-level invoice.subscription and the 2025-03-31.basil parent path. */
+function invoiceSubscriptionId(object: Record<string, unknown>): string | null {
+  const direct = idFrom(object.subscription);
+  if (direct) return direct;
+  const parent = object.parent;
+  if (!parent || typeof parent !== 'object') return null;
+  const type = (parent as { type?: unknown }).type;
+  if (typeof type === 'string' && type !== 'subscription_details') return null;
+  const details = (parent as { subscription_details?: unknown }).subscription_details;
+  if (!details || typeof details !== 'object') return null;
+  return idFrom((details as { subscription?: unknown }).subscription);
+}
+
 function subscriptionIdFor(event: StripeEventEnvelope): string | null {
   const object = event.data.object;
-  if (event.type === 'checkout.session.completed' || event.type.startsWith('invoice.')) {
-    return idFrom(object.subscription);
-  }
+  if (event.type === 'checkout.session.completed') return idFrom(object.subscription);
+  if (event.type.startsWith('invoice.')) return invoiceSubscriptionId(object);
   if (event.type.startsWith('customer.subscription.')) return idFrom(object.id);
   return null;
 }
 
-async function workspaceForSubscription(
-  db: Kysely<Database>, subscriptionId: string, subscription: StripeSubscription, event: StripeEventEnvelope,
+function metadataWorkspaceId(object: Record<string, unknown>): string | null {
+  const metadata = object.metadata;
+  if (metadata && typeof metadata === 'object') {
+    const id = workspaceIdFrom((metadata as Record<string, unknown>).workspace_id);
+    if (id) return id;
+  }
+  const parent = object.parent;
+  if (parent && typeof parent === 'object') {
+    const details = (parent as { subscription_details?: unknown }).subscription_details;
+    if (details && typeof details === 'object') {
+      const nested = (details as { metadata?: unknown }).metadata;
+      if (nested && typeof nested === 'object') {
+        const id = workspaceIdFrom((nested as Record<string, unknown>).workspace_id);
+        if (id) return id;
+      }
+    }
+  }
+  return null;
+}
+
+async function workspaceForIds(
+  db: Kysely<Database>, subscriptionId: string, customerId: string | null, workspaceCandidates: Array<string | null>,
 ): Promise<string | null> {
-  const customerId = idFrom(subscription.customer);
   const bySubscription = (await sql<{ workspace_id: string }>`select workspace_id from workspace_billing
     where subscription_id = ${subscriptionId} limit 1`.execute(db)).rows[0];
   if (bySubscription) return bySubscription.workspace_id;
@@ -134,20 +165,47 @@ async function workspaceForSubscription(
       where customer_id = ${customerId} limit 1`.execute(db)).rows[0];
     if (byCustomer) return byCustomer.workspace_id;
   }
-  const metadata = subscription.metadata && typeof subscription.metadata === 'object' ? subscription.metadata : {};
-  const candidates = [
-    workspaceIdFrom(metadata.workspace_id),
-    workspaceIdFrom(event.data.object.metadata && typeof event.data.object.metadata === 'object'
-      ? (event.data.object.metadata as Record<string, unknown>).workspace_id : undefined),
-    workspaceIdFrom(event.data.object.client_reference_id),
-  ];
-  for (const candidate of candidates) {
+  for (const candidate of workspaceCandidates) {
     if (!candidate) continue;
     const row = (await sql<{ workspace_id: string }>`select workspace_id from workspace_billing
       where workspace_id = ${candidate} limit 1`.execute(db)).rows[0];
     if (row) return row.workspace_id;
   }
   return null;
+}
+
+async function workspaceForEvent(db: Kysely<Database>, event: StripeEventEnvelope, subscriptionId: string): Promise<string | null> {
+  const object = event.data.object;
+  const candidates = [metadataWorkspaceId(object), workspaceIdFrom(object.client_reference_id)];
+  const workspaceId = await workspaceForIds(db, subscriptionId, idFrom(object.customer), candidates);
+  if (workspaceId) return workspaceId;
+  // Some events carry no customer or metadata (for example a new-shape invoice); the subscription
+  // id is handled above, so only a brand-new subscription with no stored links falls back to fetch.
+  return null;
+}
+
+async function workspaceForFetched(db: Kysely<Database>, subscription: StripeSubscription): Promise<string | null> {
+  const metadata = subscription.metadata && typeof subscription.metadata === 'object'
+    ? workspaceIdFrom((subscription.metadata as Record<string, unknown>).workspace_id) : null;
+  return workspaceForIds(db, subscription.id, idFrom(subscription.customer), [metadata]);
+}
+
+async function rememberEvent(db: Kysely<Database>, id: string): Promise<void> {
+  await sql`insert into stripe_event(id) values (${id}) on conflict (id) do nothing`.execute(db);
+}
+
+/** Reserve a per-workspace sync sequence under the workspace advisory lock, without holding it over HTTP. */
+async function reserveBillingSync(db: Kysely<Database>, workspaceId: string): Promise<number | null> {
+  return db.transaction().execute(async trx => {
+    await lockBillingWorkspace(trx, workspaceId);
+    const workspace = (await sql<{ id: string }>`select id from workspace where id = ${workspaceId}`.execute(trx)).rows[0];
+    if (!workspace) return null;
+    await sql`insert into workspace_billing(workspace_id) values (${workspaceId})
+      on conflict (workspace_id) do nothing`.execute(trx);
+    const row = (await sql<{ sync_seq: number }>`update workspace_billing set sync_seq = sync_seq + 1
+      where workspace_id = ${workspaceId} returning sync_seq`.execute(trx)).rows[0]!;
+    return Number(row.sync_seq);
+  });
 }
 
 export interface StripeWebhookOptions {
@@ -158,16 +216,13 @@ export interface StripeWebhookOptions {
 
 export interface StripeWebhookResult { status: number; body: Record<string, unknown> }
 
-async function rememberEvent(db: Kysely<Database>, id: string): Promise<boolean> {
-  const inserted = await sql<{ id: string }>`insert into stripe_event(id) values (${id})
-    on conflict (id) do nothing returning id`.execute(db);
-  return inserted.rows.length > 0;
-}
-
 /**
  * The webhook endpoint logic. Returns a plain status and small JSON body; never includes secrets.
- * A replay returns 200 before fetching anything; a handled event fetches the current subscription
- * from Stripe and stores what it finds, so out-of-order events cannot move state backwards.
+ * A replay returns 200 before fetching anything. For handled events, a per-workspace sequence is
+ * reserved under the workspace advisory lock, the current subscription is fetched from Stripe
+ * outside any database transaction (bounded by the HTTP timeout), and the write only applies if no
+ * newer sync has reserved the workspace since. Out-of-order events therefore cannot move state
+ * backwards, while a stalled fetch cannot block another event for long.
  */
 export async function handleStripeWebhook(
   db: Kysely<Database>,
@@ -199,6 +254,30 @@ export async function handleStripeWebhook(
     return { status: 200, body: { received: true, ignored: true } };
   }
 
+  let workspaceId = await workspaceForEvent(db, event, subscriptionId);
+  if (!workspaceId) {
+    try {
+      const fetched = await fetchStripeSubscription(config, subscriptionId, input.fetchOptions);
+      workspaceId = await workspaceForFetched(db, fetched);
+    } catch (error) {
+      if (error instanceof StripeError && (error.status === 404 || error.apiCode === 'resource_missing')) {
+        await rememberEvent(db, event.id);
+        return { status: 200, body: { received: true, ignored: true } };
+      }
+      throw error;
+    }
+    if (!workspaceId) {
+      await rememberEvent(db, event.id);
+      return { status: 200, body: { received: true, ignored: true } };
+    }
+  }
+
+  const syncSeq = await reserveBillingSync(db, workspaceId);
+  if (syncSeq === null) {
+    await rememberEvent(db, event.id);
+    return { status: 200, body: { received: true, ignored: true } };
+  }
+
   let subscription: StripeSubscription;
   try {
     subscription = await fetchStripeSubscription(config, subscriptionId, input.fetchOptions);
@@ -210,17 +289,20 @@ export async function handleStripeWebhook(
     throw error;
   }
 
-  const workspaceId = await workspaceForSubscription(db, subscriptionId, subscription, event);
-  if (!workspaceId) {
-    await rememberEvent(db, event.id);
-    return { status: 200, body: { received: true, ignored: true } };
-  }
-
   const settings = await loadBillingSettings(db);
-  const applied = await db.transaction().execute(async trx => {
-    if (!await rememberEvent(trx, event.id)) return false;
-    await applySubscriptionState(trx, workspaceId, subscriptionFromStripe(subscription), settings, now);
-    return true;
+  const outcome = await db.transaction().execute(async trx => {
+    await lockBillingWorkspace(trx, workspaceId);
+    const inserted = await sql<{ id: string }>`insert into stripe_event(id) values (${event.id})
+      on conflict (id) do nothing returning id`.execute(trx);
+    if (!inserted.rows.length) return 'replay' as const;
+    const workspace = (await sql<{ id: string }>`select id from workspace where id = ${workspaceId}`.execute(trx)).rows[0];
+    if (!workspace) return 'ignored' as const;
+    const row = (await sql<WorkspaceBilling>`select * from workspace_billing where workspace_id = ${workspaceId} for update`.execute(trx)).rows[0];
+    if (!row || Number(row.sync_seq) !== syncSeq) return 'stale' as const;
+    const applied = await applySubscriptionState(trx, workspaceId, subscriptionFromStripe(subscription), settings, now);
+    return applied.accepted ? 'applied' as const : 'ignored' as const;
   });
-  return { status: 200, body: { received: true, ...(applied ? {} : { replay: true }) } };
+  if (outcome === 'replay') return { status: 200, body: { received: true, replay: true } };
+  if (outcome === 'applied') return { status: 200, body: { received: true } };
+  return { status: 200, body: { received: true, ignored: true } };
 }

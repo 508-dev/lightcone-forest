@@ -1,6 +1,6 @@
 import type { Context } from 'hono';
 import type { AppContext } from './context.ts';
-import { handleStripeWebhook, STRIPE_WEBHOOK_MAX_BYTES } from '../billing/webhook.ts';
+import { handleStripeWebhook } from '../billing/webhook.ts';
 import { StripeError } from '../billing/stripe.ts';
 import { recordErrorSafely, routePlace, safeCode } from '../operations/errors.ts';
 
@@ -10,8 +10,8 @@ import { recordErrorSafely, routePlace, safeCode } from '../operations/errors.ts
  */
 export async function stripeWebhookHandler(c: Context, ctx: AppContext): Promise<Response> {
   try {
+    // The route's bodyLimit middleware enforces STRIPE_WEBHOOK_MAX_BYTES before reading the body.
     const raw = await c.req.text();
-    if (Buffer.byteLength(raw, 'utf8') > STRIPE_WEBHOOK_MAX_BYTES) return c.text('Payload too large.', 413);
     const result = await handleStripeWebhook(ctx.systemDb, {
       rawBody: raw,
       signature: c.req.header('stripe-signature'),

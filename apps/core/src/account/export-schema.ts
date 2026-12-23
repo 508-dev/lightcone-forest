@@ -213,6 +213,7 @@ export const billingFileSchema = z.object({
     subscriptionId: z.string().max(255).nullable().optional(),
     subscriptionStatus: z.string().max(50).nullable().optional(),
     currentPeriodEnd: nullableDate,
+    cancelAtPeriodEnd: z.boolean().optional(),
     graceEndsAt: nullableDate,
     pausedAt: nullableDate,
     deletionWarnedAt: nullableDate,
