@@ -116,7 +116,7 @@ function mime(id: string, subject: string, body: string, html = false) {
 test('a newsletter sent over SMTP to the address appears in the next edition; others are refused at RCPT', { timeout: 120_000 }, async () => {
   const r = await signedIn(t, 'Forwarding e2e');
   assert.equal((await r.browser.post('/newsletters/forwarding/create', {}, r.csrf)).status, 303);
-  const address = /<code id="forwarding-address">([^<]+)<\/code>/.exec(await r.browser.get('/sources'))![1]!;
+  const address = /<code id="forwarding-address">([^<]+)<\/code>/.exec(await r.browser.get('/sources/newsletters'))![1]!;
 
   const smtp = await Smtp.open();
   const accepted = await smtp.send([address], mime('e2e-digest', 'Daily Workshop Digest', digest, true));
@@ -129,7 +129,7 @@ test('a newsletter sent over SMTP to the address appears in the next edition; ot
   const entries = (await sql<{ id: string }>`select id from item where owner_workspace_id = ${r.workspaceId} and thread_root = ${issue.source_item_id}`.execute(t.systemDb)).rows;
   assert.equal(entries.length, 4, 'the link digest was split into its entries');
   assert.equal((await sql`select 1 from item where owner_workspace_id = ${r.workspaceId} and content_html is not null`.execute(t.systemDb)).rows.length, 0, 'no HTML stored');
-  assert.match(await r.browser.get('/sources'), /Daily Workshop Digest/, 'the page lists the message');
+  assert.match(await r.browser.get('/sources/newsletters'), /Daily Workshop Digest/, 'the page lists the message');
 
   const enrich = enrichFor(await deadUrl());
   for (const entry of entries) assert.equal(await runArticleSummary(t.systemDb, entry.id, enrich), 'done');
@@ -188,7 +188,7 @@ test('with the core down, the bridge answers 4xx so the sender retries', { timeo
 
 async function addressOf(r: Awaited<ReturnType<typeof signedIn>>) {
   assert.equal((await r.browser.post('/newsletters/forwarding/create', {}, r.csrf)).status, 303);
-  return /<code id="forwarding-address">([^<]+)<\/code>/.exec(await r.browser.get('/sources'))![1]!;
+  return /<code id="forwarding-address">([^<]+)<\/code>/.exec(await r.browser.get('/sources/newsletters'))![1]!;
 }
 const itemsOf = async (workspaceId: string) =>
   Number((await sql<{ n: number }>`select count(*)::int as n from item where owner_workspace_id = ${workspaceId}`.execute(t.systemDb)).rows[0]!.n);
@@ -262,7 +262,7 @@ test('an HTML-only confirmation keeps its link as plain text, and a multipart on
   assert.equal((await smtp.command('RSET')).code, 250);
   assert.equal((await smtp.send([address], multipart)).code, 250);
   smtp.close();
-  const page = await r.browser.get('/sources');
+  const page = await r.browser.get('/sources/newsletters');
   assert.match(page, /click here \(https:\/\/confirm\.example\.test\/c\?t=html-token\)/, 'the HTML-only link is written out as text');
   assert.match(page, /Your confirmation code is 424242\. Or open https:\/\/confirm\.example\.test\/c\?t=plain-token/, 'the plain alternative is preferred');
   assert.doesNotMatch(page, /html-part-token/);
@@ -270,5 +270,5 @@ test('an HTML-only confirmation keeps its link as plain text, and a multipart on
   assert.equal(await itemsOf(r.workspaceId), 0, 'confirmations are not newsletters');
   // Another workspace sees none of it.
   const other = await signedIn(t, 'Forwarding confirm other');
-  assert.doesNotMatch(await other.browser.get('/sources'), /html-token|424242/);
+  assert.doesNotMatch(await other.browser.get('/sources/newsletters'), /html-token|424242/);
 });

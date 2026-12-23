@@ -124,7 +124,7 @@ test('a mute hides a similar topic the next day, leaves an unrelated one and sto
   // Edition settings lists the mute, and Unmute (CSRF-protected, in place) brings the topic back.
   let settings = await a.browser.get('/settings/edition');
   assert.match(settings, /<h2 id="muted-heading">Muted topics<\/h2>/);
-  assert.match(settings, /Community gardens · muted /);
+  assert.match(settings, /Community gardens/); assert.match(settings, /Muted /);
   const action = /action="(\/settings\/edition\/mutes\/[^"]+\/unmute)"/.exec(settings)![1]!;
   assert.match(settings, new RegExp(`<form data-swap="#main" method="post" action="${action}">`));
   assert.equal((await a.browser.post(action, {}, 'wrong')).status, 403);

@@ -44,12 +44,12 @@ export function socialSection(accounts:AccountSummary[],feeds:FeedSummary[],sess
     ${accounts.length ? html`<ul class="manage-list social-accounts">${join(accountRows)}</ul>` : empty}
     ${available?html`
       <details class="disclosure" id="connect-social" ${accounts.length ? html`` : html`open`}><summary>Connect an account</summary>
-      <h3>Connect Bluesky</h3><form data-swap="#main" method="post" action="/social/connect/bluesky">${hiddenCsrf(session)}<fieldset class="stack"><legend>Connect Bluesky</legend>
+      <form data-swap="#main" method="post" action="/social/connect/bluesky">${hiddenCsrf(session)}<fieldset class="stack"><legend>Connect Bluesky</legend>
       <p>In Bluesky Settings, create an app password without direct-message access.</p>
       <div class="field"><label for="bluesky-handle">Handle</label><input id="bluesky-handle" name="identity" required maxlength="253" placeholder="alice.example.test" autocomplete="off" ${invalid('bluesky-handle',errors)}>${fieldError('bluesky-handle',errors)}</div>
       <div class="field"><label for="bluesky-password">App password</label><input id="bluesky-password" type="password" name="secret" required maxlength="1024" autocomplete="new-password"></div>
       <button class="btn">Connect Bluesky</button></fieldset></form>
-      <h3>Connect Mastodon</h3><form data-swap="#main" method="post" action="/social/connect/mastodon">${hiddenCsrf(session)}<fieldset class="stack"><legend>Connect Mastodon</legend>
+      <form data-swap="#main" method="post" action="/social/connect/mastodon">${hiddenCsrf(session)}<fieldset class="stack"><legend>Connect Mastodon</legend>
       <p>On your server, open Preferences → Development, create an application with only read:statuses, read:lists and read:accounts, then copy its access token.</p>
       <div class="field"><label for="mastodon-server">Server URL</label><input id="mastodon-server" type="url" name="identity" required maxlength="4096" placeholder="https://social.example.test" ${invalid('mastodon-server',errors)}>${fieldError('mastodon-server',errors)}</div>
       <div class="field"><label for="mastodon-token">Access token</label><input id="mastodon-token" type="password" name="secret" required maxlength="4096" autocomplete="new-password"></div>
