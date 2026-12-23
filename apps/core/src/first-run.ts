@@ -13,6 +13,7 @@ import { hashToken } from './tokens.ts';
 import { hashPassword, normalizeEmail, passwordError } from './passwords.ts';
 import { slugify } from './admin.ts';
 import { validateSetting } from './edition/settings.ts';
+import { canonicalTimezone } from './edition/window.ts';
 import { newSession, type NewSession } from './login-auth.ts';
 import { initializeSchedule } from './instance/features.ts';
 import { initializeBilling } from './billing/state.ts';
@@ -94,6 +95,7 @@ export async function createFirstAdmin(db: Kysely<Database>, token: string, inpu
     const again = await firstRunState(trx, token, now);
     if (again !== 'open') return again;
     const name = input.workspace.trim();
+    const timezone = canonicalTimezone(input.timezone.trim()) ?? input.timezone.trim();
     if ((await sql`select 1 from workspace where slug = ${slugify(name)}`.execute(trx)).rows.length)
       return { workspace: 'A workspace with this name already exists. Choose another name.' };
     const ws = (await sql<{ id: string }>`insert into workspace (name, slug) values (${name}, ${slugify(name)}) returning id`.execute(trx)).rows[0]!;
@@ -105,7 +107,7 @@ export async function createFirstAdmin(db: Kysely<Database>, token: string, inpu
       values (${user.id}, ${email}, ${normalizeEmail(email)}, ${passwordHash}, now(), now())`.execute(trx);
     await sql`delete from waitlist_entry where email = ${normalizeEmail(email)}`.execute(trx);
     await sql`insert into workspace_setting (workspace_id, key, value)
-      values (${ws.id}, 'edition.timezone', ${JSON.stringify(input.timezone.trim())}::jsonb)`.execute(trx);
+      values (${ws.id}, 'edition.timezone', ${JSON.stringify(timezone)}::jsonb)`.execute(trx);
     await initializeSchedule(trx, ws.id, now);
     await initializeBilling(trx, ws.id, now);
     await sql`delete from instance_setting where key = ${SETUP_KEY}`.execute(trx);

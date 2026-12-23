@@ -276,8 +276,9 @@ function stepMessageFor(step: Step, canConfigureModels: boolean): string {
   if (!raw) return '';
   if (step.status === 'queued' && /^waiting\.?$/i.test(raw)) return '';
   if (!canConfigureModels && /model|llm|settings\s*→\s*models/i.test(raw)) {
-    if (step.status === 'running' || step.status === 'cancelling') return 'Summarizing stories.';
     if (step.name === 'signals') return 'Social signals could not be summarized for this edition.';
+    if (step.status === 'done') return 'Some summaries were skipped today.';
+    if (step.status === 'running' || step.status === 'cancelling') return 'Summarizing stories.';
     return 'Story summarization could not finish. Try again in a moment.';
   }
   return raw;

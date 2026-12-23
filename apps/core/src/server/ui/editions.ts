@@ -155,16 +155,26 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
   });
   app.get('/editions/:id',async c=> {
     const session=c.get('session'); const zone=await workspaceZone(ctx,session);
-    const [row, previous, activeSourceCount, packs] = await Promise.all([
+    const [row, previous, editionTotals, sourceCounts, packs, social, mailbox, forwarded, isAdmin, quotasOn] = await Promise.all([
       scoped(session,db=>sql<EditionRow>`select * from edition where id::text=${c.req.param('id')}
         and workspace_id=${session.workspaceId}`.execute(db)).then(r => r.rows[0]),
       scoped(session,db=>sql<{id:string;period:string}>`select id,period from edition where workspace_id=${session.workspaceId}
         and kind=(select kind from edition where id::text=${c.req.param('id')} and workspace_id=${session.workspaceId})
         and period<(select period from edition where id::text=${c.req.param('id')} and workspace_id=${session.workspaceId})
         order by period desc limit 1`.execute(db)).then(r => r.rows[0]),
-      scoped(session,db=>sql<{n:number}>`select count(*)::int as n from subscription
-        where workspace_id=${session.workspaceId} and ended_at is null`.execute(db)).then(r => r.rows[0]?.n ?? 0),
+      scoped(session,db=>sql<{id:string;n:number}>`select
+        (select id from edition where workspace_id=${session.workspaceId} order by period desc, updated_at desc limit 1) as id,
+        (select count(*)::int from edition where workspace_id=${session.workspaceId}) as n`.execute(db)).then(r => r.rows[0] ?? { id: '', n: 0 }),
+      scoped(session,db=>sql<{subscriptions:number;devices:number}>`select
+        (select count(*)::int from subscription where workspace_id=${session.workspaceId} and ended_at is null) as subscriptions,
+        (select count(*)::int from api_token where workspace_id=${session.workspaceId} and revoked_at is null
+          and 'ingest' = any(scopes)) as devices`.execute(db)).then(r => r.rows[0] ?? { subscriptions: 0, devices: 0 }),
       ctx.actions.listPacks(session),
+      ctx.actions.socialList(session),
+      ctx.actions.mailboxInfo(session),
+      ctx.actions.hasForwarding(session),
+      ctx.actions.isAdmin(session),
+      ctx.actions.quotasOn(session),
     ]);
     if(!row)throw new UiNotFound();
     const stories=editionStories(row.trace) as unknown as WhyStory[];
@@ -172,8 +182,14 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
     const content=editionContent(row.html??'',new URL(ctx.config.publicBaseUrl).href.replace(/\/+$/,'')+'/f/',stories,why,sectionOrderOf(row.trace));
     const shownCount = stories.filter(s => s.decision === 'lead' || s.decision === 'brief').length;
     const leftOutCount = typeof objectOf(row.trace)?.leftOutCount === 'number' ? Number(objectOf(row.trace)!.leftOutCount) : 0;
-    // Thin-edition state for a reader with only one or two quiet sources: explain what happened and offer one next step.
-    const showThinNote = content.modern && shownCount > 0 && shownCount <= 2 && leftOutCount === 0 && activeSourceCount > 0 && activeSourceCount <= 2;
+    const activeSourceCount = sourceCounts.subscriptions + sourceCounts.devices
+      + social.accounts.filter(a => !a.disconnected_at).length
+      + (mailbox ? 1 : 0) + (forwarded ? 1 : 0);
+    // Thin-edition note for a hosted reader's first few editions (under 5 editions) from one or two quiet sources.
+    const showThinNote = !isAdmin && quotasOn && content.modern
+      && row.id === editionTotals.id && editionTotals.n < 5
+      && shownCount > 0 && shownCount <= 2 && leftOutCount === 0
+      && activeSourceCount > 0 && activeSourceCount <= 2;
     const thinNote = showThinNote ? html`<aside class="edition-thin notice notice--info" aria-labelledby="thin-edition-h">
       <h2 id="thin-edition-h">A quiet day for your sources</h2>
       <p>Only ${plural(shownCount, 'story', 'stories')} came in from your ${plural(activeSourceCount, 'source', 'sources')} for this day. ${packs.length ? 'Add a starter pack to bring in more active feeds.' : 'Add a few more feeds under Sources for a fuller edition.'}</p>

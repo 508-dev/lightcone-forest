@@ -7,8 +7,9 @@ import { html, join, page, notices, invalid, fieldError } from './html.ts';
 import { flowActions, flowHeader } from './onboarding-components.ts';
 import { firstRunSteps } from './first-run-steps.ts';
 import { type AddressLimiter, anonymousCsrf, clientAddress, CSP, equal, sameOrigin, sessionCookie } from './protection.ts';
+import { IANA_TIMEZONES } from '../../edition/window.ts';
 
-const ZONES = [...new Set(['UTC', ...Intl.supportedValuesOf('timeZone')])];
+const ZONES = [...IANA_TIMEZONES];
 const notFound = () => page('Not found', html`<p>This page is not available.</p>`, undefined, false, 'narrow');
 const unavailable = () => page('Setup link unavailable', html`<p>This setup link is wrong, expired or already used.</p>
   <p>Restart the core to print a new one in its log. A new link is printed at each start until the first account exists.</p>`, undefined, false, 'narrow');
