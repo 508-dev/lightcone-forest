@@ -5,6 +5,7 @@ import { exportOpml, stripFeedCredentials } from '../feeds/opml.ts';
 import { canonicalUrl } from '../feeds/canonical.ts';
 import { zipArchive, type ZipFileInput } from '../archive/zip.ts';
 import { EXPORT_FORMAT, EXPORT_VERSION } from './export-schema.ts';
+import { loadWorkspaceBilling } from '../billing/state.ts';
 
 const EDITION_PAGE = 20;
 
@@ -352,6 +353,29 @@ async function* exportEntries(db: Kysely<Database>, workspaceId: string, userId:
           folderOrder: row.folder_order,
         };
       }),
+    }),
+  };
+
+  const billing = await loadWorkspaceBilling(db, workspaceId, { now });
+  yield {
+    name: 'billing.json',
+    data: jsonFile({
+      billing: billing ? {
+        state: billing.summary.state,
+        word: billing.summary.word,
+        plan: billing.plan,
+        comped: billing.summary.comped,
+        customerId: billing.summary.customerId,
+        subscriptionId: billing.summary.subscriptionId,
+        subscriptionStatus: billing.summary.subscriptionStatus,
+        currentPeriodEnd: iso(billing.summary.currentPeriodEnd),
+        graceEndsAt: iso(billing.summary.graceEndsAt),
+        pausedAt: iso(billing.summary.pausedAt),
+        deletionWarnedAt: iso(billing.summary.deletionWarnedAt),
+        deletionDueAt: iso(billing.summary.deletionDueAt),
+        trialEndsAt: iso(billing.summary.trialEndsAt),
+        freeUntil: billing.summary.freeUntil,
+      } : null,
     }),
   };
 

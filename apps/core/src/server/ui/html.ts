@@ -38,11 +38,12 @@ const NAV: readonly NavItem[] = [
   { href: '/settings/instance', label: 'Instance', admin: true, match: /^\/settings\/instance(\/|$)/ },
   { href: '/devices', label: 'Connected devices', match: /^\/devices(\/|$)/ },
   { href: '/account', label: 'Account', match: /^\/(account|settings\/(export|account|usage))(\/|$)/ },
+  { href: '/settings/billing', label: 'Billing', match: /^\/settings\/billing(\/|$)/ },
 ];
 
 function nav(session: Session): Html {
   const path = requestPath.getStore() ?? '';
-  const items = NAV.filter(item => !item.admin || session.isAdmin).map(item =>
+  const items = NAV.filter(item => (!item.admin || session.isAdmin) && (item.href !== '/settings/billing' || session.billing === true)).map(item =>
     html`<li><a href="${item.href}"${item.match.test(path) ? raw(' aria-current="page"') : raw('')}>${item.label}</a></li>`);
   return html`<nav class="nav" aria-label="Main"><ul>${join(items)}<li><form method="post" action="/logout"><input type="hidden" name="csrf" value="${csrfToken(session)}"><button>Sign out</button></form></li></ul></nav>`;
 }

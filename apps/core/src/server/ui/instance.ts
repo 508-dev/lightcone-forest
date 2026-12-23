@@ -9,6 +9,7 @@ import { UiForbidden } from './system-actions.ts';
 import { LIMIT_KEYS, LIMIT_LABELS } from '../../quotas.ts';
 import { MAIL_ENV, MAX_EDITION_MAIL_MAX_AGE_HOURS, MailSettingsError, type MailField } from '../../mail/settings.ts';
 import { MAX_SIGNUP_GLOBAL_HOURLY_LIMIT, SIGNUP_GLOBAL_LIMIT_ENV, PRIVACY_ENV, TERMS_ENV } from '../../signup/settings.ts';
+import { BillingSettingsError, formatBillingDate, MAX_BILLING_PERIOD_DAYS, MAX_TRIAL_DAYS, type BillingSettings } from '../../billing/settings.ts';
 
 const labels = { signup: 'Signup', billing: 'Billing', quotas: 'Quotas', reader_schedules: 'Reader schedules', packs: 'Starter packs', shared_prefetch: 'Shared sources in the background', search_indexing: 'Search indexing', edition_mail: 'Editions by email' };
 const outcomeLabels: Record<string, string> = {
@@ -24,6 +25,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const prefetch = await ctx.actions.instancePrefetch(session);
     const mail = await ctx.actions.mailView(session);
     const signupSettings = await ctx.actions.signupSettings(session);
+    const billing = await ctx.actions.instanceBilling(session);
     const flash = await ctx.auth.takeFlash(session);
     const mailErrors = flash.errors ?? {};
     const mailValues = flash.values ?? {};
@@ -36,7 +38,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       : html`Not set.`;
     return c.html(page('Instance', html`${notices(flash)}
       <p><a href="/admin">Operator console</a> · Accounts, plan usage and instance health.</p>
-      <p>These settings apply to the whole instance. Signup defaults to closed, and needs mail to be opened; billing is off and reserved for future work.</p>
+      <p>These settings apply to the whole instance. Signup defaults to closed, and needs mail to be opened; billing is off unless configured with Stripe keys in the environment and turned on here.</p>
       <form method="post">${hiddenCsrf(session)}
       ${join(FEATURE_KEYS.map(key => {
         const overridden = view.environment.includes(key);
@@ -83,6 +85,30 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <input id="prefetch-embedding-rpm" name="embeddingRpm" type="number" min="0" max="${PREFETCH_LIMITS.embeddingRpm}" value="${prefetch.values.embeddingRpm}" ${invalid('prefetch-embedding-rpm', flash.errors)} ${prefetch.environment.includes('embeddingRpm') ? html`disabled` : html`required`}>
           ${fieldError('prefetch-embedding-rpm', flash.errors)}${prefetch.environment.includes('embeddingRpm') ? html`<p>Set by ${PREFETCH_ENV.embeddingRpm}.</p>` : html``}</div>
           <button>Save background settings</button>
+        </form>
+      </section>
+      <section class="section" id="billing-settings"><h2>Billing</h2>
+        <p>Stripe billing is <strong>${billing.config.configured ? 'on' : 'off'}</strong>${billing.config.configured ? '' : html` — the Billing feature must be on, and LF_STRIPE_SECRET_KEY and LF_STRIPE_WEBHOOK_SECRET must be set in the environment.`}. Keys, price ids and the webhook secret are read from the environment only and never stored or shown here.</p>
+        <form method="post" action="/settings/instance/billing">${hiddenCsrf(session)}
+          <div class="field"><label for="billing-paid-plan">Paid plan</label>
+            <select id="billing-paid-plan" name="paidPlan">${join(billing.plans.map(plan => html`<option value="${plan.name}" ${plan.name === billing.settings.paidPlan ? html`selected` : html``}>${plan.name}</option>`))}</select>
+            <p class="hint">Workspaces with an active subscription, comp or free period are mapped to this quota plan.</p></div>
+          <div class="field"><label for="billing-grace-days">Grace period (days)</label>
+            <input id="billing-grace-days" name="graceDays" type="number" min="0" max="${MAX_BILLING_PERIOD_DAYS}" value="${flash.values?.['billing-graceDays'] ?? billing.settings.graceDays}" ${invalid('graceDays', mailErrors)} required>
+            ${fieldError('graceDays', mailErrors)}<p class="hint">Editions are still made during grace. Default 14.</p></div>
+          <div class="field"><label for="billing-paused-days">Paused period (days)</label>
+            <input id="billing-paused-days" name="pausedDays" type="number" min="0" max="${MAX_BILLING_PERIOD_DAYS}" value="${flash.values?.['billing-pausedDays'] ?? billing.settings.pausedDays}" ${invalid('pausedDays', mailErrors)} required>
+            ${fieldError('pausedDays', mailErrors)}<p class="hint">No new runs start while paused. Default 60.</p></div>
+          <div class="field"><label for="billing-warning-days">Deletion warning (days before deletion)</label>
+            <input id="billing-warning-days" name="deletionWarningDays" type="number" min="0" max="${MAX_BILLING_PERIOD_DAYS}" value="${flash.values?.['billing-deletionWarningDays'] ?? billing.settings.deletionWarningDays}" ${invalid('deletionWarningDays', mailErrors)} required>
+            ${fieldError('deletionWarningDays', mailErrors)}<p class="hint">Default 7.</p></div>
+          <div class="field"><label for="billing-free-until">Free beta until (date, blank for off)</label>
+            <input id="billing-free-until" name="freeUntil" type="date" value="${flash.values?.['billing-freeUntil'] ?? billing.settings.freeUntil ?? ''}" ${invalid('freeUntil', mailErrors)}>
+            ${fieldError('freeUntil', mailErrors)}<p class="hint">Everyone is free until the start of this UTC date. ${billing.freeEnd ? `Currently ends ${formatBillingDate(billing.freeEnd)}.` : ''} Leave blank if using a trial instead.</p></div>
+          <div class="field"><label for="billing-trial-days">Trial days for new workspaces (0 for off)</label>
+            <input id="billing-trial-days" name="trialDays" type="number" min="0" max="${MAX_TRIAL_DAYS}" value="${flash.values?.['billing-trialDays'] ?? billing.settings.trialDays}" ${invalid('trialDays', mailErrors)} required>
+            ${fieldError('trialDays', mailErrors)}<p class="hint">New workspaces created after this is saved get a trial of this many days. Choose either a free beta date or trial days, not both.</p></div>
+          <div class="actions"><button class="btn btn--primary">Save billing settings</button></div>
         </form>
       </section>
       <section class="section" id="mail"><h2>Mail</h2>
@@ -162,6 +188,34 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <div class="field"><label for="export">Export archive (.zip)</label><input type="file" id="export" name="export" accept=".zip,application/zip" required></div>
           <button>Import export</button></form>
       </section>`, session));
+  });
+  app.post('/settings/instance/billing', async c => {
+    const session = c.get('session');
+    const form = c.get('form');
+    const input: Partial<Record<keyof BillingSettings, unknown>> = {
+      paidPlan: formText(form, 'paidPlan'),
+      graceDays: formText(form, 'graceDays').trim() === '' ? NaN : Number(formText(form, 'graceDays')),
+      pausedDays: formText(form, 'pausedDays').trim() === '' ? NaN : Number(formText(form, 'pausedDays')),
+      deletionWarningDays: formText(form, 'deletionWarningDays').trim() === '' ? NaN : Number(formText(form, 'deletionWarningDays')),
+      freeUntil: formText(form, 'freeUntil').trim() || null,
+      trialDays: formText(form, 'trialDays').trim() === '' ? NaN : Number(formText(form, 'trialDays')),
+    };
+    const submitted: Record<string, string> = {
+      'billing-paidPlan': String(input.paidPlan ?? ''),
+      'billing-graceDays': String(formText(form, 'graceDays')),
+      'billing-pausedDays': String(formText(form, 'pausedDays')),
+      'billing-deletionWarningDays': String(formText(form, 'deletionWarningDays')),
+      'billing-freeUntil': formText(form, 'freeUntil'),
+      'billing-trialDays': String(formText(form, 'trialDays')),
+    };
+    try {
+      await ctx.actions.saveInstanceBilling(session, input);
+      await ctx.auth.flash(session, { message: 'Billing settings saved.' });
+    } catch (error) {
+      if (!(error instanceof BillingSettingsError)) throw error;
+      await ctx.auth.flash(session, { errors: { [error.field]: error.message }, values: submitted });
+    }
+    return c.redirect('/settings/instance', 303);
   });
   app.post('/settings/instance/mail', async c => {
     const session = c.get('session');

@@ -471,10 +471,10 @@ The instance admin gets an **Operator console** link on Edition settings and Ins
 opens `/admin`, server-rendered like the rest of the app and usable without JavaScript.
 
 - **Accounts** lists one row per account: email, created date, verified date, plan, billing status
-  (a placeholder until billing exists), last edition date, number of workspaces, whether it is
-  suspended and its last recorded sign-in date (new sessions are already recorded; no extra
-  sign-in tracking was added). It searches by email, sorts and pages. **Export CSV** downloads the
-  same columns and is recorded in the action log.
+  (the workspace's billing state when hosted billing is configured, otherwise `Billing off`), last
+  edition date, number of workspaces, whether it is suspended and its last recorded sign-in date
+  (new sessions are already recorded; no extra sign-in tracking was added). It searches by email,
+  sorts and pages. **Export CSV** downloads the same columns and is recorded in the action log.
 - **Waitlist** (`/admin/waitlist`) lists waitlist entries with their email address and join,
   confirmation and invitation dates, and invites the oldest N confirmed entries or chosen
   entries. Removing an entry sends the removal confirmation and logs the action. See
@@ -482,7 +482,9 @@ opens `/admin`, server-rendered like the rest of the app and usable without Java
 - **Account detail** shows the same facts, the home workspace's usage against its plan limits (the
   same numbers as Settings → Usage), recent runs with status, date and step names only, suspend and
   unsuspend forms with an optional note, and plan assignment. Plan assignment uses the same code as
-  `lf plans assign`.
+  `lf plans assign`. When hosted billing is configured it also shows that workspace's billing
+  state, dates and Stripe ids (never card data), with the **Comp workspace** / **Remove comp**
+  operator action logged in the action log; otherwise it says billing is off.
 - **Instance health** shows waiting job counts by task and the oldest waiting job, pipeline runs in
   the last 24 hours by status, failing and paused feed counts, named shared feed hosts, model error
   codes over 24 hours, named blocked hosts, free disk space and the database size. A feed host or
@@ -587,8 +589,9 @@ the containers but keeps the volumes. Only `docker compose down --volumes` delet
 
 The instance admin can open Settings → Instance to configure features for this installation.
 Signup defaults to closed; open signup and the waitlist need mail to be set up first (see
-[Signup, waitlist and password reset](#signup-waitlist-and-password-reset)). Billing is off
-and reserved for future work. Quotas are off by default; see [Quotas and plans](#quotas-and-plans).
+[Signup, waitlist and password reset](#signup-waitlist-and-password-reset)). Billing is off by
+default and needs a Stripe configuration in the environment; see [Billing](#billing). Quotas are
+off by default; see [Quotas and plans](#quotas-and-plans).
 Reader schedules are off by default. When enabled, workspace members can change their own daily
 schedule, and new workspaces start with it on at 06:00 in their time zone. Existing schedules do
 not change. The admin keeps the instance-wide view. The first run is at the next scheduled time,
@@ -742,6 +745,19 @@ are summarized once comments have settled. Before then the item stays waiting an
 Because that is two hours after the UTC day ends, a morning edition in time zones ahead of UTC may
 be built before then; HN work stays in those runs, as it does today.
 
+
+## Billing
+
+Stripe billing is part of the same AGPL code and is **off by default**, so a self-hosted install
+never sees it and never calls Stripe. It turns on only when the hosted `billing` feature is on
+under **Settings → Instance** (or `LF_BILLING=on`) **and** both `LF_STRIPE_SECRET_KEY` and
+`LF_STRIPE_WEBHOOK_SECRET` are set in the environment; price ids likewise come only from the
+environment. When off, the Billing page and navigation link, lapsed-payment notices, checking out
+and the console billing controls do not appear, and nothing calls out to Stripe. It exists for the
+hosted service (see [ARCHITECTURE.md](../ARCHITECTURE.md#billing) and
+[operations.md](operations.md#billing-with-stripe)); self-hosters have no reason to configure it.
+Deleting an account or workspace still runs the normal deletion path; if billing was never on,
+there is no Stripe customer or subscription to cancel.
 
 ## Quotas and plans
 

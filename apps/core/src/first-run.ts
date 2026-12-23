@@ -15,6 +15,7 @@ import { slugify } from './admin.ts';
 import { validateSetting } from './edition/settings.ts';
 import { newSession, type NewSession } from './login-auth.ts';
 import { initializeSchedule } from './instance/features.ts';
+import { initializeBilling } from './billing/state.ts';
 
 export const SETUP_KEY = 'setup.first_run';
 export const SETUP_HOURS = 24;
@@ -106,6 +107,7 @@ export async function createFirstAdmin(db: Kysely<Database>, token: string, inpu
     await sql`insert into workspace_setting (workspace_id, key, value)
       values (${ws.id}, 'edition.timezone', ${JSON.stringify(input.timezone.trim())}::jsonb)`.execute(trx);
     await initializeSchedule(trx, ws.id, now);
+    await initializeBilling(trx, ws.id, now);
     await sql`delete from instance_setting where key = ${SETUP_KEY}`.execute(trx);
     return newSession(trx, user.id);
   });

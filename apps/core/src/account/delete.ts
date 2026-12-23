@@ -3,6 +3,7 @@ import type { Database } from '../db/types.ts';
 import { DUMMY_HASH, verifyPassword } from '../passwords.ts';
 import { appendDeletion } from './deletions.ts';
 import { recordErrorSafely, safeCode } from '../operations/errors.ts';
+import { billingCleanupEntriesForWorkspaces, enqueueBillingCleanup } from '../billing/cleanup.ts';
 
 export type DeleteAccountError = 'not-found' | 'invalid-password' | 'last-admin';
 
@@ -14,12 +15,14 @@ export interface DeleteAccountOutcome {
 }
 
 /**
- * Billing cancellation (#34) goes here. It runs inside the account-deletion transaction before any
- * row is removed, once for each workspace the account belongs to. Billing is not built yet, so this
- * deliberately does nothing.
+ * Billing cancellation (#34). Runs inside the account-deletion transaction before any row is removed.
+ * It never calls Stripe: each workspace with Stripe ids gets a `billing_cleanup` job carrying only
+ * those ids, and the row cascades away with the workspace. The job cancels the subscription and
+ * deletes the customer, retrying if Stripe is unreachable, so deletion never waits on Stripe.
  */
-export async function cancelBilling(_db: Kysely<Database>, _workspaceIds: readonly string[]): Promise<void> {
-  // Intentionally empty: hosted billing (#34) will cancel subscriptions for these workspaces here.
+export async function cancelBilling(db: Kysely<Database>, workspaceIds: readonly string[]): Promise<void> {
+  const entries = await billingCleanupEntriesForWorkspaces(db, workspaceIds);
+  if (entries.length) await enqueueBillingCleanup(db, entries);
 }
 
 /** Whether this account is the last instance admin and therefore cannot be deleted. */
@@ -46,7 +49,7 @@ export async function isLastInstanceAdmin(db: Kysely<Database>, userId: string):
 export async function deleteAccount(
   db: Kysely<Database>,
   userId: string,
-  opts: { password?: string; recordDeletion?: boolean; now?: Date; ledgerPath?: string } = {},
+  opts: { password?: string; recordDeletion?: boolean; now?: Date; ledgerPath?: string | null } = {},
 ): Promise<DeleteAccountOutcome> {
   const outcome: DeleteAccountOutcome = await db.transaction().execute(async trx => {
     const user = (await sql<{ id: string; workspace_id: string; is_admin: boolean }>`

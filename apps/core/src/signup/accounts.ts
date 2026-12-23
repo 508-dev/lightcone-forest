@@ -7,6 +7,7 @@ import {
   MailInputError, MailNotConfiguredError, MailRateLimitError, queueMail, queueMailInTransaction,
 } from '../mail/send.ts';
 import { initializeSchedule } from '../instance/features.ts';
+import { initializeBilling } from '../billing/state.ts';
 import { instanceHasAdmin, InstanceNotSetUpError, signupGlobalHourlyLimit, UNVERIFIED_ACCOUNT_PURGE_DAYS, VERIFICATION_RESEND_COOLDOWN_MS } from './settings.ts';
 import { recordLimitHit, SIGNUP_CAP_HIT } from '../instance/limit-hits.ts';
 import { deleteAccount } from '../account/delete.ts';
@@ -122,6 +123,7 @@ export async function signUpAccount(db: Kysely<Database>, input: SignupInput): P
         values (${user.id}, ${rawEmail}, ${email}, ${passwordHash}, now(),
           ${invite ? new Date() : null}::timestamptz, true)`.execute(trx);
       await initializeSchedule(trx, workspace.id);
+      await initializeBilling(trx, workspace.id);
       // An account for this address replaces any waitlist entry for it (and an invitation being used).
       await sql`delete from waitlist_entry where email = ${email}`.execute(trx);
       if (!invite) {

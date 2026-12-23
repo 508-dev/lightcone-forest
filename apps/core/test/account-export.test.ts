@@ -166,7 +166,7 @@ test('export streams a complete zip with every file and no credential or other w
   const files = readZip(zip, ZIP_LIMITS);
   const names = [...files.keys()].sort();
   for (const required of ['manifest.json', 'filter.json', 'subscriptions.opml', 'votes.json', 'interests.json', 'captures.json',
-    'newsletters.json', 'social.json', 'settings.json', 'schedules.json', 'sources.json', 'usage.json',
+    'newsletters.json', 'social.json', 'settings.json', 'schedules.json', 'sources.json', 'usage.json', 'billing.json',
     'editions/daily-2026-12-18.html', 'editions/daily-2026-12-18.json']) {
     assert.ok(names.includes(required), `missing ${required}`);
   }
@@ -233,6 +233,9 @@ test('export streams a complete zip with every file and no credential or other w
   assert.ok(sources.subscriptions.some((s: { kind: string; scope: string; url?: string }) => s.kind === 'rss' && s.scope === 'personal' && s.url === 'https://private-reader.example.test/feed'));
   const usage = JSON.parse(fileText(files, 'usage.json'));
   assert.equal(usage.usage[0].inputTokens, 12);
+  const billing = JSON.parse(fileText(files, 'billing.json'));
+  assert.equal(billing.billing.state, 'not_subscribed');
+  assert.equal(billing.billing.plan, 'default');
 
   assert.match(fileText(files, 'editions/daily-2026-12-18.html'), /<p>Edition body<\/p>/);
   const edition = JSON.parse(fileText(files, 'editions/daily-2026-12-18.json'));

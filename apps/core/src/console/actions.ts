@@ -5,7 +5,7 @@ import { cancelRun } from '../pipeline/runs.ts';
 import type { AccountRow } from './queries.ts';
 
 export type ConsoleSource = 'console' | 'cli';
-export type ConsoleAction = 'suspend' | 'unsuspend' | 'plan_assign' | 'export' | 'waitlist_invite' | 'waitlist_remove';
+export type ConsoleAction = 'suspend' | 'unsuspend' | 'plan_assign' | 'export' | 'waitlist_invite' | 'waitlist_remove' | 'billing_comp' | 'billing_uncomp';
 
 export interface ActionInput {
   /** Signed-in admin for web actions; null for the CLI or a deleted account. */

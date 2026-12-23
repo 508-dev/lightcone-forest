@@ -140,7 +140,9 @@ With the opt-out the server logs a warning at start-up, and a louder one if
 
 The core serves a small server-rendered admin UI next to the API: **Sources &
 feeds** (`/sources`), **Edition settings** (`/settings/edition`),
-**Connected devices** (`/devices`) and **Account** (`/account`, change password). There is no JavaScript, no build
+**Connected devices** (`/devices`), **Account** (`/account`, change password) and, only when hosted
+Stripe billing is configured, **Billing** (`/settings/billing`; see [operations.md](operations.md#billing-with-stripe)
+and `ARCHITECTURE.md` §8). There is no JavaScript, no build
 step and nothing loaded from other sites. Signup is closed: the first account
 comes from the one-time `/setup?token=…` link the core prints while there are no
 accounts, and later ones from the CLI, which prints a one-time link, so a

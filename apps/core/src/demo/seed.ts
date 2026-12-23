@@ -374,7 +374,7 @@ async function populateDemoData(
     isAdmin: false,
     createdAt: baseTs,
   });
-  await seedAccount(db, {
+  const freshAcc = await seedAccount(db, {
     key: 'fresh',
     workspaceName: DEMO_ACCOUNTS.fresh.workspace,
     workspaceSlug: DEMO_ACCOUNTS.fresh.slug,
@@ -468,6 +468,25 @@ async function populateDemoData(
       ${latestTs}::timestamptz
     )
   `.execute(db);
+
+  // 2b. Demo billing rows for the Billing page and operator console screenshots: reader and admin
+  // have active fake subscriptions; the other workspaces are comped so their Today pages are unchanged.
+  // Only shown when Stripe is configured in the environment and hosted billing is on.
+  const demoPeriodEnd = isoAt(addDays(today, 20), 0, 0);
+  for (const [wsId, key] of [[readerAcc.workspaceId, 'reader'], [adminAcc.workspaceId, 'admin']] as const) {
+    await sql`
+      insert into workspace_billing(workspace_id, customer_id, subscription_id, subscription_status, current_period_end, updated_at)
+      values (${wsId}, ${`cus_fake_demo_${key}`}, ${`sub_fake_demo_${key}`}, 'active', ${demoPeriodEnd}::timestamptz, ${latestTs}::timestamptz)
+    `.execute(db);
+    await sql`update workspace set plan = 'hosted' where id = ${wsId}`.execute(db);
+  }
+  for (const wsId of [freshAcc.workspaceId, runningAcc.workspaceId, failedAcc.workspaceId]) {
+    await sql`
+      insert into workspace_billing(workspace_id, comped_at, updated_at)
+      values (${wsId}, ${baseTs}::timestamptz, ${latestTs}::timestamptz)
+    `.execute(db);
+    await sql`update workspace set plan = 'hosted' where id = ${wsId}`.execute(db);
+  }
 
   // 3. Schedules (admin schedule page shows multiple workspaces in on/off states).
   await sql`

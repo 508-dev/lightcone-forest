@@ -13,6 +13,8 @@ import { hiddenCsrf, formText, type UiContext, type UiEnv } from './context.ts';
 import type { Session } from '../../login-auth.ts';
 import { nearLimits, QuotaError } from '../../quotas.ts';
 import { EmailNotVerifiedError } from '../../signup/verification.ts';
+import { BillingRunError } from '../../billing/state.ts';
+import { formatBillingDate } from '../../billing/settings.ts';
 
 const labels: Record<StepName,string> = {hn:'Fetch Hacker News',feeds:'Poll feeds',social:'Fetch Bluesky and Mastodon',
   newsletters:'Fetch newsletters',enrich:'Enrich the day',signals:'Social signals',build:'Build the edition'};
@@ -102,9 +104,18 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           and source_id is null and pipeline_run_id is null`.execute(db)).rows,
       };
     });
-    const [social, mailbox, forwarded, health, models, notice, schedule, usage, packs] = await Promise.all([ctx.actions.socialList(session), ctx.actions.mailboxInfo(session), ctx.actions.hasForwarding(session),
+    const [social, mailbox, forwarded, health, models, notice, schedule, usage, packs, billing] = await Promise.all([ctx.actions.socialList(session), ctx.actions.mailboxInfo(session), ctx.actions.hasForwarding(session),
       ctx.actions.modelHealth(session), ctx.actions.modelConfig(session), ctx.actions.modelNotice(session), ctx.actions.scheduleFor(session),
-      ctx.actions.usageView(session), ctx.actions.listPacks(session)]);
+      ctx.actions.usageView(session), ctx.actions.listPacks(session), ctx.actions.billingToday(session)]);
+    const billingBlocked = billing ? !billing.canRun : false;
+    const billingNotice = !billing ? html``
+      : billing.state === 'grace' ? callout('warn', html`<p>Payment failed for this workspace. Editions are still being made until ${formatBillingDate(billing.graceEndsAt)}. <a href="/settings/billing">Update payment in Billing</a>.</p>`, 'status')
+      : billing.state === 'paused' ? callout('warn', html`<p>This workspace is paused because payment lapsed, so new editions will not start. You can still read old editions and <a href="/settings/export">export your data</a>. <a href="/settings/billing">Update payment in Billing</a>.</p>`, 'status')
+      : billing.state === 'deletion_warning' || billing.state === 'deletion_due' ? callout('err', html`<p>This workspace and its data will be deleted on ${formatBillingDate(billing.deletionDueAt)} unless payment resumes. <a href="/settings/export">Export your data</a> or <a href="/settings/billing">update payment in Billing</a>.</p>`, 'status')
+      : billing.state === 'free_beta' ? callout('info', html`<p>This workspace is free until ${formatBillingDate(billing.freeUntilEnd)}. <a href="/settings/billing">Billing</a>.</p>`, 'status')
+      : billing.state === 'trial' ? callout('info', html`<p>This workspace is on a free trial until ${formatBillingDate(billing.trialEndsAt)}. <a href="/settings/billing">Billing</a>.</p>`, 'status')
+      : billing.state === 'not_subscribed' ? callout('info', html`<p>This workspace has no active subscription yet. <a href="/settings/billing">Subscribe in Billing</a> to make new editions.</p>`, 'status')
+      : html``;
     const near = usage ? nearLimits(usage.entries) : [];
     const shortLabel = (label: string) => label.replace(/^Connected /, '').replace(/^Active /, '').toLowerCase();
     const reached = near.filter(e => e.limit !== null && e.used >= e.limit);
@@ -126,10 +137,11 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const item = (name: string, done: boolean, href: string, todo: string | Html, ready = 'Ready.') =>
       html`<li class="${done ? 'is-done' : 'is-todo'}">${mark(done)} <a href="${href}">${name}</a>: ${done ? ready : todo}</li>`;
     const unverified = session.emailVerified === false;
-    const disabled = enabled && !unverified ? html`` : html`disabled`;
+    const disabled = enabled && !unverified && !billingBlocked ? html`` : html`disabled`;
     const modelsReady = !!(models.llm && models.embedding && health.llm && health.embedding);
     const packsPointer = !data.sources.some(s => s.kind === 'rss') && packs.length > 0;
     return c.html(page('Today', html`${notices(flash)}
+      ${billingNotice}
       ${notice ? callout('warn', html`<p>${notice.text} ${join(notice.keys.map((k, i) => html`${i ? ', ' : ''}${settingLabels[k] ?? k}`))}${notice.keys.length ? '.' : ''}</p>`, 'status') : html``}
       ${near.length ? callout('warn', html`<p>${quotaNotice} <a href="/settings/usage">See your usage</a>.</p>`, 'status') : html``}
       ${packsPointer ? html`<div class="notice" id="starter-packs-empty" role="status"><p>No feeds yet. <a href="/sources#starter-packs">Choose a starter pack</a> to add a set of good feeds and folders in one click.</p></div>` : html``}
@@ -189,7 +201,7 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       if (step && !STEPS.includes(step as StepName)) throw new Error('invalid step');
       run = await ctx.actions.requestRun(session, day, step ? [step as StepName] : STEPS, formText(form, 'refreshHn') === '1');
     } catch (error) {
-      await ctx.auth.flash(session, {message: error instanceof QuotaError || error instanceof EmailNotVerifiedError ? error.message :
+      await ctx.auth.flash(session, {message: error instanceof QuotaError || error instanceof EmailNotVerifiedError || error instanceof BillingRunError ? error.message :
         ctx.actions.jobsEnabled() ? 'Could not start. Check the date and try again.' :
         `Could not start. ${text(jobsMessage(ctx.actions.jobsOff()))}`});
       return c.redirect('/today', 303);

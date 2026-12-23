@@ -1,5 +1,6 @@
 import { todayRoutes } from './today.ts';
 import { accountDataRoutes } from './account.ts';
+import { billingRoutes } from './billing.ts';
 import { MAX_IMPORT_REQUEST_BYTES } from '../../account/import.ts';
 import { editionsRoutes } from './editions.ts';
 import { newsletterRoutes } from './newsletters.ts';
@@ -183,6 +184,7 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
   editionsRoutes(app,ctx);
   todayRoutes(app,ctx);
   accountDataRoutes(app,ctx,limiter);
+  billingRoutes(app,ctx);
   app.onError((error, c) => {
     if (error instanceof UiForbidden) return c.html(page('Not allowed',html`<p>Only the instance admin can open this page.</p><p><a href="/today">Today</a></p>`,c.get('session')),403);
     if (error instanceof UiNotFound) return c.html(page('Not found',html`<p>${error.message || 'This source is not available.'}</p>`),404);

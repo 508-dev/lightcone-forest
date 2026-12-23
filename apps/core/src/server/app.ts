@@ -3,6 +3,8 @@ import { Hono, type Context } from 'hono';
 import type { AppContext } from './context.ts';
 import { ingestHandler } from './ingest-handler.ts';
 import { inboundMessageHandler, inboundRecipientHandler } from './inbound-handler.ts';
+import { stripeWebhookHandler } from './billing-handler.ts';
+import { STRIPE_WEBHOOK_MAX_BYTES } from '../billing/webhook.ts';
 import { feedHandler } from './feed-handler.ts';
 import { bodyLimit } from 'hono/body-limit';
 import { feedbackHandler, FEEDBACK_MAX_FORM_BYTES } from './feedback-handler.ts';
@@ -82,6 +84,12 @@ export function createApp(ctx: AppContext, uiFeedDeps: SocialDeps = {}, imapDeps
   app.post('/api/v1/ingest', (c) => ingestHandler(c, ctx));
   app.post('/api/v1/inbound/recipient', (c) => inboundRecipientHandler(c, ctx));
   app.post('/api/v1/inbound/message', (c) => inboundMessageHandler(c, ctx));
+  app.post(
+    '/api/v1/stripe/webhook',
+    bodyLimit({ maxSize: STRIPE_WEBHOOK_MAX_BYTES, onError: c => c.text('Payload too large.', 413) }),
+    (c) => stripeWebhookHandler(c, ctx),
+  );
+  app.all('/api/v1/stripe/webhook', c => { c.header('Allow', 'POST'); return c.text('Method not allowed.', 405); });
   app.get('/feeds/:token/editions.atom', (c) => feedHandler(c, ctx, 'atom'));
   app.get('/feeds/:token/editions.json', (c) => feedHandler(c, ctx, 'json'));
   app.get('/f/:token', (c) => feedbackHandler(c, ctx, 'get'));

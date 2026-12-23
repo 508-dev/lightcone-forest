@@ -205,10 +205,32 @@ export interface AdminAction {
   actor_user_id: string | null;
   target_user_id: string | null;
   source: 'console' | 'cli';
-  action: 'suspend' | 'unsuspend' | 'plan_assign' | 'export' | 'waitlist_invite' | 'waitlist_remove';
+  action: 'suspend' | 'unsuspend' | 'plan_assign' | 'export' | 'waitlist_invite' | 'waitlist_remove' | 'billing_comp' | 'billing_uncomp';
   note: string | null;
   detail: unknown;
   created_at: Date;
+}
+
+export interface WorkspaceBilling {
+  workspace_id: string;
+  customer_id: string | null;
+  subscription_id: string | null;
+  subscription_status: 'active' | 'trialing' | 'past_due' | 'unpaid' | 'canceled' | 'incomplete' | 'incomplete_expired' | 'paused' | null;
+  current_period_end: Date | null;
+  lapse_started_at: Date | null;
+  grace_ends_at: Date | null;
+  grace_notified_at: Date | null;
+  paused_at: Date | null;
+  deletion_warned_at: Date | null;
+  deletion_due_at: Date | null;
+  comped_at: Date | null;
+  trial_ends_at: Date | null;
+  updated_at: Date;
+}
+
+export interface StripeEvent {
+  id: string;
+  received_at: Date;
 }
 
 export interface WaitlistEntry {
@@ -279,4 +301,6 @@ export interface Database {
   waitlist_entry: WaitlistEntry;
   limit_hit: LimitHit;
   signup_request: SignupRequest;
+  workspace_billing: WorkspaceBilling;
+  stripe_event: StripeEvent;
 }

@@ -540,13 +540,14 @@ The instance admin has a server-rendered console at `/admin`, linked from Settin
 hosted operator and works without JavaScript; the rest of the reader UI is unchanged.
 
 - **What it can see:** account emails, creation and verification dates, plan names, suspension
-  state, workspace counts, last edition dates, last recorded sign-in dates (from existing session
-  rows), usage against plan limits (the same numbers as Settings → Usage), recent run status, date
-  and allowlisted step names, instance health counts (waiting jobs by task and the oldest waiting
-  job, runs by status in the last 24 hours, failing and paused feed counts, allowlisted model error
-  codes, currently blocked hosts, disk free and database size), feed and blocked hosts at the
-  naming threshold below, waitlist entries with their email and dates, and the operator action
-  log.
+  state, workspace billing state and dates with Stripe customer/subscription ids (never card data),
+  the billing settings and free beta/trial end dates, workspace counts, last edition dates, last
+  recorded sign-in dates (from existing session rows), usage against plan limits (the same numbers
+  as Settings → Usage), recent run status, date and allowlisted step names, instance health counts
+  (waiting jobs by task and the oldest waiting job, runs by status in the last 24 hours, failing
+  and paused feed counts, allowlisted model error codes, currently blocked hosts, disk free and
+  database size), feed and blocked hosts at the naming threshold below, waitlist entries with
+  their email and dates, and the operator action log.
 - **What it can never see:** editions, items, titles, URLs of personal sources (or their hosts),
   votes, interests, mutes, newsletters, captures or social handles. All console read queries live
   in one module, `apps/core/src/console/queries.ts`, so that can be checked in one place. A test
@@ -571,7 +572,7 @@ hosted operator and works without JavaScript; the rest of the reader UI is uncha
   CSRF-protected form POST, prefixes spreadsheet formula characters, and records only that a search
   was used (not its text).
 - **Action log:** every console action (suspend, unsuspend, plan assignment, CSV export, waitlist
-  invitation and removal) inserts into `admin_action` with actor and target user links
+  invitation and removal, comp and uncomp of a workspace) inserts into `admin_action` with actor and target user links
   (`on delete set null`), action, optional note, detail and time. Waitlist details hold counts,
   not email addresses. The account inventory classifies it as anonymised on deletion, as
   `instance_setting_change` is; account deletion also clears the free-text note of every action
@@ -613,8 +614,8 @@ first.
 - **Export** includes the reader's workspace data: filter file with private examples, OPML of every
   subscription (personal ones too, with credentials removed), editions as HTML and JSON, votes with
   enough item data to match or recreate them, interests and their history, captured items,
-  newsletters, configured social feeds, settings, schedules and usage. It never includes credentials,
-  password hashes, token hashes, session data or another workspace's rows. The format is versioned in
+  newsletters, configured social feeds, settings, schedules, billing state and usage. It never includes credentials,
+  password hashes, token hashes, session data, card data or another workspace's rows. The format is versioned in
   [`docs/export-format.md`](docs/export-format.md).
 - **Deletion is the exception to retiring data.** Most of the app soft-deletes or retires (interests,
   undoable votes, soft-unsubscribed feeds). Account deletion really removes the account, and each
@@ -639,6 +640,71 @@ first.
   failures use `model-error`, `model-timeout`, `model-invalid-json`, `model-not-set`, `model-no-vector`,
   `model-bad-vectors` or `model-http-<status>`;
   fetch failures use fixed plain reasons.
+
+### Billing
+
+Billing (#34) is part of the same core and is **off unless configured**: the hosted `billing`
+feature is on and both `LF_STRIPE_SECRET_KEY` and `LF_STRIPE_WEBHOOK_SECRET` are set in the
+environment. Price ids (`LF_STRIPE_PRICE_MONTHLY`, `LF_STRIPE_PRICE_YEARLY`) also come only from
+the environment, as does the optional API base URL (`LF_STRIPE_API_BASE`, default Stripe's public
+HTTPS API; HTTPS only except a loopback test server). Keys are never stored in the database,
+logged, put in job payloads or error records, or shown back. When billing is off the Billing page,
+navigation link, notices, console billing controls and webhook all disappear and the core never
+calls Stripe. Self-hosted installs never see it.
+
+The app calls Stripe's REST API directly with `fetch`, form-encoded bodies, an idempotency key on
+every POST and a timeout, with no SDK dependency. **What is sent to Stripe:** the account's email
+address and the workspace id as metadata when the workspace's customer is created (once per
+workspace and reused), the price id and Checkout or Portal return URLs, and the subscription id
+when fetching current state. Checkout is subscription mode with automatic tax on and
+`billing_address_collection=auto`, so Stripe Tax collects a billing address only where tax rules
+require one; the app sends no names or postal addresses, and no card data ever touches the app.
+**What is stored in the database:** `workspace_billing` has one row per workspace with billing
+state: the Stripe customer id, subscription id, subscription status, current period end, the lapse
+dates (lapse start, grace end, grace-notice date, paused date, deletion warning and deletion due),
+a trial end date and a comp date. Nothing else from Stripe, no card data and no addresses.
+`stripe_event` stores only each processed Stripe webhook event id and the received time, so
+replays are no-ops. Session and account data stay in the existing tables.
+
+The Billing page lives under Account (`/settings/billing`) in its own file. It shows the plan, the
+status in words and a badge, the next renewal or end date, the plain lapsed or free-period notice,
+and one primary action: Checkout to subscribe or the Customer Portal to change a card or cancel.
+Checkout success and cancel return with a plain message only; the page never trusts the redirect
+for state and waits for the webhook. The Customer Portal handles cards and cancellation on Stripe's
+pages. One subscription per workspace; an active subscription maps the workspace to the operator's
+paid quota plan (`billing.paid_plan`, default `hosted`). A comp, free beta or trial counts as
+subscribed. The operator settings for the paid plan, grace (14 days), paused (60 days), deletion
+warning (7 days), a free-beta end date and trial days for new workspaces are stored in
+`instance_setting` and shown in the console and Settings → Instance; comp/uncomp is a logged
+console action.
+
+**Webhooks** are the source of truth at `POST /api/v1/stripe/webhook` (POST only, no session or
+CSRF, 256 KB body limit). The `Stripe-Signature` header is checked against the raw body: HMAC-SHA256
+of `t.payload`, a five-minute tolerance, constant-time comparison, every `v1` value tried. Each
+event id is stored once; a replay returns 200 without fetching or changing anything. For
+subscription events and subscription-linked invoices the current subscription is fetched from
+Stripe instead of trusting the event copy, so out-of-order events can never move state backwards.
+Handled events are `checkout.session.completed`, `customer.subscription.created`, `.updated`,
+`.deleted`, `invoice.paid` and `invoice.payment_failed`; others are ignored with 200. Active or
+trialing subscriptions clear the lapse dates and set the paid plan; any other status starts grace
+if it has not started, keeping the first lapse dates.
+
+**Lapse steps** run from the hourly maintenance job, idempotently and safely if late: grace
+(editions still made) sends the grace mail; paused stops new manual and scheduled runs but readers
+can still sign in, read old editions and export, and stops the trial/grace plan mapping; the
+deletion warning is sent the configured days before deletion; deletion goes through #28's
+`deleteAccount` code path with its deletion ledger record. Each step sends one mail through the
+mail module (`billing-grace`, `billing-paused`, `billing-deletion-warning`) and shows a plain notice
+on Today and Billing. Paying recovers to active immediately on the next webhook. A free beta or
+trial expires into the same grace steps.
+
+**Deletion and retention:** a workspace's billing row is deleted with the workspace. Account or
+workspace deletion never waits on Stripe: the deletion transaction enqueues a `billing_cleanup`
+job carrying only the workspace, customer and subscription ids; the job cancels the subscription
+with Stripe (asking Stripe to invoice any final unbilled amount now) and then deletes the customer,
+retrying with fixed error codes if Stripe is unreachable. Account export includes `billing.json`
+(state, plan, dates and Stripe ids; never card data). `stripe_event` ids are purged after 30 days;
+lapse mail records follow the mail retention of 30 days and are removed with the account.
 
 ### Mail
 
@@ -671,8 +737,9 @@ and a derived subkey; the Message-ID uses a separate random value, so nothing in
 reveals token input. Messages of one kind to one address are limited to five an hour, with a global
 hourly cap per kind (default 100, operator-settable). Kinds cover test messages, the CLI one-time
 link, verification, password reset, "you already have an account", waitlist confirmation,
-waitlist invitation, waitlist removal confirmation and edition mail; waitlist mails carry the
-entry's removal link.
+waitlist invitation, waitlist removal confirmation, edition mail and the three billing lapse
+notices (grace, paused, deletion warning); waitlist mails carry the entry's removal link and
+billing notices link to Billing and export.
 
 **Edition mail.** Each account can opt in to getting scheduled editions by email (off by default);
 the flag and any permanent SMTP rejection code are columns on `login_identity`, kept while the
@@ -860,6 +927,10 @@ The schema lives in `apps/core/src/db/migrations/`. At a high level:
 - **Mail:** `mail_send` (recipient, kind, status, attempts, timestamps, sanitised error code and
   for edition mail the edition id; no content; kept 30 days), `limit_hit` (hourly cap-hit counters
   by kind, no addresses, kept 30 days).
+- **Billing:** `workspace_billing` (Stripe customer id, subscription id, status, current period
+  end, lapse dates, trial end and comp date; deleted with the workspace), `stripe_event`
+  (processed Stripe webhook event id and received time; kept 30 days). No card data, addresses or
+  Stripe secrets are stored.
 - **Forwarding:** `forwarding_address` (one random address per workspace, with its newsletter
   source) and `forwarding_message` (the last 10 messages at an address, 7 days: sender, subject,
   time, and the text of a forwarding confirmation).

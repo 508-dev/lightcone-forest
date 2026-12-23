@@ -3,6 +3,7 @@ import type { Database } from '../db/types.ts';
 import { validateDay } from '../edition/window.ts';
 import { checkManualBuildAllowed } from '../quotas.ts';
 import { EmailNotVerifiedError, workspaceEmailVerified } from '../signup/verification.ts';
+import { billingRunCheck, BillingRunError } from '../billing/state.ts';
 export const STEPS = ['hn','feeds','social','newsletters','enrich','signals','build'] as const;
 export type StepName = typeof STEPS[number];
 export const ACTIVE_STATUSES: readonly string[] = ['queued','running','cancelling'];
@@ -33,6 +34,8 @@ export async function requestRun(db: Kysely<Database>, workspace: string, user: 
   return db.transaction().execute(async trx => {
     await sql`select pg_advisory_xact_lock(hashtextextended(${workspace},51))`.execute(trx);
     if (!await workspaceEmailVerified(trx, workspace)) throw new EmailNotVerifiedError();
+    const billingBlock = await billingRunCheck(trx, workspace);
+    if (billingBlock.blocked) throw new BillingRunError(billingBlock.state, billingBlock.message!);
     const existing = (await sql<Run>`select * from pipeline_run where workspace_id=${workspace}
       and status in ('queued','running','cancelling')`.execute(trx)).rows[0];
     if (existing) return {...existing, existing: true};

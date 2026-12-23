@@ -575,6 +575,13 @@ async function main(): Promise<void> {
       // Forwarding is only on when the instance has an inbound domain and token; the demo gets made-up ones.
       process.env.LF_INBOUND_DOMAIN ??= 'in.demo.example';
       process.env.LF_INBOUND_TOKEN ??= generateSecretsKey().slice(0, 48);
+      // Billing screenshots use obviously fake Stripe values and a loopback API base; nothing calls Stripe on GET.
+      process.env.LF_BILLING ??= 'on';
+      process.env.LF_STRIPE_SECRET_KEY ??= 'fake-stripe-secret-not-a-real-key';
+      process.env.LF_STRIPE_WEBHOOK_SECRET ??= 'fake-stripe-webhook-secret-not-a-real-value';
+      process.env.LF_STRIPE_PRICE_MONTHLY ??= 'price_fake_monthly_not_a_real_price';
+      process.env.LF_STRIPE_PRICE_YEARLY ??= 'price_fake_yearly_not_a_real_price';
+      process.env.LF_STRIPE_API_BASE ??= 'http://127.0.0.1:47819';
       await seedForwarding(systemDb);
       await seedEditionMail(systemDb);
 

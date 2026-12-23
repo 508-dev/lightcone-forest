@@ -39,8 +39,8 @@ waits for `/readyz` before it reports success.
   (and `lf mail test <address>`), but alert delivery by email is not wired to `lf check` yet.
 - **Metrics scraper token.** If Prometheus scrapes from another host, or from any HTTPS deployment,
   set `LF_METRICS=on` and `LF_METRICS_TOKEN`, and send `Authorization: Bearer <token>`.
-- **Stripe keys later.** Billing (#34) is not built yet. Keep any Stripe keys in the same env file
-  outside the repository when it arrives.
+- **Stripe keys and webhook secret.** Keep the Stripe secret key, webhook signing secret and price
+  ids in the same env file outside the repository. See [Billing with Stripe](#billing-with-stripe).
 
 ## Mail and sending domains
 
@@ -223,6 +223,97 @@ env file, then `up -d --remove-orphans`. The section disappears from the page an
 **Addresses.** An address is matched exactly, ignoring case. A plus-tagged address (`name+tag@domain`) is
 not an alias of `name@domain`: it is refused with `550`, since a forwarding address is a random secret
 and nothing should reach it by adding to it.
+
+## Billing with Stripe
+
+Billing is built into the same core and ships in the same AGPL image. It is **off unless all three
+are true**: the hosted `billing` feature is on under **Settings → Instance**, and both
+`LF_STRIPE_SECRET_KEY` and `LF_STRIPE_WEBHOOK_SECRET` are set in the environment. With any one
+missing, the Billing page, navigation link, notices and console billing controls do not appear and
+the core never calls Stripe. Price ids and the API base URL also come from the environment only;
+no Stripe value is stored in the database. If `LF_STRIPE_API_BASE` is set it must be HTTPS, except
+for a loopback test server; leave it unset in production (the default is Stripe's public API).
+
+### Set up Stripe (test mode first)
+
+Start in **test mode** in the Stripe dashboard; use a separate staging env file and staging domain
+so live keys never touch staging.
+
+1. **Product and prices.** Create one product for the hosted workspace subscription with two
+   recurring prices: monthly and yearly. The app never contains amounts; it only refers to price
+   ids. Copy their ids into the env file as `LF_STRIPE_PRICE_MONTHLY` and `LF_STRIPE_PRICE_YEARLY`
+   (either or both may be set; when both are set Billing offers a monthly/yearly choice).
+2. **Environment.** Put these in the env file, mode `0600`, outside the repository:
+   `LF_STRIPE_SECRET_KEY`, `LF_STRIPE_WEBHOOK_SECRET`, `LF_STRIPE_PRICE_MONTHLY`,
+   `LF_STRIPE_PRICE_YEARLY`. Do not put them in saved settings, a repository file, a test fixture
+   that looks real, or anywhere they could be logged. The app never writes them to the database
+   or error records, and job payloads carry only workspace and Stripe ids.
+3. **Webhook endpoint.** Add `https://<LF_PUBLIC_BASE_URL>/api/v1/stripe/webhook` in the Stripe
+   dashboard (Developers → Webhooks) and subscribe it to exactly:
+   - `checkout.session.completed`
+   - `customer.subscription.created`
+   - `customer.subscription.updated`
+   - `customer.subscription.deleted`
+   - `invoice.paid`
+   - `invoice.payment_failed`
+
+   Copy the endpoint's signing secret into `LF_STRIPE_WEBHOOK_SECRET`. Other event types are
+   acknowledged with 200 and ignored. The endpoint is POST only, has a 256 KB body limit, skips
+   sessions and CSRF, checks `Stripe-Signature` against the raw body (HMAC-SHA256 of `t.payload`, a
+   five-minute tolerance and every `v1` value tried), and stores each event id so a replay is a
+   no-op. For subscription events it fetches the current subscription from Stripe rather than
+   trusting the event copy, so out-of-order events cannot move state backwards. Keep the host clock
+   synchronised (NTP): a clock more than five minutes off makes signatures fail with 400.
+4. **Customer Portal.** In the Stripe dashboard under Billing → Customer portal, enable updating
+   payment methods and cards, and allow customers to cancel their subscriptions. Choose cancel at
+   the end of the billing period; the app keeps the workspace active until the period ends and then
+   follows the lapse steps. The portal handles cards and invoices on Stripe's pages; no card data
+   touches Lightcone Forest. The app passes the return URL (`/settings/billing`) when it creates a
+   portal session, so set no fixed return URL here unless Stripe asks for one.
+5. **Stripe Tax.** Enable Stripe Tax in the dashboard, set the business origin address and add
+   the tax registrations that apply (for example VAT in the EU and sales tax where required).
+   Checkout is created with `automatic_tax[enabled]=true` and
+   `billing_address_collection=auto`, so Stripe collects a billing address only where tax rules
+   require one and saves it on the customer with `customer_update[address]=auto`. The app sends
+   Stripe only the account's email address and the workspace id (as metadata on the customer,
+   Checkout session and subscription); it never sends a reader's name or postal address, and never
+   card data.
+6. **Turn it on.** Under **Settings → Instance**, set Billing to on (or `LF_BILLING=on`), restart
+   the core if you changed the env file, and open **Settings → Billing** while signed in as a
+   reader. Check the Billing page, a test-mode Checkout, the Customer Portal and a test webhook.
+   The staging run must use test mode only.
+
+### Operator settings and console
+
+**Settings → Instance → Billing** sets the operator controls, all stored in `instance_setting` and
+recorded in the instance setting history:
+
+| Setting | Default | What it does |
+|---|---|---|
+| Paid plan | `hosted` | Quota plan assigned while a subscription is active, or during a comp, free beta or trial. Create or edit it with `lf plans`. |
+| Grace period | 14 days | Editions are still made; the first lapse mail is sent. |
+| Paused period | 60 days | No new manual or scheduled runs start; readers can still sign in, read old editions and export. |
+| Deletion warning | 7 days | Sent this many days before deletion (counted back from the end of the paused period). |
+| Free beta until | off | Everyone is free until the start of this UTC date. |
+| Trial days | 0 (off) | New workspaces created while set get a trial of this many days. Choose either a free beta date or trial days, not both. |
+
+The operator console (`/admin`) shows the billing configuration and free beta/trial setting, and
+each account page shows its workspace's billing state, dates and Stripe ids, with no card data. The
+account page has **Comp workspace** and **Remove comp**: comping makes a workspace free with no
+Stripe subscription (including cancelling an existing one through the billing cleanup job) and
+both actions are recorded in the action log.
+
+Lapsed payment runs from the hourly maintenance job: grace, paused, deletion warning, then deletion
+through the same account-deletion code path as `lf account delete`, with the deletion ledger record
+(it never goes straight to deletion). Each step sends one mail through the mail module and shows a
+plain notice on Today and Billing; maintenance is idempotent and safe if it runs late. Paying in
+the Customer Portal returns the workspace to active at once when Stripe sends the update.
+
+Deleting a workspace or account queues a `billing_cleanup` job: it cancels the Stripe subscription
+(asking Stripe to invoice any final unbilled amount now) and then deletes the Stripe customer. The
+deletion transaction never waits on Stripe; if Stripe is unreachable the job retries with fixed
+error codes, and no secret appears in job payloads, logs or error records. Processed Stripe event
+ids are kept 30 days and purged by maintenance.
 
 ## First deploy
 
@@ -450,6 +541,13 @@ staging-only domain and `LF_PUBLIC_BASE_URL`, and keep staging's off-site backup
 To point staging at a cheap hosted endpoint instead, override `LF_LLM_BASE_URL`, `LF_LLM_MODEL`,
 `LF_EMBEDDING_BASE_URL` and `LF_EMBEDDING_MODEL` in the staging env file and omit the override.
 
+For a Stripe test-mode run on staging, put test-mode keys, the test webhook signing secret and test
+price ids in the staging env file, point a test-mode Stripe webhook at
+`https://<staging-host>/api/v1/stripe/webhook` with the event list above, and turn Billing on.
+Exercise Checkout subscribe, change card, cancel at period end, a failed payment's grace step,
+recovery and account deletion. Never put live Stripe keys or price ids on staging or in the
+repository.
+
 ## Monitoring and checks
 
 - `GET /healthz` is liveness (`{"ok":true}`).
@@ -536,8 +634,9 @@ Change one secret at a time, restart, and check `/readyz` and `/admin`.
   old key at the provider, then use **Test** under Settings → Models.
 - **Metrics token (`LF_METRICS_TOKEN`).** Generate a new random token, update it in the env file
   and in the scraper, and restart the core. The old token stops working at once.
-- **Stripe keys (later).** Keep secret and webhook keys only in the env file. Rotate in the Stripe
-  dashboard, update the env file, restart the core, and confirm webhooks are accepted.
+- **Stripe keys.** Keep the secret and webhook signing secrets only in the env file. Rotate them
+  in the Stripe dashboard, update the env file and restart the core, then confirm webhooks are
+  accepted (a newly rolled webhook secret rejects signatures until the core restarts).
 
 ## Handle an incident
 

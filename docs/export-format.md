@@ -48,6 +48,7 @@ the exporting member's own mute events and other votes.
 | `schedules.json` | `{ "schedule": { "enabled", "localTime", ... } \| null }`: the workspace edition schedule. |
 | `sources.json` | `{ "subscriptions": [...] }`: active subscription metadata (kind, platform, source key, scope, title, sanitised URL, folder, order). Starter-pack provenance is not included. |
 | `usage.json` | `{ "usage": [...] }`: model usage counts for the workspace, without a workspace link. |
+| `billing.json` | `{ "billing": { "state", "word", "plan", "comped", "customerId", "subscriptionId", "subscriptionStatus", "currentPeriodEnd", "graceEndsAt", "pausedAt", "deletionWarnedAt", "deletionDueAt", "trialEndsAt", "freeUntil" } \| null }`: the workspace's billing state and dates when hosted billing applies, with Stripe ids but no card data or addresses. |
 
 The exact shapes are the zod schemas in `apps/core/src/account/export-schema.ts`.
 
@@ -98,6 +99,7 @@ Import an export** restore into one workspace:
   them; import does not copy them into the new workspace yet).
 - Retired interests, proposal history and click history beyond the active filter and votes.
 - Usage counts and setting history beyond what the filter and settings restore.
+- Billing state and Stripe customer/subscription ids: a subscription belongs to the original instance and is not imported.
 - Which subscriptions a starter pack added: imported feeds belong to the reader, so removing a pack
   never removes them.
 - Shared workspace membership, instance settings, model API keys and other workspaces.

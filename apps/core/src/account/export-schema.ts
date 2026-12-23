@@ -203,6 +203,25 @@ export const sourcesFileSchema = z.object({
   })).max(10_000),
 });
 
+export const billingFileSchema = z.object({
+  billing: z.object({
+    state: z.string().max(50),
+    word: z.string().max(100).optional(),
+    plan: z.string().max(100),
+    comped: z.boolean(),
+    customerId: z.string().max(255).nullable().optional(),
+    subscriptionId: z.string().max(255).nullable().optional(),
+    subscriptionStatus: z.string().max(50).nullable().optional(),
+    currentPeriodEnd: nullableDate,
+    graceEndsAt: nullableDate,
+    pausedAt: nullableDate,
+    deletionWarnedAt: nullableDate,
+    deletionDueAt: nullableDate,
+    trialEndsAt: nullableDate,
+    freeUntil: z.string().max(20).nullable().optional(),
+  }).nullable(),
+});
+
 export const usageFileSchema = z.object({
   usage: z.array(z.object({
     feature: z.string().max(100),
