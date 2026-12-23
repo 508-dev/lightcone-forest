@@ -25,6 +25,58 @@ function flagValue(raw: string): boolean | undefined {
   return raw === 'on' || raw === 'true' || raw === '1' ? true : raw === 'off' || raw === 'false' || raw === '0' ? false : undefined;
 }
 
+export const SEARCH_INDEXING_TTL_MS = 30_000;
+let searchIndexingCache: { value: boolean; expiresAt: number } | null = null;
+let searchIndexingLoad: { generation: number; promise: Promise<void> } | null = null;
+let searchIndexingGeneration = 0;
+
+function envSearchIndexing(env: NodeJS.ProcessEnv): boolean | undefined {
+  const raw = env[FEATURE_ENV.search_indexing];
+  if (raw === undefined) return undefined;
+  return flagValue(raw) === true;
+}
+
+/** Cached answer for the request path, without reading the database. Environment wins; otherwise deny. */
+export function cachedSearchIndexing(env: NodeJS.ProcessEnv = process.env): boolean {
+  const fromEnv = envSearchIndexing(env);
+  if (fromEnv !== undefined) return fromEnv;
+  return searchIndexingCache?.value === true;
+}
+
+/** Refresh the cached value in the background when missing or past its TTL; never waits. */
+export function refreshSearchIndexing(load: () => Promise<boolean>, options: { env?: NodeJS.ProcessEnv; now?: number } = {}): void {
+  const env = options.env ?? process.env;
+  if (envSearchIndexing(env) !== undefined) return;
+  const now = options.now ?? Date.now();
+  if (searchIndexingCache && searchIndexingCache.expiresAt > now) return;
+  if (searchIndexingLoad && searchIndexingLoad.generation === searchIndexingGeneration) return;
+  const generation = searchIndexingGeneration;
+  let promise: Promise<void>;
+  promise = Promise.resolve().then(load).then(value => {
+    if (generation !== searchIndexingGeneration) return;
+    searchIndexingCache = { value, expiresAt: Date.now() + SEARCH_INDEXING_TTL_MS };
+  }, () => {
+    if (generation !== searchIndexingGeneration) return;
+    searchIndexingCache = { value: false, expiresAt: Date.now() + SEARCH_INDEXING_TTL_MS };
+  }).finally(() => {
+    if (searchIndexingLoad?.promise === promise) searchIndexingLoad = null;
+  });
+  searchIndexingLoad = { generation, promise };
+}
+
+/** Update the cache after saving the setting so the next request sees it at once. */
+export function setSearchIndexingCache(value: boolean): void {
+  searchIndexingGeneration++;
+  searchIndexingCache = { value, expiresAt: Date.now() + SEARCH_INDEXING_TTL_MS };
+  searchIndexingLoad = null;
+}
+
+export function invalidateSearchIndexingCache(): void {
+  searchIndexingGeneration++;
+  searchIndexingCache = null;
+  searchIndexingLoad = null;
+}
+
 /** The one feature flag the feeds step and prefetch runner need, without reading every feature. */
 export async function sharedPrefetchEnabled(db: Kysely<Database>, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
   const raw = env[FEATURE_ENV.shared_prefetch];
@@ -74,6 +126,8 @@ export async function saveFeatures(db: Kysely<Database>, input: Features, userId
         values (${userId},${name},${JSON.stringify(old ?? null)}::jsonb,${JSON.stringify(normalized[key])}::jsonb)`.execute(trx);
     }
   });
+  if (env[FEATURE_ENV.search_indexing] !== undefined) invalidateSearchIndexingCache();
+  else setSearchIndexingCache(normalized.search_indexing);
 }
 
 /** Called only for newly created workspaces, not when the feature is later enabled. */
