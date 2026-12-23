@@ -65,6 +65,8 @@ test('new workspace defaults, reader schedule isolation, and model privacy', asy
   const page = await reader.browser.get('/today');
   for (const secret of ['private-endpoint', 'private-model-name', 'private-api-key']) assert.ok(!page.includes(secret));
   assert.equal((await reader.browser.request('/settings/models')).status, 403);
+  assert.doesNotMatch(await reader.browser.get('/settings'), /href="\/settings\/models"/);
+  assert.match(await admin.browser.get('/settings'), /href="\/settings\/models"/);
   const changed = await admin.browser.post('/settings/instance', { signup: 'closed', billing: 'off', quotas: 'off', reader_schedules: 'on', packs: 'on', shared_prefetch: 'off', search_indexing: 'off' }, admin.csrf);
   assert.equal(changed.status, 303);
   const newer = await createWorkspaceUser(t.systemDb, 'Hosted default', 'reader');

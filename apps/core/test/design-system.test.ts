@@ -126,14 +126,14 @@ test('the navigation keeps its destinations in order, marks the current page, an
   const d = doc(await reader.browser.get('/sources'));
   assert.equal(d.querySelector('a.brand')!.getAttribute('href'), '/today');
   assert.deepEqual([...d.querySelectorAll('nav[aria-label="Main"] a')].map(a => a.textContent),
-    ['Today', 'Editions', 'Sources & feeds', 'Edition settings', 'Connected devices', 'Account']);
-  assert.deepEqual([...d.querySelectorAll('nav [aria-current="page"]')].map(a => a.textContent), ['Sources & feeds']);
-  assert.equal(d.querySelector('nav form[action="/logout"] button')!.textContent, 'Sign out');
+    ['Today', 'Editions', 'Sources', 'Settings', 'Account']);
+  assert.deepEqual([...d.querySelectorAll('nav [aria-current="page"]')].map(a => a.textContent), ['Sources']);
+  assert.equal(doc(await reader.browser.get('/account')).querySelector('form[action="/logout"] button')!.textContent, 'Sign out');
   await sql`update app_user set is_admin=false`.execute(t.systemDb);
   const admin = await account('Nav admin', true);
   const a = doc(await admin.browser.get('/settings/models'));
   assert.deepEqual([...a.querySelectorAll('nav[aria-label="Main"] a')].map(x => x.textContent),
-    ['Today', 'Editions', 'Sources & feeds', 'Edition settings', 'Models', 'Schedule', 'Instance', 'Connected devices', 'Account']);
-  assert.deepEqual([...a.querySelectorAll('nav [aria-current="page"]')].map(x => x.textContent), ['Models']);
+    ['Today', 'Editions', 'Sources', 'Settings', 'Account']);
+  assert.deepEqual([...a.querySelectorAll('nav [aria-current="page"]')].map(x => x.textContent), ['Settings']);
   assert.equal(doc(await admin.browser.get('/login')).querySelector('nav'), null, 'no navigation on sign-in');
 });

@@ -194,7 +194,7 @@ test('B3: disabled and login-less admins do not protect the last active admin, a
   const page = await active.browser.get('/settings/account/delete');
   assert.match(page, /last instance admin/);
   assert.doesNotMatch(page, /Delete my account/);
-  const refused = await active.browser.post('/settings/account/delete', { password: PASSWORD }, field(page, 'csrf'));
+  const refused = await active.browser.post('/settings/account/delete', { password: PASSWORD }, active.csrf);
   assert.equal(refused.status, 303);
   assert.equal((await sql`select 1 from app_user where id=${active.userId}`.execute(t.systemDb)).rows.length, 1);
   assert.equal(((await deleteAccount(t.systemDb, active.userId, { password: PASSWORD })).error), 'last-admin');
