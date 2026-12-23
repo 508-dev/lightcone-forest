@@ -32,6 +32,8 @@ const TOKEN = 'synthetic-inbound-token-0123456789abcdef';
 const ADDRESS_PATTERN = /^[2-9a-hjkmnp-z]{20}@in\.example\.net$/;
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/newsletters/${name}.html`, import.meta.url), 'utf8');
 const saved = { domain: process.env.LF_INBOUND_DOMAIN, token: process.env.LF_INBOUND_TOKEN, quotas: process.env.LF_QUOTAS };
+const shownAddress = (html: string): string => /<code id="forwarding-address">([\s\S]*?)<\/code>/.exec(html)?.[1]?.replace(/<wbr>/g, '') ?? '';
+
 let t: TestDb;
 type Reader = Awaited<ReturnType<typeof signedIn>>;
 
@@ -71,7 +73,7 @@ async function reader(name: string): Promise<Reader & { address: string; local: 
   const r = await signedIn(t, name);
   assert.equal((await r.browser.post('/newsletters/forwarding/create', {}, r.csrf)).status, 303);
   const page = await r.browser.get('/sources/newsletters');
-  const address = /<code id="forwarding-address">([^<]+)<\/code>/.exec(page)?.[1];
+  const address = shownAddress(page);
   assert.ok(address, 'the page shows the address');
   return Object.assign(r, { address, local: address.split('@')[0]! });
 }
@@ -88,7 +90,7 @@ test('the forwarding address stays selectable text and only gains a Copy button 
   const page = await a.browser.get('/sources/newsletters');
   assert.match(page, /class="btn btn--danger btn--sm" href="\/newsletters\/forwarding\/disable" data-confirm>Turn off forwarding<\/a>/, 'turn off forwarding reads as destructive');
   if (page.includes('Save newsletter connection')) assert.match(page, /<button class="btn">Save newsletter connection<\/button>/, 'mailbox save is not the competing primary action when forwarding exists');
-  const address = /<code id="forwarding-address">([^<]+)<\/code>/.exec(page)?.[1];
+  const address = shownAddress(page);
   assert.ok(address, 'the address is plain text in a code element');
   const baseCss = readFileSync(new URL('../src/server/ui/styles/base.css', import.meta.url), 'utf8');
   const componentsCss = readFileSync(new URL('../src/server/ui/styles/components.css', import.meta.url), 'utf8');
@@ -165,7 +167,7 @@ test('a workspace creates, rotates and turns off its address from Newsletters', 
   assert.equal((await a.browser.post('/newsletters/forwarding/create', {}, a.csrf)).status, 303);
   page = await a.browser.get('/sources/newsletters');
   assert.match(page, /Forwarding address created/);
-  const first = /<code id="forwarding-address">([^<]+)<\/code>/.exec(page)![1]!;
+  const first = shownAddress(page);
   assert.match(first, ADDRESS_PATTERN);
   assert.ok(!first.includes(a.slug) && !first.includes(a.workspaceId.slice(0, 8)), 'the workspace cannot be read from the address');
   assert.equal(await active(first), true);
@@ -174,7 +176,7 @@ test('a workspace creates, rotates and turns off its address from Newsletters', 
   // Two clicks make one address; the newsletter source is the one IMAP uses.
   await a.browser.post('/newsletters/forwarding/create', {}, a.csrf);
   assert.equal((await sql`select 1 from forwarding_address where workspace_id = ${a.workspaceId}`.execute(t.systemDb)).rows.length, 1);
-  assert.match(await a.browser.get('/sources/newsletters'), new RegExp(first));
+  assert.equal(shownAddress(await a.browser.get('/sources/newsletters')), first);
   const row = (await sql<{ kind: string; platform: string; key: string; scope: string; owner: string }>`select s.kind, s.platform, s.key, s.scope, s.owner_workspace_id as owner
     from forwarding_address f join source s on s.id = f.source_id where f.workspace_id = ${a.workspaceId}`.execute(t.systemDb)).rows[0]!;
   assert.deepEqual([row.kind, row.platform, row.key, row.scope, row.owner], ['imap', 'email', 'newsletters', 'personal', a.workspaceId]);
@@ -182,15 +184,15 @@ test('a workspace creates, rotates and turns off its address from Newsletters', 
   // Another workspace gets another address and sees nothing of the first.
   assert.match(await b.browser.get('/sources/newsletters'), /Create a forwarding address/);
   await b.browser.post('/newsletters/forwarding/create', {}, b.csrf);
-  const second = /<code id="forwarding-address">([^<]+)<\/code>/.exec(await b.browser.get('/sources/newsletters'))![1]!;
+  const second = shownAddress(await b.browser.get('/sources/newsletters'));
   assert.notEqual(second, first);
-  assert.ok(!(await b.browser.get('/sources/newsletters')).includes(first));
+  assert.notEqual(shownAddress(await b.browser.get('/sources/newsletters')), first);
 
   // Rotating stops the old address at once.
   assert.equal((await a.browser.post('/newsletters/forwarding/rotate', {}, a.csrf)).status, 303);
   page = await a.browser.get('/sources/newsletters');
   assert.match(page, /The old one no longer works/);
-  const rotated = /<code id="forwarding-address">([^<]+)<\/code>/.exec(page)![1]!;
+  const rotated = shownAddress(page);
   assert.match(rotated, ADDRESS_PATTERN);
   assert.notEqual(rotated, first);
   assert.equal(await active(first), false, 'the old address stops at once');
@@ -205,7 +207,7 @@ test('a workspace creates, rotates and turns off its address from Newsletters', 
   assert.match(await a.browser.get('/sources/newsletters'), /Create a forwarding address/);
   // A new one after that is a new address.
   await a.browser.post('/newsletters/forwarding/create', {}, a.csrf);
-  const again = /<code id="forwarding-address">([^<]+)<\/code>/.exec(await a.browser.get('/sources/newsletters'))![1]!;
+  const again = shownAddress(await a.browser.get('/sources/newsletters'));
   assert.ok(![first, rotated].includes(again));
 
   await assertCsrf(a.browser, a.csrf, ['/newsletters/forwarding/create', '/newsletters/forwarding/rotate', '/newsletters/forwarding/disable']);
@@ -646,7 +648,7 @@ test('the record is written in the delivery transaction as lf_app, for its own w
 
 test('replacing and turning off ask first, name the address, and a refusal changes nothing', async () => {
   const a = await reader('Forwarding confirm');
-  const before = /<code id="forwarding-address">([^<]+)<\/code>/.exec(await a.browser.get('/sources/newsletters'))![1]!;
+  const before = shownAddress(await a.browser.get('/sources/newsletters'));
   for (const [path, title, danger] of [
     ['rotate', 'Replace your forwarding address?', 'Make a new address'],
     ['disable', 'Turn off forwarding?', 'Turn off forwarding'],
@@ -659,7 +661,7 @@ test('replacing and turning off ask first, name the address, and a refusal chang
     assert.match(page, /<a class="btn btn--text" href="\/sources\/newsletters#forwarding">/, 'one way out');
     assert.match(page, /<nav class="nav"[\s\S]*?href="\/sources" aria-current="page"/, 'Sources stays marked on the confirmation');
   }
-  assert.match(await a.browser.get('/sources/newsletters'), new RegExp(before), 'asking changed nothing');
+  assert.equal(shownAddress(await a.browser.get('/sources/newsletters')), before, 'asking changed nothing');
   await a.browser.post('/newsletters/forwarding/disable', {}, a.csrf);
   assert.equal((await a.browser.request('/newsletters/forwarding/rotate')).status, 303, 'nothing to replace once it is off');
   assert.equal((await a.browser.request('/newsletters/forwarding/disable')).status, 303);

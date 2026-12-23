@@ -5,7 +5,7 @@ import type { Session } from '../../login-auth.ts';
 import { plainMailFailure } from '../../mail/send.ts';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
 import { callout, fieldError, html, invalid, join, notices, page, settingsSubnav, type Html } from './html.ts';
-import { localTime, workspaceZone } from './time.ts';
+import { localTimeShort, workspaceZone } from './time.ts';
 import { DEFAULT_TIME } from '../../schedule.ts';
 import { nextEditionText } from './schedule.ts';
 import { UiForbidden, UiNotFound } from './system-actions.ts';
@@ -32,12 +32,12 @@ export function deliveryRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const readerError = options.readerError;
     const readerRows = list.map(t => html`<li class="manage-row${t.revoked_at ? ' manage-row--ended' : ''}">
       <div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${t.name}</span>${t.revoked_at ? html`<span class="badge badge--skip">Revoked</span>` : html`<span class="badge badge--done">Active</span>`}</div>
-      <div class="manage-row__value"><span>Created ${localTime(t.created_at, zone)}</span><span>${t.last_used_at ? html`Last read ${localTime(t.last_used_at, zone)}` : html`Not read yet`}</span>${t.revoked_at ? html`<span>Revoked</span>` : html``}</div></div>
+      <div class="manage-row__value"><span>Created ${localTimeShort(t.created_at, zone)}</span><span>${t.last_used_at ? html`Last read ${localTimeShort(t.last_used_at, zone)}` : html`Not read yet`}</span>${t.revoked_at ? html`<span>Revoked</span>` : html``}</div></div>
       <div class="manage-row__actions">${t.revoked_at ? html`` : html`<a class="btn btn--danger btn--sm" aria-label="Revoke ${t.name}" data-confirm href="/feed-reader/${t.id}/revoke">Revoke</a>`}</div>
     </li>`);
     return page('Delivery', html`${settingsSubnav(s, 'delivery', { readerSchedules, usage: !!usage })}${notices(flash)}
       <p>How and when you receive editions: the schedule for your own workspace, editions by email, and feed reader links.</p>
-      ${readerSchedules ? html`<section class="section" id="my-schedule" aria-labelledby="my-schedule-heading"><h2 id="my-schedule-heading">My schedule</h2>
+      ${readerSchedules ? html`<section class="section" id="my-schedule" aria-labelledby="my-schedule-heading"><h2 id="my-schedule-heading">My schedule</h2>${notices(flash, 'my-schedule')}
         <p>Make yesterday's edition every day in your workspace's time zone.</p>
         <form class="manage-form" method="post" action="/settings/delivery/schedule">${hiddenCsrf(s)}
           <label class="choice" for="enabled"><input id="enabled" name="enabled" type="checkbox" value="1" ${schedule?.enabled ? html`checked` : html``}><span class="choice__title">Make the edition every day</span></label>
@@ -46,7 +46,7 @@ export function deliveryRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <div class="actions"><button class="btn btn--primary">Save schedule</button></div></form>
         <p class="small muted">${nextEditionText(schedule, ctx.actions.jobsEnabled())}</p>
       </section>` : html``}
-      <section class="section" id="edition-mail" aria-labelledby="edition-mail-heading"><h2 id="edition-mail-heading">Editions by email</h2>
+      <section class="section" id="edition-mail" aria-labelledby="edition-mail-heading"><h2 id="edition-mail-heading">Editions by email</h2>${notices(flash, 'edition-mail')}
       ${editionMail ? html`<p>Get each new scheduled edition by email, sent to ${editionMail.email}. Manual builds are not sent by email.</p>
       ${editionMail.errorCode ? html`<div id="edition-mail-error">${callout('warn', html`<p>Edition email was turned off: ${plainMailFailure(editionMail.errorCode)}</p>
       ${editionMail.canEnable ? html`<div class="actions"><form method="post" action="/settings/delivery/email">${hiddenCsrf(s)}<input type="hidden" name="enabled" value="1"><button class="btn" type="submit">Turn edition email back on</button></form></div>` : html``}`, 'status')}</div>` : html``}
@@ -55,7 +55,7 @@ export function deliveryRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       ${fieldError('edition-mail-enabled', flash.errors)}<p class="hint" id="edition-mail-reason">${editionMail.errorCode ? (editionMail.reason ?? 'Edition email was turned off.') : (editionMail.reason ?? 'Edition mail has no tracking pixels or images, and links go straight to the site.')}</p></div>
       <div class="actions"><button class="btn" ${editionMail.canEnable ? html`` : html`disabled`}>Save email setting</button></div></form>` : html``}
       </section>
-      <section class="section" id="feed-reader" aria-labelledby="feed-reader-heading"><h2 id="feed-reader-heading">Feed reader</h2>
+      <section class="section" id="feed-reader" aria-labelledby="feed-reader-heading"><h2 id="feed-reader-heading">Feed reader</h2>${notices(flash, 'feed-reader')}
       <p>Create a reader link to read this workspace’s editions in your feed reader. Each link works like a password, so keep it private.</p>
       ${token ? html`<section class="section" aria-labelledby="copy-links"><h2 id="copy-links">Copy your links now</h2><p>These links are shown only once.</p>
         <p>Atom: <a id="atom-url" href="${new URL(`/feeds/${token}/editions.atom`, ctx.config.publicBaseUrl).href}"><code class="mono">${new URL(`/feeds/${token}/editions.atom`, ctx.config.publicBaseUrl).href}</code></a></p>
@@ -81,7 +81,7 @@ export function deliveryRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const session = c.get('session'), form = c.get('form');
     try {
       await ctx.actions.saveOwnSchedule(session, { enabled: formText(form, 'enabled') === '1', time: formText(form, 'time') });
-      await ctx.auth.flash(session, { message: 'Schedule saved.' });
+      await ctx.auth.flash(session, { message: 'Schedule saved.', section: 'my-schedule' });
     } catch (error) {
       if (error instanceof UiForbidden) throw error;
       if (!(error instanceof Error) || /^Enter a time such as/.test(error.message)) {
@@ -99,7 +99,7 @@ export function deliveryRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const session = c.get('session');
     const enabled = formText(c.get('form'), 'enabled') === '1';
     const result = await ctx.actions.saveEditionMailSetting(session, enabled);
-    if (result.ok) await ctx.auth.flash(session, { message: enabled ? 'Editions by email are on.' : 'Editions by email are off.' });
+    if (result.ok) await ctx.auth.flash(session, { message: enabled ? 'Editions by email are on.' : 'Editions by email are off.', section: 'edition-mail' });
     else await ctx.auth.flash(session, { errors: { 'edition-mail-enabled': result.error } });
     return c.redirect('/settings/delivery#edition-mail', 303);
   };
@@ -131,6 +131,7 @@ export function deliveryRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       where id::text=${c.req.param('id')} and workspace_id=${session.workspaceId} and user_id=${session.userId}
       and scopes=array['feed']::text[] returning id`.execute(db));
     if (!result.rows.length) throw new UiNotFound();
+    await ctx.auth.flash(session, { message: 'Feed reader revoked.', section: 'feed-reader' });
     return c.redirect('/settings/delivery#feed-reader', 303);
   });
 }

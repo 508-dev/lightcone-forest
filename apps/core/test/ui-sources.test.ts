@@ -100,8 +100,8 @@ test('Sources & feeds shows each feed\'s health in plain words, with in-place Tr
   const page=await a.browser.get('/sources');
   const article=page.slice(page.indexOf('Health feed'));
   const text=article.replace(/<[^>]+>/g,'').replace(/\s+/g,' ');
-  assert.match(text,/Failing: 3 failures in a row\. Next retry .*2026.*/);
-  assert.match(text,/Last success: .*Nov 30, 2026/);
+  assert.match(text,/Failing: 3 failures in a row\. Next retry 1 December, 10:08 UTC/);
+  assert.match(text,/Last success: .*30 November, 10:00 UTC/);
   assert.match(text,/Last error: timed out \(/);
   assert.match(article,new RegExp(`action="/sources/${id}/fetch">.*<button class="btn btn--text btn--sm" aria-label="Try again now [^"]*">Try again now</button>`));
   assert.match(article,new RegExp(`<a class="btn btn--danger btn--sm" aria-label="Unsubscribe [^"]*" data-confirm href="/sources/${id}/unsubscribe">Unsubscribe</a>`));

@@ -8,11 +8,11 @@ import { renderAtom, renderJsonFeed } from '../src/feed/render.ts';
 test('local time keeps the instant and follows both DST edges', () => {
   const zone = 'America/New_York';
   for (const [iso, text] of [
-    ['2026-03-08T06:59:00Z', '1:59 AM'], ['2026-03-08T07:01:00Z', '3:01 AM'],
-    ['2026-11-01T05:59:00Z', '1:59 AM'], ['2026-11-01T06:01:00Z', '1:01 AM'],
+    ['2026-03-08T06:59:00Z', 'Sunday 8 March 2026, 01:59 GMT-5'], ['2026-03-08T07:01:00Z', 'Sunday 8 March 2026, 03:01 GMT-4'],
+    ['2026-11-01T05:59:00Z', 'Sunday 1 November 2026, 01:59 GMT-4'], ['2026-11-01T06:01:00Z', 'Sunday 1 November 2026, 01:01 GMT-5'],
   ]) {
     const rendered = localTime(iso!, zone).value;
-    assert.ok(rendered.includes(text!)); assert.ok(rendered.includes(zone));
+    assert.ok(rendered.includes(text!));
     assert.ok(rendered.includes(new Date(iso!).toISOString()));
   }
   assert.equal(localTime(null, zone).value, 'Never');

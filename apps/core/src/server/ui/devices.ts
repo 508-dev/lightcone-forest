@@ -1,4 +1,4 @@
-import { localTime, workspaceZone } from './time.ts';
+import { localTimeShort, workspaceZone } from './time.ts';
 import type { Context, Hono } from 'hono';
 import { sql } from 'kysely';
 import { withUserScope } from '../../db/scope.ts';
@@ -23,7 +23,7 @@ export function devicesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const list = await devices(s);
     const rows = list.map(d => html`<li class="manage-row${d.revoked_at ? ' manage-row--ended' : ''}">
       <div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${d.name}</span>${d.revoked_at ? html`<span class="badge badge--skip">Revoked</span>` : html`<span class="badge badge--done">Active</span>`}</div>
-      <div class="manage-row__value"><span>${d.scopes.map(scope => scope === 'ingest' ? 'Browser extension' : scope === 'feed' ? 'Feed reader' : scope).join(', ')}</span><span>Created ${localTime(d.created_at,zone)}</span><span>Last used ${localTime(d.last_used_at,zone)}</span>${d.revoked_at ? html`<span>Revoked ${localTime(d.revoked_at,zone)}</span>` : html``}</div></div>
+      <div class="manage-row__value"><span>${d.scopes.map(scope => scope === 'ingest' ? 'Browser extension' : scope === 'feed' ? 'Feed reader' : scope).join(', ')}</span><span>Created ${localTimeShort(d.created_at,zone)}</span><span>Last used ${localTimeShort(d.last_used_at,zone)}</span>${d.revoked_at ? html`<span>Revoked ${localTimeShort(d.revoked_at,zone)}</span>` : html``}</div></div>
       <div class="manage-row__actions">${d.revoked_at ? html`` : html`<a class="btn btn--danger btn--sm" aria-label="Revoke ${d.name}" data-confirm href="/devices/${d.id}/revoke">Revoke</a>`}</div>
     </li>`);
     return page('Devices', html`${sourcesSubnav('devices')}

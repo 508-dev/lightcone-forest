@@ -8,7 +8,8 @@ import { addInterest, editInterest, listInterests, setInterestStatus, unreviewed
 import { getSetting } from '../../edition/settings.ts';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
 import { html, join, page, notices, invalid, fieldError, settingsSubnav, type Html } from './html.ts';
-import { localTime } from './time.ts';
+import { localTimeShort } from './time.ts';
+import { dayInWords } from '../../edition/day.ts';
 import { UiNotFound } from './system-actions.ts';
 import { labels } from './settings.ts';
 import { exportFilter, filterFileName, importMode, type FilterPreview } from '../../filter/file.ts';
@@ -43,7 +44,7 @@ export function interestsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <section class="section" aria-labelledby="accepted-heading"><h2 id="accepted-heading">Accepted interests</h2>
         ${accepted.length?html`<ul class="manage-list">${join(accepted.map(i=>html`<li class="manage-row">
           <div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${i.text}</span><span class="tag ${i.direction==='more'?'tag--ok':'tag--muted'}">${i.direction==='more'?'More':'Less'}</span></div>
-          <div class="manage-row__value"><span>Weight ${i.weight}</span>${i.note?html`<span>${i.note}</span>`:html``}<span>Updated ${localTime(i.updated_at,data.zone)}</span></div></div>
+          <div class="manage-row__value"><span>Weight ${i.weight}</span>${i.note?html`<span>${i.note}</span>`:html``}<span>Updated ${localTimeShort(i.updated_at,data.zone)}</span></div></div>
           <div class="manage-row__actions"><form data-swap="#main" method="post" action="/settings/interests/${i.id}/retire">${hiddenCsrf(session)}<button class="btn btn--text btn--sm" aria-label="Retire ${i.text}">Retire</button></form></div>
           <details class="manage-row__more"><summary aria-label="Edit ${i.text}">Edit</summary>
             <form class="stack" data-swap="#main" method="post" action="/settings/interests/${i.id}/edit">${hiddenCsrf(session)}${interestFields(i, `interest-${i.id}`)}<button class="btn btn--sm">Save interest</button></form>
@@ -62,7 +63,7 @@ export function interestsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <button class="btn btn--sm">Preview import</button></form></details></section>
       <section class="section" id="interest-review" tabindex="-1" ${active?html`data-poll="/settings/interests"`:html``}>
         <h2>Clicks not yet reviewed</h2><p>${data.count} clicks not yet reviewed. Pending and rejected proposals keep working as clicks until accepted.</p>
-        ${data.job?html`<p data-result><strong>${({queued:'Waiting',running:'Running',done:'Done',failed:'Failed'} as Record<string,string>)[data.job.status] ?? data.job.status}.</strong> ${data.job.message} Started ${localTime(data.job.created_at,data.zone)}</p>`:html``}
+        ${data.job?html`<p data-result><strong>${({queued:'Waiting',running:'Running',done:'Done',failed:'Failed'} as Record<string,string>)[data.job.status] ?? data.job.status}.</strong> ${data.job.message} Started ${localTimeShort(data.job.created_at,data.zone)}</p>`:html``}
         ${active?html`<noscript><meta http-equiv="refresh" content="5"></noscript>`:html``}
         ${!ctx.actions.jobsEnabled()?html`<p>${jobsMessage(ctx.actions.jobsOff())}</p>`:html``}
         <form data-swap="#main" method="post" action="/settings/interests/propose">${hiddenCsrf(session)}<button ${active||!ctx.actions.jobsEnabled()?html`disabled`:html``}>Make proposals</button></form>
@@ -70,13 +71,13 @@ export function interestsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         ${data.proposals.length?html`<div class="manage-list">${join(data.proposals.map(p=>html`<article class="manage-proposal">
           <h3>${p.kind==='support'?'More supporting clicks':p.kind==='conflict'?'Conflicting feedback':'New interest'}: ${p.text}</h3>
           <p>${p.direction} · weight ${p.weight} · ${p.support.length} supporting clicks</p><ul class="manage-flags">${join(p.flags.map(f=>html`<li>${f}</li>`))}</ul>
-          <details class="disclosure"><summary>Supporting clicks</summary>${p.support.length?html`<ul>${join(p.support.map(click=>html`<li>${click.title}${click.origin==='left_out'?' — from What was left out':''} · ${localTime(click.createdAt,data.zone)}</li>`))}</ul>`:html`<div class="notice"><p>No supporting clicks yet.</p><p class="actions"><a class="btn btn--text btn--sm" href="#interest-review">Review clicks</a></p></div>`}</details>
+          <details class="disclosure"><summary>Supporting clicks</summary>${p.support.length?html`<ul>${join(p.support.map(click=>html`<li>${click.title}${click.origin==='left_out'?' — from What was left out':''} · ${localTimeShort(click.createdAt,data.zone)}</li>`))}</ul>`:html`<div class="notice"><p>No supporting clicks yet.</p><p class="actions"><a class="btn btn--text btn--sm" href="#interest-review">Review clicks</a></p></div>`}</details>
           <form data-swap="#main" method="post" action="/settings/interests/proposals/${p.id}/reject">${hiddenCsrf(session)}<button class="btn btn--text btn--sm">Reject proposal</button></form>
           <details class="disclosure"><summary>Accept with edits</summary>
             <form class="stack" data-swap="#main" method="post" action="/settings/interests/proposals/${p.id}/accept">${hiddenCsrf(session)}${interestFields(p, `proposal-${p.id}`)}<button class="btn btn--sm">Accept interest</button></form>
           </details></article>`))}</div>`:html`<div class="notice"><p>No proposals to review yet. Make proposals when you have new clicks, or add an interest by hand.</p><p class="actions"><a class="btn btn--text btn--sm" href="#interest">Add an interest by hand</a></p></div>`}
         ${data.proposals.length?html`<form data-swap="#main" method="post" action="/settings/interests/preview">${hiddenCsrf(session)}
-          <div class="field"><label for="preview-day">Recent edition</label><select id="preview-day" name="day" required>${join(data.days.map(d=>html`<option value="${d.period}">${d.period}</option>`))}</select></div>
+          <div class="field"><label for="preview-day">Recent edition</label><select id="preview-day" name="day" required>${join(data.days.map(d=>html`<option value="${d.period}">${dayInWords(d.period)}</option>`))}</select></div>
           <button ${!data.days.length?html`disabled`:html``}>Test before accepting</button></form>`:html``}</section>
       <section class="section"><h2>Retired interests</h2>
         ${retired.length?html`<ul class="manage-list">${join(retired.map(i=>html`<li class="manage-row manage-row--ended">
@@ -105,7 +106,7 @@ export function interestsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const session=c.get('session');
     try {
       const preview=await ctx.actions.previewInterests(session,formText(c.get('form'),'day'));
-      return c.html(page('Test before accepting',html`<p>Comparing ${preview.day} with all pending proposals accepted. Nothing has been accepted.</p>
+      return c.html(page('Test before accepting',html`<p>Comparing ${dayInWords(preview.day)} with all pending proposals accepted. Nothing has been accepted.</p>
         <h2>Leads coming in</h2><ul>${join(preview.incoming.map(s=>html`<li>${s.title}</li>`))}</ul>
         <h2>Leads dropping out</h2><ul>${join(preview.outgoing.map(s=>html`<li>${s.title}</li>`))}</ul>
         <h2>Briefs moving more than three places</h2><ul>${join(preview.moved.map(s=>html`<li>${s.title}: ${s.before} → ${s.after}</li>`))}</ul>

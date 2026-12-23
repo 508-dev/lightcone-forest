@@ -23,7 +23,7 @@
 }
 .nameplate__title:hover { color: var(--ink); text-decoration: none; }
 .nameplate__title svg { inline-size: 0.62em; block-size: 0.62em; color: var(--accent); flex: none; }
-@media (max-width: 40em) { .top--bare { justify-content: stretch; } .top--bare .nav { inline-size: 100%; } }
+@media (max-width: 40em) { .top--bare { justify-content: stretch; } .top--bare .nav { inline-size: 100%; } .top--bare .nav ul { padding-inline: 0; } }
 
 .dateline {
   display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 0 var(--s-5);

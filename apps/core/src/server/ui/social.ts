@@ -1,4 +1,4 @@
-import { localTime } from './time.ts';
+import { localTimeShort } from './time.ts';
 import type { Hono, Context } from 'hono';
 import type { Session } from '../../login-auth.ts';
 import type { AccountSummary, FeedSummary } from '../../social/list.ts';
@@ -19,7 +19,7 @@ export function socialSection(accounts:AccountSummary[],feeds:FeedSummary[],sess
     return html`<li class="manage-row social-account">
       <div class="manage-row__main">
         <div class="manage-row__title"><span class="manage-row__name">${network}</span>${status}</div>
-        <div class="manage-row__value"><span>@${a.handle}</span><span>${a.server}</span><span>${a.posts} posts in the last 7 days</span><span>Last used ${localTime(a.last_used_at,zone)}</span>${a.last_error ? html`<span>Last error: ${a.last_error}</span>` : html``}</div>
+        <div class="manage-row__value"><span>@${a.handle}</span><span>${a.server}</span><span>${a.posts} posts in the last 7 days</span><span>Last used ${localTimeShort(a.last_used_at,zone)}</span>${a.last_error ? html`<span>Last error: ${a.last_error}</span>` : html``}</div>
       </div>
       <div class="manage-row__actions">${!a.disconnected_at ? html`<form data-swap="#main" method="post" action="/social/${a.id}/fetch">${hiddenCsrf(session)}<button class="btn btn--text btn--sm" aria-label="Fetch now ${network} @${a.handle}">Fetch now</button></form>` : html``}</div>
       <details class="manage-row__more" ${errors?.[`input-${a.id}`] || errors?.[`kind-${a.id}`] ? html`open` : html``}><summary aria-label="Manage ${network} @${a.handle}">Manage ${network}</summary>
@@ -30,7 +30,7 @@ export function socialSection(accounts:AccountSummary[],feeds:FeedSummary[],sess
         </div>` : html``}
         ${accountFeeds.length ? html`<ul class="manage-list social-feeds">${join(accountFeeds.map(f => html`<li class="manage-row">
           <div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${f.title}</span>${f.enabled ? html`<span class="badge badge--done">Enabled</span>` : html`<span class="badge badge--skip">Disabled</span>`}</div>
-          <div class="manage-row__value"><span>${f.kind}</span><span>${f.posts} posts in the last 7 days</span><span>Last fetched: ${localTime(f.last_fetch_at,zone)}</span>${f.last_error ? html`<span>Last error: ${f.last_error}</span>` : html``}</div></div>
+          <div class="manage-row__value"><span>${f.kind}</span><span>${f.posts} posts in the last 7 days</span><span>Last fetched: ${localTimeShort(f.last_fetch_at,zone)}</span>${f.last_error ? html`<span>Last error: ${f.last_error}</span>` : html``}</div></div>
           ${!a.disconnected_at ? html`<div class="manage-row__actions"><form data-swap="#main" method="post" action="/social/feeds/${f.id}/toggle">${hiddenCsrf(session)}<button class="btn btn--text btn--sm" name="enabled" value="${f.enabled?'0':'1'}" aria-label="${f.enabled?'Disable':'Enable'} ${f.title}">${f.enabled?'Disable':'Enable'}</button></form></div>` : html``}
         </li>`))}</ul>` : html`<div class="notice"><p>No feeds for this account yet. Add one below.</p><p class="actions"><a class="btn btn--text btn--sm" href="#add-social-feed-${a.id}">Add a feed</a></p></div>`}
         ${!a.disconnected_at ? html`<form class="stack" id="add-social-feed-${a.id}" data-swap="#main" method="post" action="/social/${a.id}/add">${hiddenCsrf(session)}

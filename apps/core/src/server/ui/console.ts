@@ -11,7 +11,8 @@ import { listPlans } from '../../quotas.ts';
 import { UiForbidden, UiNotFound } from './system-actions.ts';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
 import { html, join, notices, page, type Html } from './html.ts';
-import { localTime } from './time.ts';
+import { localTimeShort } from './time.ts';
+import { dayInWords } from '../../edition/day.ts';
 
 const PAGE_SIZE = 25;
 const SORT_LABELS: Record<AccountSort, string> = {
@@ -123,7 +124,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       const who = row.actor_email ?? (row.source === 'cli' ? 'Operator (CLI)' : 'Former account');
       const account = row.action.startsWith('waitlist_') ? 'Waitlist'
         : row.target_email ?? (row.action === 'export' ? 'All accounts' : 'Deleted account');
-      return html`<tr><td data-label="When">${localTime(row.created_at, 'UTC')}</td><td data-label="Who">${who}</td><td data-label="What">${what}${details}</td><td data-label="Account">${account}</td><td data-label="Note">${row.note ?? ''}</td></tr>`;
+      return html`<tr><td data-label="When">${localTimeShort(row.created_at, 'UTC')}</td><td data-label="Who">${who}</td><td data-label="What">${what}${details}</td><td data-label="Account">${account}</td><td data-label="Note">${row.note ?? ''}</td></tr>`;
     });
     return c.html(page('Operator console', html`${consoleNav('overview')}${notices(flash)}
       <p>One place for accounts, plan usage and instance health. It shows counts, dates, statuses and account emails only,
@@ -131,9 +132,9 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <section class="section" id="health-queue" aria-labelledby="health-queue-heading"><h2 id="health-queue-heading">Queue</h2>
         ${queue.rows.length ? html`<table class="table"><caption>Waiting jobs by task</caption>
           <thead><tr><th scope="col">Task</th><th scope="col">Waiting</th><th scope="col">Oldest waiting</th></tr></thead>
-          <tbody>${join(queue.rows.map(row => html`<tr><th scope="row">${row.task}</th><td class="num" data-label="Waiting">${row.waiting}</td><td data-label="Oldest waiting">${localTime(row.oldest_at, 'UTC')}</td></tr>`))}</tbody>
+          <tbody>${join(queue.rows.map(row => html`<tr><th scope="row">${row.task}</th><td class="num" data-label="Waiting">${row.waiting}</td><td data-label="Oldest waiting">${localTimeShort(row.oldest_at, 'UTC')}</td></tr>`))}</tbody>
         </table>` : html`<div class="notice"><p>No waiting jobs.</p><p class="actions"><a class="btn btn--text btn--sm" href="/admin/accounts">Open accounts</a></p></div>`}
-        <p>Oldest waiting job: ${queue.oldest ? html`${queue.oldest.task}, waiting since ${localTime(queue.oldest.at, 'UTC')}` : html`none`}.</p>
+        <p>Oldest waiting job: ${queue.oldest ? html`${queue.oldest.task}, waiting since ${localTimeShort(queue.oldest.at, 'UTC')}` : html`none`}.</p>
       </section>
       <section class="section" id="health-runs" aria-labelledby="health-runs-heading"><h2 id="health-runs-heading">Runs in the last 24 hours</h2>
         ${runs.length ? html`<table class="table"><caption>Pipeline runs by status</caption>
@@ -161,7 +162,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           counted only, and hosts known only from personal sources are neither named nor counted.</p>
         ${namedBlocked.length ? html`<table class="table"><caption>Hosts currently blocked or refused</caption>
           <thead><tr><th scope="col">Host</th><th scope="col">Reason</th><th scope="col">Until</th></tr></thead>
-          <tbody>${join(namedBlocked.map(host => html`<tr><th scope="row">${host.host}</th><td data-label="Reason">${host.reason}</td><td data-label="Until">${localTime(new Date(host.until), 'UTC')}</td></tr>`))}</tbody>
+          <tbody>${join(namedBlocked.map(host => html`<tr><th scope="row">${host.host}</th><td data-label="Reason">${host.reason}</td><td data-label="Until">${localTimeShort(new Date(host.until), 'UTC')}</td></tr>`))}</tbody>
         </table>` : html`<div class="notice"><p>${blocked.length ? 'No named blocked hosts.' : 'No hosts are currently blocked.'}</p><p class="actions"><a class="btn btn--text btn--sm" href="/settings/instance">Open Instance settings</a></p></div>`}
         ${otherBlockedCount ? html`<p>${otherBlockedCount} other host${otherBlockedCount === 1 ? '' : 's'}.</p>` : html``}
       </section>
@@ -169,7 +170,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <p>Counts of requests refused by the global signup cap and by each mail kind's global hourly cap. No addresses are stored.</p>
         ${limitHits.length ? html`<table class="table"><caption>Cap hits in the last 24 hours</caption>
           <thead><tr><th scope="col">Cap</th><th scope="col">Hits</th><th scope="col">Last hit</th></tr></thead>
-          <tbody>${join(limitHits.map(row => html`<tr><th scope="row">${row.kind === 'signup-cap' ? 'Signup cap' : row.kind.startsWith('mail-cap:') ? `Global mail cap: ${row.kind.slice('mail-cap:'.length)}` : row.kind}</th><td>${row.count}</td><td>${localTime(row.last_at, 'UTC')}</td></tr>`))}</tbody>
+          <tbody>${join(limitHits.map(row => html`<tr><th scope="row">${row.kind === 'signup-cap' ? 'Signup cap' : row.kind.startsWith('mail-cap:') ? `Global mail cap: ${row.kind.slice('mail-cap:'.length)}` : row.kind}</th><td>${row.count}</td><td>${localTimeShort(row.last_at, 'UTC')}</td></tr>`))}</tbody>
         </table>` : html`<div class="notice"><p>No signup or global mail caps were hit in the last 24 hours.</p><p class="actions"><a class="btn btn--text btn--sm" href="/settings/instance">Open Instance settings</a></p></div>`}
       </section>
       <section class="section" id="health-storage" aria-labelledby="health-storage-heading"><h2 id="health-storage-heading">Storage</h2>
@@ -179,7 +180,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <p>Unexpected errors with a time, a place, a sanitised code and stack frames only; no message text or reader data is stored. Kept for 14 days.</p>
         ${errorGroups.length ? html`<table class="table"><caption>Recorded errors by code</caption>
           <thead><tr><th scope="col">Code</th><th scope="col">Count</th><th scope="col">Last</th></tr></thead>
-          <tbody>${join(errorGroups.map(row => html`<tr><th scope="row">${row.code}</th><td class="num" data-label="Count">${row.count}</td><td data-label="Last">${localTime(row.last_at, 'UTC')}</td></tr>`))}</tbody>
+          <tbody>${join(errorGroups.map(row => html`<tr><th scope="row">${row.code}</th><td class="num" data-label="Count">${row.count}</td><td data-label="Last">${localTimeShort(row.last_at, 'UTC')}</td></tr>`))}</tbody>
         </table>` : html`<div class="notice"><p>No recorded errors in the last 24 hours.</p><p class="actions"><a class="btn btn--text btn--sm" href="/admin/accounts">Open accounts</a></p></div>`}
       </section>
       <section class="section" id="action-log" aria-labelledby="action-log-heading"><h2 id="action-log-heading">Action log</h2>
@@ -199,14 +200,14 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const totalPages = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
     const rows = result.rows.map(row => html`<tr>
       <th scope="row"><a href="/admin/accounts/${row.id}">${row.email}</a></th>
-      <td data-label="Created">${localTime(row.created_at, 'UTC')}</td>
-      <td data-label="Verified">${localTime(row.verified_at, 'UTC')}</td>
+      <td data-label="Created">${localTimeShort(row.created_at, 'UTC')}</td>
+      <td data-label="Verified">${localTimeShort(row.verified_at, 'UTC')}</td>
       <td data-label="Plan">${row.plan}</td>
       <td data-label="Billing status">${row.billing_status ?? 'Not available yet'}</td>
-      <td data-label="Last edition">${localTime(row.last_edition_at, 'UTC')}</td>
+      <td data-label="Last edition">${localTimeShort(row.last_edition_at, 'UTC')}</td>
       <td class="num" data-label="Workspaces">${row.workspaces}</td>
-      <td data-label="Status">${row.suspended_at ? html`Suspended ${localTime(row.suspended_at, 'UTC')}` : html`Active`}</td>
-      <td data-label="Last sign-in">${localTime(row.last_sign_in_at, 'UTC')}</td>
+      <td data-label="Status">${row.suspended_at ? html`Suspended ${localTimeShort(row.suspended_at, 'UTC')}` : html`Active`}</td>
+      <td data-label="Last sign-in">${localTimeShort(row.last_sign_in_at, 'UTC')}</td>
     </tr>`);
     return c.html(page('Accounts', html`${consoleNav('accounts')}${notices(flash)}
       ${q.pageError ? html`<div class="notice notice--err" role="alert"><p>${q.pageError}</p></div>` : html``}
@@ -280,21 +281,21 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       return html`<tr><th scope="row">${entry.label}</th><td data-label="Used">${used}</td><td data-label="Resets">${entry.daily ? 'Resets daily' : 'No daily reset'}</td></tr>`;
     });
     const runRows = view.runs.map(run => html`<tr>
-      <td data-label="Date">${localTime(run.created_at, 'UTC')}</td><td data-label="Status">${run.status}</td><td data-label="Steps">${run.steps.length ? run.steps.join(', ') : '—'}</td>
+      <td data-label="Date">${localTimeShort(run.created_at, 'UTC')}</td><td data-label="Status">${run.status}</td><td data-label="Steps">${run.steps.length ? run.steps.join(', ') : '—'}</td>
     </tr>`);
     return c.html(page(`Account ${account.email}`, html`${consoleNav('accounts')}${notices(flash)}
       <p><a href="/admin/accounts">Back to accounts</a></p>
       <section class="section" id="account-facts" aria-labelledby="account-facts-heading"><h2 id="account-facts-heading">Account</h2>
           <dl class="kv">
           <div><dt>Email</dt><dd>${account.email}</dd></div>
-          <div><dt>Created</dt><dd>${localTime(account.created_at, 'UTC')}</dd></div>
-          <div><dt>Verified</dt><dd>${account.verified_at ? localTime(account.verified_at, 'UTC') : 'Not verified'}</dd></div>
+          <div><dt>Created</dt><dd>${localTimeShort(account.created_at, 'UTC')}</dd></div>
+          <div><dt>Verified</dt><dd>${account.verified_at ? localTimeShort(account.verified_at, 'UTC') : 'Not verified'}</dd></div>
           <div><dt>Plan</dt><dd>${account.plan}</dd></div>
           <div><dt>Billing status</dt><dd>${account.billing_status ?? 'Not available yet'}</dd></div>
-          <div><dt>Last edition</dt><dd>${localTime(account.last_edition_at, 'UTC')}</dd></div>
+          <div><dt>Last edition</dt><dd>${localTimeShort(account.last_edition_at, 'UTC')}</dd></div>
           <div><dt>Workspaces</dt><dd>${account.workspaces}</dd></div>
-          <div><dt>Status</dt><dd>${account.suspended_at ? html`Suspended since ${localTime(account.suspended_at, 'UTC')}` : html`Active`}</dd></div>
-          <div><dt>Last sign-in</dt><dd>${localTime(account.last_sign_in_at, 'UTC')}</dd></div>
+          <div><dt>Status</dt><dd>${account.suspended_at ? html`Suspended since ${localTimeShort(account.suspended_at, 'UTC')}` : html`Active`}</dd></div>
+          <div><dt>Last sign-in</dt><dd>${localTimeShort(account.last_sign_in_at, 'UTC')}</dd></div>
         </dl>
       </section>
       <section class="section" id="suspend" aria-labelledby="suspend-heading"><h2 id="suspend-heading">${account.suspended_at ? 'Unsuspend' : 'Suspend'}</h2>
@@ -320,8 +321,8 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         </form>
       </section>
       <section class="section" id="usage" aria-labelledby="usage-heading"><h2 id="usage-heading">Usage</h2>
-        <p>Plan <strong>${view.usage.plan}</strong>. Today is ${view.usage.day} in ${view.usage.timezone}.
-          Daily limits reset ${localTime(view.usage.dayEnd, view.usage.timezone)}.</p>
+        <p>Plan <strong>${view.usage.plan}</strong>. Today is ${dayInWords(view.usage.day)} in ${view.usage.timezone}.
+          Daily limits reset ${localTimeShort(view.usage.dayEnd, view.usage.timezone)}.</p>
         <table class="table"><caption>Plan limits and usage</caption>
           <thead><tr><th scope="col">Limit</th><th scope="col">Used</th><th scope="col">Resets</th></tr></thead>
           <tbody>${join(usageRows)}</tbody></table>
@@ -411,9 +412,9 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const rows = entries.map(entry => html`<tr>
       <td data-label="Select"><label class="choice choice--plain"><input type="checkbox" form="invite-selected" name="entry[]" value="${entry.id}" aria-label="Select ${entry.email}" ${entry.confirmed_at ? html`` : html`disabled`}></label></td>
       <th scope="row">${entry.email}</th>
-      <td data-label="Added">${localTime(entry.created_at, 'UTC')}</td>
-      <td data-label="Confirmed">${entry.confirmed_at ? localTime(entry.confirmed_at, 'UTC') : 'Not confirmed'}</td>
-      <td data-label="Invited">${entry.invited_at ? localTime(entry.invited_at, 'UTC') : '—'}</td>
+      <td data-label="Added">${localTimeShort(entry.created_at, 'UTC')}</td>
+      <td data-label="Confirmed">${entry.confirmed_at ? localTimeShort(entry.confirmed_at, 'UTC') : 'Not confirmed'}</td>
+      <td data-label="Invited">${entry.invited_at ? localTimeShort(entry.invited_at, 'UTC') : '—'}</td>
       <td data-label="Remove"><form method="post" action="/admin/waitlist/remove">${hiddenCsrf(session)}
         <input type="hidden" name="id" value="${entry.id}">
         <button class="btn btn--danger btn--sm" aria-label="Remove ${entry.email}">Remove</button></form></td>
