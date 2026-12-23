@@ -13,7 +13,7 @@
     "@mozilla/readability": "^0.6.0",
     "fast-xml-parser": "^5.12.1",
     "graphile-worker": "^0.18.1",
-    "hono": "^4.13.24",
+    "hono": "^4.13.26",
     "jsdom": "^31.0.1",
     "kysely": "^0.29.9",
     "nodemailer": "10.6.7",
