@@ -22,6 +22,7 @@ import { sharedPrefetchEnabled } from '../instance/features.ts';
 import { loadPrefetchState } from '../prefetch/settings.ts';
 import { PREFETCH_OVERDUE_FALLBACK_MS, PREFETCH_STALE_RUN_MS, watchPrefetchSchedule } from '../prefetch/runner.ts';
 import { USER_AGENT } from '@lightcone-forest/schema';
+import { enqueueEditionMail } from '../mail/edition.ts';
 /** The bridge reaches the core on loopback, also when the core listens on every address (as in a container). */
 export function loopbackHost(host: string): string {
   return host === '0.0.0.0' ? '127.0.0.1' : host === '::' || host === '::1' ? '[::1]' : host;
@@ -190,6 +191,9 @@ export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:Pipeli
       await ctx.check();
       const result=await buildEditionForWorkspace(db,ctx.run.workspace_id,ctx.run.day,{waitMs:0,enrichConfig:await models(),check:ctx.check,signal:ctx.signal,
         linkSecret:config.linkSecret,publicBaseUrl:config.publicBaseUrl});
+      if (result?.editionId && result.storyCount > 0 && ctx.run.origin === 'schedule') {
+        await enqueueEditionMail(db, result.editionId);
+      }
       const over=result?.overLimit??0;
       const quotaNote = over ? ` ${plural(over,'item')} ${over===1?'was':'were'} left out over today's plan limits.` : '';
       return {status:result?'done':'skipped',message:(result?'Your edition is ready to read.':'No stories are available for this day.')+quotaNote,

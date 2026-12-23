@@ -246,6 +246,7 @@ page:
 | `LF_SMTP_REPLY_TO` | Reply-to address |
 | `LF_SMTP_ALLOW_SELF_SIGNED` | `1` allows a self-signed certificate from a loopback relay only |
 | `LF_MAIL_GLOBAL_HOURLY_LIMIT` | Most messages of one kind across all addresses per hour (default 100) |
+| `LF_MAIL_EDITION_HOURLY_LIMIT` | Most edition emails across all addresses per hour (default 1000; edition mail has its own cap) |
 
 Use **Test** on that page to send a short message to the instance admin's own address; it waits at
 most 15 seconds and reports "Test message sent." or what failed in plain words. The same test is
@@ -263,9 +264,11 @@ a send, its stale job lock is cleared when the core restarts (graphile-worker's 
 timeout is unchanged), and hourly maintenance turns rows left in `sending` for more than 15 minutes
 into `unknown` without sending. The same kind of message to
 one address is limited to five an hour, and each kind has a global hourly cap across all addresses
-(default 100, set under Settings → Instance or with `LF_MAIL_GLOBAL_HOURLY_LIMIT`). Failed or
-successful sends are recorded for 30 days as the recipient, kind, status, attempts, time and a
-sanitised error code only — never the subject, body, links or tokens. Tokens for one-time links are
+(default 100, set under Settings → Instance or with `LF_MAIL_GLOBAL_HOURLY_LIMIT`). Edition mail has
+its own hourly cap (default 1000, `LF_MAIL_EDITION_HOURLY_LIMIT`), sized for the whole user base
+sending once a day. Failed or successful sends are recorded for 30 days as the recipient, kind,
+status, attempts, time, sanitised error code and, for edition mail, the edition id only — never the
+subject, body, links or tokens. Tokens for one-time links are
 created at send time from a private random nonce on the send row and a subkey derived from
 `LF_LINK_SECRET`, reused by retries of the same send row, and stored only as a hash. The Message-ID
 uses a separate random value, so nothing in mail headers reveals token input.
@@ -339,6 +342,65 @@ What it accepts and keeps:
 The per-client connection limit needs the bridge to see real client addresses. Behind a proxy or a
 port forward that hides them, every sender looks like one client: raise
 `LF_INBOUND_MAX_CONNECTIONS_PER_CLIENT` in that case.
+### Editions by email
+
+A reader can choose to get each new scheduled edition by email. It is off by default and per
+account: **Settings → Edition settings → Editions by email** has **Send each new edition by email**,
+next to the edition and schedule settings. It needs a verified email address and mail to be set up;
+otherwise the box is shown disabled with the reason in plain words.
+
+The instance admin can turn edition mail off for everyone with **Settings → Instance → Editions by
+email** (`feature.edition_mail`, or `LF_EDITION_MAIL=off`). It defaults to on whenever mail is
+configured. Turning it off prevents queued edition mail from being sent too.
+
+A scheduled edition is sent when its build completes. Editions built by hand and editions with
+nothing in them are not sent. Each opted-in account gets at most one message per edition: a
+retried build or a re-run mail job does not send a second copy. The message is the `edition` mail
+kind; it uses the same job, retries and at-most-once send as other mail. The per-address limit
+still applies, and edition mail has its own hourly cap across all addresses (default 1000, set under
+**Settings → Instance → Mail** or `LF_MAIL_EDITION_HOURLY_LIMIT`). A permanent 5xx rejection for an
+address turns edition mail off for that account and **Edition settings** then shows why, with a
+button to turn it back on. Temporary failures retry as other mail does.
+
+What the message contains:
+
+- the lead stories in full: summary (or key points in bullet style), discussion, verified quotes,
+  reactions, theme links and feedback links;
+- "Among people you follow" when the edition has it;
+- "In brief": each section's headline, one line and source, plus a note with a link when items were
+  left for the web;
+- a link to the full edition on the web at the top and bottom;
+- for every story, signed **Like**, **Less like this** and **Why is this here?** links. They use the
+  existing signed feedback URLs; opening one shows the confirmation page and the vote is recorded
+  only on its POST;
+- a footer saying why the reader got the message, with links to unsubscribe and to the setting.
+
+Both parts are real: an inline-styled HTML part in the Broadsheet look (system serif stack, paper,
+ink and forest-green colours, hairline rules and letter-spaced section labels) and a plain-text part
+that reads on its own with bare URLs and each story's feedback links. There are no web fonts and no
+images. The HTML part stays under 100 KB on the largest demo edition; if a larger edition would go
+over, In brief is shortened first and the message says how many more items are on the web.
+
+There is no tracking of any kind: no pixels or images, no remote CSS or fonts, no redirects or link
+rewriting through the core, and no per-recipient parameters added to third-party URLs. The
+`Message-ID` is random, and nothing is logged about opens or clicks because nothing can see them.
+Edition mail carries `Auto-Submitted: auto-generated`, `List-Id`, `List-Unsubscribe` with an HTTPS
+URL and `List-Unsubscribe-Post: List-Unsubscribe=One-Click` (RFC 8058). For one-click unsubscribe to
+work at Gmail and Yahoo, the outbound mail provider must sign both `List-Unsubscribe` and
+`List-Unsubscribe-Post` with DKIM; check that your provider keeps those headers intact.
+
+The unsubscribe URL carries a signed token for the account and the `edition-mail` purpose, under a
+subkey of `LF_LINK_SECRET` with its own label. It stays valid while the account exists; rotating
+`LF_LINK_SECRET` invalidates it. A POST to that URL turns edition mail off at once without signing
+in, and a GET only shows a page with a button that does the same POST. The page works without
+JavaScript.
+
+What is stored and for how long: the opt-in flag and any permanent-rejection error code are on the
+account's `login_identity` row and live while the account exists; account deletion removes them.
+Which editions were sent, to which address and when is in `mail_send` (`kind = 'edition'` and the
+edition id), kept 30 days like other send records and deleted with the account. The edition's text
+passes through the outbound mail provider, which is a sub-processor listed for #32 in the privacy
+policy.
 
 ## Deleting and exporting an account
 
@@ -515,12 +577,15 @@ schedule, and new workspaces start with it on at 06:00 in their time zone. Exist
 not change. The admin keeps the instance-wide view. The first run is at the next scheduled time,
 not a slot before the workspace was created.
 
+Editions by email is on whenever mail is configured and can be turned off for everyone as an
+operator switch; see [Editions by email](#editions-by-email).
+
 Starter packs are on by default. Setting them to off hides them on Sources & feeds and Today and
 makes their add and remove routes refuse requests.
 
 Environment variables override the saved settings: `LF_SIGNUP` is `closed`, `waitlist`, or `open`;
-`LF_BILLING`, `LF_QUOTAS`, `LF_READER_SCHEDULES`, `LF_PACKS`, `LF_SHARED_PREFETCH`, and
-`LF_SEARCH_INDEXING` are `on` or `off`. Invalid
+`LF_BILLING`, `LF_QUOTAS`, `LF_READER_SCHEDULES`, `LF_PACKS`, `LF_SHARED_PREFETCH`,
+`LF_SEARCH_INDEXING`, and `LF_EDITION_MAIL` are `on` or `off`. Invalid
 values fail closed. The settings page identifies environment overrides. Changes to saved settings
 are recorded in the instance setting history.
 
@@ -596,6 +661,7 @@ limits are:
 | Verification resends per account | 60-second cooldown | Stored on `login_identity.last_verification_mail_at` |
 | Global signups per hour, all addresses | 100 | **Settings → Instance** or `LF_SIGNUP_GLOBAL_HOURLY_LIMIT`; 0 pauses signups |
 | Messages of one kind per hour, all addresses | 100 | Mail settings under **Settings → Instance** or `LF_MAIL_GLOBAL_HOURLY_LIMIT` |
+| Edition emails per hour, all addresses | 1000 | Mail settings under **Settings → Instance** or `LF_MAIL_EDITION_HOURLY_LIMIT` |
 
 A client-address limit answers with a plain page saying to try again later and when. IPv6 clients
 are keyed by their /64 prefix. The in-memory map drops expired entries and then the oldest entry

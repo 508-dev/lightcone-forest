@@ -1,40 +1,5 @@
-export function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-/**
- * An href-safe URL: only absolute http(s) URLs pass, everything else
- * (javascript:, data:, relative or malformed) becomes `fallback`. Escaping
- * alone does not neutralize a hostile scheme. Story URLs come from bridges,
- * which may be personal sources, so they are untrusted.
- */
-export function safeHref(url: string | null | undefined, fallback: string): string {
-  if (!url) return fallback;
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-export function domainOf(url: string): string {
-  try {
-    return new URL(url).hostname;
-  } catch {
-    return '';
-  }
-}
-
-/** Word count for the reading-time estimate (230 wpm) and the budget. */
-export function countWords(text: string): number {
-  return text.trim().split(/\s+/).filter(Boolean).length;
-}
+export { countWords, domainOf, escapeHtml, safeHref } from './text.ts';
+import { escapeHtml, safeHref, domainOf, countWords, reactionParts, redditQuoteUrl, hnCommentUrl, topicCountsText, socialLinkLabel } from './text.ts';
 
 export interface EditionQuote {
   author: string;
@@ -125,10 +90,6 @@ export interface EditionRenderInput {
   leftOut?: { count: number; href: string };
 }
 
-function commentUrl(commentId: string): string {
-  return `https://news.ycombinator.com/item?id=${escapeHtml(commentId)}`;
-}
-
 function renderArticle(lead: LeadStory, style: 'editorial' | 'bullets'): string {
   if (style === 'bullets' && lead.keyPoints.length > 0) {
     return `<ul>${lead.keyPoints.map((k) => `<li>${escapeHtml(k)}</li>`).join('')}</ul>`;
@@ -153,7 +114,6 @@ function voteLink([text, url, kind]: Vote, name: string): string {
   const label = name ? ` aria-label="${escapeHtml(name)}"` : '';
   return `<a class="vote${kind ? ` vote--${kind}` : ''}"${label} rel="noopener noreferrer" href="${escapeHtml(href)}">${escapeHtml(text)}</a>`;
 }
-
 /**
  * A group of vote links. Feed readers and email see "Like · Less like this"; the web reader draws the
  * group as quiet text and hides the separators.
@@ -198,9 +158,8 @@ export function renderLead(lead: LeadStory, style: 'editorial' | 'bullets', show
     out.push(`<p>${escapeHtml(lead.narrative)}</p>`);
   }
   for (const quote of (lead.isHn !== false || lead.isReddit) ? lead.quotes : []) {
-    const redditLink = /^https:\/\/www\.reddit\.com\/r\/[A-Za-z0-9_]{2,21}\/comments\/[a-z0-9]{1,32}\/$/.test(lead.discussionUrl) && /^t1_[a-z0-9]{1,32}$/.test(quote.commentId)
-      ? `${lead.discussionUrl}_/${quote.commentId.slice(3)}/` : '';
-    out.push(`<blockquote>${escapeHtml(quote.text)} — ${lead.isReddit ? linked('a commenter',redditLink) : `<a rel="noopener noreferrer" href="${commentUrl(quote.commentId)}">${escapeHtml(quote.author)}</a>`}</blockquote>`);
+    const redditLink = redditQuoteUrl(lead.discussionUrl, quote.commentId);
+    out.push(`<blockquote>${escapeHtml(quote.text)} — ${lead.isReddit ? linked('a commenter',redditLink) : `<a rel="noopener noreferrer" href="${escapeHtml(hnCommentUrl(quote.commentId))}">${escapeHtml(quote.author)}</a>`}</blockquote>`);
   }
 
   if (lead.reactions?.length) out.push(renderReactions(lead.reactions));
@@ -209,11 +168,8 @@ export function renderLead(lead: LeadStory, style: 'editorial' | 'bullets', show
   return out.join('\n');
 }
 
-const STANCE_PHRASE: Record<string, string> = { supportive: 'were mostly supportive', skeptical: 'were mostly skeptical',
-  mocking: 'mostly mocked it', mixed: 'were divided', informational: 'mostly shared the news' };
-
 function socialLink(link: SocialLink): string {
-  return linked(`@${link.handle}`, link.url ?? '');
+  return linked(socialLinkLabel(link), link.url ?? '');
 }
 
 /**
@@ -221,11 +177,9 @@ function socialLink(link: SocialLink): string {
  * verified quotes from public posts, each linked to its post.
  */
 export function renderReactions(reactions: RenderReaction[]): string {
-  const parts = reactions.map(r => {
-    const said = r.gist ?? `People you follow on ${r.network} ${STANCE_PHRASE[r.stance] ?? 'discussed it'}.`;
-    const lead = new RegExp(`\\b${r.network}\\b`, 'i').test(said) ? '' : `On ${escapeHtml(r.network)}: `;
+  const parts = reactionParts(reactions).map(r => {
     const quotes = r.quotes.map(q => ` “${escapeHtml(q.text)}” (${socialLink(q)})`).join('');
-    return `${lead}${escapeHtml(said)}${quotes}`;
+    return `${escapeHtml(r.prefix)}${escapeHtml(r.said)}${quotes}`;
   });
   return `<p>Reactions: ${parts.join(' ')}</p>`;
 }
@@ -236,8 +190,7 @@ export function renderTopics(topics: RenderTopic[]): string {
   const out = ['<h2>Among people you follow</h2>'];
   for (const t of topics) {
     out.push(`<h3>${escapeHtml(t.title)}</h3>`);
-    const counts = `${t.people} ${t.people === 1 ? 'person' : 'people'} you follow · ${t.posts} ${t.posts === 1 ? 'post' : 'posts'} · ${t.networks.join(', ')}`;
-    out.push(`<p>${escapeHtml(t.summary)} (${escapeHtml(counts)})</p>`);
+    out.push(`<p>${escapeHtml(t.summary)} (${escapeHtml(topicCountsText(t))})</p>`);
     if (t.links.length) out.push(`<ul>${t.links.map(l => `<li>${socialLink(l)}: ${escapeHtml(l.text)}</li>`).join('')}</ul>`);
     out.push(votes([['Like', t.likeHref], ['Less like this', t.lessHref, 'less'], ...(t.muteHref ? [['Mute this topic', t.muteHref, 'mute'] as Vote] : [])], t.title));
   }

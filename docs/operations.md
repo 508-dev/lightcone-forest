@@ -68,7 +68,11 @@ _dmarc.example.net.             TXT  "v=DMARC1; p=quarantine; rua=mailto:dmarc-r
 ```
 
 If the provider asks for a custom MAIL FROM or bounce domain, add the CNAME/TXT records it shows
-there too, and verify the sending domain in the provider before sending real mail. Check the
+there too, and verify the sending domain in the provider before sending real mail. For editions by
+email, make sure the provider signs `List-Unsubscribe` and `List-Unsubscribe-Post` with DKIM;
+Gmail and Yahoo require both to be DKIM-signed for one-click unsubscribe to work. Edition mail has
+its own hourly cap (`LF_MAIL_EDITION_HOURLY_LIMIT`, default 1000) separate from
+`LF_MAIL_GLOBAL_HOURLY_LIMIT`. Check the
 provider's tracking settings, send a test under **Settings → Instance → Mail** (or
 `lf-entrypoint lf mail test <address>`), and inspect the received source for pixels or rewritten
 links. Mail records live in `mail_send` for 30 days without message content, and account deletion

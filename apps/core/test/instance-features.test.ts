@@ -25,20 +25,20 @@ test('features use stored values and environment overrides, and audit changes', 
     host: '127.0.0.1', port: '2525', security: 'none', username: '', password: '',
     fromAddress: 'noreply@example.test', fromName: '', replyTo: '', allowSelfSigned: false,
   }, null, {});
-  assert.deepEqual((await features(t.systemDb, {})).values, { signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: false });
-  await saveFeatures(t.systemDb, { signup: 'waitlist', billing: true, quotas: true, reader_schedules: true, packs: false, shared_prefetch: true, search_indexing: true }, ws.userId);
-  assert.deepEqual((await features(t.systemDb, {})).values, { signup: 'waitlist', billing: true, quotas: true, reader_schedules: true, packs: false, shared_prefetch: true, search_indexing: true });
+  assert.deepEqual((await features(t.systemDb, {})).values, { signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: false, edition_mail: true });
+  await saveFeatures(t.systemDb, { signup: 'waitlist', billing: true, quotas: true, reader_schedules: true, packs: false, shared_prefetch: true, search_indexing: true, edition_mail: true }, ws.userId);
+  assert.deepEqual((await features(t.systemDb, {})).values, { signup: 'waitlist', billing: true, quotas: true, reader_schedules: true, packs: false, shared_prefetch: true, search_indexing: true, edition_mail: true });
   const overrides = await features(t.systemDb, { LF_SIGNUP: 'open', LF_BILLING: 'off', LF_QUOTAS: 'off', LF_READER_SCHEDULES: 'off', LF_PACKS: 'on', LF_SHARED_PREFETCH: 'off', LF_SEARCH_INDEXING: 'off' });
-  assert.deepEqual(overrides.values, { signup: 'open', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: false });
+  assert.deepEqual(overrides.values, { signup: 'open', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: false, edition_mail: true });
   assert.equal(overrides.environment.length, 7);
-  await saveFeatures(t.systemDb, { signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: false }, ws.userId,
+  await saveFeatures(t.systemDb, { signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: false, edition_mail: true }, ws.userId,
     { LF_SIGNUP: 'open', LF_BILLING: 'off', LF_QUOTAS: 'off', LF_READER_SCHEDULES: 'off', LF_PACKS: 'off', LF_SHARED_PREFETCH: 'off', LF_SEARCH_INDEXING: 'off' });
-  assert.deepEqual((await features(t.systemDb, {})).values, { signup: 'waitlist', billing: true, quotas: true, reader_schedules: true, packs: false, shared_prefetch: true, search_indexing: true });
+  assert.deepEqual((await features(t.systemDb, {})).values, { signup: 'waitlist', billing: true, quotas: true, reader_schedules: true, packs: false, shared_prefetch: true, search_indexing: true, edition_mail: true });
   assert.deepEqual((await features(t.systemDb, { LF_SIGNUP: 'invalid', LF_BILLING: 'invalid', LF_PACKS: 'invalid', LF_SHARED_PREFETCH: 'invalid', LF_SEARCH_INDEXING: 'invalid' })).values,
-    { signup: 'closed', billing: false, quotas: true, reader_schedules: true, packs: false, shared_prefetch: false, search_indexing: false });
+    { signup: 'closed', billing: false, quotas: true, reader_schedules: true, packs: false, shared_prefetch: false, search_indexing: false, edition_mail: true });
   const history = await sql<{ n: number }>`select count(*)::int as n from instance_setting_change where user_id=${ws.userId} and key like 'feature.%'`.execute(t.systemDb);
-  assert.equal(history.rows[0]!.n, 7);
-  await saveFeatures(t.systemDb, { signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: false }, ws.userId);
+  assert.equal(history.rows[0]!.n, 8);
+  await saveFeatures(t.systemDb, { signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: false, edition_mail: true }, ws.userId);
   await sql`update app_user set is_admin = false where id = ${ws.userId}`.execute(t.systemDb);
 });
 
@@ -75,24 +75,24 @@ test('new workspace defaults, reader schedule isolation, and model privacy', asy
   assert.equal((await listSchedules(t.systemDb, reader.workspaceId))[0]!.local_time, '07:30');
   assert.equal((await listSchedules(t.systemDb, newer.workspaceId))[0]!.local_time, '06:00');
   assert.equal((await reader.browser.post('/settings/schedule', { workspace: newer.workspaceId, time: '09:00' }, reader.csrf)).status, 403);
-  const overrides = { LF_SIGNUP: 'open', LF_BILLING: 'on', LF_QUOTAS: 'on', LF_READER_SCHEDULES: 'off', LF_PACKS: 'off', LF_SHARED_PREFETCH: 'off', LF_SEARCH_INDEXING: 'off' };
+  const overrides = { LF_SIGNUP: 'open', LF_BILLING: 'on', LF_QUOTAS: 'on', LF_READER_SCHEDULES: 'off', LF_PACKS: 'off', LF_SHARED_PREFETCH: 'off', LF_SEARCH_INDEXING: 'off', LF_EDITION_MAIL: 'off' };
   const previous = Object.fromEntries(Object.keys(overrides).map(key => [key, process.env[key]]));
   try {
     Object.assign(process.env, overrides);
     const html = await admin.browser.get('/settings/instance');
     const dom = new JSDOM(html);
     try {
-      for (const key of ['signup', 'billing', 'quotas', 'reader_schedules', 'packs', 'shared_prefetch', 'search_indexing']) {
+      for (const key of ['signup', 'billing', 'quotas', 'reader_schedules', 'packs', 'shared_prefetch', 'search_indexing', 'edition_mail']) {
         assert.equal((dom.window.document.querySelector(`#${key}`) as HTMLSelectElement).disabled, true);
       }
-      for (const [key, expected] of Object.entries({ signup: 'open', billing: 'on', quotas: 'on', reader_schedules: 'off', packs: 'off', shared_prefetch: 'off', search_indexing: 'off' })) {
+      for (const [key, expected] of Object.entries({ signup: 'open', billing: 'on', quotas: 'on', reader_schedules: 'off', packs: 'off', shared_prefetch: 'off', search_indexing: 'off', edition_mail: 'off' })) {
         assert.equal((dom.window.document.querySelector(`#${key}`) as HTMLSelectElement).value, expected);
       }
     }
     finally { dom.window.close(); }
     for (const key of Object.keys(overrides)) assert.ok(html.includes(`Set by the environment (${key})`));
     await admin.browser.post('/settings/instance', { signup: 'closed', billing: 'off', quotas: 'off', reader_schedules: 'off', packs: 'on', shared_prefetch: 'off', search_indexing: 'off' }, admin.csrf);
-    assert.deepEqual((await features(t.systemDb, {})).values, { signup: 'closed', billing: false, quotas: false, reader_schedules: true, packs: true, shared_prefetch: false, search_indexing: false });
+    assert.deepEqual((await features(t.systemDb, {})).values, { signup: 'closed', billing: false, quotas: false, reader_schedules: true, packs: true, shared_prefetch: false, search_indexing: false, edition_mail: true });
   } finally {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;

@@ -4,13 +4,12 @@ import { DEFAULT_TIME, latestPastSlot } from '../schedule.ts';
 import { quotasFeatureValue } from '../quotas.ts';
 import { resolveMailSettings } from '../mail/settings.ts';
 
-export const FEATURE_KEYS = ['signup', 'billing', 'quotas', 'reader_schedules', 'packs', 'shared_prefetch', 'search_indexing'] as const;
+export const FEATURE_KEYS = ['signup', 'billing', 'quotas', 'reader_schedules', 'packs', 'shared_prefetch', 'search_indexing', 'edition_mail'] as const;
 export type FeatureKey = typeof FEATURE_KEYS[number];
-export interface Features { signup: 'closed' | 'waitlist' | 'open'; billing: boolean; quotas: boolean; reader_schedules: boolean; packs: boolean; shared_prefetch: boolean; search_indexing: boolean }
-export const FEATURE_DEFAULTS: Features = { signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: false };
+export interface Features { signup: 'closed' | 'waitlist' | 'open'; billing: boolean; quotas: boolean; reader_schedules: boolean; packs: boolean; shared_prefetch: boolean; search_indexing: boolean; edition_mail: boolean }
+export const FEATURE_DEFAULTS: Features = { signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: false, edition_mail: true };
 export const FEATURE_ENV: Record<FeatureKey, string> = {
-  signup: 'LF_SIGNUP', billing: 'LF_BILLING', quotas: 'LF_QUOTAS', reader_schedules: 'LF_READER_SCHEDULES', packs: 'LF_PACKS', shared_prefetch: 'LF_SHARED_PREFETCH', search_indexing: 'LF_SEARCH_INDEXING',
-
+  signup: 'LF_SIGNUP', billing: 'LF_BILLING', quotas: 'LF_QUOTAS', reader_schedules: 'LF_READER_SCHEDULES', packs: 'LF_PACKS', shared_prefetch: 'LF_SHARED_PREFETCH', search_indexing: 'LF_SEARCH_INDEXING', edition_mail: 'LF_EDITION_MAIL',
 };
 
 /** Whether search engines and crawlers may index this instance. Off (deny) by default. */

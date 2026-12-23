@@ -4,12 +4,16 @@ import type { Database, MailSend } from '../db/types.ts';
 import { withLegacyEnv } from '../env.ts';
 import { createLinkToken } from '../login-auth.ts';
 import { hashToken } from '../tokens.ts';
-import { PASSWORD_RESET_TOKEN_HOURS, VERIFY_TOKEN_HOURS, WAITLIST_TOKEN_HOURS, waitlistRemovalUrl } from '../signup/tokens.ts';
+import { PASSWORD_RESET_TOKEN_HOURS, WAITLIST_TOKEN_HOURS, VERIFY_TOKEN_HOURS, waitlistRemovalUrl } from '../signup/tokens.ts';
+import { features } from '../instance/features.ts';
+import type { EditionRenderInput } from '../edition/render.ts';
+import { editionDataHasContent, renderEditionEmail } from './edition-render.ts';
+import { editionUnsubscribeUrl, linkSecretFromEnv } from './edition-tokens.ts';
 
 /** Every kind of mail the module can send. Adding a kind means adding it here and in the dispatcher. */
 export const MAIL_KINDS = [
   'test', 'one-time-link', 'verification', 'password-reset', 'account-exists',
-  'waitlist-confirm', 'waitlist-invite', 'waitlist-removal',
+  'waitlist-confirm', 'waitlist-invite', 'waitlist-removal', 'edition',
 ] as const;
 export type MailKind = typeof MAIL_KINDS[number];
 
@@ -19,6 +23,7 @@ export interface MailJobPayload {
   /** Ids only; never a token, password or reader content. */
   userId?: string;
   waitlistEntryId?: string;
+  editionId?: string;
 }
 
 export interface MailMessageContent {
@@ -42,6 +47,8 @@ export interface MailRenderContext {
   payload: MailJobPayload;
   publicBaseUrl: string;
   env: NodeJS.ProcessEnv;
+  /** Sender domain for List-Id (from the configured from address). */
+  senderDomain?: string;
 }
 
 /** A known, deterministic rendering problem; anything else from rendering is treated as transient. */
@@ -265,6 +272,44 @@ export async function renderMailContent(kind: MailKind, context: MailRenderConte
     }
     case 'waitlist-removal':
       return { content: waitlistRemovalContent() };
+    case 'edition': {
+      const editionId = typeof context.payload.editionId === 'string' ? context.payload.editionId : context.send.edition_id;
+      const userId = typeof context.payload.userId === 'string' ? context.payload.userId : context.send.user_id;
+      if (!editionId || !userId) throw new MailRenderError('Edition mail needs an edition and an account id.');
+      if (!(await features(context.db, context.env)).values.edition_mail) throw new MailRenderError('Edition mail is turned off.');
+      const row = (await sql<{
+        id: string; period: string; title: string | null; data: EditionRenderInput | null;
+        email: string; verified: Date | null; disabled: Date | null; enabled: boolean; error_code: string | null;
+      }>`
+        select e.id, e.period, e.title, e.data, l.email, l.email_verified_at as verified,
+          l.disabled_at as disabled, l.edition_mail_enabled as enabled, l.edition_mail_error_code as error_code
+        from edition e join login_identity l on l.user_id::text = ${userId}
+        where e.id::text = ${editionId}
+      `.execute(context.db)).rows[0];
+      if (!row || row.disabled || !row.verified || !row.enabled || row.error_code) {
+        throw new MailRenderError('The account is not set up for edition mail.');
+      }
+      const data = row.data;
+      if (!data || typeof data !== 'object' || !Array.isArray(data.leads)) throw new MailRenderError('The edition cannot be emailed.');
+      if (!editionDataHasContent(data)) throw new MailRenderError('The edition is empty.');
+      const editionUrl = pageUrl(context.publicBaseUrl, `/editions/${row.id}`);
+      const unsubscribeUrl = editionUnsubscribeUrl(context.publicBaseUrl, linkSecretFromEnv(context.env), userId);
+      const settingsUrl = pageUrl(context.publicBaseUrl, '/settings/edition#edition-mail');
+      const rendered = renderEditionEmail({
+        editionId: row.id, day: row.period, title: row.title, data,
+        editionUrl, unsubscribeUrl, settingsUrl,
+      });
+      let domain = context.senderDomain;
+      if (!domain) {
+        try { domain = new URL(context.publicBaseUrl).hostname; } catch { domain = 'localhost'; }
+      }
+      const headers = {
+        'List-Unsubscribe': `<${unsubscribeUrl}>`,
+        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        'List-Id': `Lightcone Forest <editions.${domain}>`,
+      };
+      return { content: { subject: rendered.subject, text: rendered.text, html: rendered.html, headers, autoSubmitted: true } };
+    }
     default: {
       const never: never = kind;
       throw new MailRenderError(`Unknown mail kind: ${String(never)}`);
