@@ -3,14 +3,19 @@ import type { Database } from '../db/types.ts';
 import { DEFAULT_TIME, latestPastSlot } from '../schedule.ts';
 import { quotasFeatureValue } from '../quotas.ts';
 
-export const FEATURE_KEYS = ['signup', 'billing', 'quotas', 'reader_schedules', 'packs', 'shared_prefetch'] as const;
+export const FEATURE_KEYS = ['signup', 'billing', 'quotas', 'reader_schedules', 'packs', 'shared_prefetch', 'search_indexing'] as const;
 export type FeatureKey = typeof FEATURE_KEYS[number];
-export interface Features { signup: 'closed' | 'waitlist' | 'open'; billing: boolean; quotas: boolean; reader_schedules: boolean; packs: boolean; shared_prefetch: boolean }
-export const FEATURE_DEFAULTS: Features = { signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false };
+export interface Features { signup: 'closed' | 'waitlist' | 'open'; billing: boolean; quotas: boolean; reader_schedules: boolean; packs: boolean; shared_prefetch: boolean; search_indexing: boolean }
+export const FEATURE_DEFAULTS: Features = { signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: false };
 export const FEATURE_ENV: Record<FeatureKey, string> = {
-  signup: 'LF_SIGNUP', billing: 'LF_BILLING', quotas: 'LF_QUOTAS', reader_schedules: 'LF_READER_SCHEDULES', packs: 'LF_PACKS', shared_prefetch: 'LF_SHARED_PREFETCH',
+  signup: 'LF_SIGNUP', billing: 'LF_BILLING', quotas: 'LF_QUOTAS', reader_schedules: 'LF_READER_SCHEDULES', packs: 'LF_PACKS', shared_prefetch: 'LF_SHARED_PREFETCH', search_indexing: 'LF_SEARCH_INDEXING',
 
 };
+
+/** Whether search engines and crawlers may index this instance. Off (deny) by default. */
+export async function searchIndexingEnabled(db: Kysely<Database>, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  return (await features(db, env)).values.search_indexing;
+}
 
 function valid(key: FeatureKey, value: unknown): boolean {
   return key === 'signup' ? value === 'closed' || value === 'waitlist' || value === 'open' : typeof value === 'boolean';

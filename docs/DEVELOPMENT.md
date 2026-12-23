@@ -1074,6 +1074,7 @@ Hono app and fails if a route is neither in `SCREENSHOT_TARGETS` nor listed in
 | `LF_JOBS`              | unset (`off` starts the core without its job runner) |
 | `LF_PACKS`             | unset (`on` or `off`; overrides the Starter packs instance setting, default on) |
 | `LF_SHARED_PREFETCH`   | unset (feature `shared_prefetch`; `on` or `off`) |
+| `LF_SEARCH_INDEXING`   | unset (feature `search_indexing`; `on` or `off`, default off) |
 | `LF_PREFETCH_MODEL_SHARE` | `50` (percent of model slots for the background job) |
 | `LF_PREFETCH_CHAT_RPM` / `LF_PREFETCH_EMBEDDING_RPM` | `60` each (background job requests per minute) |
 | `LF_PUBLIC_BASE_URL`   | `http://127.0.0.1:47801` |

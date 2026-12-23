@@ -14,6 +14,8 @@ import { renderMetrics } from '../operations/metrics.ts';
 import { recordErrorSafely, routePlace } from '../operations/errors.ts';
 import { clientAddress, equal, isLoopbackAddress } from './ui/protection.ts';
 import { withLegacyEnv } from '../env.ts';
+import { searchIndexingEnabled } from '../instance/features.ts';
+import { withSearchIndexing } from './ui/html.ts';
 
 export interface CreateAppOptions {
   /** Whether this process is expected to run jobs and hold the runner lease. Defaults to LF_JOBS !== 'off'. */
@@ -40,7 +42,22 @@ function metricsAccessAllowed(c: Context, publicBaseUrl: string): boolean {
 export function createApp(ctx: AppContext, uiFeedDeps: SocialDeps = {}, imapDeps: UiOptions = {}, options: CreateAppOptions = {}): Hono {
   const app = new Hono();
   const expectsJobs = options.expectsJobs ?? (withLegacyEnv(process.env).LF_JOBS !== 'off');
-  app.use('*', async (c, next) => { c.header('X-Content-Type-Options', 'nosniff'); await next(); });
+  const searchingAllowsIndexing = async () => {
+    try { return await searchIndexingEnabled(ctx.systemDb); } catch { return false; }
+  };
+  app.use('*', async (c, next) => {
+    c.header('X-Content-Type-Options', 'nosniff');
+    const allowed = await searchingAllowsIndexing();
+    if (!allowed) c.header('X-Robots-Tag', 'noindex, nofollow');
+    await withSearchIndexing(allowed, () => next());
+    // Handlers that return a raw Response discard headers set before next().
+    c.res.headers.set('X-Content-Type-Options', 'nosniff');
+    if (!allowed) c.res.headers.set('X-Robots-Tag', 'noindex, nofollow');
+  });
+  app.get('/robots.txt', async (c) => {
+    if (await searchingAllowsIndexing()) return c.notFound();
+    return c.text('User-agent: *\nDisallow: /\n', 200, { 'content-type': 'text/plain; charset=utf-8' });
+  });
   app.get('/healthz', (c) => c.json({ ok: true }));
   app.get('/readyz', async (c) => {
     const result = await checkReadiness(ctx.systemDb, { expectsJobs });

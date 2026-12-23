@@ -297,6 +297,7 @@ export const EXCLUDED_ROUTES: Readonly<Record<string, string>> = {
   '/healthz': 'JSON liveness probe, not an HTML UI page.',
   '/readyz': 'JSON readiness probe, not an HTML UI page.',
   '/metrics': 'Prometheus text metrics endpoint, not an HTML UI page.',
+  '/robots.txt': 'Plain-text crawler opt-out (or a 404 when indexing is allowed), not an HTML UI page.',
   '/static/app.css': 'Static CSS asset, not an HTML UI page.',
   '/static/app.js': 'Static client script asset, not an HTML UI page.',
   '/feeds/:token/editions.atom': 'Atom XML feed for feed readers, not an HTML UI page.',
