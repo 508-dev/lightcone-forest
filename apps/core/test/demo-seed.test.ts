@@ -266,18 +266,19 @@ describe('demo seed (#8)', () => {
         [DEMO_ACCOUNTS.sourced.email, ['Make your first edition']],
         [DEMO_ACCOUNTS.unverified.email, ['Verify your email address']],
         [DEMO_ACCOUNTS.partial.email, ['Ready with warnings']],
-        [DEMO_ACCOUNTS.stale.email, ['Latest edition · Tuesday 15 December']],
-        [DEMO_ACCOUNTS.running.email, ['Building Friday’s edition', 'Earlier edition']],
-        [DEMO_ACCOUNTS.failed.email, ['Couldn’t finish Friday’s edition', 'Earlier edition']],
-        [DEMO_ACCOUNTS.stopped.email, ['Stopped building Friday’s edition', 'Earlier edition']],
+        [DEMO_ACCOUNTS.stale.email, ['Latest edition', 'Tuesday 15 December 2026']],
+        [DEMO_ACCOUNTS.running.email, ['Building Friday’s edition', 'Friday 18 December 2026 · Started 22:20', 'Earlier edition']],
+        [DEMO_ACCOUNTS.failed.email, ['Couldn’t finish Friday’s edition', 'Started 21:30 · Finished 21:36', 'Earlier edition']],
+        [DEMO_ACCOUNTS.stopped.email, ['Stopped building Friday’s edition', 'Started 21:40 · Finished 21:43', 'Earlier edition']],
       ] as const) {
         const b = new Browser(app, origin);
         await signIn(b, email);
         const res = await b.request('/today');
         assert.equal(res.status, 200, `expected 200 on /today for ${email}`);
         const body = await res.text();
+        const plain = body.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
         for (const needle of needles) {
-          assert.ok(body.includes(needle), `expected "${needle}" on /today for ${email}`);
+          assert.ok(plain.includes(needle), `expected "${needle}" on /today for ${email}`);
         }
       }
 
