@@ -44,7 +44,10 @@ test('devices create ingest-only hashed tokens, show once, confirm and revoke', 
   assert.equal((await b.browser.request(path)).status, 404);
   assert.equal((await b.browser.post(path, {}, field(await b.browser.get('/devices'), 'csrf'))).status, 404);
   assert.equal((await a.browser.post(path, {}, 'wrong')).status, 403);
-  assert.match(await a.browser.get(path), /Confirm revoke/); assert.ok(await resolveToken(t.systemDb, token));
+  const confirm = await a.browser.get(path);
+  assert.match(confirm, /<h1 class="page-title">Revoke this device\?<\/h1>/);
+  assert.match(confirm, /<dt>Device<\/dt><dd>Firefox &lt;desktop&gt;<\/dd>/);
+  assert.match(confirm, /Confirm revoke/); assert.ok(await resolveToken(t.systemDb, token));
   assert.equal((await a.browser.post(path, {}, csrf)).status, 303);
   assert.equal(await resolveToken(t.systemDb, token), null);
   assert.equal((await sql`select id from api_token where id=${row.id}`.execute(t.systemDb)).rows.length, 1);

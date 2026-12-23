@@ -92,3 +92,20 @@ test('hosted mode hides model settings from readers and keeps them for the insta
   assert.match(adminSettings, /href="\/settings\/schedule"/);
   assert.match(adminSettings, /href="\/settings\/instance"/);
 });
+
+test('legacy POST endpoints keep working after the moves', async () => {
+  await sql`insert into instance_setting(key,value) values ('feature.reader_schedules','true'::jsonb)
+    on conflict (key) do update set value=excluded.value`.execute(t.systemDb);
+  const reader = await account('Legacy POST reader');
+  const device = await reader.browser.post('/devices', { name: 'Legacy device' }, reader.csrf);
+  assert.equal(device.status, 200);
+  assert.match(await device.text(), /id="device-token"/);
+  for (const path of ['/feed-reader', '/sources/feed-reader']) {
+    const created = await reader.browser.post(path, { name: `Legacy reader ${path}` }, reader.csrf);
+    assert.equal(created.status, 200, path);
+    assert.match(await created.text(), /id="atom-url"/, path);
+  }
+  const schedule = await reader.browser.post('/settings/my-schedule', { enabled: '1', time: '06:30' }, reader.csrf);
+  assert.equal(schedule.status, 303);
+  assert.equal(schedule.headers.get('location'), '/settings/delivery#my-schedule');
+});

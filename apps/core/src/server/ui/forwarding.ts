@@ -104,14 +104,14 @@ export function forwardingRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
   app.get('/newsletters/forwarding/rotate', async c => {
     const view = await ctx.actions.forwardingView(c.get('session'));
     if (!view?.address) return c.redirect('/sources/newsletters#forwarding', 303);
-    return confirmPage(c, view, `Replace forwarding address ${view.address}?`,
+    return confirmPage(c, view, 'Replace your forwarding address?',
       html`The new address works at once and this one stops at once. Update the forwarding filter in your mail, or newsletters will not arrive.`,
       '/newsletters/forwarding/rotate', 'Make a new address', 'Keep this address');
   });
   app.get('/newsletters/forwarding/disable', async c => {
     const view = await ctx.actions.forwardingView(c.get('session'));
     if (!view?.address) return c.redirect('/sources/newsletters#forwarding', 303);
-    return confirmPage(c, view, `Turn off forwarding for ${view.address}?`,
+    return confirmPage(c, view, 'Turn off forwarding?',
       html`This deletes the address and its recent messages, and it stops working at once. Newsletters already in your editions stay.`,
       '/newsletters/forwarding/disable', 'Turn off forwarding', 'Keep forwarding on');
   });

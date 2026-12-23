@@ -51,7 +51,8 @@ export function devicesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const session = c.get('session');
     const device = (await devices(session)).find(d => d.id === c.req.param('id'));
     if (!device) throw new UiNotFound();
-    return c.html(page(`Revoke ${device.name}?`, html`<div class="confirm"><p>This device will no longer be able to connect.</p>
+    return c.html(page('Revoke this device?', html`<div class="confirm"><p>This device will no longer be able to connect.</p>
+      <dl class="kv"><div><dt>Device</dt><dd>${device.name}</dd></div></dl>
       <form data-swap="#main" method="post">${hiddenCsrf(session)}<button class="btn btn--danger">Confirm revoke</button></form><a class="btn btn--text" href="/sources/devices">Cancel</a></div>`, session, false, 'narrow'));
   });
   app.post('/devices/:id/revoke', async c => {

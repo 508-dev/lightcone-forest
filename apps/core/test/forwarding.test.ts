@@ -619,8 +619,8 @@ test('replacing and turning off ask first, name the address, and a refusal chang
   const a = await reader('Forwarding confirm');
   const before = /<code id="forwarding-address">([^<]+)<\/code>/.exec(await a.browser.get('/sources/newsletters'))![1]!;
   for (const [path, title, danger] of [
-    ['rotate', `Replace forwarding address ${before}?`, 'Make a new address'],
-    ['disable', `Turn off forwarding for ${before}?`, 'Turn off forwarding'],
+    ['rotate', 'Replace your forwarding address?', 'Make a new address'],
+    ['disable', 'Turn off forwarding?', 'Turn off forwarding'],
   ] as const) {
     const page = await a.browser.get(`/newsletters/forwarding/${path}`);
     assert.match(page, new RegExp(`<h1 class="page-title">${title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</h1>`));

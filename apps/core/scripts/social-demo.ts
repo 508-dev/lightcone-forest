@@ -177,7 +177,7 @@ async function http(path: string, form?: Record<string, string>): Promise<{ stat
   return { status: response.status, location: response.headers.get('location'), text: await response.text() };
 }
 const csrfOf = (page: string) => /name="csrf" value="([^"]+)"/.exec(page)?.[1] ?? '';
-const flashOf = (page: string) => strip(/<p class="notice" role="status">([\s\S]*?)<\/p>/.exec(page)?.[1] ?? /<section class="errors"[\s\S]*?<ul>([\s\S]*?)<\/ul>/.exec(page)?.[1] ?? '');
+const flashOf = (page: string) => strip(/<div class="notice notice--ok"[^>]*>\s*<p>([\s\S]*?)<\/p>/.exec(page)?.[1] ?? /<div class="notice"[^>]*>\s*<p>([\s\S]*?)<\/p>/.exec(page)?.[1] ?? /<section class="errors"[\s\S]*?<ul>([\s\S]*?)<\/ul>/.exec(page)?.[1] ?? '');
 async function post(path: string, form: Record<string, string>, csrf: string, limited = true) {
   if (limited) await spend();
   const response = await http(path, { ...form, csrf });
@@ -210,11 +210,11 @@ try {
   log(`   signed in through the setup link → ${signedIn.status} ${signedIn.location}`);
 
   log('3. Connect both accounts through the UI');
-  let sources = (await http('/sources')).text; const csrf = csrfOf(sources);
+  let sources = (await http('/sources/social')).text; const csrf = csrfOf(sources);
   log(`   connect forms shown: ${/action="\/social\/connect\/bluesky"/.test(sources) && /action="\/social\/connect\/mastodon"/.test(sources)}`);
   await post('/social/connect/bluesky', { identity: 'alice.example.test', secret: APP_PASSWORD }, csrf);
   sources = await post('/social/connect/mastodon', { identity: 'https://social.example.test', secret: MASTODON_TOKEN }, csrf);
-  const accounts = Object.fromEntries([...sources.matchAll(/<h3>(Bluesky|Mastodon)<\/h3>[\s\S]*?action="\/social\/([0-9a-f-]{36})\/fetch"/g)].map(m => [m[1]!, m[2]!]));
+  const accounts = Object.fromEntries([...sources.matchAll(/<span class="manage-row__name">(Bluesky|Mastodon)<\/span>[\s\S]*?action="\/social\/([0-9a-f-]{36})\/fetch"/g)].map(m => [m[1]!, m[2]!]));
   const bsky = accounts.Bluesky!, mastodon = accounts.Mastodon!;
   for (const line of sources.match(/Connected as [^<]+/g) ?? []) log(`   ${strip(line)}`);
 
@@ -229,16 +229,18 @@ try {
   await post(`/social/${mastodon}/add`, { kind: 'list', input: /name="input" value="([^"]+)"/.exec(mastoLists)![1]! }, csrf);
   sources = await post(`/social/${mastodon}/add`, { kind: 'hashtag', input: '#FediScience' }, csrf);
   await save('01-sources-connected.html', sources);
-  for (const h of sources.match(/<h4>[^<]+<\/h4>\s*<p>[^<]+/g) ?? []) log(`   feed: ${strip(h)}`);
+  for (const m of sources.matchAll(/<li class="manage-row">\s*<div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">([^<]+)<\/span>([\s\S]*?)<\/div><div class="manage-row__value">([\s\S]*?)<\/div>/g)) log(`   feed: ${strip(m[1]!)} ${strip(m[2]!)} · ${strip(m[3]!)}`);
 
   log('5. Fetch now');
   await post(`/social/${bsky}/fetch`, {}, csrf);
   sources = await post(`/social/${mastodon}/fetch`, {}, csrf);
   await save('03-sources-after-fetch.html', sources);
-  const area = /<h2>Social accounts<\/h2>[\s\S]*?<\/section>/.exec(sources)?.[0] ?? '';
-  for (const block of area.split(/<article class="feed">/).slice(1)) {
-    log(`   ${strip(/<p>([^<]*(?:Connected|Disconnected)[^<]*)<\/p>/.exec(block)?.[1] ?? '')} · ${strip(/<p>(Last fetched[^<]*)<\/p>/.exec(block)?.[1] ?? '')}`);
-    for (const m of block.matchAll(/<h4>([^<]+)<\/h4>\s*<p>([^<]+)<\/p>/g)) log(`     ${strip(m[1]!)}: ${strip(m[2]!)}`);
+  const area = /<h2[^>]*>Social accounts<\/h2>[\s\S]*?<\/section>/.exec(sources)?.[0] ?? '';
+  for (const block of area.split(/<li class="manage-row social-account">/).slice(1)) {
+    const network = /<span class="manage-row__name">(Bluesky|Mastodon)<\/span>/.exec(block)?.[1] ?? '';
+    const handle = /<span>@([^<]+)<\/span>/.exec(block)?.[1] ?? '';
+    log(`   ${network} @${handle}: ${strip(/<p>([^<]*(?:Connected|Disconnected)[^<]*)<\/p>/.exec(block)?.[1] ?? '')} · ${strip(/<span>(Last fetched[^<]*)<\/span>/.exec(block)?.[1] ?? '')}`);
+    for (const m of block.matchAll(/<span class="manage-row__name">([^<]+)<\/span>[\s\S]*?<span>([^<]*posts in the last 7 days)<\/span>/g)) log(`     ${strip(m[1]!)}: ${strip(m[2]!)}`);
   }
 
   log('6. loadSocialWindow (v6 input) for today in UTC');
