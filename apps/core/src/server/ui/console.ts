@@ -137,27 +137,27 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         ${queue.rows.length ? html`<table class="table"><caption>Waiting jobs by task</caption>
           <thead><tr><th scope="col">Task</th><th scope="col">Waiting</th><th scope="col">Oldest waiting</th></tr></thead>
           <tbody>${join(queue.rows.map(row => html`<tr><th scope="row">${row.task}</th><td class="num" data-label="Waiting">${row.waiting}</td><td data-label="Oldest waiting">${localTime(row.oldest_at, 'UTC')}</td></tr>`))}</tbody>
-        </table>` : html`<p>No waiting jobs.</p>`}
+        </table>` : html`<div class="notice"><p>No waiting jobs.</p><p class="actions"><a class="btn btn--text btn--sm" href="/admin/accounts">Open accounts</a></p></div>`}
         <p>Oldest waiting job: ${queue.oldest ? html`${queue.oldest.task}, waiting since ${localTime(queue.oldest.at, 'UTC')}` : html`none`}.</p>
       </section>
       <section class="section" id="health-runs" aria-labelledby="health-runs-heading"><h2 id="health-runs-heading">Runs in the last 24 hours</h2>
         ${runs.length ? html`<table class="table"><caption>Pipeline runs by status</caption>
           <thead><tr><th scope="col">Status</th><th scope="col">Runs</th></tr></thead>
           <tbody>${join(runs.map(row => html`<tr><th scope="row">${row.status}</th><td class="num" data-label="Runs">${row.count}</td></tr>`))}</tbody>
-        </table>` : html`<p>No runs in the last 24 hours.</p>`}
+        </table>` : html`<div class="notice"><p>No runs in the last 24 hours.</p><p class="actions"><a class="btn btn--text btn--sm" href="/admin/accounts">Open accounts</a></p></div>`}
       </section>
       <section class="section" id="health-feeds" aria-labelledby="health-feeds-heading"><h2 id="health-feeds-heading">Feeds</h2>
         <p>${feeds.failing} failing, ${feeds.paused} paused.</p>
         <p>Shared feed hosts (personal feed URLs and hosts are never shown). A host is named only when at least 3 workspaces
           follow a source on it, or when it was reached through Hacker News; other hosts are counted only:</p>
-        ${namedHosts.length ? html`<ul>${join(namedHosts.map(host => html`<li>${host.host}</li>`))}</ul>` : hostRows.length ? html`<p>No named shared feed hosts.</p>` : html`<p>No shared feed hosts.</p>`}
+        ${namedHosts.length ? html`<ul>${join(namedHosts.map(host => html`<li>${host.host}</li>`))}</ul>` : html`<div class="notice"><p>${hostRows.length ? 'No named shared feed hosts.' : 'No shared feed hosts.'}</p><p class="actions"><a class="btn btn--text btn--sm" href="/settings/instance">Open Instance settings</a></p></div>`}
         ${otherHostCount ? html`<p>${otherHostCount} other host${otherHostCount === 1 ? '' : 's'}.</p>` : html``}
       </section>
       <section class="section" id="health-models" aria-labelledby="health-models-heading"><h2 id="health-models-heading">Model errors in the last 24 hours</h2>
         ${errors.length ? html`<table class="table"><caption>Model errors by code</caption>
           <thead><tr><th scope="col">Code</th><th scope="col">Errors</th></tr></thead>
           <tbody>${join(errors.map(row => html`<tr><th scope="row">${row.code}</th><td class="num" data-label="Errors">${row.count}</td></tr>`))}</tbody>
-        </table>` : html`<p>No model errors in the last 24 hours.</p>`}
+        </table>` : html`<div class="notice"><p>No model errors in the last 24 hours.</p><p class="actions"><a class="btn btn--text btn--sm" href="/settings/models">Open Models</a></p></div>`}
       </section>
       <section class="section" id="health-blocked" aria-labelledby="health-blocked-heading"><h2 id="health-blocked-heading">Blocked hosts</h2>
         <p>Blocked hosts are remembered only by this core process; the list can be empty with the job runner off or before any
@@ -167,7 +167,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         ${namedBlocked.length ? html`<table class="table"><caption>Hosts currently blocked or refused</caption>
           <thead><tr><th scope="col">Host</th><th scope="col">Reason</th><th scope="col">Until</th></tr></thead>
           <tbody>${join(namedBlocked.map(host => html`<tr><th scope="row">${host.host}</th><td data-label="Reason">${host.reason}</td><td data-label="Until">${localTime(new Date(host.until), 'UTC')}</td></tr>`))}</tbody>
-        </table>` : blocked.length ? html`<p>No named blocked hosts.</p>` : html`<p>No hosts are currently blocked.</p>`}
+        </table>` : html`<div class="notice"><p>${blocked.length ? 'No named blocked hosts.' : 'No hosts are currently blocked.'}</p><p class="actions"><a class="btn btn--text btn--sm" href="/settings/instance">Open Instance settings</a></p></div>`}
         ${otherBlockedCount ? html`<p>${otherBlockedCount} other host${otherBlockedCount === 1 ? '' : 's'}.</p>` : html``}
       </section>
       <section class="section" id="health-limits" aria-labelledby="health-limits-heading"><h2 id="health-limits-heading">Signup and global mail caps in the last 24 hours</h2>
@@ -175,7 +175,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         ${limitHits.length ? html`<table class="table"><caption>Cap hits in the last 24 hours</caption>
           <thead><tr><th scope="col">Cap</th><th scope="col">Hits</th><th scope="col">Last hit</th></tr></thead>
           <tbody>${join(limitHits.map(row => html`<tr><th scope="row">${row.kind === 'signup-cap' ? 'Signup cap' : row.kind.startsWith('mail-cap:') ? `Global mail cap: ${row.kind.slice('mail-cap:'.length)}` : row.kind}</th><td>${row.count}</td><td>${localTime(row.last_at, 'UTC')}</td></tr>`))}</tbody>
-        </table>` : html`<p>No signup or global mail caps were hit in the last 24 hours.</p>`}
+        </table>` : html`<div class="notice"><p>No signup or global mail caps were hit in the last 24 hours.</p><p class="actions"><a class="btn btn--text btn--sm" href="/settings/instance">Open Instance settings</a></p></div>`}
       </section>
       <section class="section" id="billing" aria-labelledby="billing-heading"><h2 id="billing-heading">Billing</h2>
         <p>Stripe billing is <strong>${billingConfig.configured ? 'on' : 'off'}</strong>${billingConfig.configured ? '' : billingConfig.featureOn ? ' (Stripe keys are missing from the environment or the API base URL is invalid)' : ' (the billing feature is off)'}.</p>
@@ -198,13 +198,13 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         ${errorGroups.length ? html`<table class="table"><caption>Recorded errors by code</caption>
           <thead><tr><th scope="col">Code</th><th scope="col">Count</th><th scope="col">Last</th></tr></thead>
           <tbody>${join(errorGroups.map(row => html`<tr><th scope="row">${row.code}</th><td class="num" data-label="Count">${row.count}</td><td data-label="Last">${localTime(row.last_at, 'UTC')}</td></tr>`))}</tbody>
-        </table>` : html`<p>No recorded errors in the last 24 hours.</p>`}
+        </table>` : html`<div class="notice"><p>No recorded errors in the last 24 hours.</p><p class="actions"><a class="btn btn--text btn--sm" href="/admin/accounts">Open accounts</a></p></div>`}
       </section>
       <section class="section" id="action-log" aria-labelledby="action-log-heading"><h2 id="action-log-heading">Action log</h2>
         <p>The 50 most recent operator actions.</p>
         ${actions.length ? html`<table class="table"><caption>Operator actions</caption>
           <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">What</th><th scope="col">Account</th><th scope="col">Note</th></tr></thead>
-          <tbody>${join(actionRows)}</tbody></table>` : html`<p>No operator actions yet.</p>`}
+          <tbody>${join(actionRows)}</tbody></table>` : html`<div class="notice"><p>No operator actions yet.</p><p class="actions"><a class="btn btn--text btn--sm" href="/admin/accounts">Open accounts</a></p></div>`}
       </section>`, session));
   });
 
@@ -254,7 +254,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <th scope="col">${sortHeader(q, 'suspended', 'Status')}</th>
           <th scope="col">${sortHeader(q, 'last_sign_in', 'Last sign-in')}</th>
         </tr></thead><tbody>${join(rows)}</tbody></table>`
-        : html`<p>No accounts match that search.</p>`}
+        : html`<div class="notice"><p>No accounts match that search.</p><p class="actions"><a class="btn btn--text btn--sm" href="/admin/accounts">Clear search</a></p></div>`}
       <p>Page ${q.page} of ${totalPages} · ${result.total} account${result.total === 1 ? '' : 's'}.
         ${q.page > 1 ? html`<a class="btn btn--text" href="${listPath({ ...q, page: q.page - 1 })}">Previous page</a>` : html``}
         ${q.page < totalPages ? html`<a class="btn btn--text" href="${listPath({ ...q, page: q.page + 1 })}">Next page</a>` : html``}</p>`, session));
@@ -371,7 +371,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <section class="section" id="runs" aria-labelledby="runs-heading"><h2 id="runs-heading">Recent runs</h2>
         ${runRows.length ? html`<table class="table"><caption>Recent pipeline runs (status, date and step names only)</caption>
           <thead><tr><th scope="col">Date</th><th scope="col">Status</th><th scope="col">Steps</th></tr></thead>
-          <tbody>${join(runRows)}</tbody></table>` : html`<p>No runs yet.</p>`}
+          <tbody>${join(runRows)}</tbody></table>` : html`<div class="notice"><p>No runs yet.</p><p class="actions"><a class="btn btn--text btn--sm" href="/admin/accounts">Back to accounts</a></p></div>`}
       </section>`, session));
   });
 
@@ -500,7 +500,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <div class="field"><label for="waitlist-oldest">Invite the oldest confirmed entries</label>
         <input id="waitlist-oldest" name="oldest" type="number" min="1" max="1000" value="10" required></div>
         <div class="actions"><button class="btn" name="mode" value="oldest">Invite oldest</button></div>
-      </form></section>` : html`<div class="notice"><p>The waitlist is empty.</p></div>`}`, session));
+      </form></section>` : html`<div class="notice"><p>The waitlist is empty.</p><p class="actions"><a class="btn btn--text btn--sm" href="/admin/accounts">Open accounts</a></p></div>`}`, session));
   });
 
   app.post('/admin/waitlist/invite', async c => {
