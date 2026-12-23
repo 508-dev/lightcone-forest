@@ -216,11 +216,16 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
     jobsEnabled,
     jobsOff,
     now,
-    /** Whether hosted-mode features (#17) are turned on for this instance. */
+    /**
+     * Whether hosted-service features (#17) are turned on for this instance.
+     * #17 models hosted mode via feature flags (`billing`, `quotas`) rather than a
+     * separate toggle; opening `signup` alone on a self-hosted instance does not
+     * make it hosted.
+     */
     async isHosted(session: Session) {
       await scoped(session, db => authorizeWorkspace(db, session));
       const f = (await features(systemDb)).values;
-      return f.signup !== 'closed' || f.billing || f.quotas;
+      return f.billing || f.quotas;
     },
     async modelConfig(session:Session) {
       await scoped(session,db=>authorizeWorkspace(db,session));
