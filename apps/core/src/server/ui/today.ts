@@ -510,11 +510,11 @@ export function runSection(
       <div class="today-hero__status" data-result><span class="badge badge--run">${statusLabel}</span></div>
       <h2 id="run-heading">Building ${dayWeekday}’s edition</h2>
       <p class="today-hero__meta">${dayLong}${startedText}</p>
-      <p class="hint">This page updates automatically until the build ends. You can leave it open or come back later.</p>
+      <p class="small muted">This page updates automatically until the build ends. You can leave it open or come back later.</p>
       <progress class="run-progress" value="${doneCount}" max="${total}" aria-label="Build progress: step ${idx + 1} of ${total}">${idx + 1} of ${total}</progress>
       ${stepListHtml(steps, canConfigureModels, false)}
       ${run.status === 'cancelling'
-        ? html`<p class="hint">Stopping after the current item…</p>`
+        ? html`<p class="small muted">Stopping after the current item…</p>`
         : html`<form data-swap="#main" method="post" action="/runs/${run.id}/stop">${hiddenCsrf(session)}<button class="btn" id="stop-run">Stop after the current item</button></form>`}
     </section>`;
   }
@@ -596,7 +596,7 @@ function makeAnotherDisclosure(opts: {
           <p class="hint" id="day-hint">Yesterday is filled in. Pick another day to build that day’s edition instead. This fetches every source, summarizes new stories and builds the edition.</p>
         </div>
         <div class="actions"><button class="btn" ${disabled}>Make edition</button></div>
-        <p class="hint" id="schedule-status">${nextEditionText(schedule, enabled)}${isAdmin ? html` <a href="/settings/schedule">Change the schedule</a>` : readerSchedules ? html` <a href="/settings/my-schedule">Change the schedule</a>` : html``}${hasUsage ? html` · <a href="/settings/usage">Usage</a>` : html``}</p>
+        <p class="small muted" id="schedule-status">${nextEditionText(schedule, enabled)}${isAdmin ? html` <a href="/settings/schedule">Change the schedule</a>` : readerSchedules ? html` <a href="/settings/delivery#my-schedule">Change the schedule</a>` : html``}${hasUsage ? html` · <a href="/settings/usage">Usage</a>` : html``}</p>
         <details class="disclosure">
           <summary>Advanced</summary>
           <p>Run one step on its own for the day above.</p>
@@ -833,7 +833,7 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
               <a class="btn" href="/start/sources">Adjust sources</a>`}
           ${isAdmin || readerSchedules ? html`<a class="btn btn--text" href="/start/schedule">Set schedule</a>` : html``}
         </div>
-        ${packsPointer ? html`<p class="hint" id="starter-packs-empty">No feeds yet. <a href="/sources#starter-packs">Choose a starter pack</a> to add a set of feeds in one click.</p>` : html``}
+        ${packsPointer ? html`<p class="small muted" id="starter-packs-empty">No feeds yet. <a href="/sources#starter-packs">Choose a starter pack</a> to add a set of feeds in one click.</p>` : html``}
       </section>`;
       secondary = html`${makeAnotherDisclosure({ session, zone, day, now, disabled, schedule, enabled, isAdmin, readerSchedules, hasUsage: Boolean(usage), summaryTitle: 'Make another edition' })}
         ${data.run ? buildLogDisclosure(session, data.run, data.steps, data.runEdition, zone, isAdmin) : html``}`;
@@ -864,11 +864,11 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
             : html`<a class="btn btn--primary btn--big" href="/start/sources">Add your sources</a>
                 ${packsPointer ? html`<a class="btn" id="starter-packs-empty" href="/sources#starter-packs">Choose a starter pack</a>` : html``}`}
         </div>
-        ${currentStepId === 'models' && packsPointer ? html`<p class="hint" id="starter-packs-empty">No feeds yet. <a href="/sources#starter-packs">Choose a starter pack</a> to add a set of feeds in one click.</p>` : html``}
+        ${currentStepId === 'models' && packsPointer ? html`<p class="small muted" id="starter-packs-empty">No feeds yet. <a href="/sources#starter-packs">Choose a starter pack</a> to add a set of feeds in one click.</p>` : html``}
       </section>`;
       secondary = html`${isAdmin || Boolean(data.run)
         ? makeAnotherDisclosure({ session, zone, day, now, disabled, schedule, enabled, isAdmin, readerSchedules, hasUsage: Boolean(usage), summaryTitle: 'Make an edition' })
-        : html`<p class="hint" id="schedule-status">${nextEditionText(schedule, enabled)}${readerSchedules ? html` <a href="/settings/my-schedule">Change the schedule</a>` : html``}${usage ? html` · <a href="/settings/usage">Usage</a>` : html``}</p>`}
+        : html`<p class="small muted" id="schedule-status">${nextEditionText(schedule, enabled)}${readerSchedules ? html` <a href="/settings/delivery#my-schedule">Change the schedule</a>` : html``}${usage ? html` · <a href="/settings/usage">Usage</a>` : html``}</p>`}
         ${data.run ? buildLogDisclosure(session, data.run, data.steps, data.runEdition, zone, isAdmin) : html``}`;
     }
 

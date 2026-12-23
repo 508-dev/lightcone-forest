@@ -559,6 +559,15 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
   },
   {
     page: 'settings-edition',
+    state: 'preview-result',
+    route: '/settings/edition',
+    account: 'reader',
+    label: 'Edition — preview result',
+    resolvePath: () => '/settings/edition',
+    preparePost: { path: () => '/settings/edition/preview', values: { day: '2026-12-18' } },
+  },
+  {
+    page: 'settings-edition',
     state: 'empty',
     route: '/settings/edition',
     account: 'fresh',

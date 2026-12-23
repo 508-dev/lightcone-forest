@@ -30,6 +30,7 @@ import { renderEdition } from '../src/edition/render.ts';
 import { createAddress } from '../src/forwarding/address.ts';
 import { createEditionMailToken } from '../src/mail/edition-tokens.ts';
 import { hashPassword, normalizeEmail } from '../src/passwords.ts';
+import { createLoginAuth } from '../src/login-auth.ts';
 import { recordMessage } from '../src/forwarding/messages.ts';
 import { setupTestDb, teardownTestDb, type TestDb } from '../test/helpers.ts';
 import {
@@ -358,6 +359,14 @@ async function seedManagementDemo(systemDb: Kysely<Database>): Promise<void> {
   }
 }
 
+/** Management pages covered by the 200% text audit; Today, edition and first-run pages belong to their own branches. */
+const MANAGEMENT_PAGES: ReadonlySet<string> = new Set([
+  'settings-index', 'sources', 'social', 'newsletters', 'forwarding', 'forwarding-rotate', 'forwarding-disable',
+  'source-unsubscribe', 'social-disconnect', 'settings-edition', 'settings-interests', 'settings-models',
+  'settings-instance', 'admin-waitlist', 'settings-delivery', 'settings-usage', 'settings-schedule', 'devices',
+  'device-revoke', 'feed-reader-revoke', 'account', 'console', 'account-delete',
+]);
+
 /** Run one Firefox BiDi instance for a single (scheme, jsEnabled) pass across all targets & widths. */
 async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecord[]> {
   const { baseUrl, outDir, targets, routes, cookies, widths, scheme, jsEnabled, signal, activeBrowsers, problems } = opts;
@@ -452,10 +461,13 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
       }
       await ff.setViewport(context, widths[0]!, 900, 1);
       const [pathOnly, fragment] = path.split('#');
-      // Always navigate to the document path (not just a fragment) so a different account or flash state reloads.
-      await ff.navigate(context, `${originUrl.origin}${pathOnly}`);
-      if (jsEnabled && fragment) {
-        await ff.evaluate(context, `(() => { const el = document.getElementById(${JSON.stringify(fragment)}); if (el) el.scrollIntoView(); return true; })()`);
+      // Always navigate to the document path (not just a fragment) so a different account or flash state reloads;
+      // then set the hash so :target and the page's own hash handling still work.
+      if (jsEnabled) {
+        await ff.navigate(context, `${originUrl.origin}${pathOnly}`);
+        if (fragment) await ff.evaluate(context, `(() => { location.hash = ${JSON.stringify(fragment)}; return true; })()`);
+      } else {
+        await ff.navigate(context, `${originUrl.origin}${path}`);
       }
       if (jsEnabled && target.page === 'settings-delivery') {
         const signature = await ff.value<string>(context, `(() => {
@@ -489,8 +501,9 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
           const audit = await ff.value<PageAudit>(context, auditExpression(width === TARGET_CHECK_WIDTH));
           for (const issue of auditIssues(audit)) problems.push({ page: target.page, state: stateSlug, scheme, js: true, issue });
         }
-        // The component specimen page is a catalogue of all components, not a management page.
-        if (target.page !== 'components') {
+        // 200% text applies to management pages; the preview-result state contains edition markup owned by #13.
+        const zoomPage = MANAGEMENT_PAGES.has(target.page) && !(target.page === 'settings-edition' && target.state === 'preview-result');
+        if (zoomPage) {
           await ff.setViewport(context, TARGET_CHECK_WIDTH, 900, 1);
           const zoom = await ff.value<ZoomAudit>(context, zoomAuditExpression());
           for (const issue of zoomAuditIssues(zoom)) problems.push({ page: target.page, state: stateSlug, scheme, js: true, issue });
@@ -615,6 +628,7 @@ async function main(): Promise<void> {
   const explicitBaseUrl = one(flags, 'base-url');
   let baseUrl = explicitBaseUrl ?? '';
   let testDb: TestDb | undefined;
+  let sessionDb: Kysely<Database> | undefined;
   let ownedPools: Array<{ end: () => Promise<void> }> = [];
   let server: ReturnType<typeof serve> | undefined;
   const activeBrowsers = new Set<BidiFirefoxSession>();
@@ -769,6 +783,7 @@ async function main(): Promise<void> {
       await seedEdgeEditions(systemDb);
       await seedManagementDemo(systemDb);
 
+      sessionDb = systemDb;
       const config = { ...readConfig(), db: dbConfig, port, publicBaseUrl: baseUrl };
       const app = createApp({ config, appDb, systemDb }, {}, { jobsEnabled: true, now: demoNow });
       await new Promise<void>((resolveListen) => {
@@ -797,9 +812,16 @@ async function main(): Promise<void> {
     };
     const loginAccounts = async (accounts: Iterable<DemoAccountKey>): Promise<Map<DemoAccountKey, SessionCookie>> => {
       const map = new Map<DemoAccountKey, SessionCookie>();
+      const auth = sessionDb ? createLoginAuth(sessionDb) : null;
       for (const acc of accounts) {
         if (acc === 'anon') continue;
-        map.set(acc, await loginHttp(baseUrl, emailByKey[acc]));
+        if (auth) {
+          const outcome = await auth.loginAttempt(emailByKey[acc], DEMO_PASSWORD);
+          if (!outcome.ok) throw new Error(`Login failed for ${emailByKey[acc]}: ${outcome.reason}`);
+          map.set(acc, { name: 'lf_session', value: outcome.session.token });
+        } else {
+          map.set(acc, await loginHttp(baseUrl, emailByKey[acc]));
+        }
       }
       return map;
     };
