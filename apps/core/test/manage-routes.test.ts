@@ -155,3 +155,37 @@ test('every reachable sub-page and confirmation marks its top destination and su
     assert.deepEqual([...d.querySelectorAll('nav[aria-label="Main"] [aria-current="page"]')].map(a => a.textContent), ['Settings'], path);
   }
 });
+
+test('Today, first-run and edition pages link to new paths and not redirects', async () => {
+  await sql`insert into instance_setting(key,value) values ('feature.reader_schedules','true'::jsonb)
+    on conflict (key) do update set value=excluded.value`.execute(t.systemDb);
+  const reader = await account('Link check reader');
+  const admin = await account('Link check admin', true);
+  const editionId = (await sql<{ id: string }>`insert into edition(workspace_id,kind,period,title,html,trace,created_at,updated_at)
+    values (${reader.workspaceId},'daily','2026-12-18','Daily edition','<p>Test edition</p>',
+      ${JSON.stringify({ minutes: 2, leftOutCount: 0, stories: [] })}::jsonb, now(), now()) returning id`.execute(t.systemDb)).rows[0]!.id;
+  const pages: Array<[string, string]> = [
+    ['Today (reader)', await reader.browser.get('/today')],
+    ['Today (admin)', await admin.browser.get('/today')],
+    ['Start models', await admin.browser.get('/start/models')],
+    ['Start sources', await admin.browser.get('/start/sources')],
+    ['Start schedule', await admin.browser.get('/start/schedule')],
+    ['Start first edition', await admin.browser.get('/start/first-edition')],
+    ['Edition', await reader.browser.get(`/editions/${editionId}`)],
+    ['Left out', await reader.browser.get(`/editions/${editionId}/left-out`)],
+  ];
+  const redirecting = new Set(['/devices', '/social', '/newsletters', '/feed-reader', '/sources/feed-reader', '/settings/my-schedule']);
+  const oldSourceAnchors = new Set(['#newsletters', '#social', '#devices']);
+  for (const [label, html] of pages) {
+    const d = doc(html);
+    for (const anchor of d.querySelectorAll('a[href]')) {
+      const href = anchor.getAttribute('href') ?? '';
+      const url = new URL(href, 'https://example.test');
+      if (url.origin !== 'https://example.test') continue;
+      assert.ok(!redirecting.has(url.pathname), `${label}: links to redirect ${href}`);
+      if (url.pathname === '/sources') assert.ok(!oldSourceAnchors.has(url.hash), `${label}: uses old Sources anchor ${href}`);
+    }
+    const text = d.body.textContent ?? '';
+    assert.doesNotMatch(text, /Sources & feeds|Edition settings|Email newsletters|Connected devices/, `${label}: old page name`);
+  }
+});

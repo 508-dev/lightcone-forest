@@ -178,7 +178,7 @@ export function leftOutRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         ${worth.length ? html`<section class="lo-group" aria-labelledby="worth-h"><h2 id="worth-h">Worth a look <span class="muted">(${worth.length})</span></h2>
           <p class="lo-note">The two reasons you can act on: your own feedback pulled a story down, or it wasn’t ready when the edition was built. A Like here puts it right for tomorrow.</p>
           <ul class="out-list">${join(worthShown.map(e => entryRow(e, true)))}</ul>
-          ${worth.length > worthShown.length ? html`<p class="hint">and ${worth.length - worthShown.length} more, not listed here.</p>` : html``}</section>` : html``}
+          ${worth.length > worthShown.length ? html`<p class="small muted">and ${worth.length - worthShown.length} more, not listed here.</p>` : html``}</section>` : html``}
         ${sections.size ? html`<section class="lo-group" aria-labelledby="rest-h"><h2 id="rest-h">${worth.length ? 'Everything else, by section' : 'By section'}</h2>
           ${join([...sections].map(([name, list]) => {
             const held = list.filter(e => e.held);
@@ -187,7 +187,7 @@ export function leftOutRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
             const remaining = others.length - Math.min(others.length, LEFT_OUT_PER_SECTION);
             return html`<details class="disclosure left-out__section" ${list.length <= OPEN_UP_TO ? html`open` : html``}>
               <summary>${name} <span class="muted">(${list.length})</span></summary><ul class="out-list">${join(shown.map(e => entryRow(e, false)))}</ul>
-              ${remaining > 0 ? html`<p class="hint">and ${remaining} more with lower scores, not listed here.</p>` : html``}</details>`;
+              ${remaining > 0 ? html`<p class="small muted">and ${remaining} more with lower scores, not listed here.</p>` : html``}</details>`;
           }))}</section>` : html``}</div>`
         : html`<div class="notice"><p>${trace.stories || trace.heldBack?.length ? 'Nothing was left out of this edition.' : 'This edition has no record of what it considered.'}</p><p class="actions"><a class="btn" href="/editions/${row.id}">Back to the edition</a></p></div>`}
       ${muted.length ? html`<section class="section" id="muted-topics-left-out"><h2>Muted social topics (${muted.length})</h2><ul class="rows">${join(muted.map(m => html`<li><span>${m.title}: hidden by your mute “${m.mute}” (closeness ${num(m.similarity)})</span>

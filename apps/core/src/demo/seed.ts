@@ -702,7 +702,7 @@ async function populateDemoData(
     `.execute(db);
   }
 
-  // Connected devices + feed reader token.
+  // Devices + feed reader token.
   await sql`
     insert into api_token (id, user_id, workspace_id, name, scopes, token_hash, last_used_at, revoked_at, created_at, updated_at)
     values
