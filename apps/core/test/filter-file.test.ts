@@ -135,6 +135,12 @@ test('invalid, oversized, unknown-version and hostile files are refused with pla
   assert.deepEqual(proto.ignored,['edition.sectionWeights.__proto__']);assert.deepEqual({...proto.file.edition.sectionWeights},{News:2});
   assert.equal(({} as Record<string,unknown>).polluted,undefined);
   refused(JSON.stringify({...good,edition:{timezone:'Mars/Olympus'}}),/edition\.timezone/);
+  // Older filter files with alias, casing, POSIX or offset zones import through the tolerant resolver.
+  assert.equal(parseFilter(JSON.stringify({...good,edition:{...good.edition,timezone:'GMT'}})).file.edition.timezone,'UTC');
+  assert.equal(parseFilter(JSON.stringify({...good,edition:{...good.edition,timezone:'europe/london'}})).file.edition.timezone,'Europe/London');
+  assert.equal(parseFilter(JSON.stringify({...good,edition:{...good.edition,timezone:'EST5EDT'}})).file.edition.timezone,'America/New_York');
+  assert.equal(parseFilter(JSON.stringify({...good,edition:{...good.edition,timezone:'Asia/Calcutta'}})).file.edition.timezone,'Asia/Kolkata');
+  assert.equal(parseFilter(JSON.stringify({...good,edition:{...good.edition,timezone:'+05:00'}})).file.edition.timezone,'UTC');
   refused(JSON.stringify({...good,social:{feedKindWeights:{following:1}}}),/social\.feedKindWeights/);
   // Unknown fields are reported and ignored, never applied.
   const {file,ignored}=parseFilter(JSON.stringify({...good,similarity:0.1,edition:{...good.edition,minSimilarity:0.1},interests:[{...good.interests[0],id:'x'}]}));

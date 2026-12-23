@@ -15,6 +15,7 @@ import { migrate, migrateTo } from '../src/db/migrate.ts';
 import { addFeed } from '../src/feeds/admin.ts';
 import { upsertItem } from '../src/ingest.ts';
 import { loadEditionSettings } from '../src/edition/settings.ts';
+import { IANA_TIMEZONES, CANONICAL_TIMEZONES, resolveStoredTimezone } from '../src/edition/window.ts';
 import { buildEditionForWorkspace } from '../src/edition/build.ts';
 import { up as backfillTimezones } from '../src/db/migrations/0044_timezone_backfill.ts';
 
@@ -49,7 +50,10 @@ test('0044 rewrites every stored time-zone shape and restores forced RLS', { tim
       ['EST5EDT', 'America/New_York'],
       ['europe/london', 'Europe/London'],
       ['+05:00', 'Etc/GMT-5'],
+      ['+14:00', 'Etc/GMT-14'],
       ['-03:00', 'Etc/GMT+3'],
+      ['-13:00', 'UTC'],
+      ['-14:00', 'UTC'],
       ['Asia/Calcutta', 'Asia/Kolkata'],
       ['Europe/Kiev', 'Europe/Kyiv'],
       ['Mars/Phobos', 'UTC'],
@@ -158,6 +162,23 @@ test('an unmappable stored zone builds on UTC and records one operator error per
       where place = ${`timezone:${ws.workspaceId}`}`.execute(t.systemDb)).rows;
     assert.equal(events.length, 1, 'one error_event row per workspace, not one per build');
     assert.equal(events[0]!.code, 'invalid-timezone');
+    assert.equal(events[0]!.count, 1, 'the single event is recorded once, not incremented per build');
+  } finally {
+    await teardownTestDb(t);
+  }
+});
+
+test('every zone the select offers and every canonical resolver result is accepted by Postgres', async () => {
+  const t = await setupTestDb();
+  try {
+    const postgresZones = new Set((await sql<{ name: string }>`select name from pg_timezone_names`.execute(t.systemDb)).rows.map(row => row.name));
+    for (const zone of [...IANA_TIMEZONES, ...CANONICAL_TIMEZONES]) {
+      assert.ok(postgresZones.has(zone), `${zone} is missing from Postgres pg_timezone_names`);
+    }
+    for (const stored of ['GMT', 'EST5EDT', 'europe/london', 'Asia/Calcutta', 'Europe/Kiev', '+05:00', 'Mars/Phobos', 'Etc/GMT+5']) {
+      const resolved = resolveStoredTimezone(stored).timezone;
+      assert.ok(postgresZones.has(resolved), `${stored} resolves to ${resolved}, which Postgres does not know`);
+    }
   } finally {
     await teardownTestDb(t);
   }

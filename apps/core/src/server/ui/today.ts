@@ -314,6 +314,51 @@ function activeStepIndex(steps: Step[]): number {
   return Math.max(0, steps.length - 1);
 }
 
+const HOSTED_PROGRESS_STAGES: ReadonlyArray<{ label: string; steps: readonly StepName[] }> = [
+  { label: 'Gathering stories', steps: ['hn', 'feeds', 'social', 'newsletters'] },
+  { label: 'Summarising', steps: ['enrich', 'signals'] },
+  { label: 'Laying out your edition', steps: ['build'] },
+];
+
+interface PlainProgressRow { label: string; status: string; count: string }
+
+function plainProgressRows(steps: Step[]): PlainProgressRow[] {
+  const count = (step: Step | undefined, key: string) => {
+    const value = step ? Number(step.counts[key]) : 0;
+    return Number.isFinite(value) ? value : 0;
+  };
+  return HOSTED_PROGRESS_STAGES.map(stage => {
+    const subset = steps.filter(step => stage.steps.includes(step.name));
+    const statuses = subset.map(step => step.status);
+    let status = 'queued';
+    if (!subset.length || statuses.every(name => name === 'skipped')) status = 'skipped';
+    else if (statuses.some(name => name === 'failed')) status = 'failed';
+    else if (statuses.some(name => name === 'cancelling')) status = 'cancelling';
+    else if (statuses.some(name => name === 'running')) status = 'running';
+    else if (statuses.every(name => name === 'done' || name === 'skipped')) status = 'done';
+    else if (statuses.some(name => name === 'done' || name === 'skipped')) status = 'running';
+    let summary = '';
+    if (stage.label === 'Gathering stories') {
+      const fetched = subset.reduce((sum, step) => sum + count(step, 'fetched'), 0);
+      const posts = subset.filter(step => step.name === 'social').reduce((sum, step) => sum + count(step, 'posts'), 0);
+      if (fetched > 0) summary = `${fetched} fetched`;
+      else if (posts > 0) summary = `${posts} ${posts === 1 ? 'post' : 'posts'}`;
+    } else if (stage.label === 'Summarising') {
+      const enrich = subset.find(step => step.name === 'enrich');
+      const total = count(enrich, 'total');
+      if (total > 0) summary = `${count(enrich, 'enriched')} of ${total} summarised`;
+    } else {
+      const stories = count(subset.find(step => step.name === 'build'), 'stories');
+      if (stories > 0) summary = `${stories} ${stories === 1 ? 'story' : 'stories'}`;
+    }
+    return { label: stage.label, status, count: summary };
+  });
+}
+
+function plainProgressHtml(rows: PlainProgressRow[]): Html {
+  return html`<ol class="run-steps run-steps--plain">${join(rows.map(row => html`<li class="step step--${row.status}"><p class="step__name"><span>${row.label}<span class="sr">:</span></span> ${statusBadge(row.status)}</p>${row.count ? html`<p class="step__stats">${row.count}</p>` : html``}</li>`))}</ol>`;
+}
+
 function listWords(items: string[]): string {
   if (items.length <= 1) return items[0] ?? '';
   if (items.length === 2) return `${items[0]} and ${items[1]}`;
@@ -518,6 +563,10 @@ export interface RunSectionOptions {
   addPackHref?: string;
   hasPacks?: boolean;
   compactLog?: boolean;
+  /** Hosted onboarding: replace the internal pipeline step list with three plain stages. */
+  plainProgress?: boolean;
+  /** Hosted onboarding: hide stopping the first edition from the building view. */
+  hideStop?: boolean;
 }
 
 /**
@@ -545,11 +594,22 @@ export function runSection(
   const dayLong = formatDayLong(run.day);
 
   if (active) {
+    const plainRows = opts.plainProgress ? plainProgressRows(steps) : null;
+    const plainTotal = plainRows ? Math.max(1, plainRows.length) : total;
+    const plainDone = plainRows ? plainRows.filter(row => row.status === 'done' || row.status === 'skipped').length : doneCount;
+    const plainStageIdx = plainRows
+      ? (() => {
+          const next = plainRows.findIndex(row => row.status !== 'done' && row.status !== 'skipped');
+          return next >= 0 ? next : plainRows.length - 1;
+        })()
+      : idx;
+    const stageIdx = plainRows ? plainStageIdx : idx;
+    const stageTotal = plainRows ? plainTotal : total;
     const statusLabel = run.status === 'cancelling'
-      ? `Stopping · step ${idx + 1} of ${total}`
+      ? (plainRows ? `Stopping · step ${stageIdx + 1} of ${stageTotal}` : `Stopping · step ${idx + 1} of ${total}`)
       : run.status === 'queued'
-      ? `Waiting to start · step ${idx + 1} of ${total}`
-      : `Building · step ${idx + 1} of ${total}`;
+      ? (plainRows ? `Waiting to start · step ${stageIdx + 1} of ${stageTotal}` : `Waiting to start · step ${idx + 1} of ${total}`)
+      : `Building · step ${stageIdx + 1} of ${stageTotal}`;
     const startedText = !run.started_at
       ? html` · Waiting to start`
       : calendarDayInZone(run.started_at, zone) === run.day
@@ -560,10 +620,12 @@ export function runSection(
       <h2 id="run-heading">Building ${dayWeekday}’s edition</h2>
       <p class="today-hero__meta">${dayLong}${startedText}</p>
       <p class="small muted">This page updates automatically until the build ends. You can leave it open or come back later.</p>
-      <progress class="run-progress" value="${doneCount}" max="${total}" aria-label="Build progress: step ${idx + 1} of ${total}">${idx + 1} of ${total}</progress>
-      ${stepListHtml(steps, canConfigureModels, false)}
+      <progress class="run-progress" value="${plainRows ? plainDone : doneCount}" max="${stageTotal}" aria-label="Build progress: step ${stageIdx + 1} of ${stageTotal}">${stageIdx + 1} of ${stageTotal}</progress>
+      ${plainRows ? plainProgressHtml(plainRows) : stepListHtml(steps, canConfigureModels, false)}
       ${run.status === 'cancelling'
         ? html`<p class="small muted">Stopping after the current item…</p>`
+        : opts.hideStop
+        ? html``
         : html`<form data-swap="#main" method="post" action="/runs/${run.id}/stop">${hiddenCsrf(session)}<button class="btn" id="stop-run">Stop after the current item</button></form>`}
     </section>`;
   }
