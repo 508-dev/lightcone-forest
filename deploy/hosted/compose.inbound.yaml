@@ -1,0 +1,69 @@
+# Newsletter forwarding (#23): the hosted service's own inbound SMTP bridge (its MX). Optional. Without
+# this file the stack is exactly the one in compose.yaml and needs none of the inbound variables.
+#
+# Turn it on by listing it after the base file, for the compose command and for the deploy scripts:
+#
+#   LF_COMPOSE_FILE=deploy/hosted/compose.yaml:deploy/hosted/compose.inbound.yaml deploy/hosted/deploy.sh
+#   docker compose --env-file "$LF_ENV_FILE" -f deploy/hosted/compose.yaml -f deploy/hosted/compose.inbound.yaml up -d
+#
+# and set LF_INBOUND_DOMAIN, LF_INBOUND_MX_HOST and LF_INBOUND_TOKEN in LF_ENV_FILE. The core reads the
+# first and the last from the same file. See "Inbound mail" in docs/operations.md for DNS, port 25 and
+# the daily certificate copy (sync-mx-cert.sh).
+#
+# The bridge uses the same image as the core but holds no database access and none of the core's secrets:
+# only the inbound domain, the inbound token and a certificate. It runs as a dedicated unprivileged user
+# (10025), with a read-only root filesystem, no capabilities and a memory limit. It listens on 2525 inside
+# the container, which needs no privilege; the host's port 25 is published to it. It has no access to
+# Caddy's data: sync-mx-cert.sh copies only the MX host's certificate and key into the mx_cert volume,
+# owned by that user, and the bridge mounts that volume read-only.
+services:
+  inbound:
+    image: ${LF_IMAGE:-ghcr.io/508-dev/lightcone-forest:0.1.0}
+    restart: unless-stopped
+    command: ["inbound"]
+    user: "10025:10025"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    memswap_limit: 256m
+    pids_limit: 128
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
+    depends_on:
+      core:
+        condition: service_healthy
+    environment:
+      LF_INBOUND_DOMAIN: ${LF_INBOUND_DOMAIN:?Set LF_INBOUND_DOMAIN in LF_ENV_FILE}
+      LF_INBOUND_TOKEN: ${LF_INBOUND_TOKEN:?Set LF_INBOUND_TOKEN in LF_ENV_FILE}
+      LF_INBOUND_HOSTNAME: ${LF_INBOUND_MX_HOST:?Set LF_INBOUND_MX_HOST in LF_ENV_FILE}
+      LF_INBOUND_CORE_URL: http://core:47801
+      LF_INBOUND_BIND: 0.0.0.0
+      LF_INBOUND_PORT: "2525"
+      LF_INBOUND_TLS_CERT_FILE: /mx-cert/mx.crt
+      LF_INBOUND_TLS_KEY_FILE: /mx-cert/mx.key
+    ports:
+      - "25:2525"
+    volumes:
+      - mx_cert:/mx-cert:ro
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('127.0.0.1', 2525), 3).close()"]
+      interval: 60s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+  caddy:
+    environment:
+      # Caddy obtains the certificate for the MX host; see Caddyfile.inbound.
+      LF_INBOUND_MX_HOST: ${LF_INBOUND_MX_HOST:?Set LF_INBOUND_MX_HOST in LF_ENV_FILE}
+    volumes:
+      - ./Caddyfile.inbound:/etc/caddy/inbound/mx.caddy:ro
+
+volumes:
+  mx_cert:

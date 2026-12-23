@@ -1,0 +1,7 @@
+# The MX host for newsletter forwarding (#23). Caddy only obtains and renews its certificate here;
+# sync-mx-cert.sh copies that certificate to the inbound bridge. Nothing is served on it.
+# Mounted by compose.inbound.yaml as /etc/caddy/inbound/mx.caddy and imported by the Caddyfile.
+{$LF_INBOUND_MX_HOST} {
+	header -Server
+	respond "Not found" 404
+}

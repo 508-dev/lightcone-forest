@@ -82,6 +82,7 @@ fi
 
 DB_NAME=${LF_DB_NAME:-lightcone}
 COMPOSE_FILE=${LF_COMPOSE_FILE:-$here/compose.yaml}
+compose_file_args "$COMPOSE_FILE"
 LOCAL_PG=${LF_RESTORE_LOCAL_PG:-}
 TMP_GNUPG=""
 OWN_GNUPG=0
@@ -97,9 +98,9 @@ HOSTED_INCOMING_LEDGER=""
 
 compose() {
   if [ -n "${LF_ENV_FILE:-}" ]; then
-    docker compose --env-file "$LF_ENV_FILE" -f "$COMPOSE_FILE" "$@"
+    docker compose --env-file "$LF_ENV_FILE" "${COMPOSE_FILE_ARGS[@]}" "$@"
   else
-    docker compose -f "$COMPOSE_FILE" "$@"
+    docker compose "${COMPOSE_FILE_ARGS[@]}" "$@"
   fi
 }
 
@@ -136,7 +137,7 @@ cleanup() {
           if compose up -d core >/dev/null 2>&1; then
             echo "The live database $DB_NAME is in place and the core was started again." >&2
           else
-            echo "The live database $DB_NAME is in place, but the core did not start; run: docker compose --env-file \"$LF_ENV_FILE\" -f \"$COMPOSE_FILE\" up -d core" >&2
+            echo "The live database $DB_NAME is in place, but the core did not start; run: docker compose --env-file \"$LF_ENV_FILE\" ${COMPOSE_FILE_ARGS[*]} up -d core" >&2
           fi
         fi
       fi
@@ -286,7 +287,7 @@ if ! decrypt_backup | compose exec -T db pg_restore -U postgres -d "$RESTORE_DB"
 fi
 
 if ! compose stop core; then
-  echo "Restore failed while stopping the core; the live database is unchanged. Check: docker compose --env-file \"$LF_ENV_FILE\" -f \"$COMPOSE_FILE\" ps" >&2
+  echo "Restore failed while stopping the core; the live database is unchanged. Check: docker compose --env-file \"$LF_ENV_FILE\" ${COMPOSE_FILE_ARGS[*]} ps" >&2
   exit 1
 fi
 CORE_STOPPED=1
@@ -375,7 +376,7 @@ if [ "$LIVE_EXISTS" = "1" ]; then
     size_bytes=$(psql_do "select pg_database_size('$OLD_DB')" || echo 0)
     size_human=$(awk -v b="${size_bytes:-0}" 'BEGIN { if (b >= 1073741824) printf "%.2f GB", b/1073741824; else if (b >= 1048576) printf "%.1f MB", b/1048576; else printf "%d KB", b/1024 }')
     echo "Old database kept as $OLD_DB ($size_human). Drop it when satisfied:"
-    echo "  docker compose --env-file \"$LF_ENV_FILE\" -f \"$COMPOSE_FILE\" exec -T db dropdb -U postgres --force \"$OLD_DB\""
+    echo "  docker compose --env-file \"$LF_ENV_FILE\" ${COMPOSE_FILE_ARGS[*]} exec -T db dropdb -U postgres --force \"$OLD_DB\""
     echo "  (or rerun restore with --drop-old to drop it automatically after a successful restore)"
   fi
 fi

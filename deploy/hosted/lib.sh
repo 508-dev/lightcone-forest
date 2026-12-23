@@ -29,3 +29,14 @@ load_env_keys() {
     fi
   done
 }
+
+# compose_file_args <files>: set COMPOSE_FILE_ARGS to the `-f` flags for a colon-separated list of compose
+# files, for example "compose.yaml:compose.inbound.yaml" (the base file first, then its overrides).
+compose_file_args() {
+  COMPOSE_FILE_ARGS=()
+  local list file
+  IFS=: read -r -a list <<<"$1"
+  for file in "${list[@]}"; do
+    if [ -n "$file" ]; then COMPOSE_FILE_ARGS+=(-f "$file"); fi
+  done
+}
