@@ -53,15 +53,26 @@ export interface ReceivedMessage {
   confirmationText?: string | null;
 }
 
-/** Record a message. Run inside the delivery's transaction; the two statements are safe to repeat. */
+/**
+ * Record a message, as lf_app inside the delivery's own transaction (the insert policy allows only the
+ * scoped workspace's own address). Repeating it for a retried delivery changes nothing.
+ */
 export async function recordMessage(db: Kysely<Database>, message: ReceivedMessage): Promise<void> {
   await sql`insert into forwarding_message(address_id, workspace_id, message_key, sender, subject, confirmation_text)
     values (${message.addressId}, ${message.workspaceId}, ${clean(message.key, 128)}, ${clean(message.sender, 320)}, ${clean(message.subject, 500)},
       ${message.confirmationText == null ? null : clean(message.confirmationText, CONFIRMATION_TEXT_CHARS)})
     on conflict (address_id, message_key) do nothing`.execute(db);
-  await sql`delete from forwarding_message where address_id = ${message.addressId}
+}
+
+/**
+ * Keep only the newest MESSAGES_KEPT rows of an address, and none past retention. Run by lf_system after
+ * a delivery has committed (reads already show only the newest ten, so a failure here costs nothing) and
+ * by the hourly purge.
+ */
+export async function pruneMessages(db: Kysely<Database>, addressId: string): Promise<void> {
+  await sql`delete from forwarding_message where address_id = ${addressId}
     and (received_at < now() - ${MESSAGE_RETENTION_DAYS} * interval '1 day'
-      or id not in (select id from forwarding_message where address_id = ${message.addressId}
+      or id not in (select id from forwarding_message where address_id = ${addressId}
         order by received_at desc, id desc limit ${MESSAGES_KEPT}))`.execute(db);
 }
 
@@ -84,5 +95,9 @@ export async function recentMessages(db: Kysely<Database>, workspaceId: string):
 
 export async function purgeExpiredForwardingMessages(db: Kysely<Database>, now: Date = new Date()): Promise<number> {
   const cutoff = new Date(now.getTime() - MESSAGE_RETENTION_DAYS * 24 * 3600_000);
-  return (await sql<{ id: string }>`delete from forwarding_message where received_at < ${cutoff} returning id`.execute(db)).rows.length;
+  const expired = (await sql<{ id: string }>`delete from forwarding_message where received_at < ${cutoff} returning id`.execute(db)).rows.length;
+  const extra = (await sql<{ id: string }>`delete from forwarding_message m using (
+      select id, row_number() over (partition by address_id order by received_at desc, id desc) as place from forwarding_message) ranked
+    where m.id = ranked.id and ranked.place > ${MESSAGES_KEPT} returning m.id`.execute(db)).rows.length;
+  return expired + extra;
 }

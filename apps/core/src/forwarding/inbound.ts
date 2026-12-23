@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import { sql, type Kysely } from 'kysely';
+import { withUserScope } from '../db/scope.ts';
 import { ingestItemSchema } from '@lightcone-forest/schema';
 import type { Database } from '../db/types.ts';
 import { ingestPersonal } from '../ingest.ts';
 import { addressLockKey, resolveRecipient, type Recipient } from './address.ts';
-import { looksLikeConfirmation, recordMessage, CONFIRMATION_TEXT_CHARS } from './messages.ts';
+import { looksLikeConfirmation, recordMessage, pruneMessages, CONFIRMATION_TEXT_CHARS } from './messages.ts';
 
 /**
  * The body of POST /api/v1/inbound/message. `item` is checked by the ingest schema afterwards.
@@ -32,12 +33,12 @@ export interface DeliverHooks { afterLock?: () => Promise<void> }
  * message is ingested exactly as an IMAP newsletter would be (same source, same quotas, same
  * deduplication), then recorded as sender, subject and time.
  *
- * The address is looked up again here, not trusted from the bridge's earlier answer, and the lookup,
- * the ingest and the record all happen while this delivery holds a shared lock on the address (the
- * same advisory lock a rotation or turning off takes exclusively, and a lock on the address row in the
- * transaction that records the message). A rotation therefore either finishes first, and nothing is
- * delivered, or waits until the delivery has committed. Nothing can be delivered to an address after
- * the rotation that replaced it has returned.
+ * The lookup by local part (across workspaces, as lf_system) is only a pre-check. The authoritative check,
+ * the lock, the ingest and the record are one transaction on one connection (lf_app, scoped to the
+ * workspace): it takes the shared advisory lock on the address, which a rotation or turning off takes
+ * exclusively and holds until it commits, then re-reads the address under row-level security, and writes
+ * only if it is still there. If the connection or the transaction fails at any point nothing is
+ * committed: no lock held on another connection can be lost while a write goes on committing.
  */
 export async function deliverInbound(
   dbs: { appDb: Kysely<Database>; systemDb: Kysely<Database> },
@@ -56,30 +57,44 @@ export async function deliverInbound(
   const subject = item.title ?? '';
   const confirmation = looksLikeConfirmation(sender, subject);
 
-  // The lock lives in a system transaction that stays open until the delivery is recorded. The ingest runs
-  // on the row-level-security connection (lf_app) inside it, and the record is written in the same
-  // transaction that holds the lock, after the ingest has succeeded.
-  return dbs.systemDb.transaction().execute(async trx => {
-    const found = await resolveRecipient(trx, address, domain);
-    if (!found || !found.userId) return { delivered: 0 };
-    // Wait for any rotation in progress, then look again: this sees the rotation's result.
-    await sql`select pg_advisory_xact_lock_shared(${addressLockKey(found.workspaceId)})`.execute(trx);
-    const current = (await sql<{ id: string }>`select id from forwarding_address where id = ${found.addressId} for share`.execute(trx)).rows[0];
-    if (!current) return { delivered: 0 };
+  const found = await resolveRecipient(dbs.systemDb, address, domain);   // a pre-check only
+  if (!found || !found.userId) return { delivered: 0 };
+  const recipient: Recipient = found;
+
+  const guard = async (db: Kysely<Database>): Promise<boolean> => {
+    await sql`select pg_advisory_xact_lock_shared(${addressLockKey(recipient.workspaceId)})`.execute(db);
+    // After the lock: any rotation that was running has committed, so this sees its result. A plain select is
+    // enough (rotate and disable hold the exclusive lock until they commit) and needs no more than lf_app has.
+    const current = (await sql<{ id: string }>`select id from forwarding_address
+      where id = ${recipient.addressId} and workspace_id = ${recipient.workspaceId}`.execute(db)).rows[0];
+    if (!current) return false;
     await hooks.afterLock?.();
-    const recipient: Recipient = found;
-    if (!confirmation) {
-      const outcome = await ingestPersonal({
-        appDb: dbs.appDb, userId: recipient.userId!, workspaceId: recipient.workspaceId, sourceId: recipient.sourceId,
-        items: [item], source: 'forwarding',
-      });
-      if (outcome.rejected > 0) throw new InboundRejected('the item was rejected');
-    }
-    await recordMessage(trx, {
-      addressId: recipient.addressId, workspaceId: recipient.workspaceId, key: item.sourceId,
-      sender, subject,
-      confirmationText: confirmation ? (confirmationText || item.content || '').slice(0, CONFIRMATION_TEXT_CHARS) : null,
-    });
-    return { delivered: 1 };
+    return true;
+  };
+  const record = (db: Kysely<Database>) => recordMessage(db, {
+    addressId: recipient.addressId, workspaceId: recipient.workspaceId, key: item.sourceId, sender, subject,
+    confirmationText: confirmation ? (confirmationText || item.content || '').slice(0, CONFIRMATION_TEXT_CHARS) : null,
   });
+
+  let delivered: boolean;
+  if (confirmation) {
+    delivered = await withUserScope(dbs.appDb, recipient.userId!, recipient.workspaceId, async db => {
+      if (!(await guard(db))) return false;
+      await record(db);
+      return true;
+    });
+  } else {
+    const outcome = await ingestPersonal({
+      appDb: dbs.appDb, userId: recipient.userId!, workspaceId: recipient.workspaceId, sourceId: recipient.sourceId,
+      items: [item], source: 'forwarding', guard,
+      afterIngest: async (db, result) => {
+        if (result.rejected > 0) throw new InboundRejected('the item was rejected');   // rolls the whole transaction back
+        await record(db);
+      },
+    });
+    delivered = !outcome.skipped;
+  }
+  if (!delivered) return { delivered: 0 };
+  await pruneMessages(dbs.systemDb, recipient.addressId).catch(() => {});   // housekeeping; reads show ten at most
+  return { delivered: 1 };
 }

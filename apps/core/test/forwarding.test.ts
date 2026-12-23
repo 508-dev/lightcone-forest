@@ -5,6 +5,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { sql } from 'kysely';
+import { Client } from 'pg';
 import { setupTestDb, teardownTestDb, makeToken, type TestDb } from './helpers.ts';
 import { signedIn, assertCsrf, deadUrl, enrichFor } from './run-fixtures.ts';
 import { createApp } from '../src/server/app.ts';
@@ -532,4 +533,56 @@ test('a link-only HTML confirmation keeps its destination as plain text for that
   assert.equal((await post('/api/v1/inbound/message', spoof)).status, 200);
   assert.equal((await sql`select 1 from forwarding_message where confirmation_text like '%secret-lookalike-text%'`.execute(t.systemDb)).rows.length, 0);
   assert.equal((await sql`select 1 from item where source_item_id = 'link-confirmation'`.execute(t.systemDb)).rows.length, 0, 'still not a newsletter');
+});
+
+/** Terminate the backend that holds the shared advisory lock inside this test's own scratch database, nothing else. */
+async function terminateLockHolder(): Promise<boolean> {
+  const admin = new Client({ host: t.config.host, port: t.config.port, user: t.config.admin.user, password: t.config.admin.password, database: t.name });
+  await admin.connect();
+  try {
+    const pids = (await admin.query(`select distinct a.pid from pg_stat_activity a join pg_locks l on l.pid = a.pid
+      where a.datname = current_database() and a.pid <> pg_backend_pid() and l.locktype = 'advisory' and l.mode = 'ShareLock' and l.granted`)).rows.map(r => Number(r.pid));
+    assert.ok(pids.length > 0, 'a backend holds the shared address lock');
+    for (const pid of pids) assert.equal((await admin.query('select pg_terminate_backend($1) as ok', [pid])).rows[0].ok, true);
+    return true;
+  } finally { await admin.end(); }
+}
+
+for (const kind of ['newsletter', 'confirmation'] as const) {
+  test(`if the connection holding the address lock dies mid-delivery, nothing is written, even after the rotation (${kind})`, async () => {
+    const a = await reader(`Forwarding lock loss ${kind}`);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let locked!: () => void;
+    const lockTaken = new Promise<void>(resolve => { locked = resolve; });
+    const message = kind === 'newsletter' ? issue('lock-loss') : confirmation('lock-loss');
+    const delivery = deliverInbound(t, DOMAIN, [a.address], message, undefined, { afterLock: async () => { locked(); await held; } })
+      .then(result => ({ result }), error => ({ error }));
+    await lockTaken;
+    await terminateLockHolder();
+    await rotateAddress(t.systemDb, a.workspaceId, a.userId);    // the lock is gone, so the rotation goes through
+    release();
+    const outcome = await delivery;
+    assert.ok('error' in outcome, 'the delivery failed, so the bridge answers 4xx and the sender retries');
+    assert.equal(await itemCount(a.workspaceId), 0, 'no item was committed after the rotation');
+    assert.equal((await sql`select 1 from forwarding_message where workspace_id = ${a.workspaceId}`.execute(t.systemDb)).rows.length, 0, 'and no message row');
+    // The retry (to the same, now rotated, address) is told there is no such address and stores nothing.
+    assert.deepEqual(await deliverInbound(t, DOMAIN, [a.address], message), { delivered: 0 });
+    assert.equal(await itemCount(a.workspaceId), 0);
+  });
+}
+
+test('the record is written in the delivery transaction as lf_app, for its own workspace and address only', async () => {
+  const a = await reader('Forwarding record scope A');
+  const b = await reader('Forwarding record scope B');
+  const ours = (await currentAddress(t.systemDb, a.workspaceId))!;
+  const theirs = (await currentAddress(t.systemDb, b.workspaceId))!;
+  const insert = (workspaceId: string, addressId: string) => withUserScope(t.appDb, a.userId, a.workspaceId,
+    db => sql`insert into forwarding_message(address_id, workspace_id, message_key, sender, subject) values (${addressId}, ${workspaceId}, 'k', 's', 'x')`.execute(db));
+  await insert(a.workspaceId, ours.id);                                              // its own address: allowed
+  await assert.rejects(insert(b.workspaceId, theirs.id), /row-level security/);       // another workspace's: refused
+  await assert.rejects(insert(a.workspaceId, theirs.id), /row-level security/);       // its own workspace, someone else's address: refused
+  await assert.rejects(withUserScope(t.appDb, a.userId, a.workspaceId, db => sql`update forwarding_message set subject = 'y'`.execute(db)), /permission denied/);
+  await assert.rejects(withUserScope(t.appDb, a.userId, a.workspaceId, db => sql`delete from forwarding_message`.execute(db)), /permission denied/);
+  await assert.rejects(withUserScope(t.appDb, a.userId, a.workspaceId, db => sql`insert into forwarding_address(workspace_id, source_id, local_part) values (${a.workspaceId}, ${ours.sourceId}, 'abcdefghjkmnpqrstuvw')`.execute(db)), /permission denied/);
 });

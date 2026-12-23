@@ -23,6 +23,8 @@ export interface IngestOutcome {
   updated: number;
   rejected: number;
   errors: IngestError[];
+  /** Set when the caller's `guard` said no: nothing was written. */
+  skipped?: boolean;
   /** Newsletter digest entries stored as their own items (not counted in accepted or updated). */
   digestEntries?: number;
   /** Personal items stored over a daily limit; they are kept but left out of today's edition. */
@@ -138,6 +140,14 @@ export interface PersonalIngestArgs {
   workspaceId: string;
   items: unknown[];
   source?: string;
+  /**
+   * Runs first, inside the ingest's own scoped transaction. Returning false writes nothing (the outcome
+   * is `skipped`). Forwarding uses it to take the address lock and re-check the address on the same
+   * connection that then commits the items.
+   */
+  guard?: (db: Kysely<Database>) => Promise<boolean>;
+  /** Runs last in the same transaction, after the items. Throwing aborts the whole ingest. */
+  afterIngest?: (db: Kysely<Database>, outcome: IngestOutcome) => Promise<void>;
 }
 
 /**
@@ -148,6 +158,7 @@ export interface PersonalIngestArgs {
 export async function ingestPersonal(args: PersonalIngestArgs): Promise<IngestOutcome> {
   return withUserScope(args.appDb, args.userId, args.workspaceId, async (db) => {
     const outcome: IngestOutcome = { accepted: 0, updated: 0, rejected: 0, errors: [] };
+    if (args.guard && !(await args.guard(db))) return { ...outcome, skipped: true };
     let quota: { limits: QuotaLimits; timezone: string; day: string; start: Date; end: Date;
       newsletters: number; captures: number; newsletterOver: number; captureOver: number } | null = null;
     if (await quotasEnabled(db)) {
@@ -312,6 +323,7 @@ export async function ingestPersonal(args: PersonalIngestArgs): Promise<IngestOu
       outcome.notice = `${total} item${total === 1 ? ' was' : 's were'} saved over today's ${kind} limit, so ${total === 1 ? 'it is' : 'they are'} not included in today's edition.`;
       outcome.overLimitResetAt = quota.end.toISOString();
     }
+    await args.afterIngest?.(db, outcome);
     return outcome;
   });
 }
