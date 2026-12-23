@@ -33,9 +33,9 @@ export function devicesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         ${list.length ? html`<ul class="manage-list">${join(rows)}</ul>` : html`<div class="notice"><p>No connected devices yet. Add a device to connect the browser extension.</p><p class="actions"><a class="btn btn--text btn--sm" href="#add-device">Add a device</a></p></div>`}
       </section>
       <section class="section" id="add-device" aria-labelledby="add-device-heading"><h2 id="add-device-heading">Add a device</h2>
-      <form data-swap="#main" method="post" action="/sources/devices">${hiddenCsrf(s)}<fieldset class="stack"><legend>Add a device</legend>
+      <form class="stack" data-swap="#main" method="post" action="/sources/devices">${hiddenCsrf(s)}
       <div class="field"><label for="name">Device name</label><input id="name" name="name" required maxlength="100" placeholder="Firefox on desktop" ${invalid('name', error ? {name:error} : {})}>${fieldError('name', error ? {name:error} : {})}</div>
-      <div class="actions"><button class="btn btn--primary">Add a device</button></div></fieldset></form></section>`, s);
+      <div class="actions"><button class="btn btn--primary">Add a device</button></div></form></section>`, s);
   };
   app.get('/devices', c => c.redirect('/sources/devices', 303));
   app.get('/sources/devices', async c => c.html(await render(c.get('session'))));

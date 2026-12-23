@@ -80,7 +80,7 @@ export function interestsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <button ${!data.days.length?html`disabled`:html``}>Test before accepting</button></form>`:html``}</section>
       <section class="section"><h2>Retired interests</h2>
         ${retired.length?html`<ul class="manage-list">${join(retired.map(i=>html`<li class="manage-row manage-row--ended">
-          <div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${i.text}</span></div><div class="manage-row__value"><span>${i.direction}: ${i.text}</span></div></div>
+          <div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${i.text}</span></div><div class="manage-row__value"><span>${i.direction==='more'?'More':'Less'}</span>${i.note?html`<span>${i.note}</span>`:html``}</div></div>
           <div class="manage-row__actions"><form data-swap="#main" method="post" action="/settings/interests/${i.id}/restore">${hiddenCsrf(session)}<button class="btn btn--text btn--sm" aria-label="Restore ${i.text}">Restore ${i.text}</button></form></div>
         </li>`))}</ul>`:html`<div class="notice"><p>No retired interests. Retiring an accepted interest keeps its clicks so you can restore it later.</p><p class="actions"><a class="btn btn--text btn--sm" href="#accepted-heading">Back to accepted interests</a></p></div>`}
       </section>`,session));

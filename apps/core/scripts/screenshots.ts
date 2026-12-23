@@ -185,12 +185,13 @@ async function discoverDynamicRoutes(
     }
     const sourcesHtml = await fetchPageHtml(baseUrl, '/sources', reader);
     sourceUnsubscribePath = /href="(\/sources\/[0-9a-f-]{36}\/unsubscribe)"/.exec(sourcesHtml)?.[1] ?? '';
-    socialDisconnectPath = /href="(\/social\/[0-9a-f-]{36}\/disconnect)"/.exec(sourcesHtml)?.[1] ?? '';
+    const socialHtml = await fetchPageHtml(baseUrl, '/sources/social', reader);
+    socialDisconnectPath = /href="(\/social\/[0-9a-f-]{36}\/disconnect)"/.exec(socialHtml)?.[1] ?? '';
 
-    const devicesHtml = await fetchPageHtml(baseUrl, '/devices', reader);
+    const devicesHtml = await fetchPageHtml(baseUrl, '/sources/devices', reader);
     deviceRevokePath = /href="(\/devices\/[0-9a-f-]{36}\/revoke)"/.exec(devicesHtml)?.[1] ?? '';
 
-    const feedReaderHtml = await fetchPageHtml(baseUrl, '/feed-reader', reader);
+    const feedReaderHtml = await fetchPageHtml(baseUrl, '/sources/feed-reader', reader);
     feedReaderRevokePath = /href="(\/feed-reader\/[0-9a-f-]{36}\/revoke)"/.exec(feedReaderHtml)?.[1] ?? '';
   }
 
@@ -775,7 +776,6 @@ async function main(): Promise<void> {
       failed: DEMO_ACCOUNTS.failed.email,
       stopped: DEMO_ACCOUNTS.stopped.email,
       admin: DEMO_ACCOUNTS.admin.email,
-      adminEmpty: DEMO_ACCOUNTS.adminEmpty.email,
     };
     const loginAccounts = async (accounts: Iterable<DemoAccountKey>): Promise<Map<DemoAccountKey, SessionCookie>> => {
       const map = new Map<DemoAccountKey, SessionCookie>();
@@ -788,7 +788,14 @@ async function main(): Promise<void> {
     // Each capture pass gets its own sessions so a form POST for a flash state never crosses schemes.
     const cookies = await loginAccounts(neededAccounts);
     const routes = await discoverDynamicRoutes(baseUrl, cookies, today);
-    const passCookies = async (targets: ScreenshotTarget[]) => loginAccounts(new Set(targets.map((t) => t.account)));
+    const passCookies = async (targets: ScreenshotTarget[]): Promise<Map<DemoAccountKey, SessionCookie>> => {
+      const map = new Map(cookies);
+      // Only accounts used by a form POST need a separate session so flashes stay isolated per scheme.
+      for (const acc of new Set(targets.filter((t) => t.preparePost).map((t) => t.account))) {
+        if (acc !== 'anon') map.set(acc, await loginHttp(baseUrl, emailByKey[acc]));
+      }
+      return map;
+    };
 
     // Run light and dark JS-on passes concurrently with coordinated abort & cleanup.
     const jsOnResults = mainTargets.length

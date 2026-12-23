@@ -10,8 +10,7 @@ export type DemoAccountKey =
   | 'running'
   | 'failed'
   | 'stopped'
-  | 'admin'
-  | 'adminEmpty';
+  | 'admin';
 
 export const DEFAULT_WIDTHS: readonly number[] = [360, 768, 1280];
 export const DEFAULT_SCHEMES: readonly ColorScheme[] = ['light', 'dark'];
@@ -606,27 +605,11 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     resolvePath: () => '/settings/models',
   },
   {
-    page: 'settings-models',
-    state: 'empty',
-    route: '/settings/models',
-    account: 'adminEmpty',
-    label: 'Models (instance admin, no usage)',
-    resolvePath: () => '/settings/models',
-  },
-  {
     page: 'settings-instance',
     state: 'admin',
     route: '/settings/instance',
     account: 'admin',
     label: 'Instance settings (instance admin)',
-    resolvePath: () => '/settings/instance',
-  },
-  {
-    page: 'settings-instance',
-    state: 'empty',
-    route: '/settings/instance',
-    account: 'adminEmpty',
-    label: 'Instance settings (no mail or changes)',
     resolvePath: () => '/settings/instance',
   },
   {

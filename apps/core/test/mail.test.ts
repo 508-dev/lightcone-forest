@@ -871,7 +871,7 @@ test('Settings -> Instance edits mail, tests it, clears the password, shows over
   assert.match(current, /Mail settings saved/);
   assert.match(current, /Mail is <strong>set up<\/strong>/);
   assert.equal(current.includes(secret), false);
-  assert.match(current, /mail\.smtp\.username changed/);
+  assert.match(current, /mail\.smtp\.username/); assert.match(current, /mail\.smtp\.username<\/span>[\s\S]*?changed/);
   assert.doesNotMatch(current, new RegExp(`mail\\.smtp\\.username[^<]*${usernameMarker}`));
   const usernameHistory = JSON.stringify((await sql`select old_value, new_value from instance_setting_change
     where key = 'mail.smtp.username'`.execute(t.systemDb)).rows);
