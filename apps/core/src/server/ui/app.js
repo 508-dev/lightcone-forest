@@ -176,6 +176,31 @@ if (zoneInput instanceof HTMLInputElement) {
   try { const zone = Intl.DateTimeFormat().resolvedOptions().timeZone; if (zone) zoneInput.value = zone; } catch { /* keep UTC */ }
 }
 
+
+// Copy buttons are progressive enhancement: the markup starts hidden so the address stays plain selectable text without scripts.
+for (const button of document.querySelectorAll('[data-copy]')) button.hidden = false;
+document.addEventListener('click', async event => {
+  const button = event.target.closest('[data-copy]');
+  if (!(button instanceof HTMLButtonElement)) return;
+  const selector = button.getAttribute('data-copy');
+  const target = selector ? document.querySelector(selector) : null;
+  const text = target?.textContent?.trim() || '';
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    announce(button.getAttribute('data-copy-announce') || 'Copied.');
+    const label = button.textContent;
+    button.textContent = 'Copied';
+    setTimeout(() => { button.textContent = label; }, 1500);
+  } catch {
+    // Clipboard access can be blocked; leave the address selectable and say how to copy it.
+    const selection = window.getSelection();
+    const range = document.createRange();
+    if (target && selection) { range.selectNodeContents(target); selection.removeAllRanges(); selection.addRange(range); }
+    announce('Select the address to copy it.');
+  }
+});
+
 // A redirected save: focus the notice and announce it after load, not by pre-filling the live region.
 const savedNotice = document.querySelector('.notice--ok[data-announce]');
 if (savedNotice) {
