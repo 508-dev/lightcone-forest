@@ -14,7 +14,7 @@ import os
 import re
 import stat
 from datetime import timezone
-from email.parser import BytesParser
+from email.parser import BytesHeaderParser, BytesParser
 from urllib.parse import urlparse
 
 # One size policy for both paths (IMAP and forwarding), chosen to stay inside the core's ingest schema
@@ -115,20 +115,27 @@ MAX_MIME_DEPTH = 8
 MAX_HEADER_LINES = 500
 MAX_HEADER_BYTES = 100_000
 
-_BOUNDARY = re.compile(rb'boundary\s*=\s*(?:"([^"\r\n]{1,200})"|([^\s;"]{1,200}))', re.I)
-_CONTENT_TYPE = re.compile(rb'^content-type[ \t]*:(.*(?:\r?\n[ \t].*)*)', re.I | re.M)
+# A boundary longer than this is refused: RFC 2046 allows at most 70 characters, and never cutting one short
+# is what keeps the check and the parser looking at the same boundary.
+MAX_BOUNDARY_CHARS = 70
+_HEADERS = BytesHeaderParser(policy=email.policy.default)
 
 
 def check_structure(raw, max_parts=MAX_MIME_PARTS, max_depth=MAX_MIME_DEPTH, max_header_lines=MAX_HEADER_LINES,
                     max_header_bytes=MAX_HEADER_BYTES):
     """Refuse a message with too many MIME parts, too deep nesting or too large a header block, before Python's
-    email parser builds an object for each. It walks the same boundaries the parser would (every line that starts
-    with a part boundary counts, which is more than the parser accepts) and keeps nothing but small slices, so it
-    costs time proportional to the message and almost no memory. Raises TooComplex. The message itself does not count as a part."""
+    email parser builds an object for each. It reads each (size-limited) header block with the same header parser
+    and policy the real parser uses, and takes the media type and the boundary from it with the same calls
+    (`get_content_maintype`, `get_boundary`), so the two cannot disagree about which boundary is in force. It then
+    walks the lines that start with that boundary's delimiter (more than the parser accepts), keeping nothing
+    but small slices: time proportional to the message and almost no memory. A boundary over 70 characters (the
+    RFC 2046 limit) is refused, never cut short.
+    Raises TooComplex. The message itself does not count as a part."""
     parts = 0
 
-    def block(start, depth):
-        """Check the header block that starts at `start` and what it contains. Returns where the block ends."""
+    def block(start, depth, default='text/plain'):
+        """Check the header block that starts at `start` and what it contains. `default` is the type the parser
+        assumes for a part with no Content-Type of its own (message/rfc822 inside a multipart/digest)."""
         nonlocal parts
         if depth > 0:
             parts += 1
@@ -147,26 +154,32 @@ def check_structure(raw, max_parts=MAX_MIME_PARTS, max_depth=MAX_MIME_DEPTH, max
         if headers.count(b'\n') + 1 > max_header_lines:
             raise TooComplex('header lines')
         body = end + 4
-        match = _CONTENT_TYPE.search(headers)
-        value = match.group(1) if match else b''
-        kind = value.strip().lower()
-        if kind.startswith(b'multipart/'):
-            found = _BOUNDARY.search(value)
-            boundary = (found.group(1) or found.group(2)) if found else b''
-            if boundary:
-                delimiter = b'\r\n--' + boundary
-                position = raw.find(delimiter, body - 2)
-                while position != -1:
-                    line_end = raw.find(b'\r\n', position + len(delimiter))
-                    line_end = len(raw) if line_end == -1 else line_end
-                    tail = raw[position + len(delimiter):line_end]
-                    if tail.startswith(b'--'):
-                        break                                    # the closing delimiter
-                    block(min(line_end + 2, len(raw)), depth + 1)
-                    position = raw.find(delimiter, line_end)
-        elif kind.startswith(b'message/rfc822') and body < len(raw):
+        try:
+            head = _HEADERS.parsebytes(headers)
+            head.set_default_type(default)
+            maintype, subtype = head.get_content_maintype(), head.get_content_subtype()
+            boundary = head.get_boundary() if maintype == 'multipart' else None
+        except Exception:
+            raise TooComplex('headers')   # not a header block we can read as the parser does: do not guess
+        if maintype == 'multipart' and boundary:
+            if len(boundary) > MAX_BOUNDARY_CHARS:
+                raise TooComplex('boundary')
+            try:
+                delimiter = b'\r\n--' + boundary.encode('ascii', 'surrogateescape')
+            except UnicodeEncodeError:
+                delimiter = b'\r\n--' + boundary.encode('utf-8')
+            inner = 'message/rfc822' if (maintype, subtype) == ('multipart', 'digest') else 'text/plain'
+            position = raw.find(delimiter, max(body - 2, 0))
+            while position != -1:
+                line_end = raw.find(b'\r\n', position + len(delimiter))
+                line_end = len(raw) if line_end == -1 else line_end
+                if raw[position + len(delimiter):line_end].startswith(b'--'):
+                    break                                        # the closing delimiter
+                # Every line that starts with the delimiter counts, which is more than the parser accepts.
+                block(min(line_end + 2, len(raw)), depth + 1, inner)
+                position = raw.find(delimiter, line_end)
+        elif maintype == 'message' and subtype != 'delivery-status' and body < len(raw):
             block(body, depth + 1)
-        return end
 
     block(0, 0)
 

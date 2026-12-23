@@ -149,12 +149,39 @@ test('an interrupted publication leaves the old pair in place and loadable, and 
       assert.deepEqual(after, before, `the old pair is intact after a failure at mv ${failOn}`);
       assert.equal(await loads(join(s.dest, 'current')), true, 'and a restart would load a consistent pair');
       assert.deepEqual((await readdir(join(s.dest, 'releases'))).filter(n => n.startsWith('.new-')), [], 'no half-built release is left');
+      // Nor a release that was moved into place and never became `current`, nor the half-made symlink.
+      assert.deepEqual((await readdir(join(s.dest, 'releases'))).map(n => `releases/${n}`), [before.target], `no orphan release after a failure at mv ${failOn}`);
+      assert.deepEqual((await readdir(s.dest)).filter(n => n.startsWith('.') && n !== '.lock'), [], 'no .current.new is left');
     }
     assert.equal((await copy(s)).code, 0, 'the retry succeeds');
     const done = await current(s);
     assert.equal(done.cert, renewed.cert);
     assert.equal(done.key, renewed.key);
     assert.equal(await loads(join(s.dest, 'current')), true);
+  } finally { await cleanup(s); }
+});
+
+test('the prune keeps exactly the current release and the newest one before it, even when one name is inside another', { skip: !hasOpenssl }, async () => {
+  const s = await scratch();
+  try {
+    assert.equal((await copy(s)).code, 0);
+    const first = (await current(s)).target;
+    // An old release whose name is inside a kept name (the kept name minus its last digit, so it sorts before it): a
+    // substring test would keep it, an exact one removes it.
+    const kept = first.replace('releases/', '');
+    for (const name of [kept.slice(0, -1), 'r20200101T000000Z-1']) {
+      await mkdir(join(s.dest, 'releases', name));
+      await writeFile(join(s.dest, 'releases', name, 'mx.crt'), 'old');
+    }
+    const renewed = await makePair(s.dir, 'renewed');
+    await writeFile(join(s.certDir, `${s.host}.crt`), renewed.cert);
+    await writeFile(join(s.certDir, `${s.host}.key`), renewed.key);
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    assert.equal((await copy(s)).code, 0);
+    const now = (await current(s)).target;
+    assert.notEqual(now, first);
+    // The previous release is the newest by name other than the current one: here a fake 2020 one is older than the real first.
+    assert.deepEqual((await readdir(join(s.dest, 'releases'))).map(n => `releases/${n}`).sort(), [first, now].sort());
   } finally { await cleanup(s); }
 });
 

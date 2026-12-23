@@ -22,8 +22,15 @@ export const inboundMessageSchema = z.object({
 /** The core refused this message for good: the bridge answers 5xx and the sender gives up. */
 export class InboundRejected extends Error {}
 
-/** Test seam: runs while a delivery holds its lock on the address, before anything is written. */
-export interface DeliverHooks { afterLock?: () => Promise<void> }
+/**
+ * Test seams. `afterLock` runs while a delivery holds its lock on the address, before anything is written;
+ * `beforeRecord` runs right before the message row is written. Both get the delivery's own connection, so a test
+ * can check that the lock and the write are on the same backend.
+ */
+export interface DeliverHooks {
+  afterLock?: (db: Kysely<Database>) => Promise<void>;
+  beforeRecord?: (db: Kysely<Database>) => Promise<void>;
+}
 
 /**
  * Hand a received message to the workspace its recipient belongs to, and say whether it arrived (0 or 1).
@@ -68,13 +75,16 @@ export async function deliverInbound(
     const current = (await sql<{ id: string }>`select id from forwarding_address
       where id = ${recipient.addressId} and workspace_id = ${recipient.workspaceId}`.execute(db)).rows[0];
     if (!current) return false;
-    await hooks.afterLock?.();
+    await hooks.afterLock?.(db);
     return true;
   };
-  const record = (db: Kysely<Database>) => recordMessage(db, {
-    addressId: recipient.addressId, workspaceId: recipient.workspaceId, key: item.sourceId, sender, subject,
-    confirmationText: confirmation ? (confirmationText || item.content || '').slice(0, CONFIRMATION_TEXT_CHARS) : null,
-  });
+  const record = async (db: Kysely<Database>) => {
+    await hooks.beforeRecord?.(db);
+    await recordMessage(db, {
+      addressId: recipient.addressId, workspaceId: recipient.workspaceId, key: item.sourceId, sender, subject,
+      confirmationText: confirmation ? (confirmationText || item.content || '').slice(0, CONFIRMATION_TEXT_CHARS) : null,
+    });
+  };
 
   let delivered: boolean;
   if (confirmation) {

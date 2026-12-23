@@ -4,7 +4,8 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { sql } from 'kysely';
+import { sql, type Kysely } from 'kysely';
+import type { Database } from '../src/db/types.ts';
 import { Client } from 'pg';
 import { setupTestDb, teardownTestDb, makeToken, type TestDb } from './helpers.ts';
 import { signedIn, assertCsrf, deadUrl, enrichFor } from './run-fixtures.ts';
@@ -569,6 +570,27 @@ for (const kind of ['newsletter', 'confirmation'] as const) {
     // The retry (to the same, now rotated, address) is told there is no such address and stores nothing.
     assert.deepEqual(await deliverInbound(t, DOMAIN, [a.address], message), { delivered: 0 });
     assert.equal(await itemCount(a.workspaceId), 0);
+  });
+}
+
+/** Which backend this connection is, and whether it holds the shared advisory lock on an address. */
+const lockState = async (db: Kysely<Database>) =>
+  (await sql<{ pid: number; held: boolean }>`select pg_backend_pid() as pid, exists(select 1 from pg_locks
+    where locktype = 'advisory' and mode = 'ShareLock' and granted and pid = pg_backend_pid()) as held`.execute(db)).rows[0]!;
+
+for (const kind of ['newsletter', 'confirmation'] as const) {
+  test(`the address lock is held by the same connection that writes the item and the record (${kind})`, async () => {
+    const a = await reader(`Forwarding one backend ${kind}`);
+    const seen: Record<string, { pid: number; held: boolean }> = {};
+    const message = kind === 'newsletter' ? issue('one-backend') : confirmation('one-backend');
+    assert.deepEqual(await deliverInbound(t, DOMAIN, [a.address], message, undefined, {
+      afterLock: async db => { seen.lock = await lockState(db); },
+      beforeRecord: async db => { seen.record = await lockState(db); },
+    }), { delivered: 1 });
+    assert.equal(seen.lock!.held, true, 'the guard holds the lock');
+    assert.equal(seen.record!.held, true, 'the connection that writes the record holds the lock');
+    assert.equal(seen.record!.pid, seen.lock!.pid, 'and it is the same backend: the lock is not in a transaction of its own');
+    if (kind === 'newsletter') assert.equal(await itemCount(a.workspaceId), 1);
   });
 }
 
