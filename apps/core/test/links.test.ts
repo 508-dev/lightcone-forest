@@ -4,6 +4,7 @@ import { createHmac } from 'node:crypto';
 import {
   buildFeedbackUrl,
   createLinkToken,
+  reissueFeedbackUrl,
   verifyLinkToken,
   type LinkPayload,
 } from '../src/links.ts';
@@ -99,4 +100,55 @@ test('noncanonical signature encodings are rejected even when decoded bytes matc
   const raw = Buffer.from(compact, 'base64url');
   const canonical = raw.toString('base64url');
   assert.deepEqual(verifyLinkToken(SECRET, canonical), payload({exp:2000000000}));
+});
+
+test('authenticated but malformed compact bodies are rejected (version, reserved bits, target length)', () => {
+  const goodToken = createLinkToken(SECRET, payload());
+  assert.equal(goodToken.includes('.'), false);
+  const rawBytes = Buffer.from(goodToken, 'base64url');
+  const raw = rawBytes.subarray(0, rawBytes.length - 32);
+  const seal = (data: Buffer) => Buffer.concat([data, createHmac('sha256', SECRET).update(data).digest()]).toString('base64url');
+  const mutate = (fn: (b: Buffer) => Buffer) => seal(fn(Buffer.from(raw)));
+  assert.deepEqual(verifyLinkToken(SECRET, seal(raw)), payload(), 'control');
+  assert.equal(verifyLinkToken(SECRET, mutate(b => { b[0] = 2; return b; })), null, 'version 2');
+  assert.equal(verifyLinkToken(SECRET, mutate(b => { b[0] = 0; return b; })), null, 'version 0');
+  assert.equal(verifyLinkToken(SECRET, mutate(b => { b[33] = b[33]! | 0x08; return b; })), null, 'reserved bit');
+  assert.equal(verifyLinkToken(SECRET, mutate(b => { b[33] = (b[33]! & ~7) | 7; return b; })), null, 'action 7');
+  assert.equal(verifyLinkToken(SECRET, mutate(b => b.subarray(0, b.length - 1))), null, 'uuid target one byte short');
+  assert.equal(verifyLinkToken(SECRET, mutate(b => Buffer.concat([b, Buffer.from([0])]))), null, 'uuid target one byte long');
+
+  const stringToken = createLinkToken(SECRET, payload({ action: 'like_theme', target: 'abc' }));
+  const stringRaw = Buffer.from(stringToken, 'base64url');
+  const stringBody = stringRaw.subarray(0, stringRaw.length - 32);
+  assert.deepEqual(verifyLinkToken(SECRET, seal(stringBody)), payload({ action: 'like_theme', target: 'abc' }), 'string control');
+  const off = 1 + 16 + 16 + 1 + 2 + 4;
+  const shortLen = Buffer.from(stringBody); shortLen.writeUInt16BE(2, off);
+  assert.equal(verifyLinkToken(SECRET, seal(shortLen)), null, 'declared length too short');
+  const longLen = Buffer.from(stringBody); longLen.writeUInt16BE(4, off);
+  assert.equal(verifyLinkToken(SECRET, seal(longLen)), null, 'declared length too long');
+  const zeroLen = Buffer.concat([stringBody.subarray(0, off), Buffer.from([0, 0])]);
+  assert.equal(verifyLinkToken(SECRET, seal(zeroLen)), null, 'zero length target');
+  assert.equal(verifyLinkToken(SECRET, seal(Buffer.concat([stringBody, Buffer.from([1])]))), null, 'trailing byte');
+  const uuidFlagOnString = Buffer.from(stringBody); uuidFlagOnString[33] = uuidFlagOnString[33]! | 0x40;
+  assert.equal(verifyLinkToken(SECRET, seal(uuidFlagOnString)), null, 'UUID flag on a string target');
+  const expired = Buffer.from(raw); expired.writeUInt32BE(Math.floor(Date.now() / 1000) - 5, 1 + 16 + 16 + 1 + 2);
+  assert.equal(verifyLinkToken(SECRET, seal(expired)), null, 'expired with valid MAC');
+  assert.equal(verifyLinkToken(SECRET, seal(Buffer.from([1]))), null, 'one-byte body');
+  assert.equal(verifyLinkToken(SECRET, seal(Buffer.alloc(0))), null, 'empty body');
+});
+
+test('reissueFeedbackUrl re-signs for the recipient and returns null for an unverifiable /f/ link', () => {
+  const base = 'https://forest.example.test';
+  const owner = `${base}/f/${createLinkToken(SECRET, payload())}`;
+  const member = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const out = reissueFeedbackUrl(SECRET, base, owner, member);
+  assert.ok(out);
+  const token = out.split('/f/')[1]!;
+  assert.deepEqual(verifyLinkToken(SECRET, token), { ...payload(), user: member });
+  // A link signed with another secret or expired is omitted, not passed through.
+  const foreign = `${base}/f/${createLinkToken('another-secret', payload())}`;
+  assert.equal(reissueFeedbackUrl(SECRET, base, foreign, member), null);
+  const expired = `${base}/f/${createLinkToken(SECRET, payload({ exp: 5 }))}`;
+  assert.equal(reissueFeedbackUrl(SECRET, base, expired, member), null);
+  assert.equal(reissueFeedbackUrl(SECRET, base, 'https://x.example/page', member), 'https://x.example/page');
 });

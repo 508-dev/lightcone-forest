@@ -26,7 +26,7 @@ import { EDITION_DEFERRED_TASK, EDITION_MAIL_SKIPPED_CODE, enqueueEditionMail, r
 import { EDITION_EMAIL_MAX_ENCODED_BYTES, encodedHtmlBytes, formatEditionDateline, renderEditionEmail } from '../src/mail/edition-render.ts';
 import { createEditionMailToken, verifyEditionMailToken } from '../src/mail/edition-tokens.ts';
 import { editionMailRecipients } from '../src/mail/edition-state.ts';
-import { verifyLinkToken } from '../src/links.ts';
+import { createLinkToken, verifyLinkToken } from '../src/links.ts';
 import { pipelineHandlers, shouldQueueEditionMail } from '../src/pipeline/steps.ts';
 import { requestRun } from '../src/pipeline/runs.ts';
 import { startJobs } from '../src/pipeline/runner.ts';
@@ -984,8 +984,11 @@ test('edition mail renders leads, social topics and briefs, with a dateline and 
   assert.ok(rendered.text.includes('https://article.example.test/lead'));
   assert.equal(rendered.html.includes('More like theme'), false, 'theme votes are left out of mail');
   assert.equal(rendered.text.includes('More like theme'), false);
-  assert.match(rendered.html, /To tune themes, open the edition on the web\./);
+  assert.match(rendered.html, /<p style="[^"]*">To tune themes, open the edition on the web\.<\/p>/);
+  assert.doesNotMatch(rendered.html, /<a[^>]*>[^<]*To tune themes/i, 'the theme sentence is plain text, not a link');
   assert.match(rendered.text, /To tune themes, open the edition on the web\./);
+  assert.match(rendered.text, /FEEDBACK LINKS/);
+  assert.match(rendered.text, /\[1\] .*Like: https:\/\/forest\.example\.test\/f\//);
   assert.match(rendered.text, /AT A GLANCE/);
   assert.match(rendered.text, /FRONT PAGE/);
   assert.match(rendered.text, /AMONG PEOPLE YOU FOLLOW/);
@@ -1025,6 +1028,107 @@ test('edition mail renders leads, social topics and briefs, with a dateline and 
   assert.ok(likeCount >= trimmed.briefsShown, 'every shown brief keeps Like');
   assert.ok(lessCount >= trimmed.briefsShown, 'every shown brief keeps Less like this');
   assert.equal(trimmed.encodedHtmlBytes, encodedHtmlBytes(trimmed.html));
+});
+
+test('mail omits a /f/ link that does not verify instead of passing it through', () => {
+  const payload = {
+    workspace: '11111111-1111-1111-1111-111111111111',
+    user: '22222222-2222-2222-2222-222222222222',
+    action: 'like_story' as const,
+    target: '33333333-3333-3333-3333-333333333333',
+    edition: DAY,
+    exp: Math.floor(Date.now() / 1000) + 3600,
+  };
+  const valid = createLinkToken(TEST_SECRET, payload);
+  const validLess = createLinkToken(TEST_SECRET, { ...payload, action: 'less_story' });
+  const foreign = createLinkToken('another-secret', payload);
+  const expired = createLinkToken(TEST_SECRET, { ...payload, exp: 5 });
+  const member = '44444444-4444-4444-4444-444444444444';
+  const lead: LeadStory = {
+    rank: 1, title: 'Lead with one valid link', url: 'https://article.example.test/lead', domain: 'article.example.test',
+    points: 1, comments: 0, discussionUrl: 'https://news.ycombinator.com/item?id=1', summary: 'Summary.',
+    keyPoints: [], narrative: '', quotes: [], themeLinks: [], archived: false, isHn: true, anchor: 'story-lead',
+    likeHref: `${TEST_BASE}/f/${valid}`, lessHref: `${TEST_BASE}/f/${validLess}`,
+  };
+  const brief: BriefStory = {
+    title: 'Brief with only unverifiable links', url: 'https://brief.example.test/item', domain: 'brief.example.test',
+    points: 1, oneLine: 'One line.', likeHref: `${TEST_BASE}/f/${foreign}`,
+    lessHref: `${TEST_BASE}/f/${expired}`, isHn: true, anchor: 'story-brief',
+  };
+  const data: EditionRenderInput = {
+    day: DAY, leads: [lead], briefs: [], omittedCount: 0, models: [], style: 'editorial',
+    showThemeLinks: false, storyCount: 2, minutes: 1,
+    sections: [{ name: 'Hacker News', isHn: true, briefs: [brief], omittedCount: 0 }],
+  };
+  const rendered = renderEditionEmail({
+    editionId: 'id', day: DAY, title: null, data,
+    editionUrl: `${TEST_BASE}/editions/id`, unsubscribeUrl: `${TEST_BASE}/unsubscribe/edition/token`,
+    settingsUrl: `${TEST_BASE}/settings/edition#edition-mail`,
+    feedbackBaseUrl: TEST_BASE, linkSecret: TEST_SECRET, recipientUserId: member,
+  });
+  assert.equal(rendered.html.includes(foreign), false, 'foreign link is omitted from HTML');
+  assert.equal(rendered.html.includes(expired), false, 'expired link is omitted from HTML');
+  assert.equal(rendered.text.includes(foreign), false, 'foreign link is omitted from text');
+  assert.equal(rendered.text.includes(expired), false, 'expired link is omitted from text');
+  for (const output of [rendered.html, rendered.text]) {
+    const tokens = [...output.matchAll(/\/f\/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?)/g)].map(match => match[1]!);
+    assert.ok(tokens.length > 0);
+    for (const token of tokens) {
+      assert.equal(verifyLinkToken(TEST_SECRET, token)?.user, member, 'only recipient-signed links remain');
+    }
+  }
+  const dom = new JSDOM(rendered.html);
+  const links = [...dom.window.document.querySelectorAll('a')].map(a => a.textContent);
+  dom.window.close();
+  assert.ok(links.includes('Like'));
+  assert.ok(links.includes('Less like this'), 'only the brief lost its unverifiable Like/Less links');
+  assert.ok(links.includes('Why is this here?'));
+});
+
+test('oversized leads drop discussion and reactions from the lowest-ranked leads first', () => {
+  const lead = (i: number): LeadStory => ({
+    rank: i + 1, title: `Lead ${i} headline`, url: `https://example.test/lead/${i}`, domain: 'example.test',
+    points: 10, comments: 2, discussionUrl: `https://news.ycombinator.com/item?id=${i}`,
+    summary: `Summary for lead ${i}. ` + 'word '.repeat(120),
+    keyPoints: [], narrative: `Narrative for lead ${i}. ` + 'talk '.repeat(240),
+    quotes: Array.from({ length: 2 }, (_, j) => ({ author: `commenter_${i}_${j}`, text: `Quote for lead ${i} number ${j}. ` + 'more '.repeat(30), commentId: `${i}${j}` })),
+    reactions: [{ network: 'Bluesky', gist: `Reaction for lead ${i}. ` + 'people '.repeat(40), stance: 'supportive',
+      quotes: [{ text: `Reaction quote for lead ${i}.`, handle: `friend${i}.example`, url: `https://bsky.example.test/post/${i}` }] }],
+    themeLinks: [], archived: false, isHn: true, anchor: `story-${i}`,
+    likeHref: `${TEST_BASE}/f/like-${i}`, lessHref: `${TEST_BASE}/f/less-${i}`,
+  });
+  const count = 30;
+  const leads = Array.from({ length: count }, (_, i) => lead(i));
+  const data: EditionRenderInput = {
+    day: DAY, leads, briefs: [], omittedCount: 0, models: [], style: 'editorial',
+    showThemeLinks: false, storyCount: count, minutes: 20, sections: [],
+  };
+  const rendered = renderEditionEmail({
+    editionId: 'id', day: DAY, title: null, data,
+    editionUrl: `${TEST_BASE}/editions/id`, unsubscribeUrl: `${TEST_BASE}/unsubscribe/edition/token`,
+    settingsUrl: `${TEST_BASE}/settings/edition#edition-mail`,
+  });
+  assert.ok(rendered.leadsTrimmed > 0, 'some leads had detail dropped');
+  assert.ok(rendered.leadsTrimmed < count, 'higher-ranked leads keep their detail');
+  assert.ok(rendered.encodedHtmlBytes <= 90 * 1024, `encoded ${rendered.encodedHtmlBytes}`);
+  assert.equal(rendered.encodedHtmlBytes, encodedHtmlBytes(rendered.html));
+  assert.ok(rendered.html.includes('Narrative for lead 0.'), 'highest-ranked lead keeps discussion');
+  assert.ok(rendered.html.includes('Reaction for lead 0.'), 'highest-ranked lead keeps reactions');
+  const lowest = count - 1;
+  assert.ok(rendered.html.includes(`Lead ${lowest} headline`), 'lowest-ranked lead keeps its headline');
+  assert.ok(rendered.html.includes(`Summary for lead ${lowest}.`), 'lowest-ranked lead keeps its summary');
+  assert.equal(rendered.html.includes(`Narrative for lead ${lowest}.`), false, 'lowest-ranked lead loses discussion');
+  assert.equal(rendered.html.includes(`Reaction for lead ${lowest}.`), false, 'lowest-ranked lead loses reactions');
+  assert.ok(rendered.html.includes(`https://example.test/lead/${lowest}`), 'lowest-ranked lead keeps its article link');
+  const dom = new JSDOM(rendered.html);
+  const lowestBlock = [...dom.window.document.querySelectorAll('h3')].find(h => h.textContent === `Lead ${lowest} headline`)?.parentElement;
+  const text = lowestBlock?.textContent ?? '';
+  dom.window.close();
+  assert.ok(text.includes('Like'));
+  assert.ok(text.includes('Less like this'));
+  assert.ok(text.includes('Why is this here?'));
+  assert.ok(rendered.text.includes(`Narrative for lead 0.`));
+  assert.equal(rendered.text.includes(`Narrative for lead ${lowest}.`), false);
 });
 
 test('the demo data\'s largest edition stays at or under 90 KB encoded HTML with Like and Less on every brief', { timeout: 120000 }, async () => {

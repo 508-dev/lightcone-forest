@@ -25,6 +25,7 @@ import { inviteUser } from '../src/login-auth.ts';
 import { generateSecretsKey } from '../src/social/crypto.ts';
 import { startJobs } from '../src/pipeline/runner.ts';
 import { pipelineHandlers } from '../src/pipeline/steps.ts';
+import { verifyLinkToken } from '../src/links.ts';
 import type { SocialDeps } from '../src/social/http.ts';
 
 process.env.LF_WAYBACK_FALLBACK = 'false';
@@ -167,7 +168,7 @@ try {
   if (!editionPath) throw new Error('No edition was listed.');
   const edition = (await http(editionPath)).text;
   await save('03-edition.html', edition);
-  const article = /<article>([\s\S]*?)<\/article>/.exec(edition)?.[1] ?? '';
+  const article = /<article[^>]*>([\s\S]*?)<\/article>/.exec(edition)?.[1] ?? '';
   log(`   summary: ${strip(article.split('\n')[2] ?? '')}`);
   for (const m of article.matchAll(/<p>Reactions: ([\s\S]*?)<\/p>/g)) log(`   reactions: ${strip(m[1]!)}`);
   for (const m of article.matchAll(/<h3>([^<]+)<\/h3>\n<p>([^<]+)<\/p>/g)) log(`   topic: ${strip(m[1]!)} — ${strip(m[2]!)}`);
@@ -179,12 +180,12 @@ try {
   log(`   fieldset present: ${/<legend>Social signals<\/legend>/.test(settings)}; per-feed weights: ${(settings.match(/name="feedweight:/g) ?? []).length}`);
 
   log('7. Like a topic');
-  const like = [...article.matchAll(/href="([^"]+\/f\/[^"]+)"/g)].map(m => m[1]!).find(href => {
-    const payload = JSON.parse(Buffer.from(href.split('/f/')[1]!.split('.')[0]!, 'base64url').toString()) as { action: string };
-    return payload.action === 'like_topic';
+  const like = [...article.matchAll(/href="([^"]*\/f\/[^"]+)"/g)].map(m => m[1]!).find(href => {
+    const token = new URL(href, BASE).pathname.split('/f/')[1] ?? '';
+    return verifyLinkToken(config.linkSecret, token)?.action === 'like_topic';
   });
   if (!like) throw new Error('No topic link in the edition.');
-  const path = new URL(like).pathname;
+  const path = new URL(like, BASE).pathname;
   const confirm = (await http(path)).text;
   await save('05-topic-like-confirm.html', confirm);
   const saved = await fetch(BASE + path, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: '' });
