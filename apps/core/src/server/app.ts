@@ -14,12 +14,18 @@ import { renderMetrics } from '../operations/metrics.ts';
 import { recordErrorSafely, routePlace } from '../operations/errors.ts';
 import { clientAddress, equal, isLoopbackAddress } from './ui/protection.ts';
 import { withLegacyEnv } from '../env.ts';
-import { searchIndexingEnabled } from '../instance/features.ts';
+import { cachedSearchIndexing, refreshSearchIndexing, searchIndexingEnabled } from '../instance/features.ts';
 import { withSearchIndexing } from './ui/html.ts';
 
 export interface CreateAppOptions {
   /** Whether this process is expected to run jobs and hold the runner lease. Defaults to LF_JOBS !== 'off'. */
   expectsJobs?: boolean;
+  /** Test hook for the background search_indexing feature read. */
+  searchIndexingLoader?: () => Promise<boolean>;
+}
+
+function readsSearchIndexing(path: string): boolean {
+  return path !== '/healthz' && path !== '/readyz' && path !== '/metrics' && !path.startsWith('/static/');
 }
 
 function hasForwardedHeaders(c: Context): boolean {
@@ -42,20 +48,19 @@ function metricsAccessAllowed(c: Context, publicBaseUrl: string): boolean {
 export function createApp(ctx: AppContext, uiFeedDeps: SocialDeps = {}, imapDeps: UiOptions = {}, options: CreateAppOptions = {}): Hono {
   const app = new Hono();
   const expectsJobs = options.expectsJobs ?? (withLegacyEnv(process.env).LF_JOBS !== 'off');
-  const searchingAllowsIndexing = async () => {
-    try { return await searchIndexingEnabled(ctx.systemDb); } catch { return false; }
-  };
+  const loadSearchIndexing = options.searchIndexingLoader ?? (() => searchIndexingEnabled(ctx.systemDb));
   app.use('*', async (c, next) => {
     c.header('X-Content-Type-Options', 'nosniff');
-    const allowed = await searchingAllowsIndexing();
+    if (readsSearchIndexing(c.req.path)) refreshSearchIndexing(loadSearchIndexing);
+    const allowed = cachedSearchIndexing();
     if (!allowed) c.header('X-Robots-Tag', 'noindex, nofollow');
     await withSearchIndexing(allowed, () => next());
     // Handlers that return a raw Response discard headers set before next().
     c.res.headers.set('X-Content-Type-Options', 'nosniff');
     if (!allowed) c.res.headers.set('X-Robots-Tag', 'noindex, nofollow');
   });
-  app.get('/robots.txt', async (c) => {
-    if (await searchingAllowsIndexing()) return c.notFound();
+  app.get('/robots.txt', (c) => {
+    if (cachedSearchIndexing()) return c.notFound();
     return c.text('User-agent: *\nDisallow: /\n', 200, { 'content-type': 'text/plain; charset=utf-8' });
   });
   app.get('/healthz', (c) => c.json({ ok: true }));
