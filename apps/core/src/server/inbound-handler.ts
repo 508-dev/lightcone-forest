@@ -54,7 +54,7 @@ export async function inboundMessageHandler(c: Context, ctx: AppContext): Promis
   const parsed = inboundMessageSchema.safeParse(json.value);
   if (!parsed.success) return c.json({ error: 'invalid request' }, 400);
   try {
-    return c.json(await deliverInbound(ctx, checked.domain, parsed.data.recipients, parsed.data.item));
+    return c.json(await deliverInbound(ctx, checked.domain, parsed.data.recipients, parsed.data.item, parsed.data.confirmationText));
   } catch (error) {
     if (error instanceof InboundRejected) return c.json({ error: 'message refused' }, 422);
     throw error;

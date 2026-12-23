@@ -9,6 +9,7 @@ import email.policy
 import email.utils
 import hashlib
 import html.parser
+import json
 import os
 import re
 import stat
@@ -16,11 +17,21 @@ from datetime import timezone
 from email.parser import BytesParser
 from urllib.parse import urlparse
 
+# One size policy for both paths (IMAP and forwarding), chosen to stay inside the core's ingest schema
+# (packages/schema/src/ingest.ts) and its request limit. Over-long values are cut, never refused, so one
+# huge newsletter cannot make a whole delivery fail:
+#   subject      cut to MAX_TITLE_CHARS characters
+#   text         cut to MAX_CONTENT_CHARS characters
+#   HTML         dropped (the text stays) when over MAX_HTML_BYTES; it only helps split link digests
+#   whole item   HTML dropped when the serialized item would pass MAX_PAYLOAD_BYTES
+# A character set Python does not know, or a body that does not decode, is read with replacement
+# characters instead of failing the message (a lossy read beats losing the newsletter).
 MAX_HTML_BYTES = 2_000_000
-# The ingest schema's limits (packages/schema/src/ingest.ts). Longer values are cut, not refused,
-# so one huge newsletter cannot make a whole delivery fail.
 MAX_TITLE_CHARS = 4096
 MAX_CONTENT_CHARS = 1_000_000
+MAX_PAYLOAD_BYTES = 4 * 1024 * 1024
+# What a forwarding confirmation may show the reader (the core keeps at most 4000 characters).
+MAX_CONFIRMATION_CHARS = 8000
 
 
 def http_url(value):
@@ -68,6 +79,18 @@ class MailText(html.parser.HTMLParser):
         return re.sub(r'\s+', ' ', ''.join(self.parts)).strip()
 
 
+class MailTextWithLinks(MailText):
+    """The text of an HTML message with each link's destination written out as plain text, for the few
+    messages (a mail service's forwarding confirmation) whose only way to confirm is a link behind a label."""
+
+    def handle_endtag(self, tag):
+        if tag == 'a' and self.anchor:
+            label, href = ''.join(self.anchor[1]), self.anchor[0].strip()
+            if http_url(href) and href not in label:
+                self.parts.append(f' ({href}) ')
+        super().handle_endtag(tag)
+
+
 def _body_text(body):
     """The part's text. A bad or unknown charset must not lose the message, so fall back to a lossy decode."""
     try:
@@ -75,6 +98,27 @@ def _body_text(body):
     except (LookupError, UnicodeError, ValueError):
         payload = body.get_payload(decode=True) or b''
         return payload.decode('utf-8', 'replace')
+
+
+_CONTROL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
+
+
+def confirmation_text(raw):
+    """What the reader sees for a message the core recognises as a forwarding confirmation: the plain-text
+    alternative when there is a usable one, else the HTML as text with every link written out as
+    `label (https://...)`. Plain text only; nothing here is fetched or rendered."""
+    msg = BytesParser(policy=email.policy.default).parsebytes(raw)
+    plain = msg.get_body(preferencelist=('plain',))
+    if plain is not None:
+        text = _body_text(plain).strip()
+        if text:
+            return _CONTROL.sub('', re.sub(r'\n{3,}', '\n\n', text))[:MAX_CONFIRMATION_CHARS]
+    page = msg.get_body(preferencelist=('html',))
+    if page is None:
+        return ''
+    parser = MailTextWithLinks()
+    parser.feed(_body_text(page))
+    return _CONTROL.sub('', parser.text())[:MAX_CONFIRMATION_CHARS]
 
 
 def email_item(raw, fetched_via='imap'):
@@ -111,6 +155,8 @@ def email_item(raw, fetched_via='imap'):
         archive = next((http_url(url) for url, label in links if re.search(r'view\s+(?:this\s+)?(?:email\s+)?(?:in\s+(?:your\s+)?(?:browser|online)|online)', label, re.I) and http_url(url)), None)
     if archive:
         item['url'] = archive  # Stored only. Never requested.
+    if 'contentHtml' in item and len(json.dumps(item, ensure_ascii=False).encode('utf-8')) > MAX_PAYLOAD_BYTES:
+        del item['contentHtml']
     return item
 
 

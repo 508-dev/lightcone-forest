@@ -52,7 +52,14 @@ const generalItemSchema = z
   })
   .passthrough();
 
+/** PostgreSQL cannot store a NUL (U+0000) in text or JSON, so an item carrying one is refused up front. */
+const NUL_IN_JSON = /(?:^|[^\\])(?:\\\\)*\\u0000/;
+const hasNul = (value: unknown): boolean => {
+  try { return NUL_IN_JSON.test(JSON.stringify(value) ?? ''); } catch { return false; }
+};
+
 export const ingestItemSchema = z.unknown().transform((value, ctx) => {
+  if (hasNul(value)) { ctx.addIssue({ code: 'custom', message: 'text must not contain NUL characters' }); return z.NEVER; }
   const reddit = value != null && typeof value === 'object' && 'sourcePlatform' in value && typeof value.sourcePlatform === 'string' && value.sourcePlatform.trim() === 'reddit';
   const parsed = (reddit ? redditItemSchema : generalItemSchema).safeParse(reddit ? {...value as Record<string,unknown>,sourcePlatform:'reddit'} : value);
   if (!parsed.success) {

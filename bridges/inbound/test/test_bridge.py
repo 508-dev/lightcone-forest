@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -63,8 +64,10 @@ class FakeCore:
     def __init__(self):
         self.active = {ACTIVE_ADDRESS}
         self.requests = []
+        self.delivered_to = []
         self.status = 200          # what the endpoints answer
         self.delivered: int | None = None  # override the delivered count
+        self.delay = 0.0           # how long the message endpoint takes
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -82,7 +85,9 @@ class FakeCore:
                 if self.path == '/api/v1/inbound/recipient':
                     reply = {'active': body['address'] in owner.active}
                 else:
+                    time.sleep(owner.delay)
                     count = sum(1 for a in body['recipients'] if a in owner.active)
+                    owner.delivered_to.extend(a for a in body['recipients'] if a in owner.active)
                     reply = {'delivered': count if owner.delivered is None else owner.delivered}
                 data = json.dumps(reply).encode()
                 self.send_response(200)
@@ -177,6 +182,15 @@ class BridgeCase(unittest.IsolatedAsyncioTestCase):
         self.clients.append(client)
         return client
 
+    async def start_data(self, **settings):
+        await self.start(**settings)
+        client = await self.connect()
+        await client.greeted()
+        await client.cmd('MAIL FROM:<a@example.test>')
+        await client.cmd(f'RCPT TO:<{ACTIVE_ADDRESS}>')
+        self.assertEqual((await client.cmd('DATA'))[0], 354)
+        return client
+
     async def deliver(self, client, recipients=(ACTIVE_ADDRESS,), message=MESSAGE, sender='sender@example.test'):
         """Run one transaction and return the final reply to DATA."""
         assert (await client.cmd(f'MAIL FROM:<{sender}>'))[0] == 250
@@ -228,17 +242,45 @@ class AcceptTests(BridgeCase):
         self.assertIn('..not a terminator', content)
         self.assertNotIn('...not a terminator', content)
 
-    async def test_two_active_recipients_are_posted_once(self):
+    async def test_a_second_recipient_is_deferred_and_the_first_is_delivered_alone(self):
         self.core.active.add(OTHER_ADDRESS)
         await self.start()
         client = await self.connect()
         await client.greeted()
-        # The domain and the local part are case-insensitive; a repeated address counts once.
-        code, _ = await self.deliver(client, [ACTIVE_ADDRESS.upper(), OTHER_ADDRESS, ACTIVE_ADDRESS])
-        self.assertEqual(code, 250)
+        await client.cmd('MAIL FROM:<sender@example.test>')
+        # The domain and the local part are case-insensitive; the same address twice is still one recipient.
+        self.assertEqual((await client.cmd(f'RCPT TO:<{ACTIVE_ADDRESS.upper()}>'))[0], 250)
+        self.assertEqual((await client.cmd(f'RCPT TO:<{ACTIVE_ADDRESS}>'))[0], 250)
+        code, lines = await client.cmd(f'RCPT TO:<{OTHER_ADDRESS}>')
+        self.assertEqual(code, 452, 'one recipient per transaction')
+        self.assertIn('4.5.3', lines[0])
+        self.assertEqual((await client.cmd('DATA'))[0], 354)
+        await client.send(stuffed(MESSAGE))
+        self.assertEqual((await client.reply())[0], 250)
         posts = self.core.posts('/api/v1/inbound/message')
-        self.assertEqual(len(posts), 1)
-        self.assertEqual(posts[0][2]['recipients'], [ACTIVE_ADDRESS, OTHER_ADDRESS])
+        self.assertEqual([p[2]['recipients'] for p in posts], [[ACTIVE_ADDRESS]])
+        # The sender retries the deferred recipient in a new transaction, and it is delivered on its own.
+        self.assertEqual((await self.deliver(client, [OTHER_ADDRESS], message=MESSAGE.replace(b'issue-1', b'issue-2')))[0], 250)
+        self.assertEqual(self.core.delivered_to, [ACTIVE_ADDRESS, OTHER_ADDRESS])
+
+    async def test_a_mixed_transaction_never_acknowledges_a_recipient_that_got_nothing(self):
+        # The probe from the review: A was cached as good, A is then rotated away, and B is good.
+        self.core.active.add(OTHER_ADDRESS)
+        await self.start()
+        client = await self.connect()
+        await client.greeted()
+        await client.cmd('MAIL FROM:<sender@example.test>')
+        self.assertEqual((await client.cmd(f'RCPT TO:<{ACTIVE_ADDRESS}>'))[0], 250)
+        self.core.active.discard(ACTIVE_ADDRESS)
+        self.assertEqual((await client.cmd(f'RCPT TO:<{OTHER_ADDRESS}>'))[0], 452, 'B waits for its own transaction')
+        await client.cmd('DATA')
+        await client.send(stuffed(MESSAGE))
+        code, _ = await client.reply()
+        self.assertEqual(code, 550, 'A was rotated before DATA ended, and the sender is told')
+        self.assertEqual(self.core.delivered_to, [])
+        self.assertEqual((await self.deliver(client, [OTHER_ADDRESS]))[0], 250)
+        self.assertEqual(self.core.delivered_to, [OTHER_ADDRESS])
+
 
     async def test_a_second_message_on_the_same_connection(self):
         await self.start()
@@ -265,17 +307,25 @@ class RecipientTests(BridgeCase):
         self.assertEqual((await client.cmd('DATA'))[0], 503, 'no accepted recipient, no DATA')
         self.assertEqual(self.core.posts('/api/v1/inbound/message'), [])
 
-    async def test_a_disabled_address_is_refused_once_the_core_says_so(self):
-        await self.start(positive_cache_seconds=0.2)
+    async def test_a_rotated_address_is_refused_at_the_very_next_rcpt(self):
+        await self.start()
         client = await self.connect()
         await client.greeted()
         await client.cmd('MAIL FROM:<sender@example.test>')
         self.assertEqual((await client.cmd(f'RCPT TO:<{ACTIVE_ADDRESS}>'))[0], 250)
         self.core.active.clear()
-        await asyncio.sleep(0.3)
-        self.assertEqual((await client.cmd(f'RCPT TO:<{ACTIVE_ADDRESS}>'))[0], 250, 'already accepted in this transaction')
+        # No "yes" is ever remembered, so the next RCPT (here after RSET, and on a new connection) is refused.
+        await client.cmd('RSET')
+        await client.cmd('MAIL FROM:<sender@example.test>')
+        self.assertEqual((await client.cmd(f'RCPT TO:<{ACTIVE_ADDRESS}>'))[0], 550)
+        self.core.active.add(ACTIVE_ADDRESS)
+        self.server.refused.items.clear()   # (the short "no" memory would otherwise still answer)
         other = await self.connect()
         await other.greeted()
+        await other.cmd('MAIL FROM:<sender@example.test>')
+        self.assertEqual((await other.cmd(f'RCPT TO:<{ACTIVE_ADDRESS}>'))[0], 250)
+        self.core.active.clear()
+        await other.cmd('RSET')
         await other.cmd('MAIL FROM:<sender@example.test>')
         self.assertEqual((await other.cmd(f'RCPT TO:<{ACTIVE_ADDRESS}>'))[0], 550)
 
@@ -291,22 +341,9 @@ class RecipientTests(BridgeCase):
         code, lines = await client.reply()
         self.assertEqual(code, 550)
         self.assertIn('5.1.1', lines[0])
-        # The cached "yes" was dropped, so the next RCPT asks the core again and is refused.
+        # The next RCPT is refused too.
         await client.cmd('MAIL FROM:<sender@example.test>')
         self.assertEqual((await client.cmd(f'RCPT TO:<{ACTIVE_ADDRESS}>'))[0], 550)
-
-    async def test_too_many_recipients_get_452(self):
-        for i in range(4):
-            self.core.active.add(f'{"abcdefghjk23456789m"}{"abcd"[i]}@{DOMAIN}')
-        await self.start(max_recipients=2)
-        client = await self.connect()
-        await client.greeted()
-        await client.cmd('MAIL FROM:<sender@example.test>')
-        self.assertEqual((await client.cmd(f'RCPT TO:<abcdefghjk23456789ma@{DOMAIN}>'))[0], 250)
-        self.assertEqual((await client.cmd(f'RCPT TO:<abcdefghjk23456789mb@{DOMAIN}>'))[0], 250)
-        code, lines = await client.cmd(f'RCPT TO:<abcdefghjk23456789mc@{DOMAIN}>')
-        self.assertEqual(code, 452)
-        self.assertIn('4.5.3', lines[0])
 
     async def test_a_connection_that_keeps_guessing_is_dropped(self):
         await self.start(max_bad_recipients=3)
@@ -319,32 +356,31 @@ class RecipientTests(BridgeCase):
         self.assertEqual((await client.reply())[0], 421)
         self.assertIsNone((await client.reply())[0], 'the server closed the connection')
 
-    async def test_answers_are_cached_for_a_short_time(self):
+    async def test_only_a_no_is_remembered_and_only_briefly(self):
         await self.start()
         for _ in range(3):
             client = await self.connect()
             await client.greeted()
             await client.cmd('MAIL FROM:<sender@example.test>')
             await client.cmd(f'RCPT TO:<{ACTIVE_ADDRESS}>')
+            await client.cmd('RSET')
+            await client.cmd('MAIL FROM:<sender@example.test>')
             await client.cmd(f'RCPT TO:<{UNKNOWN_ADDRESS}>')
-        self.assertEqual(len(self.core.posts('/api/v1/inbound/recipient')), 2, 'one yes and one no, then cached')
+        asked = [r[2]['address'] for r in self.core.posts('/api/v1/inbound/recipient')]
+        self.assertEqual(asked.count(ACTIVE_ADDRESS), 3, 'a yes is asked again every time')
+        self.assertEqual(asked.count(UNKNOWN_ADDRESS), 1, 'a no is remembered for a few seconds')
 
-    def test_the_cache_expires_yes_after_60_seconds_and_no_after_10(self):
+    def test_a_no_is_forgotten_after_10_seconds_and_the_cache_is_bounded(self):
         now = [1000.0]
-        cache = bridge.AddressCache(60, 10, 3, clock=lambda: now[0])
-        cache.put('yes', True)
-        cache.put('no', False)
+        cache = bridge.RefusedCache(10, 3, clock=lambda: now[0])
+        cache.add('no')
         now[0] += 9.9
-        self.assertEqual((cache.get('yes'), cache.get('no')), (True, False))
+        self.assertTrue(cache.refused('no'))
         now[0] += 0.2
-        self.assertEqual((cache.get('yes'), cache.get('no')), (True, None))
-        now[0] += 50
-        self.assertIsNone(cache.get('yes'))
+        self.assertFalse(cache.refused('no'))
         for key in 'abcd':
-            cache.put(key, True)
-        self.assertLessEqual(len(cache.items), 3, 'the cache is bounded')
-        cache.drop('d')
-        self.assertIsNone(cache.get('d'))
+            cache.add(key)
+        self.assertLessEqual(len(cache.items), 3)
 
 
 class ProtocolTests(BridgeCase):
@@ -404,6 +440,39 @@ class ProtocolTests(BridgeCase):
             await client.send((b'y' * 70 + b'\r\n') * 200)
         code, _ = await client.reply()
         self.assertEqual(code, 552)
+
+    async def test_one_huge_unterminated_line_ends_the_connection_at_the_cutoff(self):
+        # 1000 bytes allowed + 500 slack: a line that never ends is cut off there, not drained to its end.
+        client = await self.start_data(max_message_bytes=1000, discard_slack_bytes=500, max_line_bytes=998)
+        sent = 0
+        with contextlib.suppress(ConnectionError):
+            for _ in range(60):
+                await client.send(b'q' * 1000)
+                sent += 1000
+                await asyncio.sleep(0.005)
+        self.assertLess(sent, 60_000, 'the sender was cut off before it finished')
+        with contextlib.suppress(ConnectionError):   # the reset can overtake the reply
+            code, lines = await client.reply()
+            self.assertEqual(code, 552)
+            self.assertIn('closing connection', lines[0])
+        self.assertEqual(self.core.posts('/api/v1/inbound/message'), [])
+
+    async def test_bytes_dropped_inside_an_over_long_line_count_toward_the_cutoff(self):
+        client = await self.start_data(max_message_bytes=1000, discard_slack_bytes=500, max_line_bytes=998)
+        await client.send(b'w' * 1200)                      # over the line limit: dropped
+        await client.send(b'w' * 600)                       # 1800 in total: past 1000 + 500
+        code, _ = await client.reply()
+        self.assertEqual(code, 552)
+
+    async def test_a_nul_byte_in_the_message_is_a_permanent_failure(self):
+        await self.start()
+        client = await self.connect()
+        await client.greeted()
+        code, lines = await self.deliver(client, message=MESSAGE.replace(b'Last line.', b'Last\x00line.'))
+        self.assertEqual(code, 554)
+        self.assertIn('5.6.0', lines[0])
+        self.assertEqual(self.core.posts('/api/v1/inbound/message'), [])
+        self.assertEqual((await client.cmd('NOOP'))[0], 250, 'still in step')
 
     async def test_an_over_long_message_line_is_refused_with_554(self):
         await self.start(max_line_bytes=998)
@@ -523,20 +592,46 @@ class LimitTests(BridgeCase):
         self.assertIn('4.4.2', lines[0])
         self.assertIsNone((await client.reply())[0])
 
-    async def test_a_client_that_trickles_a_message_is_dropped_by_the_total_deadline(self):
-        await self.start(data_idle_timeout=2, data_timeout=0.6)
-        client = await self.connect()
-        await client.greeted()
-        await client.cmd('MAIL FROM:<a@example.test>')
-        await client.cmd(f'RCPT TO:<{ACTIVE_ADDRESS}>')
-        await client.cmd('DATA')
-        for _ in range(10):
-            with contextlib.suppress(ConnectionError):
-                await client.send(b'x')
-            await asyncio.sleep(0.15)
-        code, lines = await client.reply()
-        self.assertEqual(code, 421)
+    async def drip(self, client, data, interval, seconds):
+        """Send `data` one byte at a time, one per `interval`, until the server hangs up or `seconds` pass.
+        Returns how long the connection lasted."""
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        alive = True
+
+        async def watch():
+            nonlocal alive
+            with contextlib.suppress(Exception):
+                while await client.reader.read(4096):
+                    pass
+            alive = False
+
+        watcher = asyncio.create_task(watch())
+        try:
+            index = 0
+            while alive and loop.time() - started < seconds:
+                try:
+                    await client.send(data[index % len(data):index % len(data) + 1])
+                except ConnectionError:
+                    break
+                index += 1
+                await asyncio.sleep(interval)
+        finally:
+            watcher.cancel()
+        return loop.time() - started
+
+    async def test_a_byte_drip_that_beats_every_idle_timeout_still_hits_the_message_deadline(self):
+        # A byte every .08 s never lets the .15 s idle timeout fire; only the absolute deadline can stop it.
+        client = await self.start_data(data_idle_timeout=0.15, data_timeout=0.4, session_timeout=30)
+        lasted = await self.drip(client, b'x', 0.08, 3)
+        self.assertLess(lasted, 1.0, 'dropped at the message deadline, not at the session limit')
         self.assertEqual(self.core.posts('/api/v1/inbound/message'), [])
+
+    async def test_a_byte_drip_inside_one_unterminated_line_hits_the_same_deadline(self):
+        client = await self.start_data(data_idle_timeout=0.15, data_timeout=0.4, session_timeout=30, max_line_bytes=998)
+        await client.send(b'Subject: ' + b'y' * 200)   # a partial line, then the drip
+        lasted = await self.drip(client, b'z', 0.08, 3)
+        self.assertLess(lasted, 1.0)
 
     async def test_a_client_that_goes_quiet_during_data_is_dropped(self):
         await self.start(data_idle_timeout=0.3, data_timeout=10)
@@ -597,6 +692,66 @@ class LimitTests(BridgeCase):
         self.assertEqual(bridge.client_key(None), 'unknown')
 
 
+class MemoryTests(BridgeCase):
+    async def test_the_budget_is_released_when_a_message_ends(self):
+        await self.start()
+        client = await self.connect()
+        await client.greeted()
+        self.assertEqual((await self.deliver(client))[0], 250)
+        self.assertEqual(self.server.inflight, 0)
+        self.assertEqual((await self.deliver(client, message=MESSAGE.replace(b'..not', b'...not')))[0], 250)
+        await client.cmd('QUIT')
+        await asyncio.sleep(0.1)
+        self.assertEqual(self.server.inflight, 0)
+
+    async def test_a_message_that_would_pass_the_budget_closes_the_connection_with_421(self):
+        await self.start(max_inflight_bytes=3000)
+        client = await self.connect()
+        await client.greeted()
+        await client.cmd('MAIL FROM:<a@example.test>')
+        await client.cmd(f'RCPT TO:<{ACTIVE_ADDRESS}>')
+        await client.cmd('DATA')
+        with contextlib.suppress(ConnectionError):
+            await client.send((b'x' * 70 + b'\r\n') * 100)
+        code, lines = await client.reply()
+        self.assertEqual(code, 421)
+        self.assertIn('4.3.1', lines[0])
+        await asyncio.sleep(0.1)
+        self.assertEqual(self.server.inflight, 0, 'what the dropped connection held is given back')
+        self.assertEqual(self.core.posts('/api/v1/inbound/message'), [])
+
+    async def test_while_the_budget_is_used_up_a_new_data_gets_452(self):
+        raw = len(MESSAGE)
+        self.core.delay = 0.6
+        await self.start(max_inflight_bytes=3 * raw)
+        first, second = await self.connect(), await self.connect()
+        await first.greeted()
+        await second.greeted()
+        await first.cmd('MAIL FROM:<a@example.test>')
+        await first.cmd(f'RCPT TO:<{ACTIVE_ADDRESS}>')
+        await first.cmd('DATA')
+        await first.send(stuffed(MESSAGE))                 # now being handed to the slow core: 3 x its size in flight
+        await asyncio.sleep(0.25)
+        await second.cmd('MAIL FROM:<a@example.test>')
+        await second.cmd(f'RCPT TO:<{ACTIVE_ADDRESS}>')
+        code, lines = await second.cmd('DATA')
+        self.assertEqual(code, 452)
+        self.assertIn('4.3.1', lines[0])
+        self.assertEqual((await first.reply())[0], 250, 'the message already in flight is not harmed')
+        await second.cmd('RSET')
+        self.assertEqual((await self.deliver(second))[0], 250, 'and the other sender can try again')
+
+    async def test_many_short_lines_are_held_as_one_buffer(self):
+        # 20000 one-character lines: the old list of lines needed many times the message size.
+        await self.start()
+        client = await self.connect()
+        await client.greeted()
+        body = MESSAGE + b'a\r\n' * 20000
+        self.assertEqual((await self.deliver(client, message=body))[0], 250)
+        item = self.core.posts('/api/v1/inbound/message')[0][2]['item']
+        self.assertGreater(len(item['content']), 20000)
+
+
 @unittest.skipUnless(shutil.which('openssl'), 'the openssl command is needed to make a throwaway certificate')
 class TlsTests(BridgeCase):
     def make_certificate(self, name='localhost'):
@@ -646,6 +801,52 @@ class TlsTests(BridgeCase):
         self.assertEqual(code, 554)
         self.assertIsNone((await client.reply())[0])
 
+    async def test_starttls_split_across_writes_still_completes_a_real_handshake(self):
+        cert, key = self.make_certificate()
+        await self.start(tls_cert_file=str(cert), tls_key_file=str(key))
+        client = await self.connect()
+        await client.greeted()
+        for piece in (b'STA', b'RTT', b'LS\r', b'\n'):
+            await client.send(piece)
+            await asyncio.sleep(0.02)
+        self.assertEqual((await client.reply())[0], 220)
+        await client.writer.start_tls(ssl.create_default_context(cafile=str(cert)), server_hostname='localhost')
+        self.assertEqual((await client.cmd('EHLO client.example.test'))[0], 250)
+        self.assertEqual((await self.deliver(client))[0], 250)
+
+    async def test_starttls_fails_closed_if_anything_sits_in_the_stream_reader(self):
+        # The window the review described: bytes reach the stream reader after the last read returned and
+        # before the transport is paused. Simulated deterministically by feeding the reader by hand.
+        cert, key = self.make_certificate()
+        await self.start(tls_cert_file=str(cert), tls_key_file=str(key))
+
+        class Transport:
+            paused = False
+            def pause_reading(self): self.paused = True
+
+        class Writer:
+            def __init__(self): self.transport, self.sent, self.started = Transport(), b'', False
+            def write(self, data): self.sent += data
+            async def drain(self): pass
+            async def start_tls(self, *args, **kwargs): self.started = True
+
+        for feed, own_buffer in ((b'MAIL FROM:<evil@example.test>\r\n', b''), (b'', b'MAIL FROM:<evil'), (b'x', b'y')):
+            reader, writer = asyncio.StreamReader(), Writer()
+            session = bridge.Session(self.server, reader, writer)
+            session.buffer += own_buffer
+            reader.feed_data(feed)
+            with self.assertRaises(bridge.Quit) as stop:
+                await session.starttls('')
+            self.assertEqual(stop.exception.outcome, 'tls-injection')
+            self.assertTrue(writer.sent.startswith(b'554'), 'refused, not 220')
+            self.assertFalse(writer.started, 'no handshake was started')
+        # With nothing buffered anywhere, the handshake goes ahead.
+        reader, writer = asyncio.StreamReader(), Writer()
+        session = bridge.Session(self.server, reader, writer)
+        await session.starttls('')
+        self.assertTrue(writer.sent.startswith(b'220') and writer.started and writer.transport.paused)
+        self.assertTrue(session.tls)
+
     async def test_a_client_that_never_finishes_the_handshake_is_dropped(self):
         cert, key = self.make_certificate()
         await self.start(tls_cert_file=str(cert), tls_key_file=str(key), tls_timeout=0.3)
@@ -681,7 +882,7 @@ class LoggingTests(BridgeCase):
         await self.start()
         client = await self.connect()
         await client.greeted()
-        await self.deliver(client, [ACTIVE_ADDRESS, OTHER_ADDRESS], sender='private-sender@example.test')
+        await self.deliver(client, [ACTIVE_ADDRESS], sender='private-sender@example.test')
         await client.cmd('MAIL FROM:<private-sender@example.test>')
         await client.cmd(f'RCPT TO:<{UNKNOWN_ADDRESS}>')
         await client.cmd('RCPT TO:<someone@elsewhere.example.test>')
@@ -716,23 +917,23 @@ class SettingsTests(unittest.TestCase):
 
     def test_the_documented_defaults(self):
         settings = bridge.settings_from_env(self.env())
-        self.assertEqual((settings.max_message_bytes, settings.max_recipients, settings.max_connections,
+        self.assertEqual((settings.max_message_bytes, settings.max_inflight_bytes, settings.max_connections,
                           settings.max_connections_per_client, settings.max_line_bytes, settings.max_command_bytes),
-                         (10 * 1024 * 1024, 5, 25, 3, 4096, 1024))
-        self.assertEqual((settings.positive_cache_seconds, settings.negative_cache_seconds), (60, 10))
+                         (10 * 1024 * 1024, 64 * 1024 * 1024, 25, 3, 4096, 1024))
+        self.assertEqual(settings.negative_cache_seconds, 10)
         self.assertEqual((settings.bind, settings.port), ('127.0.0.1', 2525))
         self.assertEqual(settings.greeting_name, DOMAIN)
 
     def test_the_limits_can_be_set(self):
         settings = bridge.settings_from_env(self.env(
-            LF_INBOUND_MAX_MESSAGE_BYTES='1000', LF_INBOUND_MAX_RECIPIENTS='2', LF_INBOUND_BIND='0.0.0.0',
+            LF_INBOUND_MAX_MESSAGE_BYTES='1000', LF_INBOUND_MAX_INFLIGHT_BYTES='5000', LF_INBOUND_BIND='0.0.0.0',
             LF_INBOUND_PORT='25', LF_INBOUND_HOSTNAME='MX.example.net'))
-        self.assertEqual((settings.max_message_bytes, settings.max_recipients, settings.bind, settings.port, settings.hostname),
-                         (1000, 2, '0.0.0.0', 25, 'mx.example.net'))
+        self.assertEqual((settings.max_message_bytes, settings.max_inflight_bytes, settings.bind, settings.port, settings.hostname),
+                         (1000, 5000, '0.0.0.0', 25, 'mx.example.net'))
 
     def test_bad_settings_are_refused(self):
         for bad in ({'LF_INBOUND_DOMAIN': ''}, {'LF_INBOUND_DOMAIN': 'not a host'}, {'LF_INBOUND_TOKEN': 'short'},
-                    {'LF_INBOUND_CORE_URL': 'ftp://core'}, {'LF_INBOUND_MAX_RECIPIENTS': '0'},
+                    {'LF_INBOUND_CORE_URL': 'ftp://core'}, {'LF_INBOUND_MAX_INFLIGHT_BYTES': '0'},
                     {'LF_INBOUND_TLS_CERT_FILE': '/tmp/only-the-cert'}):
             with self.assertRaises(ValueError, msg=str(bad)):
                 bridge.settings_from_env({**self.env(), **bad})

@@ -74,3 +74,13 @@ test('listingSchema validates entries with non-negative integer ranks', () => {
   assert.equal(listingSchema.safeParse({ ...ok, entries: [{ sourceId: '42', rank: -1 }] }).success, false);
   assert.equal(listingSchema.safeParse({ ...ok, entries: [{ sourceId: '42', rank: 1.5 }] }).success, false);
 });
+
+test('an item containing a NUL character is refused, anywhere in it', () => {
+  for (const overrides of [{ content: 'a\u0000b' }, { title: '\u0000' }, { actor: { name: 'x\u0000', handle: 'a' } },
+    { engagement: { note: 'a\u0000' } }, { provenance: { 'key\u0000': 1 } }, { raw: { deep: { list: ['ok', 'n\u0000'] } } }]) {
+    assert.equal(ingestItemSchema.safeParse(validItem(overrides)).success, false, JSON.stringify(overrides));
+  }
+  // A literal backslash followed by u0000 is ordinary text.
+  assert.equal(ingestItemSchema.safeParse(validItem({ content: 'the characters \\u0000 as text' })).success, true);
+  assert.equal(ingestItemSchema.safeParse(validItem({ content: 'two backslashes \\\\u0000' })).success, true);
+});

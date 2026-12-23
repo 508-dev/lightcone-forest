@@ -53,17 +53,16 @@ export interface ReceivedMessage {
   confirmationText?: string | null;
 }
 
+/** Record a message. Run inside the delivery's transaction; the two statements are safe to repeat. */
 export async function recordMessage(db: Kysely<Database>, message: ReceivedMessage): Promise<void> {
-  await db.transaction().execute(async trx => {
-    await sql`insert into forwarding_message(address_id, workspace_id, message_key, sender, subject, confirmation_text)
-      values (${message.addressId}, ${message.workspaceId}, ${clean(message.key, 128)}, ${clean(message.sender, 320)}, ${clean(message.subject, 500)},
-        ${message.confirmationText == null ? null : clean(message.confirmationText, CONFIRMATION_TEXT_CHARS)})
-      on conflict (address_id, message_key) do nothing`.execute(trx);
-    await sql`delete from forwarding_message where address_id = ${message.addressId}
-      and (received_at < now() - ${MESSAGE_RETENTION_DAYS} * interval '1 day'
-        or id not in (select id from forwarding_message where address_id = ${message.addressId}
-          order by received_at desc, id desc limit ${MESSAGES_KEPT}))`.execute(trx);
-  });
+  await sql`insert into forwarding_message(address_id, workspace_id, message_key, sender, subject, confirmation_text)
+    values (${message.addressId}, ${message.workspaceId}, ${clean(message.key, 128)}, ${clean(message.sender, 320)}, ${clean(message.subject, 500)},
+      ${message.confirmationText == null ? null : clean(message.confirmationText, CONFIRMATION_TEXT_CHARS)})
+    on conflict (address_id, message_key) do nothing`.execute(db);
+  await sql`delete from forwarding_message where address_id = ${message.addressId}
+    and (received_at < now() - ${MESSAGE_RETENTION_DAYS} * interval '1 day'
+      or id not in (select id from forwarding_message where address_id = ${message.addressId}
+        order by received_at desc, id desc limit ${MESSAGES_KEPT}))`.execute(db);
 }
 
 export interface RecentMessage {

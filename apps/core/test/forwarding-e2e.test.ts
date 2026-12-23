@@ -146,19 +146,13 @@ test('a newsletter sent over SMTP to the address appears in the next edition; ot
   assert.equal((await refused.command('RCPT TO:<someone@elsewhere.example.test>')).code, 550);
   assert.equal((await refused.command('DATA')).code, 503);
   await r.browser.post('/newsletters/forwarding/rotate', {}, r.csrf);
-  // The bridge may still remember the old address for a minute; the core has already dropped it, so DATA is refused.
+  // Nothing about a "yes" is remembered, so the rotated address is refused at the very next RCPT.
   const stale = await Smtp.open();
   await stale.command('EHLO client.example.test');
   await stale.command('MAIL FROM:<editor@example.test>');
-  const staleRcpt = await stale.command(`RCPT TO:<${address}>`);
-  if (staleRcpt.code === 250) {
-    assert.equal((await stale.command('DATA')).code, 354);
-    stale['socket'].write(mime('e2e-stale', 'Stale', 'Sent to a rotated address.') .replace(/\n/g, '\r\n') + '\r\n.\r\n');
-    assert.equal((await stale.reply()).code, 550);
-  } else assert.equal(staleRcpt.code, 550);
+  assert.equal((await stale.command(`RCPT TO:<${address}>`)).code, 550);
   refused.close(); stale.close();
   assert.equal(Number((await sql<{ n: number }>`select count(*)::int as n from item`.execute(t.systemDb)).rows[0]!.n), before);
-  assert.equal((await sql`select 1 from item where source_item_id = (select encode(sha256('<e2e-stale@example.test>'::bytea), 'hex'))`.execute(t.systemDb)).rows.length, 0);
 
   // The bridge logged connections by reply code only.
   for (const secret of [address.split('@')[0]!, 'Daily Workshop', 'editor@example.test', 'Appliance maker', TOKEN, '127.0.0.1:']) {
@@ -190,4 +184,91 @@ test('with the core down, the bridge answers 4xx so the sender retries', { timeo
     process2.kill('SIGTERM');
     await new Promise(resolve => process2.once('exit', resolve));
   }
+});
+
+async function addressOf(r: Awaited<ReturnType<typeof signedIn>>) {
+  assert.equal((await r.browser.post('/newsletters/forwarding/create', {}, r.csrf)).status, 303);
+  return /<code id="forwarding-address">([^<]+)<\/code>/.exec(await r.browser.get('/sources'))![1]!;
+}
+const itemsOf = async (workspaceId: string) =>
+  Number((await sql<{ n: number }>`select count(*)::int as n from item where owner_workspace_id = ${workspaceId}`.execute(t.systemDb)).rows[0]!.n);
+
+test('mixed recipients: the second is deferred with 452 and the first is delivered alone', { timeout: 60_000 }, async () => {
+  const a = await signedIn(t, 'Forwarding mixed A');
+  const b = await signedIn(t, 'Forwarding mixed B');
+  const [first, second] = [await addressOf(a), await addressOf(b)];
+  const smtp = await Smtp.open();
+  await smtp.command('EHLO client.example.test');
+  await smtp.command('MAIL FROM:<editor@example.test>');
+  assert.equal((await smtp.command(`RCPT TO:<${first}>`)).code, 250);
+  const deferred = await smtp.command(`RCPT TO:<${second}>`);
+  assert.equal(deferred.code, 452);
+  assert.match(deferred.text, /4\.5\.3/);
+  assert.equal((await smtp.command('DATA')).code, 354);
+  smtp['socket'].write(mime('mixed-1', 'Mixed recipients', 'Only the first address got this.').replace(/\n/g, '\r\n') + '\r\n.\r\n');
+  assert.equal((await smtp.reply()).code, 250);
+  assert.equal(await itemsOf(a.workspaceId), 1);
+  assert.equal(await itemsOf(b.workspaceId), 0, 'the deferred recipient got nothing, and was told to try again');
+  assert.equal((await smtp.send([second], mime('mixed-1', 'Mixed recipients', 'Only the first address got this.'))).code, 250);
+  assert.equal(await itemsOf(b.workspaceId), 1);
+  smtp.close();
+});
+
+test('an address rotated between RCPT and the end of DATA is refused with 550 and stores nothing', { timeout: 60_000 }, async () => {
+  const r = await signedIn(t, 'Forwarding rotate mid-transaction');
+  const address = await addressOf(r);
+  const smtp = await Smtp.open();
+  await smtp.command('EHLO client.example.test');
+  await smtp.command('MAIL FROM:<editor@example.test>');
+  assert.equal((await smtp.command(`RCPT TO:<${address}>`)).code, 250);
+  assert.equal((await smtp.command('DATA')).code, 354);
+  await r.browser.post('/newsletters/forwarding/rotate', {}, r.csrf);
+  smtp['socket'].write(mime('mid-rotation', 'Mid rotation', 'Sent while the address was being replaced.').replace(/\n/g, '\r\n') + '\r\n.\r\n');
+  const reply = await smtp.reply();
+  assert.equal(reply.code, 550, reply.text);
+  assert.equal(await itemsOf(r.workspaceId), 0);
+  assert.equal((await sql`select 1 from forwarding_message where workspace_id = ${r.workspaceId}`.execute(t.systemDb)).rows.length, 0);
+  smtp.close();
+});
+
+test('a NUL byte is refused with a permanent 554 by the bridge, and by the core when it is sent there directly', { timeout: 60_000 }, async () => {
+  const r = await signedIn(t, 'Forwarding NUL e2e');
+  const address = await addressOf(r);
+  const smtp = await Smtp.open();
+  const refused = await smtp.send([address], 'From: Example Editor <editor@example.test>\nSubject: Nul\nMessage-ID: <nul-1@example.test>\n\nbefore\u0000after');
+  assert.equal(refused.code, 554, refused.text);
+  assert.match(refused.text, /5\.6\.0/);
+  assert.equal((await smtp.command('NOOP')).code, 250, 'the session is still in step');
+  smtp.close();
+  // Past the bridge (a bug or another client), the core answers 422, which the bridge maps to 554: never a 500 and a retry loop.
+  const direct = await fetch(`${coreUrl}/api/v1/inbound/message`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${TOKEN}` },
+    body: JSON.stringify({ recipients: [address], item: { sourcePlatform: 'email', sourceId: 'nul-direct', type: 'article', title: 'Nul', content: 'a\u0000b' } }) });
+  assert.equal(direct.status, 422);
+  assert.equal(await itemsOf(r.workspaceId), 0);
+});
+
+test('an HTML-only confirmation keeps its link as plain text, and a multipart one prefers its plain part', { timeout: 60_000 }, async () => {
+  const r = await signedIn(t, 'Forwarding confirm e2e');
+  const address = await addressOf(r);
+  const from = 'From: Gmail Team <forwarding-noreply@google.com>';
+  const common = ['To: reader@example.test', 'Subject: Gmail Forwarding Confirmation - Receive Mail from reader@example.test', `Date: ${new Date().toUTCString()}`, 'MIME-Version: 1.0'];
+  const htmlOnly = [from, 'Message-ID: <confirm-html@example.test>', ...common, 'Content-Type: text/html; charset=utf-8', '',
+    '<p>Reader asked to forward mail to you.</p><p><a href="https://confirm.example.test/c?t=html-token">click here</a> to confirm.</p>'].join('\n');
+  const multipart = [from, 'Message-ID: <confirm-multi@example.test>', ...common, 'Content-Type: multipart/alternative; boundary="b1"', '',
+    '--b1', 'Content-Type: text/plain; charset=utf-8', '', 'Your confirmation code is 424242. Or open https://confirm.example.test/c?t=plain-token', '',
+    '--b1', 'Content-Type: text/html; charset=utf-8', '', '<p><a href="https://confirm.example.test/c?t=html-part-token">Confirm</a></p>', '--b1--', ''].join('\n');
+  const smtp = await Smtp.open();
+  assert.equal((await smtp.send([address], htmlOnly)).code, 250);
+  assert.equal((await smtp.command('RSET')).code, 250);
+  assert.equal((await smtp.send([address], multipart)).code, 250);
+  smtp.close();
+  const page = await r.browser.get('/sources');
+  assert.match(page, /click here \(https:\/\/confirm\.example\.test\/c\?t=html-token\)/, 'the HTML-only link is written out as text');
+  assert.match(page, /Your confirmation code is 424242\. Or open https:\/\/confirm\.example\.test\/c\?t=plain-token/, 'the plain alternative is preferred');
+  assert.doesNotMatch(page, /html-part-token/);
+  assert.doesNotMatch(page, /<a [^>]*href="https:\/\/confirm\.example\.test/, 'never a link');
+  assert.equal(await itemsOf(r.workspaceId), 0, 'confirmations are not newsletters');
+  // Another workspace sees none of it.
+  const other = await signedIn(t, 'Forwarding confirm other');
+  assert.doesNotMatch(await other.browser.get('/sources'), /html-token|424242/);
 });
