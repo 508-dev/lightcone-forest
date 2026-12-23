@@ -85,7 +85,7 @@ test('0041 migrates a database with rows, adds the forwarding tables with forced
     assert.equal((await scratch.query(`select to_regclass('lf.signup_request') as t`)).rows[0].t, 'signup_request', 'the signup tables are still there');
     const ran = (await scratch.query(`select name from kysely_migration order by name`)).rows.map(r => r.name as string);
     assert.ok(ran.indexOf('0041_forwarding') > ran.indexOf('0040_signup'), '0041 ran after 0040');
-    assert.equal(ran[ran.length - 1], '0043_billing');
+    assert.equal(ran[ran.length - 1], '0044_timezone_backfill');
     for (const table of ['forwarding_address', 'forwarding_message']) {
       const row: { relrowsecurity: boolean; relforcerowsecurity: boolean } = (await scratch.query(`select relrowsecurity, relforcerowsecurity from pg_class where oid = $1::regclass`, [`lf.${table}`])).rows[0];
       assert.deepEqual([row.relrowsecurity, row.relforcerowsecurity], [true, true], `${table} forces RLS`);

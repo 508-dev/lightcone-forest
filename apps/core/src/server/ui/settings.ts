@@ -76,6 +76,12 @@ async function loadValues(db: Kysely<Database>,workspace: string): Promise<Recor
 }
 async function change(db: Kysely<Database>, session: Session, key: string, value: unknown): Promise<void> {
   const old=await getSetting(db,session.workspaceId,key);
+  if (key==='edition.timezone' && typeof value==='string' && canonical(old)===canonical(value)) {
+    const raw=(await sql<{value:unknown}>`select value from workspace_setting
+      where workspace_id=${session.workspaceId} and key='edition.timezone'`.execute(db)).rows[0]?.value;
+    if (raw!==undefined && raw!==value) await setSetting(db,session.workspaceId,key,value);
+    return;
+  }
   if(canonical(old)===canonical(value)) return;
   await setSetting(db,session.workspaceId,key,value);
   await sql`insert into setting_change(workspace_id,user_id,key,old_value,new_value)
