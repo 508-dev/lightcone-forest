@@ -44,6 +44,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         const value = key === 'signup' ? view.values[key] : view.values[key] ? 'on' : 'off';
         const options = key === 'signup' ? ['closed', 'waitlist', 'open'] : ['off', 'on'];
         const hintIds = [
+          ...(key === 'signup' ? ['signup-terms-hint'] : []),
           ...(key === 'signup' && !signupSettings.mailConfigured ? ['signup-mail-note'] : []),
           ...(overridden ? [`${key}-env-hint`] : []),
         ];
@@ -51,13 +52,13 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           ${join(options.map(option => html`<option value="${option}" ${value === option ? html`selected` : html``}>${option}</option>`))}</select>
           ${fieldError(key, flash.errors)}
           ${key === 'signup' && !signupSettings.mailConfigured ? html`<p class="hint" id="signup-mail-note">Mail is not set up, so signup and the waitlist can't be opened. Set up mail below first.</p>` : html``}
+          ${key === 'signup' ? html`<p class="hint" id="signup-terms-hint">Terms and privacy links for the signup page are set from the environment (${TERMS_ENV}, ${PRIVACY_ENV}); leave both unset to hide the checkbox.</p>` : html``}
           ${overridden ? html`<p class="hint" id="${key}-env-hint">Set by the environment (${FEATURE_ENV[key]}).</p>` : html``}</div>`;
       }))}
       <div class="field"><label for="signup-global-limit">Signups allowed per hour (all addresses)</label>
       <input id="signup-global-limit" name="signupGlobalHourlyLimit" type="number" min="0" max="${MAX_SIGNUP_GLOBAL_HOURLY_LIMIT}" value="${signupSettings.globalLimit.value}" ${invalid('signup-global-limit', flash.errors, 'signup-global-limit-hint')} ${signupSettings.globalLimit.environment ? html`disabled` : html``}>
       ${fieldError('signup-global-limit', flash.errors)}
       <p class="hint" id="signup-global-limit-hint">${signupSettings.globalLimit.environment ? html`Set by the environment (${SIGNUP_GLOBAL_LIMIT_ENV}).` : html`A brake for a signup flood; 0 pauses new signups. Self-serve accounts only.`}</p></div>
-      <p class="small muted">Terms and privacy links for the signup page are set from the environment (${TERMS_ENV}, ${PRIVACY_ENV}); leave both unset to hide the checkbox.</p>
       <div class="actions"><button class="btn btn--primary">Save</button></div></form>
       <p>Search indexing is off by default: the core serves a deny-all <code>/robots.txt</code>, sends <code>X-Robots-Tag: noindex, nofollow</code> on every response and adds a robots meta tag to pages. Turn it on only if you want search engines to index this instance.</p>
       <section class="section"><h2>Fetching</h2>

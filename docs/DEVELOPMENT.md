@@ -224,23 +224,24 @@ changing it under Account, signs out every other session.
   Schedule, Instance and the operator console. The old `/settings/my-schedule`,
   `/sources/feed-reader` and `/feed-reader` addresses redirect into Delivery. Readers never see
   model settings, hosted or self-hosted.
-- **Sources & feeds:** paste a feed or website URL and choose among the feeds
-  the site advertises; pick or type a folder; personal is forced on when the
-  address looks like it carries a secret. The feed is fetched once on add.
-  Each feed has a health badge; open **Manage** for its history and actions.
-  Starter packs are under **Browse starter packs**.
-  Import an OPML file (up to 1 MB). Move feeds between folders, rename and
-  reorder folders, fetch now, unsubscribe (with a confirmation) and resubscribe
-  from the "Unsubscribed" list. Personal feed URLs are shown with query values
-  masked. **Export OPML** downloads the subscribed feeds with their folders and
-  titles. It leaves out newsletters, Reddit, Bluesky, Mastodon, Hacker News,
-  feeds marked personal (unless "Include my personal feeds" is ticked) and
-  any feed whose URL carries a credential, and it re-imports to the same feeds
-  and folders.
-- **Edition settings:** every `edition.*` and `scoring.*` setting in one form,
-  with per-field "Reset to default", per-section weights and order, a time
-  zone list, the ranking weights under "Ranking (advanced)", and a "Recent
-  changes" list. "Build preview" builds the edition for a date in dry-run
+- **Sources & feeds:** **Add a feed** at the top takes a feed or website URL
+  and offers the feeds the site advertises; pick or type a folder; personal is
+  forced on when the address looks like it carries a secret. The feed is
+  fetched once on add. Feeds that need attention are summarised at the top with
+  a plain reason; each feed has a health badge and **Details** for its history
+  and actions (unsubscribe, move, fetch). **Add more sources** holds starter
+  packs and **Import and export OPML** in separate sections. Move feeds between
+  folders, rename and reorder folders, fetch now, unsubscribe (with a
+  confirmation) and resubscribe from the "Unsubscribed" list. Personal feed URLs
+  are shown with query values masked. **Export OPML** downloads the subscribed
+  feeds with their folders and titles. It leaves out newsletters, Reddit,
+  Bluesky, Mastodon, Hacker News, feeds marked personal (unless "Include my
+  personal feeds" is ticked) and any feed whose URL carries a credential, and
+  it re-imports to the same feeds and folders.
+- **Edition settings:** every workspace `edition.*` and `scoring.*` setting in
+  one form, with per-field "Reset to default", per-section weights and a quiet
+  Up/Down order control, a time zone list, the ranking weights under "Ranking
+  (advanced)", and a folded "Recent changes" list. "Build preview" builds the edition for a date in dry-run
   mode: existing enrichments only, no fetches or model calls, nothing saved,
   and links shown as plain text.
 
@@ -259,8 +260,9 @@ changing it under Account, signs out every other session.
   reader links create and revoke Atom and JSON Feed links; each is shown once.
 - **Forms:** every field has a visible label. Help text and inline errors are
   tied to their field with `aria-describedby`, a form with errors starts with a
-  summary that links to each field, and a successful save says so in the page's
-  polite live region. Invalid input is described in plain words.
+  summary that links to each field, and a redirected successful save renders a
+  `role="status"` notice that the page focuses and announces after load (the
+  live region starts empty). Invalid input is described in plain words.
 
 ### Scripts and other non-browser clients
 

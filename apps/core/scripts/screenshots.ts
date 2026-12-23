@@ -440,7 +440,8 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
         const postPath = target.preparePost.path ? target.preparePost.path(routes) : path;
         const url = `${originUrl.origin}${postPath}`;
         const headers = { cookie: `${cookie.name}=${cookie.value}` };
-        const csrfPage = await (await fetch(url, { headers })).text();
+        // Read the token from the page that renders the form; some POST actions have no GET page of their own.
+        const csrfPage = await (await fetch(`${originUrl.origin}${path.split('#')[0]}`, { headers })).text();
         const csrf = /name="csrf"\s+value="([^"]+)"/.exec(csrfPage)?.[1];
         if (!csrf) throw new Error(`Could not find a CSRF token for ${target.page}/${target.state}`);
         const posted = await fetch(url, { method: 'POST', redirect: 'manual',

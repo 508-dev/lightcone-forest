@@ -1,6 +1,6 @@
 import { todayRoutes } from './today.ts';
 import { startRoutes } from './start.ts';
-import { accountDataRoutes } from './account.ts';
+import { accountDataRoutes, accountProfile } from './account.ts';
 import { MAX_IMPORT_REQUEST_BYTES } from '../../account/import.ts';
 import { editionsRoutes } from './editions.ts';
 import { newsletterRoutes } from './newsletters.ts';
@@ -163,8 +163,10 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
   });
   app.get('/account', async c => {
     const session = c.get('session'); const flash = await auth.takeFlash(session);
+    const profile = await accountProfile(ctx, session);
     return c.html(page('Account', html`
       ${notices(flash)}
+      <dl class="kv account-identity"><div><dt>Email</dt><dd>${profile.email}</dd></div><div><dt>Workspace</dt><dd>${profile.workspace}</dd></div></dl>
       <form method="post">${hiddenCsrf(session)}<fieldset><legend>Change password</legend>
       <div class="field"><label for="current">Current password</label><input id="current" name="current" type="password" autocomplete="current-password" required maxlength="256"></div>
       <div class="field"><label for="password">New password (12–256 characters)</label><input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256" ${invalid('password',flash.errors)}>${fieldError('password',flash.errors)}</div></fieldset>
@@ -172,7 +174,7 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
       <section class="section"><h2>Your data</h2>
         <ul class="rows">
         <li><span class="rows__name"><a href="/settings/export">Export your data</a></span><span class="rows__facts"><span>Download a zip of your workspace's data.</span></span></li>
-        <li><span class="rows__name"><a href="/settings/account/delete">Delete account</a></span><span class="rows__facts"><span>Permanently delete your account and personal data.</span></span></li></ul>
+        <li><span class="rows__name rows__name--danger"><a href="/settings/account/delete">Delete account</a></span><span class="rows__facts"><span>Permanently delete your account and personal data.</span></span></li></ul>
       </section><section class="section"><h2>Session</h2><p>Sign out of this browser. Other sessions stay signed in until they expire.</p><form method="post" action="/logout">${hiddenCsrf(session)}<button class="btn">Sign out</button></form></section>`, session));
   });
   app.post('/account', async c => {

@@ -613,7 +613,8 @@ test('waitlist cleanup, removal links, operator removal, CLI and console actions
   const removalToken = tokenFrom(confirmMail.text, '/waitlist/remove/');
   const removeBrowser = newBrowser(application, '203.0.113.41');
   const removePage = await removeBrowser.get(`/waitlist/remove/${removalToken}`);
-  assert.match(removePage, /Remove .*@.* from waitlist\?/);
+  assert.match(removePage, /<h1 class="page-title">Remove this address from the waitlist\?<\/h1>/);
+  assert.match(removePage, new RegExp(`<dt>Email</dt><dd>${removeEmail}</dd>`));
   const removeCsrf = field(removePage, 'csrf');
   resetSmtp();
   const removed = await removeBrowser.post(`/waitlist/remove/${removalToken}`, {}, removeCsrf);

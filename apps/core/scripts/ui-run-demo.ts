@@ -63,7 +63,7 @@ async function http(path: string, form?: Record<string, string>) {
   return {status: response.status, location: response.headers.get('location'), text: await response.text()};
 }
 const csrfOf = (page: string) => /name="csrf" value="([^"]+)"/.exec(page)?.[1] ?? '';
-const flashOf = (page: string) => strip(/<p class="notice" role="status">([\s\S]*?)<\/p>/.exec(page)?.[1] ?? /<section class="errors"[\s\S]*?<ul>([\s\S]*?)<\/ul>/.exec(page)?.[1] ?? '');
+const flashOf = (page: string) => strip(/<div class="notice notice--ok"[^>]*>\s*<p>([\s\S]*?)<\/p>/.exec(page)?.[1] ?? /<div class="notice"[^>]*>\s*<p>([\s\S]*?)<\/p>/.exec(page)?.[1] ?? /<section class="errors"[\s\S]*?<ul>([\s\S]*?)<\/ul>/.exec(page)?.[1] ?? '');
 async function post(path: string, form: Record<string, string>, csrf: string) {
   const response = await http(path, {...form, csrf});
   const next = response.location ? await http(response.location) : response;
@@ -215,7 +215,7 @@ try {
   for (const m of edition.text.matchAll(/<summary>Why is this here\? ([^<]+)<\/summary>\s*<p>([^<]+)<\/p>/g)) log(`     ${strip(m[1]!)} — ${strip(m[2]!)}`);
 
   log('8. Read in a feed reader');
-  const reader = await http('/feed-reader', {csrf, name: 'Demo feed reader'});
+  const reader = await http('/settings/delivery/feed-reader', {csrf, name: 'Demo feed reader'});
   const atomUrl = /id="atom-url" href="([^"]+)"/.exec(reader.text)?.[1];
   if (!atomUrl) throw new Error('No Atom link was shown.');
   await writeFile(`${out}08-feed-reader-created.html`, reader.text.replaceAll(new URL(atomUrl).pathname.split('/')[2]!, '<token shown once>'));
@@ -223,7 +223,7 @@ try {
   const atomText = await atom.text();
   await writeFile(`${out}09-editions.atom.xml`, atomText);
   log(`   Atom ${atom.status} ${atom.headers.get('content-type')}; ${(atomText.match(/<entry>/g) ?? []).length} entry`);
-  const listed = (await http('/feed-reader')).text;
+  const listed = (await http('/settings/delivery')).text;
   log(`   link shown again on the list page: ${listed.includes(new URL(atomUrl).pathname.split('/')[2]!)}`);
   today = (await http('/today')).text;
   await save('10-today-after.html', today);
