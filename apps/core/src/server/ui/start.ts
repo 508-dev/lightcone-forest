@@ -3,13 +3,16 @@ import { sql } from 'kysely';
 import { withUserScope } from '../../db/scope.ts';
 import { loadEditionSettings } from '../../edition/settings.ts';
 import { ACTIVE_STATUSES } from '../../pipeline/runs.ts';
+import { QuotaError } from '../../quotas.ts';
 import { DEFAULT_TIME } from '../../schedule.ts';
 import type { Session } from '../../login-auth.ts';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
 import { callout, fieldError, html, invalid, join, notices, page, type Html } from './html.ts';
-import { flowActions, flowComplete, flowHeader, type FlowStep } from './onboarding-components.ts';
+import { flowActions, flowComplete, flowHeader, stepIndex } from './onboarding-components.ts';
+import { firstRunSteps } from './first-run-steps.ts';
 import { yesterdayInZone } from './settings.ts';
 import { UiForbidden } from './system-actions.ts';
+import { jobsMessage } from './today.ts';
 
 /**
  * Self-hosted first-run sequence (/start/*).
@@ -20,38 +23,6 @@ import { UiForbidden } from './system-actions.ts';
  * Non-admins (and hosted readers) never see the Models step or any model settings links.
  * No environment variable names or internal URLs appear anywhere in this sequence.
  */
-
-export interface FirstRunStepState {
-  isAdmin: boolean;
-  canSchedule: boolean;
-  modelsReady?: boolean;
-  hasSources?: boolean;
-  scheduleSet?: boolean;
-  hasEdition?: boolean;
-  signedIn?: boolean;
-}
-
-/** Step list for the self-hosted first run. Models appears only for instance admins. */
-export function firstRunSteps(state: FirstRunStepState): FlowStep[] {
-  const signedIn = state.signedIn ?? true;
-  const steps: FlowStep[] = [
-    { id: 'account', label: state.isAdmin ? 'Account' : 'Password', done: signedIn },
-  ];
-  if (state.isAdmin) {
-    steps.push({ id: 'models', label: 'Models', href: signedIn ? '/start/models' : undefined, done: state.modelsReady });
-  }
-  steps.push({ id: 'sources', label: 'Sources', href: signedIn ? '/start/sources' : undefined, done: state.hasSources });
-  if (state.isAdmin || state.canSchedule) {
-    steps.push({ id: 'schedule', label: 'Schedule', href: signedIn ? '/start/schedule' : undefined, optional: true, done: state.scheduleSet });
-  }
-  steps.push({ id: 'first-edition', label: 'First edition', href: signedIn ? '/start/first-edition' : undefined, done: state.hasEdition });
-  return steps;
-}
-
-export function stepIndex(steps: readonly FlowStep[], id: string): number {
-  const idx = steps.findIndex(s => s.id === id);
-  return idx >= 0 ? idx : 0;
-}
 
 interface StartWorkspaceData {
   zone: string;
@@ -70,6 +41,7 @@ interface StartWorkspaceData {
   embeddingReady: boolean;
   embeddingSet: boolean;
   canSchedule: boolean;
+  hosted: boolean;
   schedule: Awaited<ReturnType<UiContext['actions']['scheduleFor']>>;
   packs: Awaited<ReturnType<UiContext['actions']['listPacks']>>;
 }
@@ -84,7 +56,7 @@ async function loadStartData(ctx: UiContext, session: Session): Promise<StartWor
     activeRun: (await sql<{ id: string }>`select id from pipeline_run where workspace_id = ${session.workspaceId}
       and status = any(${[...ACTIVE_STATUSES]}::text[]) limit 1`.execute(db)).rows[0],
   }));
-  const [social, mailbox, forwarded, health, models, schedule, canSchedule, packs] = await Promise.all([
+  const [social, mailbox, forwarded, health, models, schedule, canSchedule, hosted, packs] = await Promise.all([
     ctx.actions.socialList(session),
     ctx.actions.mailboxInfo(session),
     ctx.actions.hasForwarding(session),
@@ -92,6 +64,7 @@ async function loadStartData(ctx: UiContext, session: Session): Promise<StartWor
     ctx.actions.modelConfig(session),
     ctx.actions.scheduleFor(session),
     ctx.actions.readerSchedulesEnabled(session),
+    ctx.actions.isHosted(session),
     ctx.actions.listPacks(session),
   ]);
   const sourceKinds = dbData.sources.map(s => s.kind);
@@ -121,6 +94,7 @@ async function loadStartData(ctx: UiContext, session: Session): Promise<StartWor
     embeddingReady,
     embeddingSet,
     canSchedule,
+    hosted,
     schedule,
     packs,
   };
@@ -234,7 +208,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         })}
         <form class="stack" method="post" action="/start/sources">
           ${hiddenCsrf(session)}
-          <section class="section" aria-labelledby="quick-sources-h">
+          <section class="section" id="quick-sources" aria-labelledby="quick-sources-h">
             <h2 id="quick-sources-h">Quick picks</h2>
             <p class="hint">Folders become sections in your edition. You can add, move or remove any source later.</p>
             <fieldset>
@@ -301,6 +275,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       ctx.actions.listPacks(session),
     ]);
     let addedCount = 0;
+    const failedPacks: string[] = [];
     if (formText(form, 'hn') === '1') {
       await ctx.actions.subscribeHn(session);
       addedCount++;
@@ -308,12 +283,28 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     for (const pack of packs) {
       if (formText(form, `pack_${pack.id}`) === '1' && !pack.added) {
         try {
-          await ctx.actions.addPack(session, pack.id);
-          addedCount++;
-        } catch {
-          // Quota or pack unavailable; let the reader continue or adjust on /sources.
+          const result = await ctx.actions.addPack(session, pack.id);
+          if (result.added > 0) addedCount++;
+          if (result.skipped.length > 0) {
+            const reason = result.skipped[0]!.reason.replace(/\.$/, '');
+            failedPacks.push(
+              result.added > 0
+                ? `${pack.name} (${result.skipped.length} ${result.skipped.length === 1 ? 'feed' : 'feeds'} skipped: ${reason})`
+                : `${pack.name} (${reason})`,
+            );
+          }
+        } catch (error) {
+          const reason = error instanceof QuotaError ? error.message.replace(/\.$/, '') : 'pack unavailable';
+          failedPacks.push(`${pack.name} (${reason})`);
         }
       }
+    }
+    if (failedPacks.length > 0) {
+      await ctx.auth.flash(session, {
+        message: addedCount > 0 ? 'Some sources were saved.' : undefined,
+        errors: { 'quick-sources': `Couldn’t add: ${failedPacks.join('; ')}.` },
+      });
+      return c.redirect('/start/sources', 303);
     }
     if (addedCount > 0) await ctx.auth.flash(session, { message: 'Sources saved.' });
     return c.redirect(isAdmin || canSchedule ? '/start/schedule' : '/start/first-edition', 303);
@@ -416,17 +407,19 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       hasEdition: data.hasEdition,
     });
     const idx = stepIndex(steps, 'first-edition');
-    const yesterday = yesterdayInZone(data.zone);
+    const yesterday = yesterdayInZone(data.zone, ctx.actions.now());
     const enabled = ctx.actions.jobsEnabled();
     const unverified = session.emailVerified === false;
     const disabled = !enabled || unverified;
     const backHref = isAdmin || data.canSchedule ? '/start/schedule' : '/start/sources';
-    const readyToBuild = data.hasSources && (!isAdmin || data.modelsReady);
+    const needsModels = isAdmin && !data.modelsReady;
+    const readyToBuild = data.hasSources && !needsModels;
     const sourceCount = data.rssCount + (data.hasHn ? 1 : 0) + (data.hasNewsletters ? 1 : 0) + (data.hasSocial ? 1 : 0);
     return c.html(page('Make your first edition', html`
       <div class="flow">
         ${unverifiedNotice(session)}
         ${notices(flash)}
+        ${enabled ? html`` : callout('warn', html`<p>${jobsMessage(ctx.actions.jobsOff(), { isAdmin, hosted: data.hosted })}</p>`, 'status')}
         ${flowHeader({
           stepNumber: idx + 1,
           totalSteps: steps.length,
@@ -438,7 +431,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           ? flowComplete({
               heading: 'You’re all set',
               body: 'Your first edition is built and ready to read.',
-              primaryLabel: 'Read today’s edition',
+              primaryLabel: 'Read the latest edition',
               primaryHref: `/editions/${data.latestEditionId}`,
               secondary: html`<a class="btn btn--text" href="/today">Go to Today</a>`,
             })
@@ -454,7 +447,9 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
                   heading: 'Ready for your first edition',
                   body: 'Everything needed to build yesterday’s edition is in place.',
                 })
-              : html``}
+              : callout('warn', html`<p>${needsModels
+                  ? 'Connect your language and embedding models first so stories can be summarized.'
+                  : 'Add at least one source before building your first edition.'}</p>`)}
             <section class="section" aria-labelledby="setup-summary-h">
               <h2 id="setup-summary-h">What’s ready</h2>
               <dl class="kv">
@@ -463,17 +458,25 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
                 <div><dt>Schedule</dt><dd>${data.schedule?.enabled ? html`<span class="badge badge--done">Daily at ${data.schedule.local_time} (${data.zone})</span>` : html`<span class="badge badge--skip">Manual</span>`}</dd><dd>${isAdmin || data.canSchedule ? html`<a href="/start/schedule">Change</a>` : html``}</dd></div>
               </dl>
             </section>
-            <form method="post" action="/runs">
-              ${hiddenCsrf(session)}
-              <input type="hidden" name="day" value="${yesterday}">
-              ${flowActions({
-                primaryLabel: 'Make your first edition',
-                primaryDisabled: disabled,
-                skipLabel: 'Go to Today',
-                skipHref: '/today',
-                backHref,
-              })}
-            </form>`}
+            ${readyToBuild
+              ? html`<form method="post" action="/runs">
+                  ${hiddenCsrf(session)}
+                  <input type="hidden" name="day" value="${yesterday}">
+                  ${flowActions({
+                    primaryLabel: 'Make your first edition',
+                    primaryDisabled: disabled,
+                    skipLabel: 'Go to Today',
+                    skipHref: '/today',
+                    backHref,
+                  })}
+                </form>`
+              : flowActions({
+                  primaryLabel: needsModels ? 'Connect your models' : 'Add your sources',
+                  primaryHref: needsModels ? '/start/models' : '/start/sources',
+                  skipLabel: 'Go to Today',
+                  skipHref: '/today',
+                  backHref,
+                })}`}
       </div>`, session));
   });
 }

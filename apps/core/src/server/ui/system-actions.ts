@@ -86,7 +86,7 @@ export async function authorizeFeed(db: Kysely<Database>, session: Session, id: 
 }
 /** Test and startup injection only; never derived from a request. `jobsEnabled`
  * is whether this process's job runner actually started. */
-export interface UiOptions extends ImapDeps { enrich?:EnrichConfig; jobsEnabled?:boolean; jobsOff?:JobsOff }
+export interface UiOptions extends ImapDeps { enrich?:EnrichConfig; jobsEnabled?:boolean; jobsOff?:JobsOff; now?: () => Date }
 /** Why the runner did not start: LF_JOBS=off, or migrations were pending at startup. */
 export type JobsOff = 'LF_JOBS'|'migrations';
 /** A model base URL for display: no user info, query or fragment. */
@@ -145,6 +145,7 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
   };
   const jobsEnabled=()=>imapDeps.jobsEnabled??process.env.LF_JOBS!=='off';
   const jobsOff=():JobsOff|undefined=>jobsEnabled()?undefined:imapDeps.jobsOff??(process.env.LF_JOBS==='off'?'LF_JOBS':undefined);
+  const now=()=>imapDeps.now?imapDeps.now():new Date();
   // Migration files are fixed for the life of the process, so once the
   // database is current it stays current; only a pending result is rechecked.
   let migrated=false;
@@ -214,6 +215,13 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
     },
     jobsEnabled,
     jobsOff,
+    now,
+    /** Whether hosted-mode features (#17) are turned on for this instance. */
+    async isHosted(session: Session) {
+      await scoped(session, db => authorizeWorkspace(db, session));
+      const f = (await features(systemDb)).values;
+      return f.signup !== 'closed' || f.billing || f.quotas;
+    },
     async modelConfig(session:Session) {
       await scoped(session,db=>authorizeWorkspace(db,session));
       const config=await models();
@@ -384,7 +392,7 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       await scoped(session,db=>authorizeWorkspace(db,session));
       const [row]=await listSchedules(systemDb,session.workspaceId);
       const hours=await catchUpHours(systemDb),lead=await leadMinutes(systemDb);
-      return row?{...row,next:nextSlot(row,row.timezone,new Date(),hours,lead)}:null;
+      return row?{...row,next:nextSlot(row,row.timezone,now(),hours,lead)}:null;
     },
     async modelsView(session:Session) {
       await requireAdmin(session);
