@@ -32,6 +32,7 @@ MAX_CONTENT_CHARS = 1_000_000
 MAX_PAYLOAD_BYTES = 4 * 1024 * 1024
 # What a forwarding confirmation may show the reader (the core keeps at most 4000 characters).
 MAX_CONFIRMATION_CHARS = 8000
+MAX_CONFIRMATION_SOURCE_BYTES = 300_000
 
 
 def http_url(value):
@@ -103,10 +104,79 @@ def _body_text(body):
 _CONTROL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
 
 
+class TooComplex(ValueError):
+    """The message's MIME structure is past a limit. The message is refused for good, before it is parsed."""
+
+
+# Defaults for the limits `check_structure` enforces. Real newsletters sit far below them: a handful of
+# parts, two or three levels of nesting, a few dozen header lines. They are settings of the inbound bridge.
+MAX_MIME_PARTS = 200
+MAX_MIME_DEPTH = 8
+MAX_HEADER_LINES = 500
+MAX_HEADER_BYTES = 100_000
+
+_BOUNDARY = re.compile(rb'boundary\s*=\s*(?:"([^"\r\n]{1,200})"|([^\s;"]{1,200}))', re.I)
+_CONTENT_TYPE = re.compile(rb'^content-type[ \t]*:(.*(?:\r?\n[ \t].*)*)', re.I | re.M)
+
+
+def check_structure(raw, max_parts=MAX_MIME_PARTS, max_depth=MAX_MIME_DEPTH, max_header_lines=MAX_HEADER_LINES,
+                    max_header_bytes=MAX_HEADER_BYTES):
+    """Refuse a message with too many MIME parts, too deep nesting or too large a header block, before Python's
+    email parser builds an object for each. It walks the same boundaries the parser would (every line that starts
+    with a part boundary counts, which is more than the parser accepts) and keeps nothing but small slices, so it
+    costs time proportional to the message and almost no memory. Raises TooComplex. The message itself does not count as a part."""
+    parts = 0
+
+    def block(start, depth):
+        """Check the header block that starts at `start` and what it contains. Returns where the block ends."""
+        nonlocal parts
+        if depth > 0:
+            parts += 1
+        if parts > max_parts:
+            raise TooComplex('parts')
+        if depth > max_depth:
+            raise TooComplex('depth')
+        end = raw.find(b'\r\n\r\n', start)
+        if end == -1 or end - start > max_header_bytes:
+            # No end to the headers within the limit (or none at all): a header block that long is not a newsletter.
+            if end == -1 and len(raw) - start <= max_header_bytes:
+                end = len(raw)
+            else:
+                raise TooComplex('header bytes')
+        headers = raw[start:end]
+        if headers.count(b'\n') + 1 > max_header_lines:
+            raise TooComplex('header lines')
+        body = end + 4
+        match = _CONTENT_TYPE.search(headers)
+        value = match.group(1) if match else b''
+        kind = value.strip().lower()
+        if kind.startswith(b'multipart/'):
+            found = _BOUNDARY.search(value)
+            boundary = (found.group(1) or found.group(2)) if found else b''
+            if boundary:
+                delimiter = b'\r\n--' + boundary
+                position = raw.find(delimiter, body - 2)
+                while position != -1:
+                    line_end = raw.find(b'\r\n', position + len(delimiter))
+                    line_end = len(raw) if line_end == -1 else line_end
+                    tail = raw[position + len(delimiter):line_end]
+                    if tail.startswith(b'--'):
+                        break                                    # the closing delimiter
+                    block(min(line_end + 2, len(raw)), depth + 1)
+                    position = raw.find(delimiter, line_end)
+        elif kind.startswith(b'message/rfc822') and body < len(raw):
+            block(body, depth + 1)
+        return end
+
+    block(0, 0)
+
+
 def confirmation_text(raw):
     """What the reader sees for a message the core recognises as a forwarding confirmation: the plain-text
     alternative when there is a usable one, else the HTML as text with every link written out as
     `label (https://...)`. Plain text only; nothing here is fetched or rendered."""
+    if len(raw) > MAX_CONFIRMATION_SOURCE_BYTES:
+        return ''   # a confirmation is a short message; do not parse a big one a second time for it
     msg = BytesParser(policy=email.policy.default).parsebytes(raw)
     plain = msg.get_body(preferencelist=('plain',))
     if plain is not None:
@@ -132,7 +202,8 @@ def email_item(raw, fetched_via='imap'):
             parser.feed(data)
             text, links = parser.text(), parser.links
             # The core splits link digests by their HTML structure. It stores no HTML and fetches nothing.
-            if len(data.encode('utf-8', 'replace')) <= MAX_HTML_BYTES:
+            # (A string with more characters than the limit has more bytes too: no need to encode a huge one.)
+            if len(data) <= MAX_HTML_BYTES and len(data.encode('utf-8', 'replace')) <= MAX_HTML_BYTES:
                 html = data
         else:
             text = data.strip()

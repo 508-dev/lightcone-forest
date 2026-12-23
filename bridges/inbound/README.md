@@ -43,7 +43,13 @@ Full documentation is in [docs/self-hosting.md](../../docs/self-hosting.md#newsl
 | `LF_INBOUND_HOSTNAME` | the domain | Name used in the greeting. |
 | `LF_INBOUND_TLS_CERT_FILE`, `LF_INBOUND_TLS_KEY_FILE` | off | Enable STARTTLS. Both or neither. Re-read when the files change. |
 | `LF_INBOUND_MAX_MESSAGE_BYTES` | 10485760 | Largest message. Advertised with `SIZE`. |
-| `LF_INBOUND_MAX_INFLIGHT_BYTES` | 67108864 | Bytes of messages being received or handled, over all connections. Over it: `452` at DATA, or `421` and close mid-message. |
+| `LF_INBOUND_MAX_INFLIGHT_BYTES` | 33554432 | Bytes of messages being received or handled, over all connections. Over it: `452` at DATA, or `421` and close mid-message. |
+| `LF_INBOUND_MAX_PARSE_JOBS` | 2 | Messages parsed at once. |
+| `LF_INBOUND_MAX_PARSE_BYTES` | 10485760 | Raw bytes of the messages parsed at once (a larger message is parsed alone). Parsing needs about ten times this in memory. |
+| `LF_INBOUND_MAX_MIME_PARTS` | 200 | MIME parts in a message (the message itself is not one). |
+| `LF_INBOUND_MAX_MIME_DEPTH` | 8 | Nesting of multipart and forwarded messages. |
+| `LF_INBOUND_MAX_HEADER_LINES` | 500 | Header lines in one header block (the message's, or a part's). |
+| `LF_INBOUND_MAX_HEADER_BYTES` | 100000 | Bytes in one header block. |
 | `LF_INBOUND_MAX_LINE_BYTES` | 4096 | Longest line of message text. |
 | `LF_INBOUND_MAX_CONNECTIONS` | 25 | Connections at once. |
 | `LF_INBOUND_MAX_CONNECTIONS_PER_CLIENT` | 3 | Connections at once from one client address (an IPv6 /64 counts as one). |
@@ -58,8 +64,14 @@ Addresses are matched exactly, ignoring case. A plus-tagged address (`name+tag@d
 alias of `name@domain`: it is refused with `550`, because a forwarding address is a random secret and
 nothing else should be able to reach it by adding to it.
 
-`stress_memory.py` in `test/` runs 25 connections that each send almost 10 MB of one-character lines at
-the real bridge and prints its peak resident memory.
+A message over a MIME limit is refused for good (`554 5.6.0`) before Python's email parser builds
+anything, and nothing is posted. The check walks the same boundaries the parser would and keeps only small
+slices.
+
+`test/stress_memory.py` starts the real bridge and runs 25 connections at once: `lines` (almost 10 MB of
+one-character lines each), `mime` (a mix of near-10 MB multipart, nested, header-heavy and HTML messages and
+20,000-part messages) or `parts`; it prints the bridge's peak resident memory. Set `MALLOC_ARENA_MAX=2`
+(the container does) so parser threads do not each keep their own fragmented heap.
 
 ## Run it
 
