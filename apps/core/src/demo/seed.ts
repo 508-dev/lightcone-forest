@@ -1503,8 +1503,8 @@ async function populateDemoData(
   // Partial success state (partial@demo.example): finished edition + 1 timed-out feed warning.
   const latestReaderEditionId = editions.at(-1)!.editionId;
   await sql`
-    insert into edition (id, workspace_id, kind, period, title, html, trace, created_at, updated_at)
-    select ${demoUuid('edition', `partial:${today}`)}, ${partialAcc.workspaceId}, kind, period, title, html, trace, created_at, updated_at
+    insert into edition (id, workspace_id, kind, period, title, html, trace, data, created_at, updated_at)
+    select ${demoUuid('edition', `partial:${today}`)}, ${partialAcc.workspaceId}, kind, period, title, html, trace, data, created_at, updated_at
     from edition where id = ${latestReaderEditionId}
   `.execute(db);
   const partialRunId = demoUuid('run', `partial:${today}`);
@@ -1596,13 +1596,13 @@ async function populateDemoData(
   // Earlier edition (yesterday, days[3]) for running and failed states so Today shows the earlier edition underneath.
   const prevReaderEditionId = editions[3]!.editionId;
   await sql`
-    insert into edition (id, workspace_id, kind, period, title, html, trace, created_at, updated_at)
-    select ${demoUuid('edition', `running:${days[3]!}`)}, ${runningAcc.workspaceId}, kind, period, title, html, trace, created_at, updated_at
+    insert into edition (id, workspace_id, kind, period, title, html, trace, data, created_at, updated_at)
+    select ${demoUuid('edition', `running:${days[3]!}`)}, ${runningAcc.workspaceId}, kind, period, title, html, trace, data, created_at, updated_at
     from edition where id = ${prevReaderEditionId}
   `.execute(db);
   await sql`
-    insert into edition (id, workspace_id, kind, period, title, html, trace, created_at, updated_at)
-    select ${demoUuid('edition', `failed:${days[3]!}`)}, ${failedAcc.workspaceId}, kind, period, title, html, trace, created_at, updated_at
+    insert into edition (id, workspace_id, kind, period, title, html, trace, data, created_at, updated_at)
+    select ${demoUuid('edition', `failed:${days[3]!}`)}, ${failedAcc.workspaceId}, kind, period, title, html, trace, data, created_at, updated_at
     from edition where id = ${prevReaderEditionId}
   `.execute(db);
 
@@ -1629,8 +1629,8 @@ async function populateDemoData(
 
   // Stopped (cancelled) run with earlier edition (stopped@demo.example).
   await sql`
-    insert into edition (id, workspace_id, kind, period, title, html, trace, created_at, updated_at)
-    select ${demoUuid('edition', `stopped:${days[3]!}`)}, ${stoppedAcc.workspaceId}, kind, period, title, html, trace, created_at, updated_at
+    insert into edition (id, workspace_id, kind, period, title, html, trace, data, created_at, updated_at)
+    select ${demoUuid('edition', `stopped:${days[3]!}`)}, ${stoppedAcc.workspaceId}, kind, period, title, html, trace, data, created_at, updated_at
     from edition where id = ${prevReaderEditionId}
   `.execute(db);
   const stoppedRunId = demoUuid('run', `stopped:${today}`);
@@ -1665,8 +1665,8 @@ async function populateDemoData(
   // Stale edition state (stale@demo.example): latest edition is 3 days old (days[1]), today's edition isn't built yet.
   const staleEditionId = editions[1]!.editionId;
   await sql`
-    insert into edition (id, workspace_id, kind, period, title, html, trace, created_at, updated_at)
-    select ${demoUuid('edition', `stale:${days[1]!}`)}, ${staleAcc.workspaceId}, kind, period, title, html, trace, created_at, updated_at
+    insert into edition (id, workspace_id, kind, period, title, html, trace, data, created_at, updated_at)
+    select ${demoUuid('edition', `stale:${days[1]!}`)}, ${staleAcc.workspaceId}, kind, period, title, html, trace, data, created_at, updated_at
     from edition where id = ${staleEditionId}
   `.execute(db);
   const staleRunId = demoUuid('run', `stale:${days[1]!}`);

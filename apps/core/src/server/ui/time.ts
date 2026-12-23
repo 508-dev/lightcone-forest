@@ -1,6 +1,7 @@
 import type { Session } from '../../login-auth.ts';
 import type { UiContext } from './context.ts';
 import { withUserScope } from '../../db/scope.ts';
+import { dayInWords, shortDayInWords } from '../../edition/day.ts';
 import { loadEditionSettings } from '../../edition/settings.ts';
 import { html, type Html } from './html.ts';
 
@@ -42,20 +43,14 @@ function dateParts(date: Date, zone: string): Record<string, string> {
   return out;
 }
 
-/** ICU-independent calendar date: "Friday 18 December 2026". */
+/** Calendar date in words: "Friday 18 December 2026" (shared with #13 edition/day.ts). */
 export function formatDayLong(day: string): string {
-  const d = parseCalendarDay(day);
-  if (!d) return day;
-  const p = dateParts(d, 'UTC');
-  return `${p.weekday} ${p.day} ${p.month} ${p.year}`;
+  return dayInWords(day);
 }
 
-/** ICU-independent weekday + day + month: "Friday 18 December". */
+/** Weekday + day + month: "Friday 18 December" (shared with #13 edition/day.ts). */
 export function formatDayWeekdayDate(day: string): string {
-  const d = parseCalendarDay(day);
-  if (!d) return day;
-  const p = dateParts(d, 'UTC');
-  return `${p.weekday} ${p.day} ${p.month}`;
+  return shortDayInWords(day);
 }
 
 /** ICU-independent weekday: "Friday". */

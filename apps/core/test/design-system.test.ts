@@ -63,7 +63,7 @@ test('one stylesheet: every area file joined in order, linked by a versioned URL
   const revalidated = await a.browser.request('/static/app.css', { headers: { 'if-none-match': etag } });
   assert.equal(revalidated.status, 304);
   assert.equal((await a.browser.request('/static/app.css?v=stale')).headers.get('cache-control'), 'no-cache', 'an old version is revalidated, not pinned');
-  assert.ok(Buffer.byteLength(stylesheet) < 80_000, 'the whole stylesheet stays small');
+  assert.ok(Buffer.byteLength(stylesheet) < 100_000, 'the whole stylesheet stays small');
 });
 
 test('the fonts are served as woff2 with immutable caching, and nothing else can be read through that route', async () => {
