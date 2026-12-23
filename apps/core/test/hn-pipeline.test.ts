@@ -191,7 +191,7 @@ test('a whole run in a UTC+14 workspace fetches HN, enriches with fake models an
   const models = await fakeModels();
   const a = await createWorkspaceUser(t.systemDb, 'HN edition', 'a');
   await subscribeHn(a.workspaceId);
-  await withSystem(t.systemDb, db => setSetting(db, a.workspaceId, 'edition.timezone', 'Etc/GMT-14'));
+  await withSystem(t.systemDb, db => setSetting(db, a.workspaceId, 'edition.timezone', 'Pacific/Kiritimati'));
   const article = `<html><head><title>Story</title></head><body><article>${'<p>Synthetic article text that is long enough to summarise. </p>'.repeat(80)}</article></body></html>`;
   const jobs = await startJobs(t.systemPool, t.systemDb, pipelineHandlers(t.systemDb, readConfig(), {hn: hn.deps, enrich: enrichFor(models.url),
     network: {resolveFn: async () => [{address: '93.184.216.34', family: 4}], fetchFn: async () => new Response(article, {headers: {'content-type': 'text/html'}})}}));

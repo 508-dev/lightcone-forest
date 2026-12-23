@@ -250,7 +250,8 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
         if (!existing) {
           const last = latestPastSlot(currentNow, DEFAULT_TIME, timezone);
           await sql`insert into edition_schedule(workspace_id, enabled, local_time, last_day)
-            values (${session.workspaceId}, true, ${DEFAULT_TIME}, ${last})`.execute(trx);
+            values (${session.workspaceId}, true, ${DEFAULT_TIME}, ${last})
+            on conflict (workspace_id) do nothing`.execute(trx);
         } else if (existing.enabled && existing.last_outcome === null) {
           const last = latestPastSlot(currentNow, existing.local_time, timezone);
           await sql`update edition_schedule set last_day = ${last}, updated_at = now()
