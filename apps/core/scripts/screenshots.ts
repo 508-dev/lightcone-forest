@@ -18,6 +18,8 @@ import {
   assertNotGfDatabase,
   DEMO_ACCOUNTS,
   DEMO_DEFAULT_TODAY,
+  DEMO_CHAT_MODEL,
+  DEMO_EMBEDDING_MODEL,
   DEMO_PASSWORD,
   DEMO_RESET_TOKEN,
   DEMO_SETUP_TOKEN,
@@ -327,6 +329,34 @@ async function seedEditionMail(systemDb: Kysely<Database>): Promise<void> {
   `.execute(systemDb);
 }
 
+/** Hosted-mode and usage demo rows so the management screenshots show populated and empty states. */
+async function seedManagementDemo(systemDb: Kysely<Database>): Promise<void> {
+  await sql`insert into instance_setting(key,value) values ('feature.quotas','true'::jsonb)
+    on conflict (key) do update set value=excluded.value`.execute(systemDb);
+  const admin = (await sql<{ user_id: string; workspace_id: string }>`
+    select u.id as user_id, u.workspace_id from app_user u join workspace w on w.id = u.workspace_id where w.slug = ${DEMO_ACCOUNTS.admin.slug} limit 1`.execute(systemDb)).rows[0];
+  if (!admin) return;
+  const usage = (await sql<{ n: number }>`select count(*)::int as n from llm_usage`.execute(systemDb)).rows[0]!.n;
+  if (usage === 0) {
+    await sql`
+      insert into llm_usage(workspace_id, feature, model, input_tokens, output_tokens, cost_usd, created_at)
+      values
+        (${admin.workspace_id}, 'article_summary', ${DEMO_CHAT_MODEL}, 1200, 350, 0.0123, now() - interval '1 day'),
+        (${admin.workspace_id}, 'embedding', ${DEMO_EMBEDDING_MODEL}, 800, 0, 0.001, now() - interval '2 days'),
+        (null, 'article_summary', ${DEMO_CHAT_MODEL}, 2400, 600, null, now() - interval '20 days')
+    `.execute(systemDb);
+  }
+  const changes = (await sql<{ n: number }>`select count(*)::int as n from instance_setting_change`.execute(systemDb)).rows[0]!.n;
+  if (changes === 0) {
+    await sql`
+      insert into instance_setting_change(user_id, key, old_value, new_value, created_at)
+      values
+        (${admin.user_id}, 'models.chat.input_price', '1'::jsonb, '2'::jsonb, now() - interval '3 days'),
+        (${admin.user_id}, 'models.embedding.input_price', '0.02'::jsonb, '0.01'::jsonb, now() - interval '5 days')
+    `.execute(systemDb);
+  }
+}
+
 /** Run one Firefox BiDi instance for a single (scheme, jsEnabled) pass across all targets & widths. */
 async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecord[]> {
   const { baseUrl, outDir, targets, routes, cookies, widths, scheme, jsEnabled, signal, activeBrowsers, problems } = opts;
@@ -403,6 +433,20 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
       const stateSlug = jsEnabled ? target.state : `${target.state}-nojs`;
       where = `${target.page}:${stateSlug}`;
       await switchAccount(target.account);
+      if (jsEnabled && target.preparePost) {
+        const cookie = cookies.get(target.account);
+        if (!cookie) throw new Error(`Missing session cookie for account "${target.account}"`);
+        const postPath = target.preparePost.path ? target.preparePost.path(routes) : path;
+        const url = `${originUrl.origin}${postPath}`;
+        const headers = { cookie: `${cookie.name}=${cookie.value}` };
+        const csrfPage = await (await fetch(url, { headers })).text();
+        const csrf = /name="csrf"\s+value="([^"]+)"/.exec(csrfPage)?.[1];
+        if (!csrf) throw new Error(`Could not find a CSRF token for ${target.page}/${target.state}`);
+        const posted = await fetch(url, { method: 'POST', redirect: 'manual',
+          headers: { ...headers, origin: originUrl.origin, 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ ...target.preparePost.values, csrf }) });
+        if (posted.status !== 303) throw new Error(`preparePost for ${target.page}/${target.state} returned ${posted.status}`);
+      }
       await ff.setViewport(context, widths[0]!, 900, 1);
       await ff.navigate(context, `${originUrl.origin}${path}`);
       if (jsEnabled && target.prepareJs) {
@@ -697,6 +741,7 @@ async function main(): Promise<void> {
       await seedForwarding(systemDb);
       await seedEditionMail(systemDb);
       await seedEdgeEditions(systemDb);
+      await seedManagementDemo(systemDb);
 
       const config = { ...readConfig(), db: dbConfig, port, publicBaseUrl: baseUrl };
       const app = createApp({ config, appDb, systemDb }, {}, { jobsEnabled: true, now: demoNow });
@@ -712,7 +757,6 @@ async function main(): Promise<void> {
     ]);
     if (mainTargets.some((t) => t.route === '/f/:token')) neededAccounts.add('reader');
 
-    const cookies = new Map<DemoAccountKey, SessionCookie>();
     const emailByKey: Record<Exclude<DemoAccountKey, 'anon'>, string> = {
       reader: DEMO_ACCOUNTS.reader.email,
       fresh: DEMO_ACCOUNTS.fresh.email,
@@ -724,33 +768,42 @@ async function main(): Promise<void> {
       failed: DEMO_ACCOUNTS.failed.email,
       stopped: DEMO_ACCOUNTS.stopped.email,
       admin: DEMO_ACCOUNTS.admin.email,
+      adminEmpty: DEMO_ACCOUNTS.adminEmpty.email,
     };
-    for (const acc of neededAccounts) {
-      if (acc === 'anon') continue;
-      cookies.set(acc, await loginHttp(baseUrl, emailByKey[acc]));
-    }
-
+    const loginAccounts = async (accounts: Iterable<DemoAccountKey>): Promise<Map<DemoAccountKey, SessionCookie>> => {
+      const map = new Map<DemoAccountKey, SessionCookie>();
+      for (const acc of accounts) {
+        if (acc === 'anon') continue;
+        map.set(acc, await loginHttp(baseUrl, emailByKey[acc]));
+      }
+      return map;
+    };
+    // Each capture pass gets its own sessions so a form POST for a flash state never crosses schemes.
+    const cookies = await loginAccounts(neededAccounts);
     const routes = await discoverDynamicRoutes(baseUrl, cookies, today);
+    const passCookies = async (targets: ScreenshotTarget[]) => loginAccounts(new Set(targets.map((t) => t.account)));
 
     // Run light and dark JS-on passes concurrently with coordinated abort & cleanup.
     const jsOnResults = mainTargets.length
       ? await runParallelPasses(
           abort,
-          schemes.map((scheme) => () =>
-            runCapturePass({
-              baseUrl,
-              outDir,
-              targets: mainTargets,
-              routes,
-              cookies,
-              widths,
-              scheme,
-              jsEnabled: true,
-              signal: abort.signal,
-              activeBrowsers,
-              problems,
-            }),
-          ),
+          await Promise.all(schemes.map(async (scheme) => {
+            const passSession = await passCookies(mainTargets);
+            return () =>
+              runCapturePass({
+                baseUrl,
+                outDir,
+                targets: mainTargets,
+                routes,
+                cookies: passSession,
+                widths,
+                scheme,
+                jsEnabled: true,
+                signal: abort.signal,
+                activeBrowsers,
+                problems,
+              });
+          })),
         )
       : [];
 
@@ -758,21 +811,23 @@ async function main(): Promise<void> {
     const jsOffResults = jsOffTargets.length
       ? await runParallelPasses(
           abort,
-          schemes.map((scheme) => () =>
-            runCapturePass({
-              baseUrl,
-              outDir,
-              targets: jsOffTargets,
-              routes,
-              cookies,
-              widths,
-              scheme,
-              jsEnabled: false,
-              signal: abort.signal,
-              activeBrowsers,
-              problems,
-            }),
-          ),
+          await Promise.all(schemes.map(async (scheme) => {
+            const passSession = await passCookies(jsOffTargets);
+            return () =>
+              runCapturePass({
+                baseUrl,
+                outDir,
+                targets: jsOffTargets,
+                routes,
+                cookies: passSession,
+                widths,
+                scheme,
+                jsEnabled: false,
+                signal: abort.signal,
+                activeBrowsers,
+                problems,
+              });
+          })),
         )
       : [];
 
