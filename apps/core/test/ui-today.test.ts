@@ -241,6 +241,7 @@ test('Ready, Partial success, Stale, Failed (with earlier edition), and Unverifi
     assert.equal(lastChild.id, 'edition-built', 'build time appears at the very bottom');
     assert.equal(doc.querySelector('#make')?.hasAttribute('open'), false, 'Make another edition is folded');
     assert.equal(doc.querySelector('#last-run')?.hasAttribute('open'), false, 'Last build log is folded');
+    assert.equal(doc.querySelector('.today-hero__teaser')?.getAttribute('dir'), 'auto', 'teaser sets dir="auto" for RTL');
     assert.ok(doc.querySelector(`a.btn--primary[href="/editions/${edId}"]`), 'primary link points to latest edition');
   } finally { dom.window.close(); }
 
@@ -553,6 +554,12 @@ test('the run progress fragment polls while active, then renders full finished h
   assert.equal((await b.browser.request(progress)).status, 404);
   assert.equal((await b.browser.request('/runs/not-a-uuid/progress')).status, 404);
 
+  // Kill N4: when a running run started on the same day as its heading, omit the repeated date.
+  await sql`update pipeline_run set status='running',started_at='2026-03-10T22:20:00Z' where id=${run!.id}`.execute(t.systemDb);
+  const runningSameDay = parse(await a.browser.get(`/today?run=${run!.id}`)).words;
+  assert.match(runningSameDay, /Tuesday 10 March 2026 · Started 22:20/);
+  assert.doesNotMatch(runningSameDay, /Started Tuesday 10 March/);
+
   // Run finishes with edition -> /runs/:id/progress renders the full Ready hero with primary CTA (no poll, no refresh).
   const edition = (await sql<{ id: string }>`insert into edition(workspace_id,kind,period,title,html,trace,created_at,updated_at)
     values(${a.workspaceId},'daily','2026-03-10','Your daily edition','<p>x</p>','{"minutes":9,"leftOutCount":12,"stories":[{"itemId":"1","title":"Story","decision":"lead"}]}','2026-03-10T22:45:00Z','2026-03-10T22:45:00Z') returning id`.execute(t.systemDb)).rows[0]!.id;
@@ -670,17 +677,71 @@ test('editorial date/time helper, phone teaser shortening, and onboarding-compon
   assert.equal(parse(formatEditorialTime(stamp, 'America/Los_Angeles').value).words, 'Friday 18 December at 14:45');
   assert.equal(parse(formatClock(stamp, 'Asia/Tokyo').value).words, '07:45');
 
-  // S1 & P1: shortTeaser keeps short first sentences whole and cuts long single sentences at a word boundary (never mid-word).
-  const longSummary = 'North Sound electric ferries lead today after cutting winter fuel bills 61% in the first sea trial. Municipal broadband cooperatives also posted record uptime across twelve rural counties, while open-source compiler maintainers outlined a smaller incremental cache format.';
-  const trimmed = shortTeaser(longSummary)!;
-  assert.equal(trimmed, 'North Sound electric ferries lead today after cutting winter fuel bills 61% in the first sea trial.');
-  assert.ok(trimmed.length <= 122);
-  const longSingleSentence = 'North Sound electric ferries lead today after cutting winter fuel bills 61%, with people you follow on Bluesky praising the pier-side battery buffers and people you follow on Mastodon noting shipyard refit costs.';
-  const wordCut = shortTeaser(longSingleSentence)!;
-  assert.ok(wordCut.endsWith('…'));
-  assert.ok(wordCut.length <= 123);
-  assert.doesNotMatch(wordCut, /batter…|pier-s…/, 'never cuts mid-word');
-  assert.equal(wordCut, 'North Sound electric ferries lead today after cutting winter fuel bills 61%, with people you follow on Bluesky praising…');
+  // S1, P1, Review 3 B1 & N1/N2: shortTeaser table test + prefix invariant + grapheme safety + punctuation strip.
+  const normalize = (s: string) => s.replace(/\s+/g, ' ').trim();
+  const teaserCases: Array<[string, string, (out: string) => void]> = [
+    [
+      'multi-sentence keeps complete first sentence',
+      'North Sound electric ferries lead today after cutting winter fuel bills 61% in the first sea trial. Municipal broadband cooperatives also posted record uptime across twelve rural counties.',
+      out => assert.equal(out, 'North Sound electric ferries lead today after cutting winter fuel bills 61% in the first sea trial.'),
+    ],
+    [
+      'prefers natural clause break over dangling clause',
+      'North Sound electric ferries lead today after cutting winter fuel bills 61%, with people you follow on Bluesky praising the pier-side battery buffers and people you follow on Mastodon noting shipyard refit costs.',
+      out => assert.equal(out, 'North Sound electric ferries lead today after cutting winter fuel bills 61%…'),
+    ],
+    [
+      'U.S. initialism does not mangle sentence start',
+      'U.S. officials said the new rail feeds would be open to the public next month, which surprised regional transit operators across three states.',
+      out => {
+        assert.ok(out.startsWith('U.S. officials said'), out);
+        assert.notEqual(out, 'S.');
+      },
+    ],
+    [
+      'Dr. abbreviation does not truncate after title',
+      'Dr. Smith said the committee would vote on the proposal on Tuesday afternoon, after reviewing the revised municipal fibre budget.',
+      out => {
+        assert.ok(out.startsWith('Dr. Smith said'), out);
+        assert.notEqual(out, 'Dr.');
+      },
+    ],
+    [
+      'decimal number $1.2 does not drop prefix',
+      'The cooperative raised $1.2 million for rural broadband this week, and twelve counties will see record uptime as the new fibre routes come online.',
+      out => assert.ok(out.startsWith('The cooperative raised $1.2 million'), out),
+    ],
+    [
+      'Inc. abbreviation does not end sentence early',
+      'The ferry company, Northern Marine Inc. said that fuel bills fell sharply this winter after installing pier-side battery buffers at two terminals.',
+      out => {
+        assert.ok(out.startsWith('The ferry company, Northern Marine Inc. said'), out);
+        assert.ok(out.length > 50, out);
+      },
+    ],
+    [
+      'strips stray & and punctuation before ellipsis',
+      'Municipal utilities approved regional grid upgrades, transformer replacements, station battery installations & storage upgrades for next winter.',
+      out => assert.doesNotMatch(out, /[&/(\[{,;:\-–—]…$/),
+    ],
+    [
+      'no-space emoji/ZWJ text never splits surrogate pairs',
+      '👨‍👩‍👧‍👦'.repeat(140),
+      out => {
+        assert.ok(out.endsWith('…'));
+        assert.equal(out.includes('\uFFFD'), false, 'no replacement char');
+        // No lone UTF-16 surrogates anywhere in the cut string.
+        assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(out), false, 'no lone surrogate');
+      },
+    ],
+  ];
+  for (const [label, input, check] of teaserCases) {
+    const out = shortTeaser(input)!;
+    const prefix = out.endsWith('…') ? out.slice(0, -1) : out;
+    assert.ok(normalize(input).startsWith(prefix), `prefix invariant failed for "${label}": got ${JSON.stringify(out)}`);
+    assert.ok([...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(prefix)].length <= 122, `length cap for "${label}"`);
+    check(out);
+  }
 
   // M14, M15, N10: onboarding-components accessibility & API contracts for #14 and #20.
   const steps = firstRunSteps({ isAdmin: true, canSchedule: true, modelsReady: true, hasSources: false });
