@@ -1,5 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { sql } from 'kysely';
 import { JSDOM } from 'jsdom';
 import { setupTestDb, teardownTestDb, type TestDb } from './helpers.ts';
@@ -9,6 +10,11 @@ import { CSP } from '../src/server/ui/protection.ts';
 import { signedIn, fakeModels, deadUrl, enrichFor, assertCsrf } from './run-fixtures.ts';
 import { saveFeatures } from '../src/instance/features.ts';
 import { saveMailSettings } from '../src/mail/settings.ts';
+import { setSetting } from '../src/edition/settings.ts';
+import { formatClock, formatDayLong, formatDayWeekdayDate, formatEditorialTime } from '../src/server/ui/time.ts';
+import { flowActions, flowComplete, flowHeader, flowProgress, stepIndex } from '../src/server/ui/onboarding-components.ts';
+import { firstRunSteps } from '../src/server/ui/first-run-steps.ts';
+import { shortTeaser } from '../src/server/ui/today.ts';
 
 let t: TestDb;
 let models: Awaited<ReturnType<typeof fakeModels>>;
@@ -62,32 +68,54 @@ test('sign-in lands on Today; never-run without sources leads with first run and
     assert.match(body, new RegExp(`<button class="btn btn--sm" name="step" value="${step}"`));
   }
 
-  // Subscribing to HN moves Today to the "never run (with sources)" state with "Make your first edition" as primary.
+  // Subscribing to HN with dead models: admin MUST be told to connect models instead of offered "Make your first edition" (S5).
   process.env.LF_SECRETS_KEY = generateSecretsKey();
   const subscribe = await a.browser.post('/sources/hn/subscribe', {}, a.csrf);
   assert.equal(subscribe.status, 303);
   await a.browser.post('/sources/hn/subscribe', {}, a.csrf); // idempotent
-  const after = parse(await a.browser.get('/today'));
-  assert.deepEqual(after.primaries, ['Make your first edition']);
-  assert.match(after.words, /Hacker News connected/);
+  const afterDown = parse(await a.browser.get('/today'));
+  assert.deepEqual(afterDown.primaries, ['Open model settings'], 'admin with dead models is not offered Make your first edition');
+  assert.match(afterDown.words, /Hacker News connected/);
+  assert.match(afterDown.words, /Models needed/);
   assert.equal((await sql`select 1 from subscription sub join source s on s.id=sub.source_id where s.key='hn:front' and sub.workspace_id=${a.workspaceId}`.execute(t.systemDb)).rows.length, 1);
+
+  // With working models + sources, primary action becomes "Make your first edition".
+  const readyAdmin = await signedIn(t, 'Today first run ready admin', { enrich: enrichFor(models.url), jobsEnabled: true });
+  await sql`update app_user set is_admin=true where id=${readyAdmin.session.userId}`.execute(t.systemDb);
+  await readyAdmin.browser.post('/sources/hn/subscribe', {}, readyAdmin.csrf);
+  const afterReady = parse(await readyAdmin.browser.get('/today'));
+  assert.deepEqual(afterReady.primaries, ['Make your first edition']);
+  assert.match(afterReady.words, /Hacker News connected/);
 });
 
-test('non-admin readers never see model settings links, model names, endpoints, or /start/models', async () => {
-  const a = await signedIn(t, 'Today models reader', { enrich: enrichFor(models.url), jobsEnabled: true });
+test('non-admin readers never see model settings links, model names, endpoints, or /start/models (even with sources and dead models)', async () => {
+  const down = await deadUrl();
+  const a = await signedIn(t, 'Today models reader', { enrich: enrichFor(down), jobsEnabled: true });
   const body = await a.browser.get('/today');
   const { words, links, primaries } = parse(body);
   assert.deepEqual(primaries, ['Add your sources']);
   assert.ok(!links.includes('/settings/models'));
   assert.ok(!links.includes('/start/models'));
   assert.doesNotMatch(words, /model settings|Settings → Models/i);
-  assert.ok(!words.includes(models.url));
+  assert.ok(!words.includes(down));
   assert.ok(!words.includes('test-chat'));
   assert.ok(!words.includes('test-embedding'));
   assert.equal((await a.browser.request('/start/models')).status, 403);
+
+  // Kill M2: non-admin with sources and dead model server still NEVER sees /settings/models or model warnings.
+  await a.browser.post('/sources/hn/subscribe', {}, a.csrf);
+  const withSourcesBody = await a.browser.get('/today');
+  const withSources = parse(withSourcesBody);
+  assert.deepEqual(withSources.primaries, ['Make your first edition']);
+  assert.ok(!withSources.links.includes('/settings/models'), 'non-admin with sources never sees /settings/models');
+  assert.doesNotMatch(withSourcesBody, /\/settings\/models|\/start\/models/);
+  assert.doesNotMatch(withSources.words, /model settings|Settings → Models|Models needed/i);
+  const firstEdBody = await a.browser.get('/start/first-edition');
+  assert.doesNotMatch(firstEdBody, /\/settings\/models|\/start\/models/);
+  assert.deepEqual(parse(firstEdBody).primaries, ['Make your first edition']);
 });
 
-test('hosted readers never see model settings on Today (including failed runs) or in first-run steps', async () => {
+test('hosted readers never see model settings, env vars, or self-hosted operator copy on Today or first-run steps', async () => {
   const admin = await signedIn(t, 'Hosted admin', { enrich: enrichFor(models.url), jobsEnabled: true });
   await sql`update app_user set is_admin=true where id=${admin.session.userId}`.execute(t.systemDb);
   await saveMailSettings(t.systemDb, {
@@ -107,7 +135,7 @@ test('hosted readers never see model settings on Today (including failed runs) o
     assert.doesNotMatch(empty.words, /model settings|Settings → Models/i);
     assert.equal((await reader.browser.request('/start/models')).status, 403);
 
-    // Failed run whose stored step message mentions Settings → Models: hosted reader still never sees model settings!
+    // Failed run whose stored step message mentions Settings → Models: hosted reader gets hosted support copy, never model settings!
     const runId = (await sql<{ id: string }>`insert into pipeline_run(workspace_id,user_id,day,requested_steps,status,started_at,finished_at)
       values(${reader.workspaceId},${reader.userId},'2026-12-18',array['hn','enrich','build']::text[],'failed','2026-12-18T21:30:00Z','2026-12-18T21:36:00Z') returning id`.execute(t.systemDb)).rows[0]!.id;
     await sql`insert into pipeline_step(run_id,workspace_id,name,position,status,counts,message) values
@@ -118,15 +146,26 @@ test('hosted readers never see model settings on Today (including failed runs) o
     const failed = parse(failedBody);
     assert.deepEqual(failed.primaries, ['Try again']);
     assert.doesNotMatch(failedBody, /\/settings\/models/);
-    assert.doesNotMatch(failed.words, /model settings|Settings → Models/i);
+    assert.doesNotMatch(failed.words, /model settings|Settings → Models|whoever runs this instance/i);
     assert.match(failed.words, /Couldn’t finish Friday’s edition/);
-    assert.match(failed.words, /stories already fetched are kept/i);
+    assert.match(failed.words, /Stories already fetched are kept/);
+    assert.match(failed.words, /contact support/i);
 
     for (const path of ['/start/sources', '/start/schedule', '/start/first-edition']) {
       const stepHtml = await reader.browser.get(path);
       assert.doesNotMatch(stepHtml, /\/settings\/models|\/start\/models/);
       assert.doesNotMatch(parse(stepHtml).words, /model settings|Settings → Models/i);
     }
+
+    // Hosted reader with jobs off: never sees LF_JOBS, pnpm, or self-hosted operator copy.
+    const hostedJobsOff = await signedIn(t, 'Hosted jobs off', { enrich: enrichFor(models.url), jobsEnabled: false, jobsOff: 'LF_JOBS' });
+    await hostedJobsOff.browser.post('/sources/hn/subscribe', {}, hostedJobsOff.csrf);
+    const jobsOffWords = parse(await hostedJobsOff.browser.get('/today')).words;
+    assert.match(jobsOffWords, /Editions can’t be made right now\. Try again in a moment\./);
+    assert.doesNotMatch(jobsOffWords, /LF_JOBS|pnpm|whoever runs this instance/);
+    const firstEdJobsOff = parse(await hostedJobsOff.browser.get('/start/first-edition')).words;
+    assert.match(firstEdJobsOff, /Editions can’t be made right now\. Try again in a moment\./);
+    assert.doesNotMatch(firstEdJobsOff, /LF_JOBS|pnpm|whoever runs this instance/);
   } finally {
     await saveFeatures(t.systemDb, {
       signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: false,
@@ -134,10 +173,11 @@ test('hosted readers never see model settings on Today (including failed runs) o
   }
 });
 
-test('Ready, Partial success, Failed (with earlier edition), and Unverified states each render the right primary action and build time at the bottom', async () => {
-  const admin = await signedIn(t, 'States admin', { enrich: enrichFor(models.url), jobsEnabled: true });
+test('Ready, Partial success, Stale, Failed (with earlier edition), and Unverified states render accurately with pinned clock and non-UTC time zone', async () => {
+  const pinnedNow = () => new Date('2026-12-19T06:00:00.000Z');
+  const admin = await signedIn(t, 'States admin', { enrich: enrichFor(models.url), jobsEnabled: true, now: pinnedNow });
   await sql`update app_user set is_admin=true where id=${admin.session.userId}`.execute(t.systemDb);
-  const reader = await signedIn(t, 'States reader', { enrich: enrichFor(models.url), jobsEnabled: true });
+  const reader = await signedIn(t, 'States reader', { enrich: enrichFor(models.url), jobsEnabled: true, now: pinnedNow });
 
   const trace = {
     minutes: 14,
@@ -149,9 +189,14 @@ test('Ready, Partial success, Failed (with earlier edition), and Unverified stat
     ],
   };
 
-  // Seed Ready edition + clean finished run (35 minutes).
+  // Seed Ready edition (period = expectedDay 2026-12-18) + clean finished run (35 minutes).
   const edId = (await sql<{ id: string }>`insert into edition(workspace_id,kind,period,title,html,trace,created_at,updated_at)
     values(${reader.workspaceId},'daily','2026-12-18','Daily edition — 2026-12-18','<p>x</p>',${JSON.stringify(trace)}::jsonb,'2026-12-18T22:45:00Z','2026-12-18T22:45:00Z') returning id`.execute(t.systemDb)).rows[0]!.id;
+  // Also seed an OLDER failed run (kill M5: stale failed run older than latest edition must NOT lead the page).
+  const oldFailId = (await sql<{ id: string }>`insert into pipeline_run(workspace_id,user_id,day,requested_steps,status,created_at,started_at,finished_at)
+    values(${reader.workspaceId},${reader.userId},'2026-12-17',array['hn','enrich','build']::text[],'failed','2026-12-18T20:00:00Z','2026-12-18T20:00:00Z','2026-12-18T20:05:00Z') returning id`.execute(t.systemDb)).rows[0]!.id;
+  await sql`insert into pipeline_step(run_id,workspace_id,name,position,status,counts,message) values
+    (${oldFailId},${reader.workspaceId},'enrich',0,'failed','{"failed":1}'::jsonb,'Old failure.')`.execute(t.systemDb);
   const doneRunId = (await sql<{ id: string }>`insert into pipeline_run(workspace_id,user_id,day,requested_steps,status,created_at,started_at,finished_at)
     values(${reader.workspaceId},${reader.userId},'2026-12-18',array['hn','feeds','build']::text[],'done','2026-12-18T22:10:00Z','2026-12-18T22:10:00Z','2026-12-18T22:45:00Z') returning id`.execute(t.systemDb)).rows[0]!.id;
   await sql`insert into pipeline_step(run_id,workspace_id,name,position,status,counts,message) values
@@ -159,16 +204,17 @@ test('Ready, Partial success, Failed (with earlier edition), and Unverified stat
     (${doneRunId},${reader.workspaceId},'feeds',1,'done','{"fetched":36,"new":36}'::jsonb,'10 feeds polled.'),
     (${doneRunId},${reader.workspaceId},'build',2,'done','{"stories":2}'::jsonb,'Edition built.')`.execute(t.systemDb);
 
-  // 1. READY STATE
+  // 1. READY STATE (with unified editorial date/time format — no commas, 24-hour clock, zone named at bottom)
   const readyHtml = await reader.browser.get('/today');
   const ready = parse(readyHtml);
   assert.deepEqual(ready.primaries, ['Read today’s edition']);
-  assert.match(ready.words, /Friday, 18 December 2026/);
+  assert.match(ready.words, /Friday 18 December 2026/);
+  assert.doesNotMatch(ready.words, /Friday, 18 December 2026|AM|PM/);
   assert.match(ready.words, /North Sound electric ferries lead today/);
   assert.match(ready.words, /2 stories · about 14 minutes/);
   assert.match(ready.words, /What was left out \(33\)/);
   assert.match(ready.words, /Past editions/);
-  assert.match(ready.words, /Built Friday 18 December at 22:45, in 35 minutes/);
+  assert.match(ready.words, /Built Friday 18 December at 22:45, in 35 minutes · Times in UTC/);
   // Build time must be the last element in .today-main and hero heading must not be ISO.
   const dom = new JSDOM(readyHtml);
   try {
@@ -181,15 +227,65 @@ test('Ready, Partial success, Failed (with earlier edition), and Unverified stat
     assert.ok(doc.querySelector(`a.btn--primary[href="/editions/${edId}"]`), 'primary link points to latest edition');
   } finally { dom.window.close(); }
 
+  // 1b. Kill M5 explicitly: even when the ONLY run is a failed run older than the latest edition, Ready leads!
+  await sql`delete from pipeline_run where id=${doneRunId}`.execute(t.systemDb);
+  const readyOverOldFail = parse(await reader.browser.get('/today'));
+  assert.deepEqual(readyOverOldFail.primaries, ['Read today’s edition'], 'stale failed run older than edition must not lead Today');
+  assert.doesNotMatch(readyOverOldFail.words, /Couldn’t finish/);
+
+  // Re-insert doneRunId for non-UTC & partial checks.
+  const doneRun2Id = (await sql<{ id: string }>`insert into pipeline_run(workspace_id,user_id,day,requested_steps,status,created_at,started_at,finished_at)
+    values(${reader.workspaceId},${reader.userId},'2026-12-18',array['hn','feeds','build']::text[],'done','2026-12-18T22:10:00Z','2026-12-18T22:10:00Z','2026-12-18T22:45:00Z') returning id`.execute(t.systemDb)).rows[0]!.id;
+  await sql`insert into pipeline_step(run_id,workspace_id,name,position,status,counts,message) values
+    (${doneRun2Id},${reader.workspaceId},'hn',0,'done','{"fetched":18,"stored":18}'::jsonb,'Fetched Hacker News front page.'),
+    (${doneRun2Id},${reader.workspaceId},'feeds',1,'done','{"fetched":36,"new":36}'::jsonb,'10 feeds polled.'),
+    (${doneRun2Id},${reader.workspaceId},'build',2,'done','{"stories":2}'::jsonb,'Edition built.')`.execute(t.systemDb);
+
+  // 1c. Kill M3 & M4 (B3): Non-UTC time zone shifts BOTH calendar day and 24-hour clock!
+  // 2026-12-18T22:45:00Z in Asia/Tokyo (+09:00) is Saturday 19 December at 07:45.
+  // pinnedNow (2026-12-19T06:00:00Z) in Asia/Tokyo is 2026-12-19 15:00 -> yesterday is still 2026-12-18!
+  await setSetting(t.systemDb, reader.workspaceId, 'edition.timezone', 'Asia/Tokyo');
+  const tokyoWords = parse(await reader.browser.get('/today')).words;
+  assert.match(tokyoWords, /Built Saturday 19 December at 07:45, in 35 minutes · Times in Asia\/Tokyo/);
+  assert.doesNotMatch(tokyoWords, /22:45|Times in UTC/);
+  await setSetting(t.systemDb, reader.workspaceId, 'edition.timezone', 'UTC');
+
   // 2. PARTIAL SUCCESS STATE (add a feed timeout warning to the done run)
   await sql`update pipeline_step set counts='{"fetched":36,"new":36,"failed":1}'::jsonb, message='9 feeds polled; 1 feed timed out (Boreal Observatory Journal).'
-    where run_id=${doneRunId} and name='feeds'`.execute(t.systemDb);
+    where run_id=${doneRun2Id} and name='feeds'`.execute(t.systemDb);
   const partialHtml = await reader.browser.get('/today');
   const partial = parse(partialHtml);
   assert.deepEqual(partial.primaries, ['Read today’s edition']);
   assert.match(partialHtml, /class="badge badge--warn">Ready with warnings<\/span>/);
   assert.match(partial.words, /1 feed timed out \(Boreal Observatory Journal\)/);
   assert.doesNotMatch(partialHtml, /today-hero--failed/, 'partial success is a quiet warning, not an alarm');
+
+  // 2b. STALE EDITION STATE (B1): latest edition is 3 days old (2026-12-15 while expectedDay is 2026-12-18).
+  const staleReader = await signedIn(t, 'Stale reader', { enrich: enrichFor(models.url), jobsEnabled: true, now: pinnedNow });
+  await sql`insert into edition(workspace_id,kind,period,title,html,trace,created_at,updated_at)
+    values(${staleReader.workspaceId},'daily','2026-12-15','Daily edition — 2026-12-15','<p>x</p>',${JSON.stringify(trace)}::jsonb,'2026-12-15T22:45:00Z','2026-12-15T22:45:00Z')`.execute(t.systemDb);
+  // Schedule off: never say "Ready to read" or "Read today's edition"; Make today's edition is primary.
+  const staleManualHtml = await staleReader.browser.get('/today');
+  const staleManual = parse(staleManualHtml);
+  assert.match(staleManual.words, /Latest edition · Tuesday 15 December/);
+  assert.match(staleManual.words, /Tuesday 15 December 2026/);
+  assert.match(staleManual.words, /Today’s edition isn’t built yet/);
+  assert.match(staleManual.words, /Read the latest edition/);
+  assert.doesNotMatch(staleManual.words, /Ready to read|Read today’s edition/);
+  assert.deepEqual(staleManual.primaries, ['Make today’s edition']);
+  // Schedule on & ahead (06:30 UTC while pinnedNow is 06:00 UTC): names next run time, Read the latest edition is primary.
+  await sql`insert into edition_schedule(workspace_id,enabled,local_time,updated_by,updated_at)
+    values(${staleReader.workspaceId},true,'06:30',${staleReader.userId},'2026-12-18T00:00:00Z')`.execute(t.systemDb);
+  const staleAhead = parse(await staleReader.browser.get('/today'));
+  assert.match(staleAhead.words, /Next scheduled run: Saturday 19 December at 06:30/);
+  assert.deepEqual(staleAhead.primaries, ['Read the latest edition']);
+  assert.match(staleAhead.words, /Make today’s edition/);
+  // Schedule on & overdue (05:00 UTC while pinnedNow is 06:00 UTC): says overdue, Make today's edition is primary.
+  await sql`update edition_schedule set local_time='05:00' where workspace_id=${staleReader.workspaceId}`.execute(t.systemDb);
+  const staleOverdue = parse(await staleReader.browser.get('/today'));
+  assert.match(staleOverdue.words, /Today’s edition is overdue/);
+  assert.deepEqual(staleOverdue.primaries, ['Make today’s edition']);
+  assert.match(staleOverdue.words, /Read the latest edition/);
 
   // 3. FAILED STATE (with an earlier edition still present!):
   // Primary action MUST be "Try again", NEVER "Read today's edition".
@@ -204,7 +300,9 @@ test('Ready, Partial success, Failed (with earlier edition), and Unverified stat
   const failedReader = parse(failedReaderHtml);
   assert.deepEqual(failedReader.primaries, ['Try again'], 'failed state primary action must be Try again, never Read today’s edition');
   assert.match(failedReader.words, /Couldn’t finish Saturday’s edition/);
-  assert.match(failedReader.words, /stories already fetched are kept/i);
+  assert.match(failedReader.words, /Stories already fetched are kept/);
+  assert.match(failedReader.words, /ask whoever runs this instance/i);
+  assert.match(failedReader.words, /Earlier edition built Friday 18 December at 22:45, in 35 minutes · Times in UTC/);
   assert.match(failedReaderHtml, /step--failed[\s\S]*?badge--fail">Failed<\/span>/);
   assert.ok(failedReader.links.includes(`/editions/${edId}`), 'earlier edition stays reachable');
   assert.ok(!failedReader.links.includes('/settings/models'), 'non-admin sees no model settings link on failed state');
@@ -276,13 +374,46 @@ test('self-hosted first-run guided flow: steps, skip/continue, completion notice
   assert.equal(savedSchedule.status, 303);
   assert.equal(savedSchedule.headers.get('location'), '/start/first-edition');
 
-  // Step 5: First edition — completion notice + primary CTA to make first edition
+  // Step 5: First edition — before sources exist, don't offer "Make your first edition" (S5).
+  const noSourcesAdmin = await signedIn(t, 'First run no sources', { enrich: enrichFor(models.url), jobsEnabled: true });
+  const feMissingSources = parse(await noSourcesAdmin.browser.get('/start/first-edition'));
+  assert.deepEqual(feMissingSources.primaries, ['Add your sources'], 'missing sources offers Add your sources, not Make your first edition');
+  assert.match(feMissingSources.words, /Add at least one source before building your first edition/);
+
+  // Step 5: First edition — with sources, completion notice + primary CTA to make first edition.
   const firstEdition = await admin.browser.get('/start/first-edition');
   const feParsed = parse(firstEdition);
   assert.match(feParsed.words, /Step 5 of 5/);
   assert.match(feParsed.words, /Ready for your first edition/);
   assert.deepEqual(feParsed.primaries, ['Make your first edition']);
   assert.doesNotMatch(feParsed.words, /LF_SECRETS_KEY|LF_LLM_|127\.0\.0\.1/);
+
+  // Kill M13: /start/first-edition disables its button while unverified or when jobs are off.
+  await sql`update login_identity set email_verified_at=null where user_id=${admin.userId}`.execute(t.systemDb);
+  const unverifiedFe = await admin.browser.get('/start/first-edition');
+  assert.match(unverifiedFe, /<button class="btn btn--primary btn--big" type="submit" disabled>Make your first edition<\/button>/);
+  assert.match(parse(unverifiedFe).words, /Editions start once your email address is verified/);
+  await sql`update login_identity set email_verified_at=now() where user_id=${admin.userId}`.execute(t.systemDb);
+
+  // S7: failed starter-pack add shows an error and returns to /start/sources instead of failing silently.
+  await sql`insert into quota_plan(name,limits) values('tiny-pack-test','{"active_feeds":0}'::jsonb) on conflict (name) do update set limits=excluded.limits`.execute(t.systemDb);
+  await saveFeatures(t.systemDb, {
+    signup: 'closed', billing: false, quotas: true, reader_schedules: true, packs: true, shared_prefetch: false, search_indexing: false,
+  }, admin.session.userId);
+  try {
+    const capped = await signedIn(t, 'Pack quota reader', { enrich: enrichFor(models.url), jobsEnabled: true });
+    await sql`update workspace set plan='tiny-pack-test' where id=${capped.workspaceId}`.execute(t.systemDb);
+    const failedPack = await capped.browser.post('/start/sources', { 'pack_tech-news': '1' }, capped.csrf);
+    assert.equal(failedPack.status, 303);
+    assert.equal(failedPack.headers.get('location'), '/start/sources', 'failed pack redirects back to /start/sources');
+    const packErrWords = parse(await capped.browser.get('/start/sources')).words;
+    assert.match(packErrWords, /Couldn’t add:/);
+    assert.match(packErrWords, /limit of 0 active feeds/i);
+  } finally {
+    await saveFeatures(t.systemDb, {
+      signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: false,
+    }, admin.session.userId);
+  }
 });
 
 test('a run: the refresh tag only while active, a second press shows it, Stop, and workspace isolation', async () => {
@@ -322,7 +453,8 @@ test('a run: the refresh tag only while active, a second press shows it, Stop, a
   await sql`update pipeline_run set status='cancelled',finished_at=now() where id=${run!.id}`.execute(t.systemDb);
   body = await a.browser.get('/today');
   assert.doesNotMatch(body, anyRefresh);
-  assert.match(parse(body).words, /Last build log · 4 March Stopped/);
+  assert.match(parse(body).words, /Stopped building Wednesday’s edition/);
+  assert.deepEqual(parse(body).primaries, ['Try again']);
 
   // One step for a chosen day.
   const single = await a.browser.post('/runs', { day: '2026-03-06', step: 'enrich', refreshHn: '1' }, a.csrf);
@@ -344,9 +476,10 @@ test('a run: the refresh tag only while active, a second press shows it, Stop, a
   assert.equal((await runs(a.workspaceId)).length, 2);
 });
 
-test('the run progress fragment polls while active, then shows the result and the edition; others get 404', async () => {
-  const a = await signedIn(t, 'Today progress', { enrich: enrichFor(models.url), jobsEnabled: true });
-  const b = await signedIn(t, 'Today progress other', { enrich: enrichFor(models.url), jobsEnabled: true });
+test('the run progress fragment polls while active, then renders full finished heroes and JS swaps .today-main in place (B2)', async () => {
+  const pinnedNow = () => new Date('2026-03-11T06:00:00.000Z');
+  const a = await signedIn(t, 'Today progress', { enrich: enrichFor(models.url), jobsEnabled: true, now: pinnedNow });
+  const b = await signedIn(t, 'Today progress other', { enrich: enrichFor(models.url), jobsEnabled: true, now: pinnedNow });
   await a.browser.post('/runs', { day: '2026-03-10' }, a.csrf);
   const [run] = await runs(a.workspaceId);
   const progress = `/runs/${run!.id}/progress`;
@@ -356,16 +489,20 @@ test('the run progress fragment polls while active, then shows the result and th
       const node = dom.window.document.querySelector('#run-progress');
       return node && {
         poll: node.getAttribute('data-poll'),
+        pollFinish: node.getAttribute('data-poll-finish'),
         text: node.textContent!.replace(/\s+/g, ' '),
+        primaries: [...node.querySelectorAll('.btn--primary')].map(el => el.textContent!.replace(/\s+/g, ' ').trim()),
         links: [...node.querySelectorAll('a')].map(x => [x.getAttribute('href'), x.textContent]),
         stop: !!node.querySelector(`form[action="/runs/${run!.id}/stop"][data-swap="#main"]`),
       };
     } finally { dom.window.close(); }
   };
 
-  // Today and the progress URL render the same fragment, which names its own poll URL while active.
-  const today = fragment(await a.browser.get(`/today?run=${run!.id}`))!;
+  // Today and the progress URL render the active fragment; Today sets data-poll-finish for the full finished swap.
+  const todayRunningHtml = await a.browser.get(`/today?run=${run!.id}`);
+  const today = fragment(todayRunningHtml)!;
   assert.equal(today.poll, progress);
+  assert.equal(today.pollFinish, `/today?run=${run!.id}`);
   assert.ok(today.stop, 'Stop works in place');
   assert.match(today.text, /This page updates automatically until the build ends/);
   const response = await a.browser.request(progress);
@@ -373,7 +510,7 @@ test('the run progress fragment polls while active, then shows the result and th
   assert.equal(response.headers.get('content-security-policy'), CSP);
   assert.equal(response.headers.get('cache-control'), 'no-store');
   const body = await response.text();
-  assert.doesNotMatch(body, anyRefresh, 'the fragment page never refreshes itself');
+  assert.match(body, refreshTag, 'standalone progress page carries noscript refresh while active');
   const active = fragment(body)!;
   assert.equal(active.poll, progress);
   assert.match(active.text, /Waiting to start · step 1 of 7/);
@@ -381,41 +518,169 @@ test('the run progress fragment polls while active, then shows the result and th
   assert.equal((await b.browser.request(progress)).status, 404);
   assert.equal((await b.browser.request('/runs/not-a-uuid/progress')).status, 404);
 
-  // The run ends: no poll URL, the result, and a link to the day's edition.
-  const edition = (await sql<{ id: string }>`insert into edition(workspace_id,kind,period,title,html,trace)
-    values(${a.workspaceId},'daily','2026-03-10','Your daily edition','<p>x</p>','{}') returning id`.execute(t.systemDb)).rows[0]!.id;
+  // Run finishes with edition -> /runs/:id/progress renders the full Ready hero with primary CTA (no poll, no refresh).
+  const edition = (await sql<{ id: string }>`insert into edition(workspace_id,kind,period,title,html,trace,created_at,updated_at)
+    values(${a.workspaceId},'daily','2026-03-10','Your daily edition','<p>x</p>','{"minutes":9,"leftOutCount":12,"stories":[{"itemId":"1","title":"Story","decision":"lead"}]}','2026-03-10T22:45:00Z','2026-03-10T22:45:00Z') returning id`.execute(t.systemDb)).rows[0]!.id;
   await sql`update pipeline_step set status='done',message='Finished.' where run_id=${run!.id}`.execute(t.systemDb);
-  await sql`update pipeline_run set status='done',started_at=now(),finished_at=now() where id=${run!.id}`.execute(t.systemDb);
-  const done = fragment(await a.browser.get(progress))!;
+  await sql`update pipeline_run set status='done',started_at='2026-03-10T22:30:00Z',finished_at='2026-03-10T22:45:00Z' where id=${run!.id}`.execute(t.systemDb);
+  const doneHtml = await a.browser.get(progress);
+  assert.doesNotMatch(doneHtml, anyRefresh, 'no noscript refresh once finished');
+  const done = fragment(doneHtml)!;
   assert.equal(done.poll, null);
   assert.equal(done.stop, false);
-  assert.match(done.text, /Done\. Started .* Finished /);
+  assert.deepEqual(done.primaries, ['Read today’s edition']);
   assert.deepEqual(done.links.find(([href]) => href === `/editions/${edition}`), [`/editions/${edition}`, 'Read today’s edition']);
+
+  // End-to-end JS poll swap (B2): execute app.js inside JSDOM starting from the active Today HTML,
+  // fire the scheduled poll tick, and assert .today-main matches a fresh page load (Ready hero, folded drawers, build time).
+  const appJs = readFileSync(new URL('../src/server/ui/app.js', import.meta.url), 'utf8');
+  const runPollSwap = async (initialHtml: string) => {
+    const timers: Array<() => Promise<void> | void> = [];
+    const dom = new JSDOM(initialHtml, { url: `${a.browser.origin}/today?run=${run!.id}`, runScripts: 'outside-only' });
+    try {
+      Object.defineProperty(dom.window.document, 'hidden', { value: false, configurable: true });
+      const win = dom.window as unknown as Record<string, unknown>;
+      win.fetch = async (input: unknown) => {
+        const url = new URL(String(input), a.browser.origin);
+        const res = await a.browser.request(`${url.pathname}${url.search}`);
+        Object.defineProperty(res, 'url', { value: url.href });
+        return res;
+      };
+      win.setTimeout = (fn: () => void) => { timers.push(fn); return timers.length; };
+      win.clearTimeout = () => {};
+      dom.window.eval(appJs);
+      assert.equal(timers.length, 1, 'app.js schedules a poll timer for [data-poll]');
+      await timers.shift()!();
+      return {
+        html: dom.window.document.querySelector('.today-main')!.outerHTML,
+        liveStatus: dom.window.document.querySelector('#live-status')!.textContent,
+      };
+    } finally {
+      dom.window.close();
+    }
+  };
+
+  const swappedDone = await runPollSwap(todayRunningHtml);
+  const doneDom = parse(swappedDone.html);
+  assert.deepEqual(doneDom.primaries, ['Read today’s edition'], 'JS poll finish swaps in full Ready hero');
+  assert.match(swappedDone.html, /id="make"/, 'folded Make another edition drawer restored');
+  assert.match(swappedDone.html, /id="last-run"/, 'folded Last build log restored');
+  assert.match(swappedDone.html, /id="edition-built"/, 'bottom build time restored');
+  assert.doesNotMatch(swappedDone.html, /data-poll="/, 'polling stops once finished');
+  assert.equal(swappedDone.liveStatus, 'Run finished: Ready to read');
+
+  // Same for failed run: JS poll finish swaps in full Failed hero with Try again and earlier edition.
+  await sql`update pipeline_step set status='failed',message='Stopped unexpectedly.' where run_id=${run!.id} and position=1`.execute(t.systemDb);
+  await sql`update pipeline_run set status='failed',created_at='2026-03-11T05:00:00Z',finished_at='2026-03-11T05:05:00Z' where id=${run!.id}`.execute(t.systemDb);
+  const failedFrag = fragment(await a.browser.get(progress))!;
+  assert.deepEqual(failedFrag.primaries, ['Try again'], '/runs/:id/progress renders Failed hero with Try again');
+  const swappedFail = await runPollSwap(todayRunningHtml);
+  const failDom = parse(swappedFail.html);
+  assert.deepEqual(failDom.primaries, ['Try again'], 'JS poll finish swaps in full Failed hero');
+  assert.match(failDom.words, /Earlier edition/);
+  assert.match(swappedFail.liveStatus ?? '', /^Run finished: Failed/);
+
   // Signed out: the fragment is not served.
   a.browser.cookies.clear();
   assert.notEqual((await a.browser.request(progress)).status, 200);
 });
 
-test('when the runner did not start, Today says why, disables every run button, and POSTs refuse with a flash', async () => {
+test('when the runner did not start, admins see operator copy while non-admins see plain copy with zero env vars or CLI commands (S4)', async () => {
   for (const [jobsOff, reason] of [['LF_JOBS', /Jobs are off: LF_JOBS=off\. Remove it and restart pnpm core/],
     ['migrations', /Run pnpm lf migrate first, then restart pnpm core/]] as const) {
-    const a = await signedIn(t, `Today jobs off ${jobsOff}`, { enrich: enrichFor(models.url), jobsEnabled: false, jobsOff });
-    const body = await a.browser.get('/today');
+    // Admin sees exact operator details + disabled run buttons.
+    const admin = await signedIn(t, `Today jobs off admin ${jobsOff}`, { enrich: enrichFor(models.url), jobsEnabled: false, jobsOff });
+    await sql`update app_user set is_admin=true where id=${admin.session.userId}`.execute(t.systemDb);
+    const body = await admin.browser.get('/today');
     assert.match(body, /<button class="btn" disabled>Make edition<\/button>/);
     for (const step of ['hn', 'feeds', 'social', 'newsletters', 'enrich', 'signals', 'build']) {
       assert.match(body, new RegExp(`<button class="btn btn--sm" name="step" value="${step}" disabled>`));
     }
     assert.match(parse(body).words, reason);
     for (const values of [{ day: '2026-03-04' }, { day: '2026-03-04', step: 'hn' }] as Record<string, string>[]) {
-      const refused = await a.browser.post('/runs', values, a.csrf);
+      const refused = await admin.browser.post('/runs', values, admin.csrf);
       assert.equal(refused.status, 303);
       assert.equal(refused.headers.get('location'), '/today');
-      const flash = parse(await a.browser.get('/today')).words;
+      const flash = parse(await admin.browser.get('/today')).words;
       assert.match(flash, /Could not start\./);
       assert.match(flash, reason);
     }
-    assert.equal((await runs(a.workspaceId)).length, 0, 'nothing queued, so nothing blocks later runs');
+    assert.equal((await runs(admin.workspaceId)).length, 0, 'nothing queued, so nothing blocks later runs');
+
+    // Non-admin reader NEVER sees LF_JOBS, pnpm, or CLI commands on /today, /start/first-edition, or POST /runs flash.
+    const reader = await signedIn(t, `Today jobs off reader ${jobsOff}`, { enrich: enrichFor(models.url), jobsEnabled: false, jobsOff });
+    await reader.browser.post('/sources/hn/subscribe', {}, reader.csrf);
+    const readerBody = await reader.browser.get('/today');
+    const readerWords = parse(readerBody).words;
+    assert.match(readerWords, /Editions can’t be made right now\. Ask whoever runs this instance\./);
+    assert.doesNotMatch(readerWords, /LF_JOBS|pnpm core|pnpm lf/);
+    assert.match(readerBody, /<button class="btn btn--primary btn--big" disabled>Make your first edition<\/button>/);
+    const firstEd = await reader.browser.get('/start/first-edition');
+    assert.match(firstEd, /<button class="btn btn--primary btn--big" type="submit" disabled>Make your first edition<\/button>/);
+    assert.doesNotMatch(parse(firstEd).words, /LF_JOBS|pnpm core|pnpm lf/);
+    await reader.browser.post('/runs', { day: '2026-03-04' }, reader.csrf);
+    const readerFlash = parse(await reader.browser.get('/today')).words;
+    assert.match(readerFlash, /Editions can’t be made right now\. Ask whoever runs this instance\./);
+    assert.doesNotMatch(readerFlash, /LF_JOBS|pnpm core|pnpm lf/);
   }
+});
+
+test('editorial date/time helper, phone teaser shortening, and onboarding-components accessibility markup (B3, S1, M14, M15, N10)', () => {
+  // B3: one date and time style across UTC, +09:00, and -08:00 (no commas, 24-hour clock).
+  const stamp = new Date('2026-12-18T22:45:00.000Z');
+  assert.equal(formatDayLong('2026-12-18'), 'Friday 18 December 2026');
+  assert.equal(formatDayWeekdayDate('2026-12-18'), 'Friday 18 December');
+  assert.equal(parse(formatEditorialTime(stamp, 'UTC').value).words, 'Friday 18 December at 22:45');
+  assert.equal(parse(formatEditorialTime(stamp, 'Asia/Tokyo').value).words, 'Saturday 19 December at 07:45');
+  assert.equal(parse(formatEditorialTime(stamp, 'America/Los_Angeles').value).words, 'Friday 18 December at 14:45');
+  assert.equal(parse(formatClock(stamp, 'Asia/Tokyo').value).words, '07:45');
+
+  // S1: shortTeaser trims multi-sentence summaries cleanly for phones.
+  const longSummary = 'North Sound electric ferries lead today after cutting winter fuel bills 61% in the first sea trial. Municipal broadband cooperatives also posted record uptime across twelve rural counties, while open-source compiler maintainers outlined a smaller incremental cache format.';
+  const trimmed = shortTeaser(longSummary)!;
+  assert.equal(trimmed, 'North Sound electric ferries lead today after cutting winter fuel bills 61% in the first sea trial.');
+  assert.ok(trimmed.length <= 195);
+
+  // M14, M15, N10: onboarding-components accessibility & API contracts for #14 and #20.
+  const steps = firstRunSteps({ isAdmin: true, canSchedule: true, modelsReady: true, hasSources: false });
+  assert.equal(stepIndex(steps, 'sources'), 2);
+  assert.equal(stepIndex(steps, 'missing'), 0);
+
+  const progressDom = new JSDOM(flowProgress(steps, 2).value);
+  try {
+    const doc = progressDom.window.document;
+    const nav = doc.querySelector('nav.flow-progress[aria-label="Setup progress"]');
+    assert.ok(nav, 'stepper sits in labelled nav');
+    const items = [...doc.querySelectorAll('ol.flow-steps > li')];
+    assert.equal(items.length, 5);
+    // Current step: exact aria-current="step" on index 2 and nowhere else.
+    assert.deepEqual(items.map(li => li.getAttribute('aria-current')), [null, null, 'step', null, null]);
+    // Completed steps (0 and 1): is-done class, ✓, and visually hidden "Done: ".
+    assert.equal(items[0]!.classList.contains('is-done'), true);
+    assert.equal(items[1]!.classList.contains('is-done'), true);
+    assert.equal(items[2]!.classList.contains('is-done'), false);
+    assert.match(items[1]!.innerHTML, /<span class="sr">Done: <\/span>/);
+    assert.match(items[1]!.textContent!, /✓/);
+    // Optional step (Schedule at index 3): renders Optional label.
+    assert.match(items[3]!.querySelector('.flow-steps__opt')?.textContent ?? '', /optional/i);
+  } finally {
+    progressDom.window.close();
+  }
+
+  // flowHeader + flowActions + flowComplete options.
+  const headerHtml = flowHeader({ stepNumber: 3, totalSteps: 5, steps, currentIndex: 2, lede: 'Pick sources.' }).value;
+  assert.match(headerHtml, /Step 3 of 5/);
+  assert.match(headerHtml, /Pick sources\./);
+
+  const disabledLinkHtml = flowActions({ primaryLabel: 'Continue', primaryHref: '/next', primaryDisabled: true, backHref: '/back', skipHref: '/skip' }).value;
+  assert.doesNotMatch(disabledLinkHtml, /<a[^>]*href="\/next"/, 'disabled link primary renders span, not clickable anchor');
+  assert.match(disabledLinkHtml, /aria-disabled="true"/);
+  assert.match(disabledLinkHtml, /href="\/back"/);
+  assert.match(disabledLinkHtml, /href="\/skip"/);
+
+  const completeHtml = flowComplete({ id: 'custom-complete', heading: 'All set', body: 'Ready.' }).value;
+  assert.match(completeHtml, /id="custom-complete"/);
+  assert.match(completeHtml, /aria-labelledby="custom-complete"/);
 });
 
 test('pending migrations: Today shows the one command and nothing else runs', async () => {
