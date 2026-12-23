@@ -148,3 +148,15 @@ test('empty management lists show a next-action notice with a single action', as
     assert.equal(match.querySelectorAll('a, button').length, 1, `${path}: notice has one next action`);
   }
 });
+
+test('Interests only offers Back to accepted interests when an accepted interest exists', async () => {
+  const reader = await signedIn(t, 'Manage interests empty link', { jobsEnabled: false });
+  const empty = new JSDOM(await reader.browser.get('/settings/interests')).window.document;
+  assert.doesNotMatch(empty.querySelector('#main')?.textContent ?? '', /Back to accepted interests/);
+  assert.match(empty.querySelector('#main')?.textContent ?? '', /Add an interest/);
+  const added = await reader.browser.post('/settings/interests/add', { text: 'Local gardens', direction: 'more', weight: '1', note: '' }, reader.csrf);
+  assert.equal(added.status, 303);
+  const withAccepted = new JSDOM(await reader.browser.get('/settings/interests')).window.document;
+  assert.match(withAccepted.querySelector('#main')?.textContent ?? '', /Local gardens/);
+  assert.match(withAccepted.querySelector('#main')?.textContent ?? '', /Back to accepted interests/);
+});
