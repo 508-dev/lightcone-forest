@@ -104,7 +104,7 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           and source_id is null and pipeline_run_id is null`.execute(db)).rows,
       };
     });
-    const [social, mailbox, health, models, notice, schedule, usage, packs] = await Promise.all([ctx.actions.socialList(session), ctx.actions.mailboxInfo(session),
+    const [social, mailbox, forwarded, health, models, notice, schedule, usage, packs] = await Promise.all([ctx.actions.socialList(session), ctx.actions.mailboxInfo(session), ctx.actions.hasForwarding(session),
       ctx.actions.modelHealth(session), ctx.actions.modelConfig(session), ctx.actions.modelNotice(session), ctx.actions.scheduleFor(session),
       ctx.actions.usageView(session), ctx.actions.listPacks(session)]);
     const near = usage ? nearLimits(usage.entries) : [];
@@ -160,7 +160,7 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <li>Sources<ul>
         ${item('Feeds', data.sources.some(s => s.kind === 'rss'), '/sources', packsPointer ? html`<a href="/sources#starter-packs">Choose a starter pack</a> or add a feed.` : 'Add a feed or import OPML.', 'Subscribed.')}
         ${item('Hacker News', data.sources.some(s => s.kind === 'hn'), '/sources#hacker-news', 'Subscribe on Sources & feeds.', 'Subscribed.')}
-        ${item('Email newsletters', !!mailbox, '/sources#newsletters', secrets ? 'Enter your mailbox details.' : 'Needs LF_SECRETS_KEY (see Secrets below).', 'Connected.')}
+        ${item('Email newsletters', !!mailbox || forwarded, '/sources#newsletters', secrets ? 'Enter your mailbox details.' : 'Needs LF_SECRETS_KEY (see Secrets below).', 'Connected.')}
         ${item('Bluesky', connected('bluesky'), '/sources#social', secrets ? 'Connect with an app password.' : 'Needs LF_SECRETS_KEY (see Secrets below).', 'Connected.')}
         ${item('Mastodon', connected('mastodon'), '/sources#social', secrets ? 'Connect with an access token.' : 'Needs LF_SECRETS_KEY (see Secrets below).', 'Connected.')}
         ${item('Reddit extension', extension.some(t => t.last_used_at), '/devices', extension.length ? 'A device token exists but the extension has not used it yet.' : 'Add a device and paste its token into the extension.', 'Paired.')}

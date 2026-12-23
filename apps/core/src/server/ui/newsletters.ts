@@ -2,11 +2,13 @@ import type { Hono } from 'hono';
 import type { Session } from '../../login-auth.ts';
 import type { MailSettings } from '../../newsletters/store.ts';
 import { StepFailure } from '../../pipeline/runner.ts';
-import { html, page, invalid, fieldError } from './html.ts';
+import { html, page, invalid, fieldError, type Html } from './html.ts';
 import { formText, hiddenCsrf, type UiEnv, type UiContext } from './context.ts';
 import { AddressLimiter, clientAddress } from './protection.ts';
-export function newsletterSection(settings:MailSettings|null,session:Session,secrets:boolean,python:boolean,errors?:Record<string,string>) {
+export function newsletterSection(settings:MailSettings|null,session:Session,secrets:boolean,python:boolean,errors?:Record<string,string>,forwarding?:Html) {
   return html`<section id="newsletters"><h2>Email newsletters</h2>
+    ${forwarding??html``}
+    ${forwarding?html`<h3>Or connect a mailbox</h3>`:html``}
     <p>${settings?'Connected. Fetch newsletters from Today.':'Connect a mailbox or a folder for your newsletters.'} Nothing is fetched until you ask.</p>
     ${!python?html`<p>Python 3 is not available. Install Python 3 to fetch newsletters.</p>`:html``}
     ${!secrets?html`<p>Set LF_SECRETS_KEY to connect newsletters.</p>`:html`

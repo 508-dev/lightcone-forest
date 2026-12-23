@@ -12,11 +12,12 @@ import { purgeWaitlist } from '../signup/waitlist.ts';
 import { purgeUnverifiedAccounts } from '../signup/accounts.ts';
 import { purgeExpiredLimitHits } from '../instance/limit-hits.ts';
 import { purgeExpiredSignupJobs, purgeExpiredSignupRequests } from '../signup/requests.ts';
+import { purgeExpiredForwardingMessages } from '../forwarding/messages.ts';
 
 export interface MaintenanceResult {
   errorsPurged: number; deletionsPruned: number; mailPurged: number; mailResolved: number;
   waitlistPurged: number; accountsPurged: number; limitHitsPurged: number;
-  signupRequestsPurged: number; signupJobsPurged: number;
+  signupRequestsPurged: number; signupJobsPurged: number; forwardingPurged: number;
 }
 
 export async function runMaintenance(db: Kysely<Database>, now: Date = new Date()): Promise<MaintenanceResult> {
@@ -30,6 +31,7 @@ export async function runMaintenance(db: Kysely<Database>, now: Date = new Date(
     limitHitsPurged: await purgeExpiredLimitHits(db, now),
     signupRequestsPurged: await purgeExpiredSignupRequests(db, now),
     signupJobsPurged: await purgeExpiredSignupJobs(db, now),
+    forwardingPurged: await purgeExpiredForwardingMessages(db, now),
   };
 }
 
@@ -49,6 +51,7 @@ export function startMaintenance(
         if (result.errorsPurged > 0) log(`Maintenance: purged ${result.errorsPurged} expired error records.`);
         if (result.deletionsPruned > 0) log(`Maintenance: pruned ${result.deletionsPruned} old deletion ledger entries.`);
         if (result.mailPurged > 0) log(`Maintenance: purged ${result.mailPurged} old mail records.`);
+        if (result.forwardingPurged > 0) log(`Maintenance: purged ${result.forwardingPurged} expired forwarded-message records.`);
         if (result.mailResolved > 0) log(`Maintenance: marked ${result.mailResolved} interrupted mail sends as unknown.`);
         if (result.waitlistPurged > 0) log(`Maintenance: purged ${result.waitlistPurged} expired waitlist entries.`);
         if (result.accountsPurged > 0) log(`Maintenance: purged ${result.accountsPurged} unverified accounts.`);

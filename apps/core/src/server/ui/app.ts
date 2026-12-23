@@ -3,6 +3,7 @@ import { accountDataRoutes } from './account.ts';
 import { MAX_IMPORT_REQUEST_BYTES } from '../../account/import.ts';
 import { editionsRoutes } from './editions.ts';
 import { newsletterRoutes } from './newsletters.ts';
+import { forwardingRoutes } from './forwarding.ts';
 import { Hono } from 'hono';
 import { readFileSync } from 'node:fs';
 import { getCookie } from 'hono/cookie';
@@ -162,6 +163,7 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
   devicesRoutes(app,ctx);
   socialRoutes(app,ctx);
   newsletterRoutes(app,ctx);
+  forwardingRoutes(app,ctx);
   editionsRoutes(app,ctx);
   todayRoutes(app,ctx);
   accountDataRoutes(app,ctx,limiter);

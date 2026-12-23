@@ -1,5 +1,6 @@
 import { localTime } from './time.ts';
 import { newsletterSection } from './newsletters.ts';
+import { forwardingBlock } from './forwarding.ts';
 import type { Hono } from 'hono';
 import { socialSection } from './social.ts';
 import { sql, type Kysely } from 'kysely';
@@ -93,7 +94,7 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const session = c.get('session'); const flash = await ctx.auth.takeFlash(session);
     const {rows,settings} = await scoped(session, async db => ({rows:await sourceRows(db,session.workspaceId),settings:await loadEditionSettings(db,session.workspaceId)}));
     const folders = folderNames(rows);
-    const [social, packs] = await Promise.all([ctx.actions.socialList(session), ctx.actions.listPacks(session)]);
+    const [social, packs, forwarding] = await Promise.all([ctx.actions.socialList(session), ctx.actions.listPacks(session), ctx.actions.forwardingView(session)]);
     const groups = folders.map((folder,index) => html`<section><h2>${folder || 'Feeds'}</h2>
       <form data-swap="#main" method="post" action="/sources/folders/order">${hiddenCsrf(session)}<input type="hidden" name="folder" value="${folder}">
       <button name="direction" value="up" ${index===0?html`disabled`:html``} aria-label="Move ${folder || 'Feeds'} up">↑ Up</button>
@@ -113,7 +114,7 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           </div></article>`))}</section>` : html``}
       <section id="hacker-news"><h2>Hacker News subscription</h2>${rows.some(r=>r.kind==='hn'&&!r.ended_at)?html`<p>Subscribed. Fetch from Today.</p>`:html`
       <form data-swap="#main" method="post" action="/sources/hn/subscribe">${hiddenCsrf(session)}<button>Subscribe to Hacker News</button></form>`}</section>
-      ${newsletterSection(await ctx.actions.mailboxInfo(session),session,ctx.actions.socialAvailable(),await ctx.actions.pythonAvailable(),flash.errors)}
+      ${newsletterSection(await ctx.actions.mailboxInfo(session),session,ctx.actions.socialAvailable(),await ctx.actions.pythonAvailable(),flash.errors,forwarding?forwardingBlock(forwarding,session,settings.timezone):undefined)}
       ${socialSection(social.accounts,social.feeds,session,ctx.actions.socialAvailable(),flash.errors,settings.timezone)}
       <section><h2>Add a feed</h2><form method="post" action="/sources/discover">${hiddenCsrf(session)}
       <label for="url">Feed or website URL</label><input id="url" name="url" type="url" required maxlength="4096" placeholder="https://example.com/feed" ${invalid('url',flash.errors)}>${fieldError('url',flash.errors)}<button>Find feeds</button></form></section>

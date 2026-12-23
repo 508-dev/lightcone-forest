@@ -8,7 +8,11 @@ import { quotasEnabled } from '../quotas.ts';
 export function newsletterHandler(db:Kysely<Database>,coreUrl:string,deps:ImapDeps={}):StepHandler {
   return async ctx=> {
     const mailbox=await unlockMailbox(db,ctx.run.workspace_id);
-    if(!mailbox)return {status:'skipped',message:'Connect email newsletters on Sources & feeds.'};
+    if(!mailbox) {
+      // Forwarded newsletters arrive on their own, as the mail comes in; there is nothing to fetch.
+      const forwarded=(await sql`select 1 from forwarding_address where workspace_id=${ctx.run.workspace_id}`.execute(db)).rows.length>0;
+      return {status:'skipped',message:forwarded?'Newsletters arrive by forwarding. Nothing to fetch.':'Connect email newsletters on Sources & feeds.'};
+    }
     await ctx.check();
     const token=generateToken();
     const id=(await sql<{id:string}>`insert into api_token(user_id,workspace_id,name,scopes,token_hash,source_id,pipeline_run_id)
