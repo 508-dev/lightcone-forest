@@ -273,6 +273,19 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       });
       const idx = stepIndex(steps, 'sources');
       const count = sourceCountOf(data);
+      const visiblePacks = data.packs.slice(0, 3);
+      const morePacks = data.packs.slice(3);
+      const selectedPackCount = (data.hasHn ? 1 : 0) + data.packs.filter(pack => pack.added).length;
+      const selectedPackLabel = selectedPackCount === 0
+        ? 'No packs selected yet'
+        : `${selectedPackCount} ${selectedPackCount === 1 ? 'pack' : 'packs'} selected`;
+      const openMorePacks = morePacks.some(pack => pack.added) || Boolean(flash.errors?.['quick-sources']);
+      const packChoice = (pack: (typeof data.packs)[number]) => html`<label class="choice" for="pick-${pack.id}">
+        <input id="pick-${pack.id}" type="checkbox" name="pack_${pack.id}" value="1" data-source-choice${pack.added ? html` checked disabled` : html``}>
+        <span class="choice__title">${pack.name}</span>
+        <span class="choice__body">${pack.description}</span>
+        <span class="choice__meta">${pack.feedCount} ${pack.feedCount === 1 ? 'feed' : 'feeds'}${pack.added ? ' · Added' : pack.presentCount > 0 ? ` · ${pack.presentCount} already followed` : ''}</span>
+      </label>`;
       return c.html(page('Choose your sources', html`
         <div class="flow">
           ${notices(flash)}
@@ -296,18 +309,19 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
                 <legend class="sr">Starter packs</legend>
                 <div class="choices">
                   <label class="choice" for="pick-hn">
-                    <input id="pick-hn" type="checkbox" name="hn" value="1"${data.hasHn ? html` checked disabled` : html``}>
+                    <input id="pick-hn" type="checkbox" name="hn" value="1" data-source-choice${data.hasHn ? html` checked disabled` : html``}>
                     <span class="choice__title">Hacker News front page</span>
                     <span class="choice__body">Each day’s front page, with discussions summarized and quotes checked against the thread.</span>
                     <span class="choice__meta">${data.hasHn ? 'Subscribed' : 'Daily · about 30 stories'}</span>
                   </label>
-                  ${join(data.packs.map(pack => html`<label class="choice" for="pick-${pack.id}">
-                    <input id="pick-${pack.id}" type="checkbox" name="pack_${pack.id}" value="1"${pack.added ? html` checked disabled` : html``}>
-                    <span class="choice__title">${pack.name}</span>
-                    <span class="choice__body">${pack.description}</span>
-                    <span class="choice__meta">${pack.feedCount} ${pack.feedCount === 1 ? 'feed' : 'feeds'}${pack.added ? ' · Added' : pack.presentCount > 0 ? ` · ${pack.presentCount} already followed` : ''}</span>
-                  </label>`))}
+                  ${join(visiblePacks.map(packChoice))}
                 </div>
+                ${morePacks.length
+                  ? html`<details class="disclosure"${openMorePacks ? html` open` : html``}>
+                      <summary>More packs (${morePacks.length})</summary>
+                      <div class="choices">${join(morePacks.map(packChoice))}</div>
+                    </details>`
+                  : html``}
               </fieldset>
             </section>
             <section class="section" id="bring-your-own" aria-labelledby="bring-your-own-h">
@@ -325,6 +339,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
                 <p class="hint" id="feed-hint">Paste any public RSS, Atom, JSON Feed, or website address.</p>
               </div>
             </section>
+            <p class="small muted" id="source-count" data-source-count>${selectedPackLabel}</p>
             ${flowActions({
               primaryLabel: 'Save and continue',
             })}
@@ -606,7 +621,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       }
     });
     await ctx.actions.ensureOnboardingSchedule(session, validZone);
-    await ctx.auth.flash(session, { message: `Time zone saved (${validZone}).` });
+    await ctx.auth.flash(session, { message: `Time zone saved (${validZone}).`, section: 'time-zone' });
     return c.redirect('/start/extras', 303);
   });
 
@@ -633,7 +648,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
 
     return c.html(page('Optional extras', html`
       <div class="flow">
-        ${notices(flash)}
+        ${notices(flash, 'time-zone')}${notices(flash)}
         ${flowHeader({
           stepNumber: idx + 1,
           totalSteps: steps.length,
@@ -950,6 +965,8 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
             ? html`${runSection(session, showRun.run, showRun.steps, undefined, data.zone, {
                 canConfigureModels: false,
                 hosted: true,
+                plainProgress: true,
+                hideStop: true,
                 pollFinishUrl: `/start/first-edition?run=${showRun.run.id}`,
                 landOnEdition: true,
                 retryAction: '/start/first-edition',

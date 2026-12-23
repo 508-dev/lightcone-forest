@@ -3,6 +3,7 @@ import { sql, type Kysely } from 'kysely';
 import type { Database } from './db/types.ts';
 import { addDays, slotInstant, wallClock } from './local-time.ts';
 import { resolveStoredTimezone } from './edition/window.ts';
+import { timeInZone } from './edition/day.ts';
 
 /** The seven limits a plan can set. An omitted limit means unlimited. */
 export const LIMIT_KEYS = [
@@ -341,22 +342,29 @@ export async function checkManualBuildAllowed(db: Kysely<Database>, workspaceId:
     // plan with a zero manual-build limit allows up to three manual attempts per day (counting
     // every manual run, whatever its status). Plans with a positive limit keep that limit; an
     // existing edition always ends the exception.
-    if (quota.limits.manual_builds_per_day === 0 && count < 3) {
-      // Also cap the exception over a rolling 24 hours, so changing the time zone cannot move
-      // earlier attempts out of the day window and grant another three.
-      const rolling = Number((await sql<{ n: number }>`select count(*)::int as n from pipeline_run
-        where workspace_id = ${workspaceId} and origin = 'manual' and 'build' = any(requested_steps)
-          and created_at > ${new Date(now.getTime() - 24 * 3600_000)} and created_at <= ${now}`.execute(db)).rows[0]?.n ?? 0);
-      const state = rolling < 3
-        ? (await sql<{ has_edition: boolean; has_source: boolean }>`select
-            exists (select 1 from edition where workspace_id = ${workspaceId}) as has_edition,
-            (exists (select 1 from subscription where workspace_id = ${workspaceId} and ended_at is null)
-              or exists (select 1 from source_credential where workspace_id = ${workspaceId} and disconnected_at is null)
-              or exists (select 1 from newsletter_connection where workspace_id = ${workspaceId})
-              or exists (select 1 from forwarding_address where workspace_id = ${workspaceId})) as has_source
-          `.execute(db)).rows[0]
-        : null;
-      if (state && !state.has_edition && state.has_source) return;
+    if (quota.limits.manual_builds_per_day === 0) {
+      const state = (await sql<{ has_edition: boolean; has_source: boolean }>`select
+        exists (select 1 from edition where workspace_id = ${workspaceId}) as has_edition,
+        (exists (select 1 from subscription where workspace_id = ${workspaceId} and ended_at is null)
+          or exists (select 1 from source_credential where workspace_id = ${workspaceId} and disconnected_at is null)
+          or exists (select 1 from newsletter_connection where workspace_id = ${workspaceId})
+          or exists (select 1 from forwarding_address where workspace_id = ${workspaceId})) as has_source
+      `.execute(db)).rows[0];
+      if (state && !state.has_edition && state.has_source) {
+        // Also cap the exception over a rolling 24 hours, so changing the time zone cannot move
+        // earlier attempts out of the day window and grant another three.
+        const recent = (await sql<{ created_at: Date }>`select created_at from pipeline_run
+          where workspace_id = ${workspaceId} and origin = 'manual' and 'build' = any(requested_steps)
+            and created_at > ${new Date(now.getTime() - 24 * 3600_000)} and created_at <= ${now}
+          order by created_at desc, id desc`.execute(db)).rows;
+        if (count < 3 && recent.length < 3) return;
+        const rollingAt = recent.length >= 3 ? new Date(recent[2]!.created_at.getTime() + 24 * 3600_000) : now;
+        const dayAt = count >= 3 ? bounds.end : now;
+        const nextAt = new Date(Math.max(rollingAt.getTime(), dayAt.getTime()));
+        throw new QuotaError('manual_builds_per_day',
+          `You've reached today's limit of 0 manual editions. You can try again after ${timeInZone(nextAt, quota.timezone)}.`,
+          nextAt);
+      }
     }
     const reset = resetText(quota.timezone, now);
     throw new QuotaError('manual_builds_per_day',

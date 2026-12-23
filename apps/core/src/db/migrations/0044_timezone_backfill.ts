@@ -11,8 +11,8 @@ import type { Database } from '../types.ts';
  * - Aliases and casing map through the runtime's IANA list (Asia/Calcutta -> Asia/Kolkata,
  *   europe/london -> Europe/London, EST5EDT -> America/New_York, GMT -> UTC).
  * - Offset strings such as `+05:00` meant UTC+5 to the reader. Postgres's Etc/GMT names invert the
- *   sign, so UTC+5 is `Etc/GMT-5` and UTC-5 is `Etc/GMT+5`. Offsets with non-zero minutes or more
- *   than 14 hours are unmappable and become UTC.
+ *   sign, so UTC+5 is `Etc/GMT-5` and UTC-5 is `Etc/GMT+5`. Offsets with non-zero minutes, more
+ *   than 14 hours east, or more than 12 hours west (where Postgres has no Etc zone) become UTC.
  * - Anything else unmappable becomes UTC.
  *
  * workspace_setting has forced row-level security, so lift it for the update and restore it.
@@ -40,7 +40,7 @@ const OLD_ZONE_NAMES: Record<string, string> = {
   'Pacific/Truk': 'Pacific/Chuuk',
 };
 const SAFE_ZONE_NAME = /^[A-Z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)+$/;
-const ETC_FIXED_ZONE = /^Etc\/GMT[+-](?:[0-9]|1[0-4])$/;
+const ETC_FIXED_ZONE = /^Etc\/GMT(?:-(?:[0-9]|1[0-4])|\+(?:[0-9]|1[0-2]))$/;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 
 function canonical(value: string): string | null {
@@ -64,7 +64,7 @@ function rewrite(value: unknown): string {
     if (offset[3] !== '00') return 'UTC';
     const hours = Number(offset[2]);
     if (hours === 0) return 'UTC';
-    if (hours > 14) return 'UTC';
+    if (hours > (offset[1] === '-' ? 12 : 14)) return 'UTC';
     return `Etc/GMT${offset[1] === '+' ? '-' : '+'}${hours}`;
   }
   const strict = canonical(raw);
