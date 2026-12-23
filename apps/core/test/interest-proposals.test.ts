@@ -173,7 +173,7 @@ test('a failed proposal job is marked failed with a plain message and writes no 
   assert.equal(row.status,'failed');assert.equal(row.message,'Proposals could not finish. Try again.');assert.ok(row.finished_at);
   assert.equal((await listProposals(t.systemDb,a.workspaceId)).length,0,'the failed run rolled back');
   const page=await a.browser.get('/settings/interests');
-  assert.match(page,/<strong>failed\.<\/strong> Proposals could not finish\. Try again\./);assert.doesNotMatch(page,/fixture|connection reset/);
+  assert.match(page,/<strong>Failed\.<\/strong> Proposals could not finish\. Try again\./);assert.doesNotMatch(page,/fixture|connection reset/);
   assert.doesNotMatch(page,/data-poll=/);assert.match(page,/<button >Make proposals<\/button>|<button>Make proposals<\/button>/,'the reader can try again');
   // Trying again works.
   const retry=await requestProposals(t.systemDb,a.workspaceId,a.userId);assert.notEqual(retry.id,job.id);

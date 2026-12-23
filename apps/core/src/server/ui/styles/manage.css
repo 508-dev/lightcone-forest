@@ -2,6 +2,16 @@
  * Owner: #15. Built on the tokens, base and components; adds no tokens of its own.
  */
 
+/* Five destinations fit on one line without hiding the last one on phones. */
+@media (max-width: 40em) {
+  .nav { overflow-x: auto; }
+  .nav ul { inline-size: auto; justify-content: space-between; padding-inline: var(--gutter); }
+  .nav a { padding-inline: 0.2rem; letter-spacing: 0.04em; }
+}
+.manage-index ul { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-4); }
+.manage-index a { display: inline-flex; align-items: center; min-block-size: var(--target); }
+.manage-settings { max-inline-size: 42rem; }
+
 /* Sources: separate starter packs and the related connection forms. */
 .source-packs > article { padding-block: var(--s-5); border-block-end: 1px solid var(--hairline); }
 #social > form, #newsletters > form { margin-block-start: var(--s-5); }
