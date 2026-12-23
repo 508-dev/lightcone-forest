@@ -19,7 +19,15 @@ export class Browser {
     }
     return response;
   }
-  async get(path: string): Promise<string> { return (await this.request(path)).text(); }
+  async get(path: string): Promise<string> {
+    let response = await this.request(path);
+    for (let redirects = 0; response.status >= 300 && response.status < 400 && redirects < 10; redirects++) {
+      const location = response.headers.get('location');
+      if (!location) break;
+      response = await this.request(location);
+    }
+    return response.text();
+  }
   async post(path: string, values: Record<string, string>, csrf: string): Promise<Response> {
     return this.request(path, {method: 'POST', headers: {origin: this.origin}, body: new URLSearchParams({...values, csrf})});
   }
