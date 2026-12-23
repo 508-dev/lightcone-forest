@@ -194,7 +194,7 @@ details[open] > summary::before { transform: translateY(-0.2em) rotate(45deg); }
   .table tr { padding-block: var(--s-3); border-block-end: 1px solid var(--hairline); }
   .table th, .table td { border: 0; padding: var(--s-1) 0; }
   .table .num { text-align: start; }
-  .table td[data-label]:has(> .field)::before { content: none; }
+  .table td[data-label]:has(> .field, > .choice)::before { content: none; }
   .table td[data-label]::before { content: attr(data-label) ": "; font-weight: 600; color: var(--muted); font-size: var(--fs-meta); }
 }
 
