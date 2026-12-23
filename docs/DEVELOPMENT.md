@@ -1092,7 +1092,11 @@ JavaScript-off pass on the edition, Today and the feedback confirmation page,
 and drops the scratch database afterwards. The operator console and the component page
 are included. It gives the demo instance a made-up inbound domain and token, and seeds forwarding
 addresses (one with a received message and a Gmail confirmation, one with nothing received), so the
-forwarding states and its two confirmation pages are captured. It lists a `PROBLEM` line for each failed check described under
+forwarding states and its two confirmation pages are captured. It also seeds two small
+editions, one with no stories and one stored by the older renderer, so the empty and stored-edition
+states are captured, and it captures the edition with "Why is this here?" open, a "Why?" link's
+target, the left-out page, and the edition with its stylesheet removed (`plain`; not audited, since
+removing the stylesheet breaks the layout checks on purpose). It lists a `PROBLEM` line for each failed check described under
 "Design system".
 
 ```sh

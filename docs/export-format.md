@@ -66,8 +66,10 @@ The importer treats an archive as untrusted input:
   files are refused with a plain message; unused `editions/<name>.html` entries are skipped without
   inflating;
 - imported edition HTML is sanitised to the inert tags and attributes the edition renderer uses
-  (`h2`, `h3`, `p`, `ul`, `li`, `blockquote`, `a`, `span`; `href` only http(s), classes only
-  `votes`/`vote`/`sep`, ids only `story-*`), and imported edition traces are structurally validated
+  (the headings, paragraphs, lists, `article`, `aside`, `section`, `nav`, `footer`, `div`, `dl`,
+  `details`, `blockquote`, `a` and `span`; `href` only http(s) or a `#` anchor, `dir` only `auto`,
+  classes only those the renderer uses, ids only the renderer's own, and the `lf:` comments an
+  edition keeps for the page to fill in), and imported edition traces are structurally validated
   so a hostile trace cannot break the editions pages;
 - all database writes of an import (filter, sources, editions, settings, schedule and votes) happen
   in one transaction; a failure leaves the workspace unchanged.
