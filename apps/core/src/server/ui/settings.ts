@@ -9,7 +9,7 @@ import { validateDay } from '../../edition/window.ts';
 import { sourceRows, type SourceRow } from './sources.ts';
 import { DEFAULT_FEED_WEIGHTS } from '../../signals/load.ts';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
-import { html, raw, join, page, notices, invalid, fieldError, type Html } from './html.ts';
+import { html, raw, join, page, notices, invalid, fieldError, callout, type Html } from './html.ts';
 import { UiNotFound } from './system-actions.ts';
 import { plainMailFailure } from '../../mail/send.ts';
 
@@ -164,12 +164,12 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       <button class="btn btn--primary">Save settings</button></form>
       <section class="section" id="edition-mail" aria-labelledby="edition-mail-heading"><h2 id="edition-mail-heading">Editions by email</h2>
       ${editionMail ? html`<p>Get each new scheduled edition by email, sent to ${editionMail.email}. Manual builds are not sent by email.</p>
-      ${editionMail.errorCode ? html`<section class="notice" role="status" id="edition-mail-error"><p>Edition email was turned off: ${plainMailFailure(editionMail.errorCode)}</p>
-      ${editionMail.canEnable ? html`<form method="post" action="/settings/edition/email">${hiddenCsrf(session)}<input type="hidden" name="enabled" value="1"><button>Turn edition email back on</button></form>` : html``}</section>` : html``}
+      ${editionMail.errorCode ? html`<div id="edition-mail-error">${callout('warn', html`<p>Edition email was turned off: ${plainMailFailure(editionMail.errorCode)}</p>
+      ${editionMail.canEnable ? html`<div class="actions"><form method="post" action="/settings/edition/email">${hiddenCsrf(session)}<input type="hidden" name="enabled" value="1"><button class="btn" type="submit">Turn edition email back on</button></form></div>` : html``}`, 'status')}</div>` : html``}
       <form data-swap="#main" method="post" action="/settings/edition/email">${hiddenCsrf(session)}
-      <label for="edition-mail-enabled"><input id="edition-mail-enabled" name="enabled" type="checkbox" value="1" ${editionMail.enabled ? html`checked` : html``} ${editionMail.canEnable ? html`` : html`disabled`}> Send each new edition by email</label>
-      ${editionMail.reason ? html`<p id="edition-mail-reason">${editionMail.reason}</p>` : html`<p>Edition mail has no tracking pixels or images, and links go straight to the site.</p>`}
-      <button ${editionMail.canEnable ? html`` : html`disabled`}>Save email setting</button></form>` : html``}
+      <div class="field"><label class="choice" for="edition-mail-enabled"><input id="edition-mail-enabled" name="enabled" type="checkbox" value="1" ${editionMail.enabled ? html`checked` : html``} ${editionMail.canEnable ? html`` : html`disabled`} aria-describedby="edition-mail-reason"><span class="choice__title">Send each new edition by email</span></label>
+      <p class="hint" id="edition-mail-reason">${editionMail.reason ?? 'Edition mail has no tracking pixels or images, and links go straight to the site.'}</p></div>
+      <div class="actions"><button class="btn" ${editionMail.canEnable ? html`` : html`disabled`}>Save email setting</button></div></form>` : html``}
       </section>
       <section class="section"><h2>Preview</h2><p>Uses saved settings and existing enrichments. No fetching, model calls or edition is saved. Links are plain text.</p>
       <form data-swap="#main" method="post" action="/settings/edition/preview">${hiddenCsrf(session)}<div class="field"><label for="day">Edition date</label><input id="day" name="day" type="date" value="${day}" required ${invalid('day',errors)}>${fieldError('day',errors)}</div><button>Build preview</button></form>

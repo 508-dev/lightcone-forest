@@ -22,6 +22,9 @@ import {
   seedDemoDatabase,
 } from '../src/demo/seed.ts';
 import { createAddress } from '../src/forwarding/address.ts';
+import { createEditionMailToken } from '../src/mail/edition-tokens.ts';
+import { hashPassword, normalizeEmail } from '../src/passwords.ts';
+import { demoUuid } from '../src/demo/vectors.ts';
 import { recordMessage } from '../src/forwarding/messages.ts';
 import { setupTestDb, teardownTestDb, type TestDb } from '../test/helpers.ts';
 import {
@@ -201,6 +204,8 @@ async function discoverDynamicRoutes(
     signupInvitePath: `/signup?invite=${encodeURIComponent(DEMO_WAITLIST_INVITE_TOKEN)}`,
     resetPath: `/reset/${encodeURIComponent(DEMO_RESET_TOKEN)}`,
     adminAccountPath,
+    editionUnsubscribeConfirmPath: `/unsubscribe/edition/${encodeURIComponent(createEditionMailToken(readConfig().linkSecret, demoUuid('user', 'running')))}`,
+    editionUnsubscribeDonePath: `/unsubscribe/edition/${encodeURIComponent(createEditionMailToken(readConfig().linkSecret, demoUuid('user', 'reader')))}`,
   };
 }
 
@@ -233,6 +238,49 @@ async function seedForwarding(systemDb: Kysely<Database>): Promise<void> {
   for (const message of messages) await recordMessage(systemDb, { addressId: readerAddress.id, workspaceId: reader.workspace_id, ...message });
   const running = await owner(DEMO_ACCOUNTS.running.slug);
   await createAddress(systemDb, running.workspace_id, running.id);
+}
+
+/** Seed edition-mail UI states: running is opted in, failed has a 5xx notice, reader is off, and a dedicated account is unverified. */
+async function seedEditionMail(systemDb: Kysely<Database>): Promise<void> {
+  const email = 'unverified@demo.example';
+  const workspaceId = demoUuid('workspace', 'unverified');
+  const userId = demoUuid('user', 'unverified');
+  const membershipId = demoUuid('membership', 'unverified');
+  const now = new Date().toISOString();
+  const passwordHash = await hashPassword(DEMO_PASSWORD);
+  await sql`
+    insert into workspace (id, name, slug, created_at, updated_at)
+    values (${workspaceId}, 'Unverified Reader', 'unverified-reader', ${now}::timestamptz, ${now}::timestamptz)
+    on conflict (id) do nothing
+  `.execute(systemDb);
+  await sql`
+    insert into app_user (id, workspace_id, handle, display_name, is_admin, created_at, updated_at)
+    values (${userId}, ${workspaceId}, 'unverified', 'Unverified Reader', false, ${now}::timestamptz, ${now}::timestamptz)
+    on conflict (id) do nothing
+  `.execute(systemDb);
+  await sql`
+    insert into membership (id, workspace_id, user_id, role, created_at)
+    values (${membershipId}, ${workspaceId}, ${userId}, 'owner', ${now}::timestamptz)
+    on conflict (id) do nothing
+  `.execute(systemDb);
+  await sql`
+    insert into login_identity (user_id, email, normalized_email, password_hash, password_changed_at, email_verified_at, edition_mail_enabled, created_at, updated_at)
+    values (${userId}, ${email}, ${normalizeEmail(email)}, ${passwordHash}, ${now}::timestamptz, null, false, ${now}::timestamptz, ${now}::timestamptz)
+    on conflict (user_id) do update set password_hash = excluded.password_hash, email_verified_at = null,
+      edition_mail_enabled = false, edition_mail_error_code = null, edition_mail_error_at = null
+  `.execute(systemDb);
+  await sql`
+    update login_identity set edition_mail_enabled = true, edition_mail_error_code = null, edition_mail_error_at = null
+    where normalized_email = ${normalizeEmail(DEMO_ACCOUNTS.running.email)}
+  `.execute(systemDb);
+  await sql`
+    update login_identity set edition_mail_enabled = false, edition_mail_error_code = 'smtp-550', edition_mail_error_at = now()
+    where normalized_email = ${normalizeEmail(DEMO_ACCOUNTS.failed.email)}
+  `.execute(systemDb);
+  await sql`
+    update login_identity set edition_mail_enabled = false, edition_mail_error_code = null, edition_mail_error_at = null
+    where normalized_email = ${normalizeEmail(DEMO_ACCOUNTS.reader.email)}
+  `.execute(systemDb);
 }
 
 /** Run one Firefox BiDi instance for a single (scheme, jsEnabled) pass across all targets & widths. */
@@ -528,6 +576,7 @@ async function main(): Promise<void> {
       process.env.LF_INBOUND_DOMAIN ??= 'in.demo.example';
       process.env.LF_INBOUND_TOKEN ??= generateSecretsKey().slice(0, 48);
       await seedForwarding(systemDb);
+      await seedEditionMail(systemDb);
 
       const config = { ...readConfig(), db: dbConfig, port, publicBaseUrl: baseUrl };
       const app = createApp({ config, appDb, systemDb }, {}, { jobsEnabled: true });
@@ -550,6 +599,7 @@ async function main(): Promise<void> {
       running: DEMO_ACCOUNTS.running.email,
       failed: DEMO_ACCOUNTS.failed.email,
       admin: DEMO_ACCOUNTS.admin.email,
+      unverified: 'unverified@demo.example',
     };
     for (const acc of neededAccounts) {
       if (acc === 'anon') continue;
