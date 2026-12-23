@@ -3,11 +3,12 @@ import type { Hono, Context } from 'hono';
 import type { Session } from '../../login-auth.ts';
 import type { AccountSummary, FeedSummary } from '../../social/list.ts';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
-import { html, join, page, invalid, fieldError, type Html } from './html.ts';
+import { html, join, page, notices, invalid, fieldError, sourcesSubnav, type Html } from './html.ts';
 import { AddressLimiter, clientAddress } from './protection.ts';
 import { UiNotFound } from './system-actions.ts';
 import { SocialInputError } from '../../social/http.ts';
 import { QuotaError } from '../../quotas.ts';
+import { workspaceZone } from './time.ts';
 
 export function socialSection(accounts:AccountSummary[],feeds:FeedSummary[],session:Session,available:boolean,errors?:Record<string,string>,zone = 'UTC'):Html {
   return html`<section class="section" id="social" aria-labelledby="social-heading"><h2 id="social-heading">Social accounts</h2><p>Social posts are saved as signals for a future edition summary. They do not appear as edition stories.</p>
@@ -36,6 +37,13 @@ export function socialSection(accounts:AccountSummary[],feeds:FeedSummary[],sess
         ${!a.disconnected_at?html`<form data-swap="#main" method="post" action="/social/feeds/${f.id}/toggle">${hiddenCsrf(session)}<button name="enabled" value="${f.enabled?'0':'1'}">${f.enabled?'Disable':'Enable'} ${f.title}</button></form>`:html``}</div>`))}</article>`))}</section>`;
 }
 export function socialRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
+  app.get('/social', c => c.redirect('/sources/social', 303));
+  app.get('/sources/social', async c => {
+    const session = c.get('session'); const flash = await ctx.auth.takeFlash(session);
+    const [list, zone] = await Promise.all([ctx.actions.socialList(session), workspaceZone(ctx, session)]);
+    return c.html(page('Social', html`${sourcesSubnav('social')}${notices(flash)}
+      ${socialSection(list.accounts, list.feeds, session, ctx.actions.socialAvailable(), flash.errors, zone)}`, session));
+  });
   const limiter=new AddressLimiter();
   const limited=(c:Context<UiEnv>,account?:string)=> {
     const allowed=[limiter.allow(`user:${c.get('session').userId}`),limiter.allow(`address:${clientAddress(c)}`),account?limiter.allow(`account:${account}`):true];
@@ -53,16 +61,16 @@ export function socialRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
       else await ctx.auth.flash(session,{errors:{[network==='bluesky'?'bluesky-handle':'mastodon-server']:
         ctx.actions.socialAvailable()?'Could not connect. Check the account, credentials and public HTTPS server, or try again later.':'Set LF_SECRETS_KEY to connect accounts'}});
     }
-    return c.redirect('/sources',303);
+    return c.redirect('/sources/social',303);
   });
   app.get('/social/:id/disconnect',async c=> {
     const session=c.get('session');await ctx.actions.authorizeAccount(session,c.req.param('id'));
     const account=(await ctx.actions.socialList(session)).accounts.find(a=>a.id===c.req.param('id'));
-    return c.html(page(`Disconnect ${account ? `@${account.handle}` : 'account'}?`,html`<div class="confirm"><p>This clears the saved credentials and stops fetching. Fetched posts remain.</p><form data-swap="#main" method="post">${hiddenCsrf(session)}<button class="btn btn--danger">Confirm disconnect</button></form><a class="btn btn--text" href="/sources">Keep connected</a></div>`,session,false,'narrow'));
+    return c.html(page(`Disconnect ${account ? `@${account.handle}` : 'account'}?`,html`<div class="confirm"><p>This clears the saved credentials and stops fetching. Fetched posts remain.</p><form data-swap="#main" method="post">${hiddenCsrf(session)}<button class="btn btn--danger">Confirm disconnect</button></form><a class="btn btn--text" href="/sources/social">Keep connected</a></div>`,session,false,'narrow'));
   });
   app.post('/social/:id/disconnect',async c=> {
     await ctx.actions.socialDisconnect(c.get('session'),c.req.param('id'));
-    await ctx.auth.flash(c.get('session'),{message:'Account disconnected. Saved credentials cleared.'});return c.redirect('/sources',303);
+    await ctx.auth.flash(c.get('session'),{message:'Account disconnected. Saved credentials cleared.'});return c.redirect('/sources/social',303);
   });
   app.post('/social/:id/fetch',async c=> {
     const limit=limited(c,c.req.param('id'));if(limit)return limit;
@@ -71,22 +79,22 @@ export function socialRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
     await ctx.auth.flash(c.get('session'),{message:error??(results.every(r=>r.skipped)?
       'Fetch deferred. Enable a feed, wait five minutes between fetches, and respect server backoff.':
       `Fetch complete: ${results.reduce((n,r)=>n+r.stored,0)} post appearances stored or updated.`)});
-    return c.redirect('/sources',303);
+    return c.redirect('/sources/social',303);
   });
   app.post('/social/feeds/:id/toggle',async c=> {
     await ctx.actions.socialToggle(c.get('session'),c.req.param('id'),formText(c.get('form'),'enabled')==='1');
-    await ctx.auth.flash(c.get('session'),{message:'Social feed updated.'});return c.redirect('/sources',303);
+    await ctx.auth.flash(c.get('session'),{message:'Social feed updated.'});return c.redirect('/sources/social',303);
   });
   app.get('/social/:id/lists',async c=> {
     const limit=limited(c,c.req.param('id'));if(limit)return limit;
     const session=c.get('session');
     try {
       const lists=await ctx.actions.socialLists(session,c.req.param('id'));
-      return c.html(page('Choose a list',html`<p>Bluesky shows your own lists here. Paste a followed list’s link on Sources.</p>
-        ${join(lists.map(l=>html`<form data-swap="#main" method="post" action="/social/${c.req.param('id')}/add">${hiddenCsrf(session)}<input type="hidden" name="kind" value="list"><input type="hidden" name="input" value="${l.id}"><button>Add ${l.title}</button></form>`))}<a href="/sources">Back to sources</a>`,session));
+      return c.html(page('Choose a list',html`<p>Bluesky shows your own lists here. Paste a followed list’s link on Social.</p>
+        ${join(lists.map(l=>html`<form data-swap="#main" method="post" action="/social/${c.req.param('id')}/add">${hiddenCsrf(session)}<input type="hidden" name="kind" value="list"><input type="hidden" name="input" value="${l.id}"><button>Add ${l.title}</button></form>`))}<a href="/sources/social">Back to Social</a>`,session));
     } catch(error) {
       if(error instanceof UiNotFound) throw error;
-      await ctx.auth.flash(session,{message:'Could not load lists. Check the account or try again later.'});return c.redirect('/sources',303);
+      await ctx.auth.flash(session,{message:'Could not load lists. Check the account or try again later.'});return c.redirect('/sources/social',303);
     }
   });
   app.post('/social/:id/add',async c=> {
@@ -101,6 +109,6 @@ export function socialRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
         'That isn’t a feed link, list link or hashtag Lightcone Forest recognises. For Bluesky, paste the link from the feed’s Share button (https://bsky.app/profile/…/feed/…).':
         'Could not add this feed. The server didn’t accept it; check the link, list or hashtag, or try again later.'}});
     }
-    return c.redirect('/sources',303);
+    return c.redirect('/sources/social',303);
   });
 }

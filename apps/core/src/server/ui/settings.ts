@@ -9,7 +9,7 @@ import { validateDay } from '../../edition/window.ts';
 import { sourceRows, type SourceRow } from './sources.ts';
 import { DEFAULT_FEED_WEIGHTS } from '../../signals/load.ts';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
-import { html, raw, join, page, notices, invalid, fieldError, callout, type Html } from './html.ts';
+import { html, raw, join, page, notices, invalid, fieldError, callout, settingsSubnav, type Html } from './html.ts';
 import { UiNotFound } from './system-actions.ts';
 import { plainMailFailure } from '../../mail/send.ts';
 
@@ -125,9 +125,7 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
     const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
     const usage = await ctx.actions.usageView(session);
     const editionMail = await ctx.actions.editionMailSettings(session);
-    return c.html(page('Edition settings',html`${notices(flash)}${session.isAdmin?html`<p><a href="/admin">Operator console</a> · Accounts, plan usage and instance health.</p>`:html``}<p><a href="/settings/interests">Interests</a> · Review and edit what your filter looks for.</p>
-      ${readerSchedules ? html`<p><a href="/settings/my-schedule">My schedule</a> · Choose when this workspace's edition is made.</p>` : html``}
-      ${usage ? html`<p><a href="/settings/usage">Usage</a> · See your plan limits and today's usage.</p>` : html``}
+    return c.html(page('Edition settings',html`${settingsSubnav(session, 'edition', { readerSchedules, usage: !!usage })}${notices(flash)}
       <form data-swap="#main" method="post" action="/settings/edition">${hiddenCsrf(session)}
       <fieldset><legend>Length</legend>${field('edition.word_budget')}${field('edition.min_leads')}${field('edition.max_leads')}<p>A tight budget may produce fewer leads than the minimum.</p></fieldset>
       <fieldset><legend>Style</legend>${field('edition.style')}${field('edition.show_theme_links')}</fieldset>

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { html, page, withRequestPath } from '../src/server/ui/html.ts';
+import { html, page, withRequestPath, sourcesSubnav, settingsSubnav, subnav } from '../src/server/ui/html.ts';
 import type { Session } from '../src/login-auth.ts';
 import { JSDOM } from 'jsdom';
 import { interestFields } from '../src/server/ui/interests.ts';
@@ -11,6 +11,8 @@ test('the main navigation groups management pages and marks the current destinat
   for (const [path, destination] of [
     ['/today', '/today'], ['/editions/one', '/editions'], ['/sources', '/sources'],
     ['/social/one/disconnect', '/sources'], ['/devices', '/sources'], ['/feed-reader', '/sources'],
+    ['/sources/social', '/sources'], ['/sources/newsletters', '/sources'], ['/sources/devices', '/sources'], ['/sources/feed-reader', '/sources'],
+    ['/newsletters/forwarding/rotate', '/sources'],
     ['/settings', '/settings'], ['/settings/interests', '/settings'], ['/settings/models', '/settings'],
     ['/settings/usage', '/settings'], ['/admin', '/settings'], ['/account', '/account'],
     ['/settings/account/delete', '/account'],
@@ -30,4 +32,18 @@ test('interest editors use distinct explicit labels', () => {
   assert.equal(controls.length, 8);
   assert.equal(new Set(controls.map(control => control.id)).size, controls.length);
   for (const control of controls) assert.equal(document.querySelectorAll(`label[for="${control.id}"]`).length, 1);
+});
+
+test('second-level navigation marks one current page and lists destinations in order', () => {
+  const sources = new JSDOM(`${sourcesSubnav('newsletters')}`).window.document;
+  assert.deepEqual([...sources.querySelectorAll('nav[aria-label="Sources"] a')].map(a => a.textContent), ['Feeds', 'Social', 'Newsletters', 'Devices', 'Feed reader']);
+  assert.deepEqual([...sources.querySelectorAll('[aria-current="page"]')].map(a => a.textContent), ['Newsletters']);
+  const admin = { ...reader, isAdmin: true };
+  const settings = new JSDOM(`${settingsSubnav(admin, 'models', { readerSchedules: true, usage: true })}`).window.document;
+  assert.deepEqual([...settings.querySelectorAll('nav[aria-label="Settings"] a')].map(a => a.textContent),
+    ['Edition', 'Interests', 'My schedule', 'Usage', 'Models', 'Schedule', 'Instance', 'Console']);
+  assert.deepEqual([...settings.querySelectorAll('[aria-current="page"]')].map(a => a.textContent), ['Models']);
+  const readerSettings = new JSDOM(`${settingsSubnav(reader, 'edition', { readerSchedules: false, usage: false })}`).window.document;
+  assert.deepEqual([...readerSettings.querySelectorAll('nav[aria-label="Settings"] a')].map(a => a.textContent), ['Edition', 'Interests']);
+  assert.equal(subnav('Empty', []).value, '<nav class="subnav" aria-label="Empty"><ul></ul></nav>');
 });

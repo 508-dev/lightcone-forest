@@ -7,7 +7,7 @@ import { withUserScope } from '../../db/scope.ts';
 import { addInterest, editInterest, listInterests, setInterestStatus, unreviewedCount, interestInput, type Interest } from '../../interests/store.ts';
 import { getSetting } from '../../edition/settings.ts';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
-import { html, join, page, notices, invalid, fieldError, type Html } from './html.ts';
+import { html, join, page, notices, invalid, fieldError, settingsSubnav, type Html } from './html.ts';
 import { localTime } from './time.ts';
 import { UiNotFound } from './system-actions.ts';
 import { labels } from './settings.ts';
@@ -34,7 +34,9 @@ export function interestsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       interests:await listInterests(db,session.workspaceId),count:await unreviewedCount(db,session.workspaceId),zone:String(await getSetting(db,session.workspaceId,'edition.timezone')),
     }));
     const active=data.job&&['queued','running'].includes(data.job.status);
-    return c.html(page('Interests',html`${notices(flash)}<p><a href="/settings/edition">Edition settings</a></p>
+    const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
+    const usage = await ctx.actions.usageView(session);
+    return c.html(page('Interests',html`${settingsSubnav(session, 'interests', { readerSchedules, usage: !!usage })}${notices(flash)}
       <p>Interests steer future editions. Retiring an interest releases its supporting clicks; restoring it carries those clicks again.</p>
       <section class="section"><h2>Accepted interests</h2>${!data.interests.some(i=>i.status==='accepted')?html`<p>You have no accepted interests yet. <a href="#interest">Add an interest</a>.</p>`:html``}${join(data.interests.filter(i=>i.status==='accepted').map(i=>html`<article>
         <form data-swap="#main" method="post" action="/settings/interests/${i.id}/edit">${hiddenCsrf(session)}${interestFields(i, `interest-${i.id}`)}<button>Save interest</button></form>
