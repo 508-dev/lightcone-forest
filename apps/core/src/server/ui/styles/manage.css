@@ -11,6 +11,14 @@
 .manage-index ul { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-4); }
 .manage-index a { display: inline-flex; align-items: center; min-block-size: var(--target); }
 .manage-settings { max-inline-size: 42rem; }
+.feed-rows { border-block-start: 1px solid var(--hairline); }
+.feed-row { position: relative; border-block-end: 1px solid var(--hairline); padding-block: var(--s-2); }
+.feed-row__summary { padding-inline-end: 5.5rem; min-inline-size: 0; }
+.feed-row__name { font-weight: 600; }
+.feed-row__facts { display: block; color: var(--muted); font-size: var(--fs-meta); }
+.feed-row__details > summary { position: absolute; inset-block-start: var(--s-2); inset-inline-end: 0; min-block-size: var(--target); color: var(--link); }
+.feed-row__details[open] { padding-block-start: var(--s-3); }
+.feed-row__details > form, .feed-row__details > p, .feed-row__details > a { margin-block-start: var(--s-3); }
 
 /* Sources: separate starter packs and the related connection forms. */
 .source-packs > article { padding-block: var(--s-5); border-block-end: 1px solid var(--hairline); }
