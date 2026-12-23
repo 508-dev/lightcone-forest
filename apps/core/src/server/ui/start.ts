@@ -210,7 +210,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           ${hiddenCsrf(session)}
           <section class="section" id="quick-sources" aria-labelledby="quick-sources-h">
             <h2 id="quick-sources-h">Quick picks</h2>
-            <p class="hint">Folders become sections in your edition. You can add, move or remove any source later.</p>
+            <p class="small muted">Folders become sections in your edition. You can add, move or remove any source later.</p>
             <fieldset>
               <legend class="sr">Quick picks</legend>
               <div class="choices">
@@ -248,11 +248,11 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           </div>
           <div class="addon">
             <div>
-              <h3>Email newsletters</h3>
+              <h3>Newsletters</h3>
               <p>Forward newsletters to a private address or connect a mailbox folder. Newsletter stories stay private to you.</p>
               ${data.hasNewsletters ? html`<p class="fine"><span class="badge badge--done">Connected</span></p>` : html``}
             </div>
-            <a class="btn" href="/sources#newsletters">${data.hasNewsletters ? 'Manage newsletters' : 'Add newsletters'}</a>
+            <a class="btn" href="/sources/newsletters">${data.hasNewsletters ? 'Manage newsletters' : 'Add newsletters'}</a>
           </div>
           <div class="addon">
             <div>
@@ -260,7 +260,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
               <p>Optional read-only signals showing which stories people you follow are talking about.</p>
               ${data.hasSocial ? html`<p class="fine"><span class="badge badge--done">Connected</span></p>` : html``}
             </div>
-            <a class="btn" href="/sources#social">${data.hasSocial ? 'Manage accounts' : 'Connect accounts'}</a>
+            <a class="btn" href="/sources/social">${data.hasSocial ? 'Manage accounts' : 'Connect accounts'}</a>
           </div>
         </section>
       </div>`, session));
@@ -350,7 +350,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
                 <label for="start-time">Ready time (${data.zone})</label>
                 <input id="start-time" name="time" type="time" required value="${data.schedule?.local_time ?? DEFAULT_TIME}" aria-describedby="start-time-hint" ${invalid('time', flash.errors)}>
                 ${fieldError('time', flash.errors)}
-                <p class="hint" id="start-time-hint">Your time zone is ${data.zone}. You can change your time zone, edition length and style anytime under <a href="/settings/edition">Edition settings</a>.</p>
+                <p class="hint" id="start-time-hint">Your time zone is ${data.zone}. You can change your time zone, edition length and style anytime under <a href="/settings/edition">Edition</a>.</p>
               </div>
               ${flowActions({
                 primaryLabel: 'Save and continue',
