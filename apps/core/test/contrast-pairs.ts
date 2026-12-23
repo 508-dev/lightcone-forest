@@ -43,6 +43,7 @@ export const PAIRS: readonly Pair[] = [
   { fg: 'ink', bg: 'warn-wash', use: 'Warning notice heading', need: TEXT },
   { fg: 'ink-2', bg: 'warn-wash', use: 'Warning notice text', need: TEXT },
   { fg: 'link', bg: 'warn-wash', use: 'Link in a warning notice', need: TEXT },
+  { fg: 'muted', bg: 'warn-wash', use: 'Rank line on a lowered row of "What was left out"', need: TEXT },
   { fg: 'err', bg: 'err-wash', use: 'Error glyph, failed step', need: TEXT },
   { fg: 'ink', bg: 'err-wash', use: 'Error notice heading', need: TEXT },
   { fg: 'ink-2', bg: 'err-wash', use: 'Error notice text', need: TEXT },

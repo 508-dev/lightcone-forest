@@ -7,9 +7,10 @@ import { JSDOM } from 'jsdom';
 import { setupTestDb, teardownTestDb, type TestDb } from './helpers.ts';
 import { signedIn, enrichFor, fakeModels } from './run-fixtures.ts';
 import { sanitizeEditionHtml } from '../src/account/import.ts';
-import { renderEdition, renderLead, whyMarker, type EditionRenderInput, type LeadStory, type BriefStory } from '../src/edition/render.ts';
+import { renderEditionEmail } from '../src/mail/edition-render.ts';
+import { renderEdition, renderLead, renderedWords, whyMarker, type EditionRenderInput, type LeadStory, type BriefStory } from '../src/edition/render.ts';
 import { dayInWords, editionName } from '../src/edition/day.ts';
-import { renderAtom, renderJsonFeed, type EditionForFeed } from '../src/feed/render.ts';
+import { forFeed, renderAtom, renderJsonFeed, type EditionForFeed } from '../src/feed/render.ts';
 import { ledgerOf, ledeOf, type WhyStory } from '../src/server/ui/edition-why.ts';
 
 let t: TestDb;
@@ -172,6 +173,8 @@ test('the ledger adds up to the score, in words, with no ids; an old trace falls
   assert.match(rows[2]!.text, /^Matches your interest “Regional ferries”$/);
   assert.equal(ledgerOf(whyStory({ score: 3 }), ctx), null, 'rows that do not add up are not shown');
   assert.equal(ledgerOf(whyStory(), {}), null, 'no weights, no ledger');
+  const turnedDown = ledgerOf(whyStory({ score: 1.476 - 2 * 0.264, features: { engagement: 1, coverage: 0.75, social: 1, themeSimilarity: -0.88 }, preferences: { themeLess: { theme: 'Gadget launches', similarity: 0.85, interest: true } } }), ctx)!;
+  assert.equal(turnedDown[2]!.text, 'Matches a topic you have turned down “Gadget launches”', 'the same words as the lede, not "your interest"');
   assert.equal(ledeOf(whyStory()), 'Shown as a lead in Hacker News. It was carried by 4 sources, matches your interest “Regional ferries” and was discussed by 6 people you follow.');
   assert.equal(ledeOf(whyStory({ coverage: 1, features: { engagement: 1 }, social: null })), 'Shown as a lead in Hacker News. It ranked well in its section on its own.');
 });
@@ -218,9 +221,13 @@ test('the edition page: a masthead with the date in words, "Why is this here?" i
     const links = [...doc.querySelectorAll('a.why-link')];
     assert.equal(links.length, 7);
     for (const link of links) {
-      const target = link.getAttribute('href')!;
-      assert.match(target, /^#why-[0-9a-f-]{36}$/);
-      assert.equal(doc.querySelectorAll(`details.entry${target}`).length, 1, target);
+      // The link carries `?why=` for a reader without scripts, and the fragment for everyone else.
+      const [query, target] = link.getAttribute('href')!.split('#') as [string, string];
+      assert.match(query, /^\?why=[0-9a-f-]{36}$/);
+      assert.equal(query.slice(5), target.slice(4));
+      assert.match(`#${target}`, /^#why-[0-9a-f-]{36}$/);
+      assert.equal(doc.querySelectorAll(`details.entry#${target}`).length, 1, target);
+      assert.equal(doc.querySelectorAll('details.why-group[open], details.entry[open]').length, 0, 'closed by default: the phone stays short');
       assert.match(link.getAttribute('aria-label')!, /^Why is this here\? Brief \d$/);
     }
     // Leads carry their own: the index has the briefs only, in the edition's section order.
@@ -296,4 +303,88 @@ test('an imported edition keeps today\'s markup and its slots, and still drops e
     assert.ok(kept.includes(part) || normal(html).includes(part), part);
   assert.equal(dom(kept, d => d.querySelectorAll('article.story').length), dom(html, d => d.querySelectorAll('article.story').length));
   assert.equal(sanitizeEditionHtml('<div dir="rtl" style="x" onclick="y()" id="main">t</div><!--x--><!--lf:why:not-an-id--><a href="#a b">z</a>'), '<div>t</div><a>z</a>');
+});
+
+test('"Why?" without scripts: ?why= renders that entry and its group open, and nothing else', async () => {
+  const a = await signedIn(t, 'Edition why open', { enrich: enrichFor(models.url) });
+  const row = await storeEdition(a.workspaceId, '2026-12-18', renderEdition(input()), traceOf);
+  const body = await a.browser.get(`/editions/${row}?why=${id(4)}`);
+  dom(body, doc => {
+    const open = [...doc.querySelectorAll('details.why-group[open], details.entry[open]')];
+    assert.deepEqual(open.map(e => e.className + (e.id ? `#${e.id}` : '')), ['why-group', `entry#why-${id(4)}`]);
+    assert.match(open[0]!.querySelector('summary')!.textContent!, /^Science/, 'the group the story is in');
+    assert.ok(doc.querySelector(`#why-${id(4)} .why__panel`), 'its panel is in the page');
+  });
+  for (const bad of ['nope', '../../x', id(77), `${id(4)}%22%3E`]) {
+    const page = await a.browser.get(`/editions/${row}?why=${bad}`);
+    assert.equal(dom(page, d => d.querySelectorAll('details.why-group[open], details.entry[open]').length), 0, bad);
+  }
+});
+
+test('an empty edition links to Today on the page and not in the feed; the opening has no dangling label', async () => {
+  const empty = renderEdition(input({ leads: [], sections: [], social: undefined, storyCount: 0, leftOut: undefined }));
+  const a = await signedIn(t, 'Edition empty page', { enrich: enrichFor(models.url) });
+  const row = await storeEdition(a.workspaceId, '2026-12-03', empty, { stories: [], sectionOrder: [] });
+  dom(await a.browser.get(`/editions/${row}`), doc => {
+    assert.equal(doc.querySelector('.edition__empty a.btn')!.getAttribute('href'), '/today');
+    assert.equal(doc.querySelectorAll('.edition__empty a').length, 1);
+  });
+  assert.ok(!forFeed(empty).includes('<a '), 'no web-only link in the feed');
+  assert.doesNotMatch(forFeed(empty), /<!--lf:/);
+  // Every aria-labelledby points at an id that is there, with and without a summary.
+  for (const html of [renderEdition(input()), renderEdition(input({ social: undefined })), empty]) {
+    dom(html, doc => {
+      for (const el of doc.querySelectorAll('[aria-labelledby]')) assert.ok(doc.getElementById(el.getAttribute('aria-labelledby')!), `${el.tagName} ${el.getAttribute('aria-labelledby')}`);
+    });
+  }
+  assert.equal(dom(renderEdition(input({ social: undefined })), d => d.querySelector('.opening')!.tagName), 'DIV', 'no summary: no section to name');
+});
+
+test('a lead without reactions is solo; "1 lead" is singular; the build time is in words, 24-hour, in the reader\'s zone', async () => {
+  assert.ok(dom(renderLead(lead(1), 'editorial', true), d => !d.querySelector('article')!.classList.contains('lead--solo')));
+  assert.ok(dom(renderLead(lead(2, { reactions: [] }), 'editorial', true), d => d.querySelector('article')!.classList.contains('lead--solo')));
+  const a = await signedIn(t, 'Edition built time', { enrich: enrichFor(models.url) });
+  const social = { builtAt: '2026-12-18T22:30:00.000Z', counts: { posts: 4, matched: 2 }, clusters: [], topics: [], feeds: [], errors: [], settings: {}, usage: {} };
+  const row = await storeEdition(a.workspaceId, '2026-12-18', renderEdition(input()), { ...traceOf, stories: [stories[0]!], social });
+  const page = await a.browser.get(`/editions/${row}`);
+  const text = dom(page, d => d.querySelector('details.trace')!.textContent!.replace(/\s+/g, ' '));
+  assert.match(text, /Built Friday 18 December 2026, 22:30 UTC/);
+  assert.doesNotMatch(page, /2026-12-18T22:30/);
+  assert.match(dom(page, d => d.querySelector('.dateline__stats')!.textContent!), /^Built \d\d:\d\d \w+$/);
+  const list = await a.browser.get('/editions');
+  assert.match(list, /1 lead</);
+  assert.doesNotMatch(list, /1 leads/);
+  assert.match(list, /Built <time datetime="[^"]+">\w+ \d+ \w+ \d{4}, \d\d:\d\d/);
+});
+
+test('the word budget does not count the labels of folded briefs', () => {
+  const sections = Array.from({ length: 7 }, (_, i) => ({ name: `Section ${i}`, isHn: false, omittedCount: 0, briefs: [1, 2, 3, 4, 5].map(n => brief(100 * (i + 1) + n)) }));
+  const html = renderEdition(input({ leads: [], sections, social: undefined }));
+  assert.equal((html.match(/class="more-briefs"/g) ?? []).length, 7);
+  const labels = (html.match(/<details class="more-briefs"><summary>[\s\S]*?<\/summary>/g) ?? []).join(' ');
+  const total = renderedWords(html);
+  assert.equal(renderedWords(html.replace(/<details class="more-briefs"><summary>[\s\S]*?<\/summary>/g, '<details class="more-briefs">')), total);
+  assert.ok(labels.replace(/<[^>]*>/g, ' ').trim().split(/\s+/).length >= 28, 'seven labels of at least four words');
+});
+
+test('the email\'s "Why is this here?" links resolve to an element on the web edition (#22)', async () => {
+  const data = input();
+  const editionUrl = 'http://127.0.0.1:47801/editions/00000000-0000-4000-8000-0000000000e1';
+  const mail = renderEditionEmail({ editionId: 'e1', day: data.day, title: null, data, editionUrl,
+    unsubscribeUrl: 'http://127.0.0.1:47801/unsubscribe/edition/token.sig', settingsUrl: 'http://127.0.0.1:47801/settings/edition#edition-mail' });
+  const anchors = dom(mail.html, d => [...d.querySelectorAll('a')].filter(a => a.textContent === 'Why is this here?').map(a => a.getAttribute('href')!));
+  assert.ok(anchors.length >= 4, `the email links ${anchors.length} stories to the web`);
+  assert.ok(anchors.every(h => h.startsWith(`${editionUrl}#story-`)), 'the anchor scheme is story-<id>');
+  const a = await signedIn(t, 'Edition mail anchors', { enrich: enrichFor(models.url) });
+  const row = await storeEdition(a.workspaceId, '2026-12-18', renderEdition(data), traceOf);
+  const page = await a.browser.get(`/editions/${row}`);
+  dom(page, doc => {
+    for (const href of anchors) {
+      const target = doc.getElementById(href.split('#')[1]!);
+      assert.ok(target, `${href} resolves on the web edition`);
+      assert.ok(target.matches('article.story, li.brief'), `${href} is a story`);
+    }
+    // A brief inside a folded tail is still in the page (the script opens its disclosure; a wide screen shows it).
+    assert.ok(doc.querySelector(`details.more-briefs li#story-${id(7)}`), 'a folded brief is a target too');
+  });
 });

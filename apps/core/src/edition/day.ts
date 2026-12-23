@@ -31,3 +31,18 @@ export function editionName(kind: string, period: string, storedTitle: string | 
   if (kind === 'daily' && parse(period)) return `Daily edition, ${dayInWords(period)}`;
   return storedTitle ?? `${kind} ${period}`;
 }
+
+/** "22:45 UTC": a 24-hour time in a zone. */
+export function timeInZone(value: Date | string, zone: string): string {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '';
+  return new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' }).format(date);
+}
+
+/** "Friday 18 December 2026, 22:45 UTC": a moment, in the reader's zone, in the same style as the edition's day. */
+export function momentInWords(value: Date | string, zone: string): string {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '';
+  const day = new Intl.DateTimeFormat('en-GB', { timeZone: zone, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(date).replace(',', '');
+  return `${day}, ${timeInZone(date, zone)}`;
+}

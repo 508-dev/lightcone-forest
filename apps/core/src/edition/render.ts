@@ -113,6 +113,8 @@ export const EDITION_MARKUP = '<!--lf:edition:2-->';
 export const whyMarker = (itemId: string): string => /^[0-9a-f-]{36}$/.test(itemId) ? `<!--lf:why:${itemId}-->` : '';
 export const whyLinkMarker = (itemId: string): string => /^[0-9a-f-]{36}$/.test(itemId) ? `<!--lf:why-link:${itemId}-->` : '';
 export const WHY_INDEX_MARKER = '<!--lf:why-index-->';
+/** Where the web page puts its link to Today, in an edition with nothing in it. */
+export const TODAY_MARKER = '<!--lf:today-->';
 
 const dirAuto = ' dir="auto"';
 const SEP = '<span class="sep"> · </span>';
@@ -224,7 +226,7 @@ export function renderLead(lead: LeadStory, style: 'editorial' | 'bullets', show
   const also = alsoCovered(lead);
   const link = safeHref(lead.url, safeHref(lead.discussionUrl, ''));
   const out: string[] = [];
-  out.push(`<article class="story ${variant === 'short' ? 'story--short' : `lead${variant === 'splash' ? ' story--splash' : ''}`}"${id ? ` id="${id}"` : ''}${titleId ? ` aria-labelledby="${titleId}"` : ''}>`);
+  out.push(`<article class="story ${variant === 'short' ? 'story--short' : `lead${variant === 'splash' ? ' story--splash' : ''}${lead.reactions?.length ? '' : ' lead--solo'}`}"${id ? ` id="${id}"` : ''}${titleId ? ` aria-labelledby="${titleId}"` : ''}>`);
   out.push('<div class="story__head">');
   if (kicker || cover) out.push(`<p class="kicker">${kicker ? `<span>${escapeHtml(kicker)}</span>` : ''}${kicker && cover ? ' ' : ''}${cover}</p>`);
   out.push(`<h3 class="story__title"${titleId ? ` id="${titleId}"` : ''}>${link
@@ -304,9 +306,11 @@ export function renderBrief(brief: BriefStory): string {
 
 /** Counts only generated, escaped HTML; never used to sanitize source HTML. */
 export function renderedWords(html: string): number {
-  // The contents box, the colophon (the tally, the models) and the empty-edition note are furniture, not reading: they don't
-  // count against the word budget or the reading time.
-  return countWords(html.replace(/<nav class="inside"[\s\S]*?<\/nav>/g, ' ').replace(/<section class="colophon"[\s\S]*?<\/section>/g, ' ').replace(/<p class="edition__empty">[\s\S]*?<\/p>/g, ' ').replace(/<[^>]*>/g, ' '));
+  // The contents box, the colophon (the tally, the models), the empty-edition note and the labels of folded
+  // briefs ("3 more stories in Science") are furniture, not reading: they don't count against the word budget
+  // or the reading time. (The folded briefs themselves do.)
+  return countWords(html.replace(/<nav class="inside"[\s\S]*?<\/nav>/g, ' ').replace(/<section class="colophon"[\s\S]*?<\/section>/g, ' ')
+    .replace(/<div class="edition__empty">[\s\S]*?<\/div>/g, ' ').replace(/<details class="more-briefs"><summary>[\s\S]*?<\/summary>/g, ' ').replace(/<[^>]*>/g, ' '));
 }
 
 const slug = (name: string) => name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'section';
@@ -416,9 +420,11 @@ export function renderEdition(input: EditionRenderInput): string {
   const topics = input.social?.topics.length ?? 0;
   const summary = input.social?.summary;
   const hasAnything = input.leads.length || groups.length || topics;
-  out.push(`<section class="opening" aria-labelledby="open-h">${summary ? `<div><h2 id="open-h" class="label">At a glance</h2><p class="opening__text"${dirAuto}>${escapeHtml(summary)}</p></div>` : ''}` +
+  // The opening is named by "At a glance" when there is one; without a summary it is only the contents box.
+  if (summary) out.push(`<section class="opening" aria-labelledby="open-h"><div><h2 id="open-h" class="label">At a glance</h2><p class="opening__text"${dirAuto}>${escapeHtml(summary)}</p></div>` +
     `${hasAnything ? renderContents(input, groups, topics) : ''}</section>`);
-  if (!hasAnything) out.push('<p class="edition__empty">No stories made this edition. Nothing was ready to show: look at Today to see how each step of the run went.</p>');
+  else if (hasAnything) out.push(`<div class="opening">${renderContents(input, groups, topics)}</div>`);
+  if (!hasAnything) out.push(`<div class="edition__empty"><p>No stories made this edition. Nothing was ready to show.</p>${TODAY_MARKER}</div>`);
 
   out.push(renderLeads(input.leads, input));
   if (topics) out.push(renderTopics(input.social!.topics));

@@ -158,6 +158,7 @@ async function discoverDynamicRoutes(
   let latestEditionId = '';
   let emptyEditionId = '';
   let legacyEditionId = '';
+  let whyHref = '';
   let feedbackPath = '';
   let sourceUnsubscribePath = '';
   let socialDisconnectPath = '';
@@ -175,6 +176,7 @@ async function discoverDynamicRoutes(
     if (latestEditionId) {
       const editionHtml = await fetchPageHtml(baseUrl, `/editions/${latestEditionId}`, reader);
       feedbackPath = extractFeedbackPath(editionHtml);
+      whyHref = /class="why-link" href="(\?why=[0-9a-f-]{36}#why-[0-9a-f-]{36})"/.exec(editionHtml)?.[1] ?? '';
     }
     const sourcesHtml = await fetchPageHtml(baseUrl, '/sources', reader);
     sourceUnsubscribePath = /href="(\/sources\/[0-9a-f-]{36}\/unsubscribe)"/.exec(sourcesHtml)?.[1] ?? '';
@@ -202,6 +204,7 @@ async function discoverDynamicRoutes(
     latestEditionId,
     emptyEditionId,
     legacyEditionId,
+    whyHref,
     feedbackPath,
     runningRunProgressPath,
     sourceUnsubscribePath,
@@ -398,6 +401,16 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
       await ff.navigate(context, `${originUrl.origin}${path}`);
       if (jsEnabled && target.prepareJs) {
         await ff.evaluate(context, target.prepareJs);
+      }
+
+      if (jsEnabled && target.expectInView) {
+        await ff.setViewport(context, widths[0]!, 900, 1);
+        // Scripts get a moment to open and scroll; the page without scripts is already where it will be.
+        await new Promise(resolve => setTimeout(resolve, 300));
+        const inView = await ff.value<boolean | string>(context, `(() => { const el = document.querySelector(${JSON.stringify(target.expectInView)});
+          if (!el) return 'missing'; const r = el.getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.top < window.innerHeight; })()`);
+        if (inView !== true) problems.push({ page: target.page, state: stateSlug, scheme, js: jsEnabled,
+          issue: inView === 'missing' ? `${target.expectInView} is not on the page` : `${target.expectInView} is not on the first screen after following the link` });
       }
 
       if (jsEnabled && target.audit !== false) {
