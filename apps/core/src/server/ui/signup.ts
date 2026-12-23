@@ -264,7 +264,7 @@ export function publicSignupRoutes(app: Hono<UiEnv>, ctx: UiContext, scryptLimit
       const errors = { email: 'Enter a valid email address.' };
       return c.html(narrowPage('Forgot password', html`${notices({ errors })}
         <form method="post" action="/forgot-password"><input type="hidden" name="csrf" value="${fresh}">
-        <div class="field"><label for="email">Email</label><input id="email" name="email" type="email" required maxlength="320" value="${email.slice(0, 320)}">
+        <div class="field"><label for="email">Email</label><input id="email" name="email" type="email" required maxlength="320" value="${email.slice(0, 320)}" ${invalid('email', errors)}>
         ${fieldError('email', errors)}</div><button class="btn btn--primary">Send reset link</button></form>`));
     }
     await enqueueSignupRequest(db, 'password-reset', email);
@@ -366,7 +366,7 @@ export function publicSignupRoutes(app: Hono<UiEnv>, ctx: UiContext, scryptLimit
       const errors = { email: 'Enter a valid email address.' };
       return c.html(narrowPage('Resend verification email', html`${notices({ errors })}
         <form method="post" action="/verify/resend"><input type="hidden" name="csrf" value="${fresh}">
-        <div class="field"><label for="email">Email</label><input id="email" name="email" type="email" required maxlength="320" value="${email.slice(0, 320)}">
+        <div class="field"><label for="email">Email</label><input id="email" name="email" type="email" required maxlength="320" value="${email.slice(0, 320)}" ${invalid('email', errors)}>
         ${fieldError('email', errors)}</div><button class="btn btn--primary">Resend verification email</button></form>`));
     }
     await enqueueSignupRequest(db, 'verify-resend', email);

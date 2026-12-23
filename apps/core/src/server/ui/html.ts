@@ -90,7 +90,8 @@ export function page(title: string, body: Html, session?: Session, refresh = fal
       : session && /^(?:\/sources)?\/(?:devices|feed-reader)\/[^/]+\/revoke/.test(path)
         ? html`<nav aria-label="Sources"><a href="/sources">All sources</a></nav>`
         : html``;
-  return html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark">${raw(robots)}<script type="module" src="/static/app.js"></script><meta name="viewport" content="width=device-width, initial-scale=1">${refresh?html`<noscript><meta http-equiv="refresh" content="5"></noscript>`:html``}<title>${title} · Lightcone Forest</title><link rel="stylesheet" href="${stylesheetHref}"></head><body><a class="skip" href="#main">Skip to content</a><div class="sheet"><header class="top${own ? ' top--bare' : ''}">${own ? html`` : html`<a class="brand" href="/today">${raw(LOGO)}<span>Lightcone Forest</span></a>`}${session ? nav(session) : html``}</header><p id="live-status" class="sr" role="status" aria-live="polite" aria-atomic="true"></p><main id="main" tabindex="-1"${layout === 'narrow' ? raw(' class="page--narrow"') : raw('')}>${own ? html`` : html`<h1 class="page-title">${title}</h1>`}${back}${body}</main><footer class="foot"><p>Your sources. Your edition.</p></footer></div></body></html>`.value;
+  const saved = /<div class="notice notice--ok"[^>]*>([\s\S]*?)<\/div>/.exec(body.value)?.[1]?.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim() ?? '';
+  return html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark">${raw(robots)}<script type="module" src="/static/app.js"></script><meta name="viewport" content="width=device-width, initial-scale=1">${refresh?html`<noscript><meta http-equiv="refresh" content="5"></noscript>`:html``}<title>${title} · Lightcone Forest</title><link rel="stylesheet" href="${stylesheetHref}"></head><body><a class="skip" href="#main">Skip to content</a><div class="sheet"><header class="top${own ? ' top--bare' : ''}">${own ? html`` : html`<a class="brand" href="/today">${raw(LOGO)}<span>Lightcone Forest</span></a>`}${session ? nav(session) : html``}</header><p id="live-status" class="sr" role="status" aria-live="polite" aria-atomic="true">${saved ? raw(saved) : ''}</p><main id="main" tabindex="-1"${layout === 'narrow' ? raw(' class="page--narrow"') : raw('')}>${own ? html`` : html`<h1 class="page-title">${title}</h1>`}${back}${body}</main><footer class="foot"><p>Your sources. Your edition.</p></footer></div></body></html>`.value;
 }
 
 const NOTICE_KINDS = { info: 'info', ok: 'ok', warn: 'warn', err: 'err' } as const;
@@ -101,13 +102,15 @@ export function callout(kind: keyof typeof NOTICE_KINDS, body: Html, role?: 'sta
 /** Saved confirmation and the form-level error summary, from the flash. */
 export function notices(flash: Flash): Html {
   const errors = Object.entries(flash.errors ?? {});
-  return html`${flash.message ? callout('ok', html`<p>${flash.message}</p>`, 'status') : html``}
+  return html`${flash.message ? callout('ok', html`<p>${flash.message}</p>`) : html``}
     ${errors.length ? html`<section class="notice notice--err" role="alert" aria-labelledby="error-heading"><h2 id="error-heading">Please check the form</h2><ul>${join(errors.map(([field, message]) => html`<li><a href="#${field}">${message}</a></li>`))}</ul></section>` : html``}`;
 }
-/** aria-invalid and aria-describedby for a control. Pass the hint's id so one attribute lists the error and the hint. */
-export function invalid(id: string, errors: Record<string, string> = {}, hintId?: string): Html {
-  if (errors[id]) return html`aria-invalid="true" aria-describedby="${id}-error${hintId ? ` ${hintId}` : ''}"`;
-  return hintId ? html`aria-describedby="${hintId}"` : html``;
+/** aria-invalid and aria-describedby for a control. Pass the hint's id or ids so one attribute lists the error and every hint. */
+export function invalid(id: string, errors: Record<string, string> = {}, hintIds?: string | readonly string[]): Html {
+  const hints = hintIds === undefined ? [] : (typeof hintIds === 'string' ? [hintIds] : [...hintIds]);
+  const ids = errors[id] ? [`${id}-error`, ...hints] : hints;
+  const invalidAttr = errors[id] ? html`aria-invalid="true"` : html``;
+  return html`${invalidAttr}${ids.length ? html`${invalidAttr.value ? ' ' : ''}aria-describedby="${ids.join(' ')}"` : html``}`;
 }
 export function fieldError(id: string, errors: Record<string, string> = {}): Html {
   return errors[id] ? html`<p class="field__error" id="${id}-error">${errors[id]}</p>` : html``;

@@ -130,7 +130,7 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
     const editionMail = await ctx.actions.editionMailSettings(session);
     return c.html(page('Edition settings',html`${settingsSubnav(session, 'edition', { readerSchedules, usage: !!usage })}${notices(flash)}
       <form class="manage-form" id="edition-top" data-swap="#main" method="post" action="/settings/edition">${hiddenCsrf(session)}
-      <fieldset><legend>Length</legend>${field('edition.word_budget')}${field('edition.min_leads')}${field('edition.max_leads')}<p class="hint">A tight budget may produce fewer leads than the minimum.</p></fieldset>
+      <fieldset><legend>Length</legend>${field('edition.word_budget')}${field('edition.min_leads')}${field('edition.max_leads')}<p class="small muted">A tight budget may produce fewer leads than the minimum.</p></fieldset>
       <fieldset><legend>Style</legend>${field('edition.style')}${field('edition.show_theme_links')}</fieldset>
       <fieldset id="edition.section_weights"><legend>Sections</legend>
       <input type="hidden" name="edition.section_order" value="${JSON.stringify(sections)}">
@@ -146,13 +146,13 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       <fieldset id="social.feed_weights"><legend>Social signals</legend>
       <p>Bluesky and Mastodon posts from the people you follow add reactions to stories, a few topics and a summary paragraph. Switching a network off keeps fetching its posts but leaves them out of the edition.</p>
       ${field('social.bluesky')}${field('social.mastodon')}${field('edition.summary')}${field('edition.summary_words')}${field('edition.social_topics_max')}${field('scoring.social')}
-      ${feeds.length?html`<h3>Feed weights</h3><ul class="manage-list">${join(feeds.map((f,i)=>html`<li class="manage-row">
+      ${feeds.length?html`<h2 class="manage-subhead">Feed weights</h2><ul class="manage-list">${join(feeds.map((f,i)=>html`<li class="manage-row">
         <div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${f.title}</span></div><div class="manage-row__value"><span>${f.network==='bluesky'?'Bluesky':'Mastodon'}</span><span>${f.kind}</span></div></div>
         <div class="manage-row__actions"><div class="field"><label for="feed-weight-${i}">Weight for ${f.title}</label><input id="feed-weight-${i}" name="feedweight:${f.id}" type="number" min="0" max="10" step="any" placeholder="${(values['social.feed_kind_weights'] as Record<string,number>)[f.kind] ?? DEFAULT_FEED_WEIGHTS[f.kind as keyof typeof DEFAULT_FEED_WEIGHTS] ?? 0}" value="${flash.values?.[`feedweight:${f.id}`] ?? feedWeights[f.id] ?? ''}" ${invalid(`feed-weight-${i}`,errors)}>${fieldError(`feed-weight-${i}`,errors)}</div>${resetButton(`feed:${f.id}`,`weight for ${f.title}`,feedWeights[f.id]!==undefined)}</div>
-      </li>`))}</ul><p class="hint">Leave a weight empty to use the default for its kind of feed. 0 leaves the feed out.</p>`:html`<p>No Bluesky or Mastodon feeds yet. <a href="/sources/social">Connect an account on Social.</a></p>`}
+      </li>`))}</ul><p class="small muted">Leave a weight empty to use the default for its kind of feed. 0 leaves the feed out.</p>`:html`<p>No Bluesky or Mastodon feeds yet. <a href="/sources/social">Connect an account on Social.</a></p>`}
       ${fieldError('social.feed_weights',errors)}
       <fieldset id="social.feed_kind_weights"><legend>Default weight by kind of feed</legend><div class="manage-list">${join(Object.entries(values['social.feed_kind_weights'] as Record<string,number>).map(([kind,weight])=>html`<div class="manage-row"><div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${KIND_LABELS[kind] ?? kind}</span></div></div><div class="manage-row__actions"><div class="field"><label for="kindweight-${kind}">${KIND_LABELS[kind] ?? kind} weight</label><input id="kindweight-${kind}" name="kindweight:${kind}" type="number" min="0" max="10" step="any" required value="${weight}" ${invalid('social.feed_kind_weights',errors)}></div></div></div>`))}</div>${fieldError('social.feed_kind_weights',errors)}
-      <p class="hint">A feed without its own weight uses the weight for its kind. These travel in a filter file; per-feed weights do not.</p></fieldset>
+      <p class="small muted">A feed without its own weight uses the weight for its kind. These travel in a filter file; per-feed weights do not.</p></fieldset>
       <details class="disclosure" ${Object.keys(errors).some(k=>k.startsWith('social.'))?html`open`:html``}><summary>Matching (advanced)</summary>
       ${join(['social.match_threshold','social.match_band','social.cluster_threshold','social.min_cluster_authors','social.mute_threshold','social.text_mute_threshold'].map(field))}
       <p>Posts at or above the match threshold are matched to a story by meaning; posts within the band below it are matched only if the model agrees. A topic at least as close as the mute closeness to a muted topic is hidden; raise it to hide less. Mutes imported from a filter file have only a title, so they use the imported mute closeness instead.</p></details>

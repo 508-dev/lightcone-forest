@@ -87,3 +87,5 @@
 .manage-proposal h3 { font-family: var(--font-text); font-size: var(--fs-h3); }
 .manage-flags { padding-inline-start: 1.25em; list-style: disc; color: var(--muted); font-size: var(--fs-meta); }
 .manage-row__more > h4 { margin-block-start: var(--s-4); }
+
+.manage-subhead { font-family: var(--font-text); font-size: var(--fs-label); font-weight: 700; font-variant-caps: all-small-caps; letter-spacing: 0.14em; margin-block: var(--s-5) var(--s-2); }

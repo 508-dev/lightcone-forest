@@ -93,7 +93,7 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
       <div class="field"><label for="email">Email</label><input type="email" id="email" name="email" autocomplete="username" required maxlength="320" ${invalid('email', failed ? {email: failed} : {})}>${fieldError('email', failed ? {email: failed} : {})}</div>
       <div class="field"><label for="password">Password</label><input type="password" id="password" name="password" autocomplete="current-password" required maxlength="256" ${invalid('password', failed ? {password: failed} : {})}>${fieldError('password', failed ? {password: failed} : {})}</div>
       <div class="actions"><button class="btn btn--primary">Sign in</button></div></form>
-      ${mail.config ? html`<p class="hint"><a href="/forgot-password">Forgot your password?</a></p>` : html`<p class="hint">Need a setup or reset link? Ask your administrator.</p>`}
+      ${mail.config ? html`<p class="small muted"><a href="/forgot-password">Forgot your password?</a></p>` : html`<p class="small muted">Need a setup or reset link? Ask your administrator.</p>`}
       ${signupLink}`, undefined, false, 'narrow'));
   });
   app.post('/login', async c => {

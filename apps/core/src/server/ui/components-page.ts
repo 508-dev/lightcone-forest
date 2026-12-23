@@ -21,11 +21,11 @@ const SWATCHES: ReadonlyArray<readonly [string, string]> = [
 const group = (id: string, title: string, intro: string, body: Html): Html =>
   html`<section class="section" id="${id}" aria-labelledby="${id}-h"><h2 id="${id}-h">${title}</h2><p class="lede spec__intro">${intro}</p>${body}</section>`;
 const spec = (name: string, note: string, body: Html): Html =>
-  html`<div class="spec"><h3 class="spec__name">${name}</h3><p class="hint">${note}</p><div class="spec__body">${body}</div></div>`;
+  html`<div class="spec"><h3 class="spec__name">${name}</h3><p class="small muted">${note}</p><div class="spec__body">${body}</div></div>`;
 
 function swatches(): Html {
   return html`<ul class="swatches">${join(SWATCHES.map(([token, use]) =>
-    html`<li><span class="swatch swatch--${token}" aria-hidden="true"></span><span><code>--${token}</code> <span class="hint">${use}</span></span></li>`))}</ul>`;
+    html`<li><span class="swatch swatch--${token}" aria-hidden="true"></span><span><code>--${token}</code> <span class="small muted">${use}</span></span></li>`))}</ul>`;
 }
 
 function buttons(): Html {
@@ -35,7 +35,7 @@ function buttons(): Html {
       <button type="button" class="btn">Add feed</button>
       <button type="button" class="btn btn--text">Reset to default</button>
       <button type="button" class="btn btn--danger">Disconnect Bluesky</button></div>
-      <p class="hint">Left to right: primary, secondary, text (utility), danger.</p>`)}
+      <p class="small muted">Left to right: primary, secondary, text (utility), danger.</p>`)}
     ${spec('Button states', 'Disabled stays readable; busy shows a pulsing dot and the muted colour. The focus ring is 3 px and offset 3 px.', html`
       <div class="actions"><button type="button" class="btn btn--primary" disabled>Make yesterday's edition</button>
       <button type="button" class="btn btn--primary" aria-busy="true">Building</button>
@@ -57,7 +57,7 @@ function feedback(): Html {
     ${spec('Pressed and busy', 'After a vote the script sets aria-pressed (a tick, a green wash, heavier weight, and "Undo" added to the words). aria-busy mutes the colour while the request is out. Neither uses opacity.', html`
       <p class="votes"><a class="vote" role="button" aria-pressed="true" href="#feedback" aria-label="${label('Like')}">Like · Undo</a><span class="sep"> · </span><a class="vote vote--less" role="button" aria-pressed="false" href="#feedback" aria-label="${label('Less like this')}">Less like this</a></p>
       <p class="votes"><a class="vote" role="button" aria-pressed="false" aria-busy="true" href="#feedback" aria-label="${label('Like')}">Like</a><span class="sep"> · </span><a class="vote vote--less is-focus" role="button" aria-pressed="false" href="#feedback" aria-label="${label('Less like this')}">Less like this</a></p>
-      <p class="hint">Second row: the first is busy, the second shows focus.</p>`)}
+      <p class="small muted">Second row: the first is busy, the second shows focus.</p>`)}
     ${spec('Topic feedback', 'Social topics add a third control: mute.', html`
       <p class="votes"><a class="vote" href="#feedback" aria-label="Like: Winter ferry timetable changes">Like</a><span class="sep"> · </span><a class="vote vote--less" href="#feedback" aria-label="Less like this: Winter ferry timetable changes">Less like this</a><span class="sep"> · </span><a class="vote vote--mute" href="#feedback" aria-label="Mute this topic: Winter ferry timetable changes">Mute this topic</a></p>`)}
     ${spec('Theme tuning', 'Themes sit inside a disclosure, so a story shows two controls, never eight.', html`
