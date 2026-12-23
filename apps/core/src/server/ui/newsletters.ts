@@ -9,7 +9,7 @@ import { forwardingBlock } from './forwarding.ts';
 import { workspaceZone } from './time.ts';
 export function newsletterSection(settings:MailSettings|null,session:Session,secrets:boolean,python:boolean,errors?:Record<string,string>,forwarding?:Html) {
   const connectionTitle = forwarding ? 'Or connect a mailbox' : 'Mailbox connection';
-  return html`<section class="section" id="newsletters" aria-labelledby="newsletters-heading"><h2 id="newsletters-heading">Email newsletters</h2>
+  return html`<section class="section" id="newsletters" aria-labelledby="newsletters-heading"><h2 id="newsletters-heading">Delivery methods</h2>
     ${forwarding??html``}
     <h3>${connectionTitle}</h3>
     <p>${settings?'Connected. Fetch newsletters from Today.':'Connect a mailbox or a folder for your newsletters.'} Nothing is fetched until you ask.</p>

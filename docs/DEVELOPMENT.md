@@ -242,10 +242,21 @@ changing it under Account, signs out every other session.
   mode: existing enrichments only, no fetches or model calls, nothing saved,
   and links shown as plain text.
 
-- **Connected devices:** lists your API tokens (name, scopes, created, last
-  used, revoked). "Add a device" creates an ingest-only token for the browser
-  extension and shows it once; only its hash is stored. "Revoke" asks for
-  confirmation, then the token stops working (nothing is deleted).
+- **Social and newsletters:** under **Sources**, `Social` lists the connected
+  Bluesky and Mastodon accounts and their feeds as compact rows, with connection
+  forms folded under "Connect an account". `Newsletters` holds the forwarding
+  address and its recent messages, and the mailbox connection under "Change
+  mailbox connection". Both pages show their own saved notices and errors.
+- **Connected devices and feed reader:** under **Sources**, `Devices` lists your
+  API tokens (name, scopes, created, last used, revoked). "Add a device" creates
+  an ingest-only token for the browser extension and shows it once; only its
+  hash is stored. "Revoke" asks for confirmation, then the token stops working
+  (nothing is deleted). `Feed reader` creates and revokes Atom and JSON Feed
+  links the same way.
+- **Forms:** every field has a visible label. Help text and inline errors are
+  tied to their field with `aria-describedby`, a form with errors starts with a
+  summary that links to each field, and a successful save says so in the page's
+  polite live region. Invalid input is described in plain words.
 
 ### Scripts and other non-browser clients
 
