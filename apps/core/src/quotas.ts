@@ -321,7 +321,7 @@ export async function checkSocialAccountAllowed(db: Kysely<Database>, workspaceI
     where workspace_id = ${workspaceId} and disconnected_at is null`.execute(db)).rows[0]?.n ?? 0);
   if (active >= quota.limits.social_accounts) {
     throw new QuotaError('social_accounts',
-      `You've reached your plan's limit of ${quota.limits.social_accounts} connected social accounts. Disconnect one on Sources & feeds, or ask the operator to change your plan.`);
+      `You've reached your plan's limit of ${quota.limits.social_accounts} connected social accounts. Disconnect one in Sources → Social, or ask the operator to change your plan.`);
   }
 }
 

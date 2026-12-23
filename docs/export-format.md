@@ -27,7 +27,7 @@ connected-account feeds never appear in an export. Captures from a workspace-own
 (for example Reddit captures or a personal feed) are attributed by device name when it matches an API
 token; captures attributed to another member's device are left out, and unattributed workspace
 captures are included. Active topic mutes are shared workspace filter state (all members see them on
-Edition settings), so they appear in every member's `filter.json`; `votes.json` still contains only
+the Edition page), so they appear in every member's `filter.json`; `votes.json` still contains only
 the exporting member's own mute events and other votes.
 
 ## Files
@@ -93,7 +93,7 @@ Import an export** restore into one workspace:
 
 ## What import does not restore
 
-- Connected devices, API tokens, sessions, login identity and account profile.
+- Devices, API tokens, sessions, login identity and account profile.
 - Social credentials and feeds, and the mailbox connection's password: credentials never leave the
   original server, so those connections stay unconfigured.
 - Captured items, newsletter items, social post items and personal feed items (the export includes

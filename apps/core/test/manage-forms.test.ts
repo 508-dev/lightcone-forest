@@ -62,18 +62,20 @@ test('a saved confirmation is announced through the live region, and several err
   assert.equal((afterSave.querySelector('#live-status')!.textContent ?? '').trim(), '', 'the live region starts empty');
   const savedNotice = afterSave.querySelector('.notice--ok[data-announce]');
   assert.ok(savedNotice, 'the saved notice carries data-announce');
-  assert.equal(savedNotice.getAttribute('role'), 'status');
+  assert.equal(savedNotice.getAttribute('role'), null, 'the visible notice is not a second live region');
   assert.equal(savedNotice.getAttribute('data-announce'), 'Schedule saved.');
   assert.match(savedNotice.textContent ?? '', /Schedule saved/);
+  assert.match(afterSave.querySelector('#live-status')?.getAttribute('role') ?? '', /status/);
   const appJs = await readFile(new URL('../src/server/ui/app.js', import.meta.url), 'utf8');
   assert.match(appJs, /notice--ok\[data-announce\]/);
-  assert.match(appJs, /savedNotice\.focus/);
-  assert.match(appJs, /announce\(text\)/);
+  assert.match(appJs, /setTimeout\(\(\) => announce\(text\), 100\)/);
+  assert.doesNotMatch(appJs, /savedNotice\.focus/);
+  assert.doesNotMatch(appJs, /savedNotice\.setAttribute\('tabindex'/);
 
   const bad = await reader.browser.post('/settings/delivery/schedule', { enabled: '1', time: '25:99' }, reader.csrf);
   assert.equal(bad.status, 303);
   const afterError = new JSDOM(await reader.browser.get('/settings/delivery')).window.document;
-  assert.equal(afterError.querySelector('#time-error')?.textContent, 'Enter a time such as 06:00.');
+  assert.match(afterError.querySelector('#time-error')?.textContent ?? '', /25:99.*not a valid time.*06:00/);
   assert.equal(afterError.querySelector('#time')?.getAttribute('aria-invalid'), 'true');
   assert.match(afterError.querySelector('#time')?.getAttribute('aria-describedby') ?? '', /\btime-error\b/);
 
@@ -159,4 +161,55 @@ test('Interests only offers Back to accepted interests when an accepted interest
   const withAccepted = new JSDOM(await reader.browser.get('/settings/interests')).window.document;
   assert.match(withAccepted.querySelector('#main')?.textContent ?? '', /Local gardens/);
   assert.match(withAccepted.querySelector('#main')?.textContent ?? '', /Back to accepted interests/);
+});
+
+test('the Delivery reader-name error is tied to its field', async () => {
+  const reader = await signedIn(t, 'Manage delivery reader error', { jobsEnabled: false });
+  const response = await reader.browser.post('/settings/delivery/feed-reader', { name: '' }, reader.csrf);
+  assert.equal(response.status, 400);
+  const doc = new JSDOM(await response.text()).window.document;
+  const input = doc.querySelector('#name');
+  const error = doc.querySelector('#name-error');
+  assert.ok(input); assert.ok(error);
+  assert.equal(input.getAttribute('aria-invalid'), 'true');
+  assert.match(input.getAttribute('aria-describedby') ?? '', /\bname-error\b/);
+  assert.match(error.textContent ?? '', /Enter a reader name/);
+});
+
+test('the 503 database update page Sign out form carries its own CSRF token', async () => {
+  const reader = await signedIn(t, 'Manage 503 sign out csrf', { jobsEnabled: false });
+  await sql`update kysely_migration set name='__pending_0042_test__' where name='0042_edition_mail'`.execute(t.systemDb);
+  try {
+    const response = await reader.browser.request('/account');
+    assert.equal(response.status, 503);
+    const doc = new JSDOM(await response.text()).window.document;
+    const signOut = [...doc.querySelectorAll('form')].find(form => form.getAttribute('action') === '/logout');
+    assert.ok(signOut, 'the 503 page has a Sign out form');
+    const token = signOut.querySelector('input[name="csrf"]')?.getAttribute('value') ?? '';
+    assert.ok(token.length > 10, 'the Sign out form has a CSRF token');
+    assert.equal((await reader.browser.post('/logout', {}, '')).status, 403);
+    assert.equal((await reader.browser.post('/logout', {}, token)).status, 303);
+  } finally {
+    await sql`update kysely_migration set name='0042_edition_mail' where name='__pending_0042_test__'`.execute(t.systemDb);
+  }
+});
+
+test('management pages use plain labels for raw options and token types', async () => {
+  const reader = await signedIn(t, 'Manage plain words', { jobsEnabled: false });
+  await sql`insert into instance_setting(key,value) values ('feature.quotas','true'::jsonb)
+    on conflict (key) do update set value=excluded.value`.execute(t.systemDb);
+  await sql`update app_user set is_admin=true where id=${reader.userId}`.execute(t.systemDb);
+  const instance = new JSDOM(await reader.browser.get('/settings/instance')).window.document;
+  const options = [...instance.querySelectorAll('#instance-settings option')].map(option => option.textContent?.trim());
+  assert.ok(options.includes('Closed') && options.includes('Waitlist') && options.includes('Open'));
+  assert.ok(options.includes('Off') && options.includes('On'));
+  assert.ok(!options.includes('closed') && !options.includes('off') && !options.includes('waitlist'));
+  await reader.browser.post('/sources/devices', { name: 'Plain device' }, reader.csrf);
+  const devices = new JSDOM(await reader.browser.get('/sources/devices')).window.document;
+  assert.match(devices.body.textContent ?? '', /Browser extension/);
+  assert.doesNotMatch(devices.body.textContent ?? '', /\bingest\b/);
+  const usage = new JSDOM(await reader.browser.get('/settings/usage')).window.document;
+  assert.doesNotMatch(usage.body.textContent ?? '', /Not daily/);
+  assert.match(usage.body.textContent ?? '', /No daily reset/);
+  assert.match(usage.body.textContent ?? '', /Resets daily/);
 });

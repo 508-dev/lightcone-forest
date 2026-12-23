@@ -174,7 +174,7 @@ try {
   for (const m of article.matchAll(/<h3>([^<]+)<\/h3>\n<p>([^<]+)<\/p>/g)) log(`   topic: ${strip(m[1]!)} — ${strip(m[2]!)}`);
   log(`   "Social signals" trace section: ${/<h2>Social signals<\/h2>/.test(edition)}; non-public text anywhere on the page: ${/Between us|crowd near the pier/.test(edition)}`);
 
-  log('6. Edition settings: the Social signals fieldset');
+  log('6. Edition: the Social signals fieldset');
   const settings = (await http('/settings/edition')).text;
   await save('04-settings.html', settings);
   log(`   fieldset present: ${/<legend>Social signals<\/legend>/.test(settings)}; per-feed weights: ${(settings.match(/name="feedweight:/g) ?? []).length}`);

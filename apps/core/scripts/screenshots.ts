@@ -47,7 +47,7 @@ import {
   type ScreenshotManifest,
   type ScreenshotRecord,
 } from '../src/screenshots/contact-sheet.ts';
-import { AUDIT_WIDTHS, TARGET_CHECK_WIDTH, auditExpression, auditIssues, type PageAudit } from '../src/screenshots/audit.ts';
+import { AUDIT_WIDTHS, TARGET_CHECK_WIDTH, auditExpression, auditIssues, zoomAuditExpression, zoomAuditIssues, type PageAudit, type ZoomAudit } from '../src/screenshots/audit.ts';
 import { launchBidiFirefox, type BidiFirefoxSession } from '../../browser-extension/test/firefox.mjs';
 
 const USAGE = `Usage: pnpm screenshots [options]
@@ -425,6 +425,7 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
       currentAccount = account;
     };
 
+    const deliverySignatures = new Map<string, string>();
     for (const target of targets) {
       signal.throwIfAborted();
       const path = target.resolvePath(routes);
@@ -450,7 +451,24 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
         if (posted.status !== 303) throw new Error(`preparePost for ${target.page}/${target.state} returned ${posted.status}`);
       }
       await ff.setViewport(context, widths[0]!, 900, 1);
-      await ff.navigate(context, `${originUrl.origin}${path}`);
+      const [pathOnly, fragment] = path.split('#');
+      // Always navigate to the document path (not just a fragment) so a different account or flash state reloads.
+      await ff.navigate(context, `${originUrl.origin}${pathOnly}`);
+      if (jsEnabled && fragment) {
+        await ff.evaluate(context, `(() => { const el = document.getElementById(${JSON.stringify(fragment)}); if (el) el.scrollIntoView(); return true; })()`);
+      }
+      if (jsEnabled && target.page === 'settings-delivery') {
+        const signature = await ff.value<string>(context, `(() => {
+          const main = document.querySelector('#main');
+          const email = document.querySelector('#edition-mail-enabled');
+          const time = document.querySelector('#time');
+          return (main?.innerText || '') + '|checked:' + !!email?.checked + '|disabled:' + !!email?.disabled + '|time:' + (time?.value || '');
+        })()`);
+        for (const [otherState, other] of deliverySignatures) {
+          if (other === signature) problems.push({ page: target.page, state: stateSlug, scheme, js: true, issue: `Delivery state HTML is identical to ${otherState}` });
+        }
+        deliverySignatures.set(stateSlug, signature);
+      }
       if (jsEnabled && target.prepareJs) {
         await ff.evaluate(context, target.prepareJs);
       }
@@ -470,6 +488,12 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
           await ff.setViewport(context, width, 900, 1);
           const audit = await ff.value<PageAudit>(context, auditExpression(width === TARGET_CHECK_WIDTH));
           for (const issue of auditIssues(audit)) problems.push({ page: target.page, state: stateSlug, scheme, js: true, issue });
+        }
+        // The component specimen page is a catalogue of all components, not a management page.
+        if (target.page !== 'components') {
+          await ff.setViewport(context, TARGET_CHECK_WIDTH, 900, 1);
+          const zoom = await ff.value<ZoomAudit>(context, zoomAuditExpression());
+          for (const issue of zoomAuditIssues(zoom)) problems.push({ page: target.page, state: stateSlug, scheme, js: true, issue });
         }
       }
 

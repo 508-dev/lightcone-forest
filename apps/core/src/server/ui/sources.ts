@@ -126,8 +126,8 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const feedList = (items: SourceRow[]) => feedTable(items.map(r => feedRow(r, session, settings.timezone, folders, flash.errors)));
     const opmlErrors = Object.keys(flash.errors ?? {}).some(key => key === 'url' || key === 'opml');
     const hnSubscribed = rows.some(r => r.kind === 'hn' && !r.ended_at);
-    return c.html(page('Sources & feeds', html`${notices(flash)}${sourcesSubnav('sources')}
-      ${!rows.length?html`<div class="notice"><p>No feeds yet. Add a feed to start your edition, or import an OPML file.</p><p class="actions"><a class="btn btn--primary" href="#add-feed">Add a feed</a></p></div>`:html``}
+    return c.html(page('Feeds', html`${notices(flash)}${sourcesSubnav('sources')}
+      ${!rows.length?html`<div class="notice"><p>No feeds yet. Add a feed to start your edition, or import an OPML file.</p><p class="actions"><a class="btn btn--text btn--sm" href="#add-feed">Add a feed</a></p></div>`:html``}
       ${attention.length?html`<div class="notice notice--warn source-attention" role="status"><h2>${attention.length} ${attention.length===1?'feed needs':'feeds need'} attention</h2><ul>${join(attention.map(r=>html`<li><a href="#feed-${r.id}">${sourceTitle(r)}</a>: ${attentionReason(r.config)}</li>`))}</ul></div>`:html``}
       <section class="section source-quick-add" id="add-feed" aria-labelledby="add-feed-heading"><h2 id="add-feed-heading">Add a feed</h2>
       <form class="manage-inline-form" method="post" action="/sources/discover">${hiddenCsrf(session)}

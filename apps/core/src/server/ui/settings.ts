@@ -127,7 +127,7 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
     const preview=flash.previewDay ? await ctx.actions.preview(session,flash.previewDay) : undefined;
     const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
     const usage = await ctx.actions.usageView(session);
-    return c.html(page('Edition settings',html`${settingsSubnav(session, 'edition', { readerSchedules, usage: !!usage })}${notices(flash)}
+    return c.html(page('Edition',html`${settingsSubnav(session, 'edition', { readerSchedules, usage: !!usage })}${notices(flash)}
       <form class="manage-form" id="edition-top" data-swap="#main" method="post" action="/settings/edition">${hiddenCsrf(session)}
       <fieldset><legend>Length</legend>${field('edition.word_budget')}${field('edition.min_leads')}${field('edition.max_leads')}<p class="hint" id="leads-hint">A tight budget may produce fewer leads than the minimum.</p></fieldset>
       <fieldset><legend>Style</legend>${field('edition.style')}${field('edition.show_theme_links')}</fieldset>
@@ -238,7 +238,7 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
     const values=Object.fromEntries(Object.entries(form).filter(([key,value])=>typeof value==='string'&&(PAGE_KEYS.includes(key)||key.startsWith('weight:')||key.startsWith('feedweight:')))) as Record<string,string>;
     for(const key of BOOLEAN_KEYS) values[key]=formText(form,key)==='true'?'true':'false';
     if(Object.keys(errors).length) await ctx.auth.flash(session,{errors,values});
-    else await ctx.auth.flash(session,{message:reset?'Default restored.':'Edition settings saved.'});
+    else await ctx.auth.flash(session,{message:reset?'Default restored.':'Edition saved.'});
     return c.redirect('/settings/edition',303);
   });
   app.post('/settings/edition/mutes/:id/unmute',async c=>{

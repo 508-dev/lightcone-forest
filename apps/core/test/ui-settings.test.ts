@@ -36,8 +36,8 @@ test('all settings validate, persist atomically, reset, and record scoped histor
   await a.browser.post(path,values,values.csrf!);
   assert.equal(await getSetting(t.systemDb,a.workspaceId,'edition.word_budget'),1200);
   assert.equal(await getSetting(t.systemDb,b.workspaceId,'edition.word_budget'),3000);
-  page=await a.browser.get(path);assert.match(page,/Edition settings saved/);assert.match(page,/1200/);assert.match(page,/Recent changes/);
-  assert.doesNotMatch(await a.browser.get(path),/Edition settings saved/);
+  page=await a.browser.get(path);assert.match(page,/Edition saved/);assert.match(page,/1200/);assert.match(page,/Recent changes/);
+  assert.doesNotMatch(await a.browser.get(path),/Edition saved/);
   values=formValues(page,path);values.reset='edition.word_budget';await a.browser.post(path,values,values.csrf!);
   assert.equal(await getSetting(t.systemDb,a.workspaceId,'edition.word_budget'),3000);
   assert.ok((await sql`select * from setting_change where workspace_id=${a.workspaceId}`.execute(t.systemDb)).rows.length>=4);

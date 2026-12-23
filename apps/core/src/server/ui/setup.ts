@@ -46,7 +46,7 @@ export function setupPages(auth: LoginAuth, config: Config, limiter: AddressLimi
       <input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256" ${invalid('password', errors)}>${fieldError('password', errors)}</div>
       <div class="field"><label for="timezone">Time zone</label>
       <input id="timezone" name="timezone" required maxlength="64" list="zones" autocomplete="off" value="${values.timezone ?? 'UTC'}" ${values.timezone ? html`` : html`data-local-timezone`} ${invalid('timezone', errors, 'timezone-help')}>${fieldError('timezone', errors)}
-      <p class="hint" id="timezone-help">Editions follow this time zone’s days. Your browser’s zone is filled in; you can change it later under Edition settings.</p></div>
+      <p class="hint" id="timezone-help">Editions follow this time zone’s days. Your browser’s zone is filled in; you can change it later under Settings → Edition.</p></div>
       <datalist id="zones">${join(ZONES.map(zone => html`<option value="${zone}">`))}</datalist>
       ${flowActions({ primaryLabel: 'Create workspace and sign in' })}</form></div>`, undefined, false));
   });

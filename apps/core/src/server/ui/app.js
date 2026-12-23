@@ -201,15 +201,11 @@ document.addEventListener('click', async event => {
   }
 });
 
-// A redirected save: focus the notice and announce it after load, not by pre-filling the live region.
+// A redirected save is announced once through the polite live region; the visible notice has no live role and focus stays where the reader is.
 const savedNotice = document.querySelector('.notice--ok[data-announce]');
 if (savedNotice) {
   const text = savedNotice.getAttribute('data-announce') || savedNotice.textContent?.trim() || '';
-  savedNotice.setAttribute('tabindex', '-1');
-  setTimeout(() => {
-    savedNotice.focus({ preventScroll: true });
-    announce(text);
-  }, 100);
+  setTimeout(() => announce(text), 100);
 }
 
 // On a phone the navigation scrolls sideways: bring the current page into view.

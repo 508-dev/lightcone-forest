@@ -485,7 +485,7 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       return runMailbox(mailbox.settings,mailbox.password,{test:true,workspace:session.workspaceId,
         source:mailbox.source_id,coreUrl:'http://127.0.0.1'},imapDeps);
     },
-    /** What the Email newsletters section shows, or null when this instance has no inbound domain. */
+    /** What the Newsletters page shows, or null when this instance has no inbound domain. */
     async forwardingView(session:Session):Promise<ForwardingView|null> {
       const domain=inboundDomain();
       if(!domain||!forwardingEnabled())return null;

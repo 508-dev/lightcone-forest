@@ -11,7 +11,7 @@ export function newsletterHandler(db:Kysely<Database>,coreUrl:string,deps:ImapDe
     if(!mailbox) {
       // Forwarded newsletters arrive on their own, as the mail comes in; there is nothing to fetch.
       const forwarded=(await sql`select 1 from forwarding_address where workspace_id=${ctx.run.workspace_id}`.execute(db)).rows.length>0;
-      return {status:'skipped',message:forwarded?'Newsletters arrive by forwarding. Nothing to fetch.':'Connect email newsletters on Sources & feeds.'};
+      return {status:'skipped',message:forwarded?'Newsletters arrive by forwarding. Nothing to fetch.':'Connect email newsletters on Sources → Newsletters.'};
     }
     await ctx.check();
     const token=generateToken();
