@@ -16,7 +16,7 @@ import { readConfig } from '../src/config.ts';
 import { saveFeatures } from '../src/instance/features.ts';
 import { saveMailSettings } from '../src/mail/settings.ts';
 import { runMailJob } from '../src/mail/send.ts';
-import { createPlan, assignPlan, workspaceUsage } from '../src/quotas.ts';
+import { createPlan, assignPlan, workspaceUsage, checkManualBuildAllowed } from '../src/quotas.ts';
 import { PACKS } from '../src/packs/schema.ts';
 import { addPack } from '../src/packs/actions.ts';
 import { runSharedPrefetchJob } from '../src/prefetch/runner.ts';
@@ -199,7 +199,13 @@ test('hosted sequence never shows model settings or the word "model", env vars, 
     assert.equal(started.status, 303);
     const runLoc = started.headers.get('location')!;
     assert.match(runLoc, /^\/start\/first-edition\?run=/);
-    pages.push(['/start/first-edition (building)', await reader.browser.get(runLoc)]);
+    const buildingHtml = await reader.browser.get(runLoc);
+    assert.match(buildingHtml, /Gathering stories/);
+    assert.match(buildingHtml, /Summarising/);
+    assert.match(buildingHtml, /Laying out your edition/);
+    assert.doesNotMatch(buildingHtml, /Fetch Hacker News|Poll feeds|Enrich the day|Social signals|Build the edition/, 'hosted first edition hides internal pipeline step names');
+    assert.doesNotMatch(buildingHtml, /Stop after the current item/, 'hosted first edition does not offer stopping the build');
+    pages.push(['/start/first-edition (building)', buildingHtml]);
 
     // Running step with a model-related message (mutation M11): hosted readers see safe copy, not the raw log.
     const runId = new URL(runLoc, 'http://127.0.0.1').searchParams.get('run')!;
@@ -272,6 +278,8 @@ test('re-entry via /start lands on the exact next incomplete step, and unverifie
     // Step 1 requires at least one source; submitting empty stays on /start/sources with an error and has no Skip link.
     const sourcesHtml = await reader.browser.get('/start/sources');
     assert.doesNotMatch(sourcesHtml, /Skip for now/);
+    assert.match(sourcesHtml, new RegExp(`More packs \\(${PACKS.length - 3}\\)`), 'packs beyond the first three are folded');
+    assert.match(sourcesHtml, /No packs selected yet/);
     const emptySubmit = await reader.browser.post('/start/sources', {}, reader.csrf);
     assert.equal(emptySubmit.status, 303);
     assert.equal(emptySubmit.headers.get('location'), '/start/sources');
@@ -285,6 +293,7 @@ test('re-entry via /start lands on the exact next incomplete step, and unverifie
     assert.equal(pickTwo.headers.get('location'), '/start/timezone');
     const subCount = Number((await sql<{ n: number }>`select count(*)::int as n from subscription where workspace_id = ${reader.workspaceId} and ended_at is null`.execute(t.systemDb)).rows[0]!.n);
     assert.ok(subCount >= p1.feeds.length + p2.feeds.length - 2, 'both starter packs subscribed at once');
+    assert.match(await reader.browser.get('/start/sources'), /2 packs selected/, 'the sources step counts the selected packs near the primary button');
 
     // Leave mid-way after Step 1 -> /start lands on Step 2 (/start/timezone), and Today sends the reader back into the sequence.
     assert.equal((await reader.browser.request('/start')).headers.get('location'), '/start/timezone');
@@ -306,6 +315,7 @@ test('re-entry via /start lands on the exact next incomplete step, and unverifie
 
     // Leave mid-way on Step 3, then skip Step 3 in one tap -> redirects to Step 4 (/start/first-edition).
     const extrasHtml = await reader.browser.get('/start/extras');
+    assert.match(extrasHtml, /Time zone saved \(UTC\)/, 'the saved flash is shown on the step that saved');
     const extrasDom = new JSDOM(extrasHtml);
     try {
       const skipBtn = extrasDom.window.document.querySelector('button[name="skip"][value="1"]');
@@ -747,6 +757,49 @@ test('first-build exception is capped at 3 attempts on limit-0 plans, never exce
     assert.ok(concurrent.every(res => res.status === 303));
     assert.equal(new Set(concurrent.map(runIdOf)).size, 1, 'all concurrent requests point at the same active run');
     assert.equal(await countRuns(concurrentReader.workspaceId), 1, 'only one run row is created');
+  } finally {
+    await setHostedMode(false);
+  }
+});
+
+test('the saved time-zone flash is not carried onto the first-edition step', async () => {
+  await setHostedMode(true);
+  try {
+    const reader = await signedIn(t, 'Timezone flash reader', { enrich: enrichFor(models.url), jobsEnabled: true });
+    await reader.browser.post('/start/sources', { hn: '1' }, reader.csrf);
+    const saved = await reader.browser.post('/start/timezone', { timezone: 'UTC' }, reader.csrf);
+    assert.equal(saved.headers.get('location'), '/start/extras');
+    // Skip extras directly without loading that page: the pending flash must not surface on step 4.
+    const skipped = await reader.browser.post('/start/extras', { skip: '1' }, reader.csrf);
+    assert.equal(skipped.headers.get('location'), '/start/first-edition');
+    const firstEdition = await reader.browser.get('/start/first-edition');
+    assert.doesNotMatch(firstEdition, /Time zone saved/, 'the time-zone flash only appears on the extras step that saved it');
+  } finally {
+    await setHostedMode(false);
+  }
+});
+
+test('manual-build refusal names when the rolling window opens, not midnight', async () => {
+  await setHostedMode(true);
+  try {
+    const plan = `onboarding-refusal-${process.pid}`;
+    await createPlan(t.systemDb, plan, { manual_builds_per_day: 0, active_feeds: 50 });
+    const reader = await signedIn(t, 'Refusal time reader', { enrich: enrichFor(models.url), jobsEnabled: true });
+    await assignPlan(t.systemDb, reader.workspaceId, plan);
+    await reader.browser.post('/start/sources', { hn: '1' }, reader.csrf);
+    await reader.browser.post('/start/timezone', { timezone: 'UTC' }, reader.csrf);
+    for (const time of ['2026-12-23T22:00:00Z', '2026-12-23T22:10:00Z', '2026-12-23T22:20:00Z']) {
+      await sql`insert into pipeline_run(workspace_id, day, origin, status, requested_steps, created_at, finished_at)
+        values (${reader.workspaceId}, '2026-12-23', 'manual', 'failed', array['build'], ${new Date(time)}, ${new Date(time)})`.execute(t.systemDb);
+    }
+    await assert.rejects(
+      () => checkManualBuildAllowed(t.systemDb, reader.workspaceId, new Date('2026-12-24T01:00:00Z')),
+      /You've reached today's limit of 0 manual editions\. You can try again after 22:00 UTC\./,
+    );
+    await assert.doesNotReject(
+      () => checkManualBuildAllowed(t.systemDb, reader.workspaceId, new Date('2026-12-24T22:01:00Z')),
+      'the rolling window opens at the first attempt time plus 24 hours',
+    );
   } finally {
     await setHostedMode(false);
   }
