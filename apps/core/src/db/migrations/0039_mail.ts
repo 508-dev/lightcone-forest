@@ -15,6 +15,8 @@ export async function up(db: Kysely<Database>): Promise<void> {
     workspace_id uuid references workspace(id) on delete cascade,
     user_id uuid references app_user(id) on delete cascade,
     token_id uuid references setup_token(id) on delete set null,
+    token_nonce uuid not null default gen_random_uuid(),
+    message_id uuid not null default gen_random_uuid(),
     recipient text not null check (length(recipient) between 3 and 320 and recipient = lower(recipient)),
     rate_key text generated always as (regexp_replace(recipient, '^([^@+]+)\\+[^@]*@', '\\1@')) stored,
     kind text not null check (kind ~ '^[a-z][a-z0-9_-]{0,39}$'),

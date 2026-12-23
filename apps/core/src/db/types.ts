@@ -214,6 +214,8 @@ export interface MailSend {
   workspace_id: string | null;
   user_id: string | null;
   token_id: string | null;
+  token_nonce: string;
+  message_id: string;
   recipient: string;
   rate_key: string;
   kind: string;

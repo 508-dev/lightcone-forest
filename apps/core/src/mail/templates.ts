@@ -36,6 +36,7 @@ export interface MailRenderContext {
   send: MailSend;
   payload: MailJobPayload;
   publicBaseUrl: string;
+  env: NodeJS.ProcessEnv;
 }
 
 /** A known, deterministic rendering problem; anything else from rendering is treated as transient. */
@@ -83,10 +84,14 @@ export function oneTimeLinkContent(url: string): MailMessageContent {
   return { subject: 'Your Lightcone Forest link', text, html, autoSubmitted: true };
 }
 
-/** One token per send row, derived so a retry reuses the same link without storing the token. */
-function oneTimeTokenForSend(sendId: string): string {
-  const secret = withLegacyEnv(process.env).LF_LINK_SECRET ?? 'lf_link_secret_dev';
-  return createHmac('sha256', secret).update(`mail-one-time-link:${sendId}`).digest('base64url');
+/**
+ * One token per send row. Its input is the row's private random nonce (never in headers), keyed by
+ * a subkey derived from LF_LINK_SECRET, so the token is not derivable from anything sent by mail.
+ */
+function oneTimeTokenForSend(send: MailSend, env: NodeJS.ProcessEnv): string {
+  const secret = withLegacyEnv(env).LF_LINK_SECRET ?? 'lf_link_secret_dev';
+  const subkey = createHmac('sha256', secret).update('lf-mail-token-v1').digest();
+  return createHmac('sha256', subkey).update(send.token_nonce).digest('base64url');
 }
 
 /** Render one kind. One-time tokens are created here, at send time, and only their hash is stored. */
@@ -101,7 +106,7 @@ export async function renderMailContent(kind: MailKind, context: MailRenderConte
         select l.disabled_at from login_identity l where l.user_id::text = ${userId}
       `.execute(context.db)).rows[0];
       if (!account || account.disabled_at) throw new MailRenderError('The account is not active.');
-      const token = oneTimeTokenForSend(context.send.id);
+      const token = oneTimeTokenForSend(context.send, context.env);
       let tokenId = context.send.token_id;
       if (tokenId) {
         const existing = (await sql<{ token_hash: string; used_at: Date | null }>`

@@ -126,6 +126,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       </section>
       <section id="mail-sends"><h2>Recent mail sends</h2>
         <p>Counts by kind and status for the last 30 days. No addresses or message content are shown.</p>
+        <p><strong>queued</strong> is waiting to send; <strong>sending</strong> has started or was interrupted; <strong>sent</strong> was accepted by the mail server; <strong>failed</strong> was refused; <strong>unknown</strong> means the server did not confirm whether the message arrived, so it may or may not have been delivered and is not retried.</p>
         ${mail.counts.length ? html`<div class="table-wrap"><table><caption>Mail sends in the last 30 days</caption>
           <thead><tr><th scope="col">Kind</th><th scope="col">Status</th><th scope="col">Count</th></tr></thead>
           <tbody>${join(mail.counts.map(row => html`<tr><th scope="row">${row.kind}</th><td>${row.status}</td><td>${row.count}</td></tr>`))}</tbody></table></div>`

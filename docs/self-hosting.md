@@ -258,12 +258,17 @@ docker compose exec core lf-entrypoint lf mail test you@example.org
 Mail is queued as a job with retries and backoff. Temporary failures before DATA (4xx replies,
 connection errors and timeouts) retry up to eight attempts (about 29 minutes); permanent 5xx replies
 stop at once. A failure after DATA with no final reply is recorded as `unknown` and not retried, so a
-message is never sent twice; a send row is marked `sending` before SMTP. The same kind of message to
+message is never sent twice; a send row is marked `sending` before SMTP. If the core crashes during
+a send, its stale job lock is cleared when the core restarts (graphile-worker's own four-hour lock
+timeout is unchanged), and hourly maintenance turns rows left in `sending` for more than 15 minutes
+into `unknown` without sending. The same kind of message to
 one address is limited to five an hour, and each kind has a global hourly cap across all addresses
 (default 100, set under Settings → Instance or with `LF_MAIL_GLOBAL_HOURLY_LIMIT`). Failed or
 successful sends are recorded for 30 days as the recipient, kind, status, attempts, time and a
 sanitised error code only — never the subject, body, links or tokens. Tokens for one-time links are
-created at send time, reused by retries of the same send row, and stored only as a hash.
+created at send time from a private random nonce on the send row and a subkey derived from
+`LF_LINK_SECRET`, reused by retries of the same send row, and stored only as a hash. The Message-ID
+uses a separate random value, so nothing in mail headers reveals token input.
 
 Lightcone Forest never adds open-tracking pixels, click tracking or link rewriting; links in mail are
 plain links to your instance. Check your provider's dashboard and turn off anything named open

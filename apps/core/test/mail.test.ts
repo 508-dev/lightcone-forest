@@ -2,6 +2,7 @@
 // Invented data only. Mail goes only to the loopback fake SMTP server in fake-smtp.ts.
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
@@ -11,7 +12,7 @@ import { setupTestDb, teardownTestDb, createWorkspaceUser, type TestDb } from '.
 import { FakeSmtp } from './fake-smtp.ts';
 import { Browser, field } from './ui-helpers.ts';
 import { createApp } from '../src/server/app.ts';
-import { createLoginAuth, inviteUser } from '../src/login-auth.ts';
+import { createLoginAuth, createSetupToken, inviteUser } from '../src/login-auth.ts';
 import { withSystem } from '../src/db/scope.ts';
 import { normalizeEmail } from '../src/passwords.ts';
 import { generateSecretsKey } from '../src/social/crypto.ts';
@@ -111,8 +112,8 @@ async function waitUntil<T>(load: () => Promise<T>, done: (value: T) => boolean,
 async function mailRow(id: string) {
   return (await sql<{
     id: string; workspace_id: string | null; user_id: string | null; token_id: string | null;
-    recipient: string; rate_key: string; kind: string; status: string; attempts: number;
-    error_code: string | null; sent_at: Date | null; created_at: Date;
+    token_nonce: string; message_id: string; recipient: string; rate_key: string; kind: string;
+    status: string; attempts: number; error_code: string | null; sent_at: Date | null; created_at: Date;
   }>`select * from mail_send where id::text = ${id}`.execute(t.systemDb)).rows[0]!;
 }
 
@@ -571,7 +572,7 @@ test('rate-limit keys ignore case and padding, collapse +tags, and keep dots', a
   assert.ok(dotted.id, 'dots are kept in the key');
 });
 
-test('the global hourly cap per kind is configurable and enforced', async () => {
+test('the global hourly cap per kind is configurable, enforced and race-safe', async () => {
   await configure({ globalHourlyLimit: '2' });
   await queueMail(t.systemDb, { kind: 'test', to: 'one@example.test' }, { env: {} });
   await queueMail(t.systemDb, { kind: 'test', to: 'two@example.test' }, { env: {} });
@@ -580,10 +581,20 @@ test('the global hourly cap per kind is configurable and enforced', async () => 
   assert.equal((await sql`select 1 from mail_send`.execute(t.systemDb)).rows.length, 2);
 
   await sql`delete from mail_send`.execute(t.systemDb);
+  const results = await Promise.allSettled(Array.from({ length: 10 }, (_, i) =>
+    queueMail(t.systemDb, { kind: 'test', to: `global-${i}@example.test` }, { env: {} })));
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 2);
+  assert.equal(results.filter(result => result.status === 'rejected').length, 8);
+  assert.equal((await sql`select 1 from mail_send`.execute(t.systemDb)).rows.length, 2);
+
+  await sql`delete from mail_send`.execute(t.systemDb);
   const env = { LF_MAIL_GLOBAL_HOURLY_LIMIT: '1' };
   assert.equal((await resolveMailSettings(t.systemDb, env)).config?.globalHourlyLimit, 1);
   await queueMail(t.systemDb, { kind: 'test', to: 'one@example.test' }, { env });
   await assert.rejects(queueMail(t.systemDb, { kind: 'test', to: 'two@example.test' }, { env }), /Too many messages/);
+  const badEnv = await resolveMailSettings(t.systemDb, { LF_MAIL_GLOBAL_HOURLY_LIMIT: 'not-a-number' });
+  assert.equal(badEnv.config, null);
+  assert.match(badEnv.problem ?? '', /LF_MAIL_GLOBAL_HOURLY_LIMIT must be a whole number/);
   await assert.rejects(configure({ globalHourlyLimit: '0' }), (error: unknown) =>
     error instanceof MailSettingsError && error.field === 'globalHourlyLimit');
 });
@@ -620,8 +631,13 @@ test('the Test button path is capped at 15 s and returns a plain timeout message
 test('the one-time-link job payload holds only kind and ids, tokens are created once per row and revoke nothing else', async () => {
   const account = await makeAccount('One time link reader');
   await configure();
+  // A live, unused token from another flow must keep working after the mail send.
+  const live = await createSetupToken(t.systemDb, account.userId, 'setup', { revokeOthers: false });
+  const auth = createLoginAuth(t.systemDb);
+  assert.equal((await auth.setupInfo(live.token))?.email, account.email, 'the other token works before the send');
   const beforeTokens = (await sql<{ id: string; used_at: Date | null }>`
-    select id, used_at from setup_token where user_id = ${account.userId}`.execute(t.systemDb)).rows;
+    select id, used_at from setup_token where user_id = ${account.userId} order by created_at`.execute(t.systemDb)).rows;
+  assert.ok(beforeTokens.some(row => row.id === live.id && row.used_at === null), 'there is a live unused token before sending');
   const queued = await queueMail(t.systemDb, { kind: 'one-time-link', userId: account.userId }, { env: {} });
   const job = await jobForMail(queued.id);
   assert.ok(job);
@@ -639,15 +655,16 @@ test('the one-time-link job payload holds only kind and ids, tokens are created 
   assert.equal(rowBefore.includes(account.email), true, 'the record has the recipient');
 
   // First attempt fails before DATA; the retry reuses the same token row and link.
+  const tokenEnv = { LF_LINK_SECRET: 'synthetic-link-secret-for-mail-tests' };
   smtp.rcptReplies = [450];
-  await assert.rejects(runMailJob(t.systemDb, payload, { env: {}, attempt: 1, maxAttempts: 8, publicBaseUrl: 'https://forest.example.test' }), /smtp-450/);
+  await assert.rejects(runMailJob(t.systemDb, payload, { env: tokenEnv, attempt: 1, maxAttempts: 8, publicBaseUrl: 'https://forest.example.test' }), /smtp-450/);
   const pending = await mailRow(queued.id);
   assert.equal(pending.status, 'queued');
   assert.ok(pending.token_id, 'the token row id is stored on the send row');
   const tokenRowsAfterFirst = (await sql<{ id: string; token_hash: string; purpose: string; used_at: Date | null }>`
     select id, token_hash, purpose, used_at from setup_token where user_id = ${account.userId} order by created_at`.execute(t.systemDb)).rows;
   assert.equal(tokenRowsAfterFirst.length, beforeTokens.length + 1, 'no extra token on the failed attempt');
-  await runMailJob(t.systemDb, payload, { env: {}, attempt: 2, maxAttempts: 8, publicBaseUrl: 'https://forest.example.test' });
+  await runMailJob(t.systemDb, payload, { env: tokenEnv, attempt: 2, maxAttempts: 8, publicBaseUrl: 'https://forest.example.test' });
   assert.equal(smtp.messages.length, 1);
   const mail = smtp.messages[0]!;
   const link = /https:\/\/forest\.example\.test\/setup\/[A-Za-z0-9_-]+/.exec(mail.text)?.[0];
@@ -665,17 +682,111 @@ test('the one-time-link job payload holds only kind and ids, tokens are created 
   assert.notEqual(created.token_hash, token);
   assert.equal(JSON.stringify(tokenRows).includes(token), false, 'only the hash is stored');
   assert.equal(JSON.stringify(tokenRows).includes(account.email), false);
-  // Existing unused tokens (such as an invitation link) were not revoked.
+  // Existing unused tokens (such as an invitation link) were not revoked and still work.
   for (const before of beforeTokens) {
     const current = tokenRows.find(row => row.id === before.id)!;
     assert.equal(current.used_at?.getTime() ?? null, before.used_at?.getTime() ?? null);
   }
+  assert.equal((await auth.setupInfo(live.token))?.email, account.email, 'the other live token still works after the send');
   const row = await mailRow(queued.id);
   assert.equal(row.status, 'sent');
   assert.equal(row.attempts, 2);
   assert.equal(JSON.stringify(row).includes(token), false);
   assert.equal(JSON.stringify(row).includes(account.email), true);
   assert.equal((await jobForMail(queued.id))?.payload_text.includes(token), false);
+
+  // The token is keyed by the row's private nonce and a derived subkey, not anything in the headers.
+  const messageId = mail.header('Message-ID')!;
+  const messageIdLocal = /^<([^@]+)@/.exec(messageId)![1]!;
+  assert.equal(messageIdLocal, row.message_id);
+  assert.notEqual(messageIdLocal, queued.id);
+  assert.notEqual(messageIdLocal, row.token_nonce);
+  const headerBlock = mail.raw.split(/\r?\n\r?\n/)[0]!;
+  assert.equal(headerBlock.includes(token), false);
+  assert.equal(headerBlock.includes(row.token_nonce), false);
+  assert.equal(headerBlock.includes(queued.id), false);
+  const secret = tokenEnv.LF_LINK_SECRET;
+  const subkey = createHmac('sha256', secret).update('lf-mail-token-v1').digest();
+  const expected = createHmac('sha256', subkey).update(row.token_nonce).digest('base64url');
+  assert.equal(token, expected, 'the token uses the env secret subkey and the private nonce');
+  for (const candidate of [
+    createHmac('sha256', secret).update(`mail-one-time-link:${messageIdLocal}`).digest('base64url'),
+    createHmac('sha256', secret).update(messageIdLocal).digest('base64url'),
+    createHmac('sha256', subkey).update(messageIdLocal).digest('base64url'),
+    createHmac('sha256', secret).update(`mail-one-time-link:${queued.id}`).digest('base64url'),
+    createHmac('sha256', secret).update(queued.id).digest('base64url'),
+  ]) {
+    assert.notEqual(token, candidate, 'the token must not be derivable from sent headers or the row id');
+  }
+});
+
+test('the Message-ID is stable across a retry of one send row and reveals no row id', async () => {
+  await configure();
+  smtp.bodyReplies = [451];
+  const queued = await queueMail(t.systemDb, { kind: 'test', to: 'message-id@example.test' }, { env: {} });
+  const payload = await payloadFor(queued.id);
+  await assert.rejects(runMailJob(t.systemDb, payload, { env: {}, attempt: 1, maxAttempts: 8, publicBaseUrl: 'https://forest.example.test' }), /smtp-451/);
+  assert.equal(smtp.messages.length, 1);
+  const row = await mailRow(queued.id);
+  assert.equal(row.status, 'queued');
+  assert.notEqual(row.message_id, row.id);
+  assert.notEqual(row.message_id, row.token_nonce);
+  await runMailJob(t.systemDb, payload, { env: {}, attempt: 2, maxAttempts: 8, publicBaseUrl: 'https://forest.example.test' });
+  assert.equal(smtp.messages.length, 2);
+  const first = smtp.messages[0]!.header('Message-ID');
+  const second = smtp.messages[1]!.header('Message-ID');
+  assert.equal(first, second, 'both attempts use the same Message-ID');
+  assert.equal(first, `<${row.message_id}@forest.example.test>`);
+  assert.equal((await mailRow(queued.id)).status, 'sent');
+});
+
+test('a queued row whose settings cannot be read retries, and the last attempt fails instead of stranding', { timeout: 20_000 }, async () => {
+  await configure();
+  const queued = await queueMail(t.systemDb, { kind: 'test', to: 'settings-retry@example.test' }, { env: {} });
+  const payload = await payloadFor(queued.id);
+  await adminSql(`revoke select, insert, update, delete on lf.instance_setting from lf_system`);
+  try {
+    await assert.rejects(runMailJob(t.systemDb, payload, { env: {}, attempt: 1, maxAttempts: 8, publicBaseUrl: 'https://forest.example.test' }), /mail-settings-error/);
+    const row = await mailRow(queued.id);
+    assert.equal(row.status, 'queued');
+    assert.equal(row.error_code, 'mail-settings-error');
+    assert.equal(row.attempts, 1);
+  } finally {
+    await adminSql(`grant select, insert, update, delete on lf.instance_setting to lf_system`);
+  }
+  await runMailJob(t.systemDb, payload, { env: {}, attempt: 2, maxAttempts: 8, publicBaseUrl: 'https://forest.example.test' });
+  assert.equal((await mailRow(queued.id)).status, 'sent');
+  assert.equal(smtp.messages.length, 1);
+
+  // On the last attempt the row becomes failed rather than staying queued forever.
+  const last = await queueMail(t.systemDb, { kind: 'test', to: 'settings-last@example.test' }, { env: {} });
+  const lastPayload = await payloadFor(last.id);
+  await adminSql(`revoke select, insert, update, delete on lf.instance_setting from lf_system`);
+  try {
+    await runMailJob(t.systemDb, lastPayload, { env: {}, attempt: 8, maxAttempts: 8, publicBaseUrl: 'https://forest.example.test' });
+  } finally {
+    await adminSql(`grant select, insert, update, delete on lf.instance_setting to lf_system`);
+  }
+  const lastRow = await mailRow(last.id);
+  assert.equal(lastRow.status, 'failed');
+  assert.equal(lastRow.error_code, 'mail-settings-error');
+});
+
+test('maintenance turns interrupted sending rows older than 15 minutes into unknown without sending', async () => {
+  await configure();
+  const now = new Date();
+  const stale = (await sql<{ id: string }>`insert into mail_send(recipient, kind, status, attempts, updated_at)
+    values ('stale@example.test', 'test', 'sending', 1, ${new Date(now.getTime() - 16 * 60_000)}) returning id`.execute(t.systemDb)).rows[0]!.id;
+  const recent = (await sql<{ id: string }>`insert into mail_send(recipient, kind, status, attempts, updated_at)
+    values ('recent@example.test', 'test', 'sending', 1, ${new Date(now.getTime() - 5 * 60_000)}) returning id`.execute(t.systemDb)).rows[0]!.id;
+  const result = await runMaintenance(t.systemDb, now);
+  assert.ok(result.mailResolved >= 1);
+  const staleRow = await mailRow(stale);
+  assert.equal(staleRow.status, 'unknown');
+  assert.equal(staleRow.error_code, 'smtp-unknown-delivery');
+  assert.equal((await mailRow(recent)).status, 'sending');
+  assert.equal(smtp.messages.length, 0, 'no message is sent while resolving stale rows');
+  assert.equal(smtp.connections, 0);
 });
 
 test('one-time-link mail is skipped for a disabled account', async () => {
@@ -771,6 +882,7 @@ test('Settings -> Instance edits mail, tests it, clears the password, shows over
   assert.match(current, /Test message sent/);
   assert.equal(smtp.messages.length, 1);
   assert.match(current, /Recent mail sends/);
+  assert.match(current, /server did not confirm whether the message arrived/);
   assert.match(current, /<th scope="row">test<\/th><td>sent<\/td><td>1<\/td>/);
   assert.equal(current.includes(admin.email), false, 'recent sends show no addresses');
   assert.equal(current.includes(normalizeEmail(admin.email)), false);

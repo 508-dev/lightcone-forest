@@ -587,7 +587,12 @@ sends it again. Temporary SMTP failures before DATA (4xx, connection errors, tim
 graphile-worker's backoff up to eight attempts (about 29 minutes); 5xx replies stop at once. A
 failure after DATA with no final reply is recorded as `unknown` and not retried, so duplicate mail
 is avoided. A successful send writes its `sent` record in its own bounded retry and does not throw
-back into the queue. Messages of one kind to one address are limited to five an hour, with a global
+back into the queue. A crash mid-send is cleared when the core restarts (graphile-worker's stale
+locks are force-unlocked; graphile's own four-hour lock timeout is unchanged), and hourly
+maintenance turns `sending` rows older than 15 minutes into `unknown` without sending, so an
+interrupted attempt is never sent twice. One-time tokens use a private random nonce per send row
+and a derived subkey; the Message-ID uses a separate random value, so nothing in mail headers
+reveals token input. Messages of one kind to one address are limited to five an hour, with a global
 hourly cap per kind (default 100, operator-settable).
 
 `mail_send` records each send as the recipient address, kind, status, attempts, timestamps and a
