@@ -9,11 +9,13 @@ import { features } from '../instance/features.ts';
 import type { EditionRenderInput } from '../edition/render.ts';
 import { editionDataHasContent, renderEditionEmail } from './edition-render.ts';
 import { editionUnsubscribeUrl, linkSecretFromEnv } from './edition-tokens.ts';
+import { formatBillingDate } from '../billing/settings.ts';
 
 /** Every kind of mail the module can send. Adding a kind means adding it here and in the dispatcher. */
 export const MAIL_KINDS = [
   'test', 'one-time-link', 'verification', 'password-reset', 'account-exists',
   'waitlist-confirm', 'waitlist-invite', 'waitlist-removal', 'edition',
+  'billing-grace', 'billing-paused', 'billing-deletion-warning',
 ] as const;
 export type MailKind = typeof MAIL_KINDS[number];
 
@@ -24,6 +26,7 @@ export interface MailJobPayload {
   userId?: string;
   waitlistEntryId?: string;
   editionId?: string;
+  workspaceId?: string;
 }
 
 export interface MailMessageContent {
@@ -165,6 +168,45 @@ export function waitlistRemovalContent(): MailMessageContent {
   return { subject: 'You have been removed from the waitlist', text, html, autoSubmitted: true };
 }
 
+export function billingGraceContent(graceEndsAt: Date, billingUrl: string): MailMessageContent {
+  const date = formatBillingDate(graceEndsAt);
+  const text = `We could not collect the latest payment for your Lightcone Forest workspace.\n\nYour editions will keep being made until ${date} while you update your payment details.\n\nManage billing: ${billingUrl}\n\nIf payment is not updated by then, new editions will pause. You will still be able to sign in, read old editions and export your data.\n`;
+  const html = wrapHtml([
+    'We could not collect the latest payment for your Lightcone Forest workspace.',
+    `Your editions will keep being made until <strong>${escapeHtml(date)}</strong> while you update your payment details.`,
+    `Manage billing: ${linkHtml(billingUrl)}`,
+    'If payment is not updated by then, new editions will pause. You will still be able to sign in, read old editions and export your data.',
+  ]);
+  return { subject: 'Payment failed for your Lightcone Forest workspace', text, html, autoSubmitted: true };
+}
+
+export function billingPausedContent(pausedAt: Date, deletionDueAt: Date | null, billingUrl: string): MailMessageContent {
+  const pausedText = formatBillingDate(pausedAt);
+  const deletionText = deletionDueAt ? formatBillingDate(deletionDueAt) : null;
+  const deletionSentence = deletionText
+    ? `Your workspace and its data will be deleted on ${deletionText} unless payment is resumed.`
+    : 'Your workspace and its data will be deleted if payment is not resumed.';
+  const text = `The grace period for your Lightcone Forest workspace ended on ${pausedText}.\n\nNew editions will not start until you update your payment details.\n\nManage billing: ${billingUrl}\n\nYou can still sign in, read old editions and export your data. ${deletionSentence}\n`;
+  const html = wrapHtml([
+    `The grace period for your Lightcone Forest workspace ended on <strong>${escapeHtml(pausedText)}</strong>.`,
+    'New editions will not start until you update your payment details.',
+    `Manage billing: ${linkHtml(billingUrl)}`,
+    `You can still sign in, read old editions and export your data. ${escapeHtml(deletionSentence)}`,
+  ]);
+  return { subject: 'Your Lightcone Forest editions are paused', text, html, autoSubmitted: true };
+}
+
+export function billingDeletionWarningContent(deletionDueAt: Date, billingUrl: string, exportUrl: string): MailMessageContent {
+  const date = formatBillingDate(deletionDueAt);
+  const text = `Your Lightcone Forest workspace and its data will be deleted on ${date} unless payment is resumed.\n\nExport your data now: ${exportUrl}\n\nManage billing: ${billingUrl}\n`;
+  const html = wrapHtml([
+    `Your Lightcone Forest workspace and its data will be deleted on <strong>${escapeHtml(date)}</strong> unless payment is resumed.`,
+    `Export your data now: ${linkHtml(exportUrl)}`,
+    `Manage billing: ${linkHtml(billingUrl)}`,
+  ]);
+  return { subject: 'Your Lightcone Forest workspace will be deleted soon', text, html, autoSubmitted: true };
+}
+
 /**
  * One token per send row. Its input is the row's private random nonce (never in headers), keyed by
  * a subkey derived from LF_LINK_SECRET, so the token is not derivable from anything sent by mail.
@@ -272,6 +314,30 @@ export async function renderMailContent(kind: MailKind, context: MailRenderConte
     }
     case 'waitlist-removal':
       return { content: waitlistRemovalContent() };
+    case 'billing-grace':
+    case 'billing-paused':
+    case 'billing-deletion-warning': {
+      const workspaceId = (typeof context.payload.workspaceId === 'string' && context.payload.workspaceId) || context.send.workspace_id;
+      if (!workspaceId) throw new MailRenderError('Billing mail needs a workspace id.');
+      const row = (await sql<{
+        grace_ends_at: Date | null; paused_at: Date | null; deletion_due_at: Date | null; lapse_started_at: Date | null;
+      }>`select grace_ends_at, paused_at, deletion_due_at, lapse_started_at
+        from workspace_billing where workspace_id::text = ${workspaceId}`.execute(context.db)).rows[0];
+      if (!row) throw new MailRenderError('Billing mail cannot be built.');
+      const billingUrl = pageUrl(context.publicBaseUrl, '/settings/billing');
+      if (kind === 'billing-grace') {
+        const graceEnds = row.grace_ends_at ?? row.lapse_started_at;
+        if (!graceEnds) throw new MailRenderError('Billing mail cannot be built.');
+        return { content: billingGraceContent(graceEnds, billingUrl) };
+      }
+      if (kind === 'billing-paused') {
+        const pausedAt = row.paused_at ?? row.grace_ends_at ?? row.lapse_started_at;
+        if (!pausedAt) throw new MailRenderError('Billing mail cannot be built.');
+        return { content: billingPausedContent(pausedAt, row.deletion_due_at, billingUrl) };
+      }
+      if (!row.deletion_due_at) throw new MailRenderError('Billing mail cannot be built.');
+      return { content: billingDeletionWarningContent(row.deletion_due_at, billingUrl, pageUrl(context.publicBaseUrl, '/settings/export')) };
+    }
     case 'edition': {
       const editionId = typeof context.payload.editionId === 'string' ? context.payload.editionId : context.send.edition_id;
       const userId = typeof context.payload.userId === 'string' ? context.payload.userId : context.send.user_id;

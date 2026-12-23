@@ -487,6 +487,30 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     resolvePath: () => '/account',
   },
   {
+    page: 'billing',
+    state: 'active',
+    route: '/settings/billing',
+    account: 'reader',
+    label: 'Billing — active subscription',
+    resolvePath: () => '/settings/billing',
+  },
+  {
+    page: 'billing',
+    state: 'subscribe',
+    route: '/settings/billing',
+    account: 'unverified',
+    label: 'Billing — subscribe',
+    resolvePath: () => '/settings/billing',
+  },
+  {
+    page: 'console-billing',
+    state: 'account',
+    route: '/admin/accounts/:id',
+    account: 'admin',
+    label: 'Operator console — billing state and comp action',
+    resolvePath: (r) => r.adminAccountPath,
+  },
+  {
     page: 'console',
     state: 'overview',
     route: '/admin',
@@ -555,6 +579,7 @@ export const EXCLUDED_ROUTES: Readonly<Record<string, string>> = {
   '/verify/resend': 'Public resend-verification form needs mail configured and an unverified account; not in the demo.',
   '/waitlist/confirm/:token': 'Waitlist confirmation page requires a live one-time token sent by mail; not part of the seeded demo.',
   '/waitlist/remove/:token': 'Waitlist removal page requires a live removal token from a waitlist mail; not part of the seeded demo.',
+  '/api/v1/stripe/webhook': 'Stripe webhook endpoint (POST only), not an HTML UI page.',
 };
 
 /** Exact filename format required by #9: `page--state--width--scheme.png`. */

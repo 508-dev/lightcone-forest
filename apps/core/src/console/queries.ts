@@ -9,6 +9,9 @@ import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import { normalizeEmail } from '../passwords.ts';
 import { workspaceUsage, type WorkspaceUsage } from '../quotas.ts';
+import { billingEnabled } from '../billing/config.ts';
+import { loadBillingSettings } from '../billing/settings.ts';
+import { computeBillingSummary, loadWorkspaceBilling, type BillingRowForState, type WorkspaceBillingContext } from '../billing/state.ts';
 
 export const ACCOUNT_SORTS = ['email', 'created', 'plan', 'last_edition', 'workspaces', 'suspended', 'last_sign_in'] as const;
 export type AccountSort = typeof ACCOUNT_SORTS[number];
@@ -19,12 +22,76 @@ export interface AccountRow {
   created_at: Date;
   verified_at: Date | null;
   plan: string;
-  /** Reserved for billing (#34); always null until then. */
+  /** Billing state in plain words when billing is on; null when billing is off. */
   billing_status: string | null;
   last_edition_at: Date | null;
   workspaces: number;
   suspended_at: Date | null;
   last_sign_in_at: Date | null;
+}
+
+interface RawAccountBilling {
+  workspace_plan: string;
+  workspace_created_at: Date;
+  wb_customer_id: string | null;
+  wb_subscription_id: string | null;
+  wb_subscription_status: BillingRowForState['subscription_status'];
+  wb_current_period_end: Date | null;
+  wb_lapse_started_at: Date | null;
+  wb_grace_ends_at: Date | null;
+  wb_grace_notified_at: Date | null;
+  wb_paused_at: Date | null;
+  wb_deletion_warned_at: Date | null;
+  wb_deletion_due_at: Date | null;
+  wb_comped_at: Date | null;
+  wb_trial_ends_at: Date | null;
+}
+
+function billingRowFromRaw(row: RawAccountBilling): BillingRowForState {
+  return {
+    customer_id: row.wb_customer_id,
+    subscription_id: row.wb_subscription_id,
+    subscription_status: row.wb_subscription_status,
+    current_period_end: row.wb_current_period_end,
+    lapse_started_at: row.wb_lapse_started_at,
+    grace_ends_at: row.wb_grace_ends_at,
+    grace_notified_at: row.wb_grace_notified_at,
+    paused_at: row.wb_paused_at,
+    deletion_warned_at: row.wb_deletion_warned_at,
+    deletion_due_at: row.wb_deletion_due_at,
+    comped_at: row.wb_comped_at,
+    trial_ends_at: row.wb_trial_ends_at,
+  };
+}
+
+const BILLING_SELECT = sql`
+  w.created_at as workspace_created_at,
+  wb.customer_id as wb_customer_id, wb.subscription_id as wb_subscription_id,
+  wb.subscription_status as wb_subscription_status, wb.current_period_end as wb_current_period_end,
+  wb.lapse_started_at as wb_lapse_started_at, wb.grace_ends_at as wb_grace_ends_at,
+  wb.grace_notified_at as wb_grace_notified_at, wb.paused_at as wb_paused_at,
+  wb.deletion_warned_at as wb_deletion_warned_at, wb.deletion_due_at as wb_deletion_due_at,
+  wb.comped_at as wb_comped_at, wb.trial_ends_at as wb_trial_ends_at
+`;
+
+async function attachBillingStatus<T extends AccountRow & RawAccountBilling>(db: Kysely<Database>, rows: T[]): Promise<AccountRow[]> {
+  const on = await billingEnabled(db);
+  if (!on) return rows.map(row => ({
+    id: row.id, email: row.email, created_at: row.created_at, verified_at: row.verified_at,
+    plan: row.workspace_plan, billing_status: null, last_edition_at: row.last_edition_at,
+    workspaces: row.workspaces, suspended_at: row.suspended_at, last_sign_in_at: row.last_sign_in_at,
+  }));
+  const settings = await loadBillingSettings(db);
+  const now = new Date();
+  return rows.map(row => {
+    const summary = computeBillingSummary(billingRowFromRaw(row), settings,
+      { plan: row.workspace_plan, created_at: row.workspace_created_at }, now);
+    return {
+      id: row.id, email: row.email, created_at: row.created_at, verified_at: row.verified_at,
+      plan: row.workspace_plan, billing_status: summary.word, last_edition_at: row.last_edition_at,
+      workspaces: row.workspaces, suspended_at: row.suspended_at, last_sign_in_at: row.last_sign_in_at,
+    };
+  });
 }
 
 export interface AccountDetailRow extends AccountRow {
@@ -84,20 +151,23 @@ export async function listAccounts(
   } as const;
   const order = columns[sort as AccountSort];
   const direction = dir === 'desc' ? sql`desc` : sql`asc`;
-  const rows = (await sql<AccountRow>`
-    select u.id, l.email, l.created_at, l.email_verified_at as verified_at, w.plan,
+  const rawRows = (await sql<AccountRow & RawAccountBilling>`
+    select u.id, l.email, l.created_at, l.email_verified_at as verified_at, w.plan as workspace_plan,
       null::text as billing_status,
       (select max(e.created_at) from edition e where e.workspace_id = u.workspace_id) as last_edition_at,
       (select count(*)::int from membership m where m.user_id = u.id) as workspaces,
       l.disabled_at as suspended_at,
-      (select max(s.created_at) from user_session s where s.user_id = u.id) as last_sign_in_at
+      (select max(s.created_at) from user_session s where s.user_id = u.id) as last_sign_in_at,
+      ${BILLING_SELECT}
     from app_user u
     join login_identity l on l.user_id = u.id
     join workspace w on w.id = u.workspace_id
+    left join workspace_billing wb on wb.workspace_id = w.id
     where (${search}::text is null or position(${search} in l.normalized_email) > 0)
     order by ${order} ${direction} nulls last, l.user_id asc
     limit ${limit} offset ${offset}
   `.execute(db)).rows;
+  const rows = await attachBillingStatus(db, rawRows);
   const total = Number((await sql<{ n: number }>`
     select count(*)::int as n
     from app_user u join login_identity l on l.user_id = u.id
@@ -119,20 +189,24 @@ export async function findAccountId(db: Kysely<Database>, identifier: string): P
 
 /** The account facts shown on its detail page; no workspace content. */
 export async function getAccount(db: Kysely<Database>, userId: string): Promise<AccountDetailRow | null> {
-  const row = (await sql<AccountDetailRow>`
-    select u.id, l.email, l.created_at, l.email_verified_at as verified_at, w.plan,
+  const raw = (await sql<AccountDetailRow & RawAccountBilling>`
+    select u.id, l.email, l.created_at, l.email_verified_at as verified_at, w.plan as workspace_plan,
       null::text as billing_status,
       (select max(e.created_at) from edition e where e.workspace_id = u.workspace_id) as last_edition_at,
       (select count(*)::int from membership m where m.user_id = u.id) as workspaces,
       l.disabled_at as suspended_at,
       (select max(s.created_at) from user_session s where s.user_id = u.id) as last_sign_in_at,
-      u.workspace_id, u.is_admin
+      u.workspace_id, u.is_admin,
+      ${BILLING_SELECT}
     from app_user u
     join login_identity l on l.user_id = u.id
     join workspace w on w.id = u.workspace_id
+    left join workspace_billing wb on wb.workspace_id = w.id
     where u.id::text = ${userId}
   `.execute(db)).rows[0];
-  return row ?? null;
+  if (!raw) return null;
+  const [mapped] = await attachBillingStatus(db, [raw]);
+  return mapped ? { ...mapped, workspace_id: raw.workspace_id, is_admin: raw.is_admin } as AccountDetailRow : null;
 }
 
 /** Recent pipeline runs for the account's home workspace: status, date and step names only. */
@@ -154,17 +228,20 @@ export interface AccountView {
   account: AccountDetailRow;
   usage: WorkspaceUsage;
   runs: RunSummary[];
+  /** Full billing state for the account's home workspace when billing is on. */
+  billing: WorkspaceBillingContext | null;
 }
 
 /** Account detail plus the same usage numbers Settings -> Usage shows for the home workspace. */
 export async function accountView(db: Kysely<Database>, userId: string, now = new Date()): Promise<AccountView | null> {
   const account = await getAccount(db, userId);
   if (!account) return null;
-  const [usage, runs] = await Promise.all([
+  const [usage, runs, billing] = await Promise.all([
     workspaceUsage(db, account.workspace_id, { now }),
     recentRuns(db, account.workspace_id),
+    billingEnabled(db).then(on => on ? loadWorkspaceBilling(db, account.workspace_id, { now }) : null),
   ]);
-  return { account, usage, runs };
+  return { account, usage, runs, billing };
 }
 
 export interface QueueRow { task: string; waiting: number; oldest_at: Date | null }

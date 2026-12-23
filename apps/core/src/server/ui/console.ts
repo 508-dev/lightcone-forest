@@ -2,12 +2,15 @@ import type { Hono } from 'hono';
 import { statfs } from 'node:fs/promises';
 import type { Session } from '../../login-auth.ts';
 import {
-  ACCOUNT_SORTS, accountView, actionLog, databaseSize, errorSummary24h, feedHealthCounts, limitHits24h,
+  ACCOUNT_SORTS, accountView, actionLog, databaseSize, errorSummary24h, feedHealthCounts, getAccount, limitHits24h,
   listAccounts, listWaitlistEntries, modelErrors24h, queueDepth, runsLast24h, sharedFeedHosts, type AccountSort,
 } from '../../console/queries.ts';
 import { accountsCsv, assignAccountPlan, logAdminAction, suspendAccount, unsuspendAccount } from '../../console/actions.ts';
 import { blockedHosts } from '../../enrich/host-limit.ts';
 import { listPlans } from '../../quotas.ts';
+import { billingConfigSummary } from '../../billing/config.ts';
+import { formatBillingDate, formatBillingDay, loadBillingSettings } from '../../billing/settings.ts';
+import { setWorkspaceComp } from '../../billing/actions.ts';
 import { UiForbidden, UiNotFound } from './system-actions.ts';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
 import { html, join, notices, page, type Html } from './html.ts';
@@ -21,6 +24,7 @@ const SORT_LABELS: Record<AccountSort, string> = {
 const ACTION_WORDS: Record<string, string> = {
   suspend: 'Suspended account', unsuspend: 'Unsuspended account', plan_assign: 'Assigned plan', export: 'Exported accounts CSV',
   waitlist_invite: 'Invited waitlist entries', waitlist_remove: 'Removed waitlist entry',
+  billing_comp: 'Comped workspace', billing_uncomp: 'Uncomped workspace',
 };
 
 const MAX_PAGE = 1_000_000;
@@ -96,10 +100,10 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const session = c.get('session');
     await requireAdmin(ctx, session);
     const flash = await ctx.auth.takeFlash(session);
-    const [queue, runs, feeds, hostRows, errors, errorGroups, dbBytes, actions, disk, limitHits] = await Promise.all([
+    const [queue, runs, feeds, hostRows, errors, errorGroups, dbBytes, actions, disk, limitHits, billingConfig, billingSettings] = await Promise.all([
       queueDepth(db), runsLast24h(db), feedHealthCounts(db), sharedFeedHosts(db),
       modelErrors24h(db), errorSummary24h(db), databaseSize(db), actionLog(db, { limit: 50 }), diskFree(),
-      limitHits24h(db),
+      limitHits24h(db), billingConfigSummary(db), loadBillingSettings(db),
     ]);
     const blocked = blockedHosts();
     // A host is named only with shared-source evidence and either at least 3 workspaces following
@@ -172,6 +176,18 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <tbody>${join(limitHits.map(row => html`<tr><th scope="row">${row.kind === 'signup-cap' ? 'Signup cap' : row.kind.startsWith('mail-cap:') ? `Global mail cap: ${row.kind.slice('mail-cap:'.length)}` : row.kind}</th><td>${row.count}</td><td>${localTime(row.last_at, 'UTC')}</td></tr>`))}</tbody>
         </table>` : html`<p>No signup or global mail caps were hit in the last 24 hours.</p>`}
       </section>
+      <section class="section" id="billing" aria-labelledby="billing-heading"><h2 id="billing-heading">Billing</h2>
+        <p>Stripe billing is <strong>${billingConfig.configured ? 'on' : 'off'}</strong>${billingConfig.configured ? '' : billingConfig.featureOn ? ' (Stripe keys are missing from the environment or the API base URL is invalid)' : ' (the billing feature is off)'}.</p>
+        <dl class="kv">
+          <div><dt>Paid plan</dt><dd>${billingSettings.paidPlan}</dd></div>
+          <div><dt>Grace period</dt><dd>${billingSettings.graceDays} days</dd></div>
+          <div><dt>Paused period</dt><dd>${billingSettings.pausedDays} days</dd></div>
+          <div><dt>Deletion warning</dt><dd>${billingSettings.deletionWarningDays} days before deletion</dd></div>
+          <div><dt>Free beta</dt><dd>${billingSettings.freeUntil ? html`Until ${formatBillingDay(new Date(`${billingSettings.freeUntil}T00:00:00.000Z`))} (ends ${formatBillingDate(new Date(`${billingSettings.freeUntil}T00:00:00.000Z`))})` : 'Off'}</dd></div>
+          <div><dt>Trial</dt><dd>${billingSettings.trialDays > 0 ? `${billingSettings.trialDays} days for new workspaces` : 'Off'}</dd></div>
+        </dl>
+        <p>Periods, the paid plan, the free beta date and trial days are set under <a href="/settings/instance#billing-settings">Settings → Instance</a>. Each workspace's state is on its account page.</p>
+      </section>
       <section class="section" id="health-storage" aria-labelledby="health-storage-heading"><h2 id="health-storage-heading">Storage</h2>
         <p>Disk free: ${formatBytes(disk.freeBytes)}${disk.totalBytes !== null ? html` of ${formatBytes(disk.totalBytes)}` : html``}. Database size: ${formatBytes(dbBytes)}.</p>
       </section>
@@ -202,7 +218,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <td data-label="Created">${localTime(row.created_at, 'UTC')}</td>
       <td data-label="Verified">${localTime(row.verified_at, 'UTC')}</td>
       <td data-label="Plan">${row.plan}</td>
-      <td data-label="Billing status">${row.billing_status ?? 'Not available yet'}</td>
+      <td data-label="Billing status">${row.billing_status ?? 'Billing off'}</td>
       <td data-label="Last edition">${localTime(row.last_edition_at, 'UTC')}</td>
       <td class="num" data-label="Workspaces">${row.workspaces}</td>
       <td data-label="Status">${row.suspended_at ? html`Suspended ${localTime(row.suspended_at, 'UTC')}` : html`Active`}</td>
@@ -290,7 +306,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <div><dt>Created</dt><dd>${localTime(account.created_at, 'UTC')}</dd></div>
           <div><dt>Verified</dt><dd>${account.verified_at ? localTime(account.verified_at, 'UTC') : 'Not verified'}</dd></div>
           <div><dt>Plan</dt><dd>${account.plan}</dd></div>
-          <div><dt>Billing status</dt><dd>${account.billing_status ?? 'Not available yet'}</dd></div>
+          <div><dt>Billing status</dt><dd>${account.billing_status ?? 'Billing off'}</dd></div>
           <div><dt>Last edition</dt><dd>${localTime(account.last_edition_at, 'UTC')}</dd></div>
           <div><dt>Workspaces</dt><dd>${account.workspaces}</dd></div>
           <div><dt>Status</dt><dd>${account.suspended_at ? html`Suspended since ${localTime(account.suspended_at, 'UTC')}` : html`Active`}</dd></div>
@@ -311,6 +327,30 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
              <div class="field"><label for="suspend-note">Note (optional)</label><input id="suspend-note" name="note" maxlength="1000" aria-describedby="suspend-note-hint">
              <p class="hint" id="suspend-note-hint">Cleared if this account is deleted.</p></div>
              <button class="btn btn--danger">Suspend account</button></form>`}
+      </section>
+      <section class="section" id="billing" aria-labelledby="billing-account-heading"><h2 id="billing-account-heading">Billing</h2>
+        ${view.billing ? html`<dl class="kv">
+          <div><dt>Status</dt><dd><span class="badge badge--${view.billing.summary.badge}">${view.billing.summary.word}</span></dd></div>
+          <div><dt>Plan</dt><dd>${view.billing.plan}</dd></div>
+          <div><dt>Subscription status</dt><dd>${view.billing.summary.subscriptionStatus ?? '—'}</dd></div>
+          <div><dt>Current period ends</dt><dd>${formatBillingDate(view.billing.summary.currentPeriodEnd)}</dd></div>
+          <div><dt>Grace ends</dt><dd>${formatBillingDate(view.billing.summary.graceEndsAt)}</dd></div>
+          <div><dt>Paused</dt><dd>${formatBillingDate(view.billing.summary.pausedAt)}</dd></div>
+          <div><dt>Deletion warning</dt><dd>${formatBillingDate(view.billing.summary.deletionWarnedAt)}</dd></div>
+          <div><dt>Deletion due</dt><dd>${formatBillingDate(view.billing.summary.deletionDueAt)}</dd></div>
+          <div><dt>Free period ends</dt><dd>${formatBillingDate(view.billing.summary.trialEndsAt ?? view.billing.summary.freeUntilEnd)}</dd></div>
+          <div><dt>Comped</dt><dd>${view.billing.summary.comped ? 'Yes' : 'No'}</dd></div>
+          <div><dt>Stripe customer</dt><dd class="mono">${view.billing.summary.customerId ?? '—'}</dd></div>
+          <div><dt>Stripe subscription</dt><dd class="mono">${view.billing.summary.subscriptionId ?? '—'}</dd></div>
+        </dl>
+        <form method="post" action="/admin/accounts/${account.id}/billing">${hiddenCsrf(session)}
+          <input type="hidden" name="action" value="${view.billing.summary.comped ? 'uncomp' : 'comp'}">
+          <div class="field"><label for="billing-note">Note (optional)</label><input id="billing-note" name="note" maxlength="1000" aria-describedby="billing-note-hint">
+          <p class="hint" id="billing-note-hint">Cleared if this account is deleted.</p></div>
+          <button class="${view.billing.summary.comped ? '' : 'btn btn--primary'}">${view.billing.summary.comped ? 'Remove comp' : 'Comp workspace'}</button>
+        </form>
+        <p class="hint">${view.billing.summary.comped ? 'This workspace is free and needs no Stripe subscription.' : 'Comping makes this workspace free with no Stripe subscription, cancelling any existing one.'}</p>`
+        : html`<p>Billing is off.</p>`}
       </section>
       <section class="section" id="plan" aria-labelledby="plan-heading"><h2 id="plan-heading">Plan</h2>
         <form method="post" action="/admin/accounts/${account.id}/plan">${hiddenCsrf(session)}
@@ -399,6 +439,32 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     } catch (error) {
       if (error instanceof UiNotFound) throw error;
       await ctx.auth.flash(session, { errors: { plan: error instanceof Error ? error.message : 'Could not assign that plan.' } });
+    }
+    return c.redirect(`/admin/accounts/${encodeURIComponent(id)}`, 303);
+  });
+
+  app.post('/admin/accounts/:id/billing', async c => {
+    const session = c.get('session');
+    await requireAdmin(ctx, session);
+    const id = c.req.param('id');
+    const form = c.get('form');
+    const action = formText(form, 'action');
+    const note = formText(form, 'note');
+    const account = await getAccount(db, id);
+    if (!account) throw new UiNotFound('This account is not available.');
+    if (action !== 'comp' && action !== 'uncomp') {
+      await ctx.auth.flash(session, { errors: { billing: 'Choose comp or uncomp.' } });
+      return c.redirect(`/admin/accounts/${encodeURIComponent(id)}`, 303);
+    }
+    try {
+      const result = await setWorkspaceComp(db, account.workspace_id, action === 'comp', {
+        actorUserId: session.userId, source: 'console', note,
+      });
+      if (!result.ok) throw new UiNotFound('This account is not available.');
+      await ctx.auth.flash(session, { message: action === 'comp' ? 'Workspace comped.' : 'Comp removed.' });
+    } catch (error) {
+      if (error instanceof UiNotFound) throw error;
+      await ctx.auth.flash(session, { errors: { billing: error instanceof Error ? error.message : 'Could not change the billing comp.' } });
     }
     return c.redirect(`/admin/accounts/${encodeURIComponent(id)}`, 303);
   });

@@ -3,6 +3,7 @@ import { tokenScopesSchema } from '@lightcone-forest/schema';
 import type { Database } from './db/types.ts';
 import { generateToken, hashToken } from './tokens.ts';
 import { initializeSchedule } from './instance/features.ts';
+import { initializeBilling } from './billing/state.ts';
 
 export function slugify(name: string): string {
   const slug = name
@@ -23,6 +24,7 @@ export async function createWorkspace(
   `.execute(db);
   const workspace = result.rows[0]!;
   await initializeSchedule(db, workspace.id);
+  await initializeBilling(db, workspace.id);
   return workspace;
 }
 

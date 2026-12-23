@@ -50,7 +50,10 @@ export type MailRequest =
   | { kind: 'account-exists'; userId: string }
   | { kind: 'waitlist-confirm'; waitlistEntryId: string }
   | { kind: 'waitlist-invite'; waitlistEntryId: string }
-  | { kind: 'waitlist-removal'; to: string };
+  | { kind: 'waitlist-removal'; to: string }
+  | { kind: 'billing-grace'; userId: string; workspaceId: string }
+  | { kind: 'billing-paused'; userId: string; workspaceId: string }
+  | { kind: 'billing-deletion-warning'; userId: string; workspaceId: string };
 
 export interface QueueMailOptions { env?: NodeJS.ProcessEnv }
 export interface MailJobOptions {
@@ -65,6 +68,7 @@ function mailPayload(request: MailRequest, sendId: string): MailJobPayload {
   if ('waitlistEntryId' in request) payload.waitlistEntryId = request.waitlistEntryId;
   if ('userId' in request && typeof request.userId === 'string') payload.userId = request.userId;
   if ('editionId' in request && typeof request.editionId === 'string') payload.editionId = request.editionId;
+  if ('workspaceId' in request && typeof request.workspaceId === 'string') payload.workspaceId = request.workspaceId;
   return payload;
 }
 
@@ -93,6 +97,17 @@ async function resolveRecipient(db: Kysely<Database>, request: MailRequest): Pro
     if (!validMailAddress(row.email)) throw new MailInputError('Enter a valid email address.');
     const to = normalizeEmail(row.email);
     return { to, rateKey: mailRateKey(to), userId: null, workspaceId: null };
+  }
+  if (request.kind === 'billing-grace' || request.kind === 'billing-paused' || request.kind === 'billing-deletion-warning') {
+    const row = (await sql<{ email: string; workspace_id: string }>`
+      select l.email, m.workspace_id from login_identity l
+      join membership m on m.user_id = l.user_id
+      where l.user_id::text = ${request.userId} and m.workspace_id::text = ${request.workspaceId} and l.disabled_at is null
+    `.execute(db)).rows[0];
+    if (!row) throw new MailInputError('Account is not active in this workspace.');
+    if (!validMailAddress(row.email)) throw new MailInputError('Enter a valid email address.');
+    const to = normalizeEmail(row.email);
+    return { to, rateKey: mailRateKey(to), userId: request.userId, workspaceId: request.workspaceId };
   }
   if (request.kind === 'edition') {
     const row = (await sql<{ email: string; workspace_id: string }>`
@@ -369,6 +384,7 @@ function parseMailPayload(raw: unknown): MailJobPayload | null {
   if (typeof value.userId === 'string') payload.userId = value.userId;
   if (typeof value.waitlistEntryId === 'string') payload.waitlistEntryId = value.waitlistEntryId;
   if (typeof value.editionId === 'string') payload.editionId = value.editionId;
+  if (typeof value.workspaceId === 'string') payload.workspaceId = value.workspaceId;
   return payload;
 }
 

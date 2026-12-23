@@ -60,6 +60,10 @@ import { describeSignupGlobalLimit, saveSignupGlobalLimit, signupLegal } from '.
 import { deleteAccount as deleteAccountInDb, isLastInstanceAdmin } from '../../account/delete.ts';
 import { exportAccount } from '../../account/export.ts';
 import { importAccountExport } from '../../account/import.ts';
+import { billingConfigSummary, billingEnabled, stripeConfig } from '../../billing/config.ts';
+import { availablePriceKeys, startCheckout, startPortal } from '../../billing/actions.ts';
+import { loadWorkspaceBilling } from '../../billing/state.ts';
+import { freeBetaEnd, loadBillingSettings, saveBillingSettings, type BillingSettings } from '../../billing/settings.ts';
 
 export class UiNotFound extends Error {
   constructor(message = 'This source is not available.') {
@@ -241,6 +245,44 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
         order by created_at desc,id desc limit 12`.execute(systemDb)).rows;
       const plans = view.values.quotas ? await listPlans(systemDb) : [];
       return {...view, history, plans};
+    },
+    async billingView(session: Session) {
+      await scoped(session, db => authorizeWorkspace(db, session));
+      if (!await billingEnabled(systemDb)) return null;
+      const view = await loadWorkspaceBilling(systemDb, session.workspaceId);
+      if (!view) return null;
+      const config = stripeConfig(process.env).config;
+      return { ...view, availablePrices: config ? availablePriceKeys(config) : [] };
+    },
+    async billingToday(session: Session) {
+      if (!await billingEnabled(systemDb)) return null;
+      await scoped(session, db => authorizeWorkspace(db, session));
+      const view = await loadWorkspaceBilling(systemDb, session.workspaceId);
+      return view?.summary ?? null;
+    },
+    async startBillingCheckout(session: Session, priceKey: string, publicBaseUrl: string) {
+      await scoped(session, db => authorizeWorkspace(db, session));
+      const account = (await sql<{ email: string }>`select email from login_identity where user_id = ${session.userId}`.execute(systemDb)).rows[0];
+      if (!account) throw new Error('Account not found.');
+      return startCheckout(systemDb, {
+        workspaceId: session.workspaceId, userId: session.userId, email: account.email,
+        priceKey: priceKey || undefined, publicBaseUrl,
+      });
+    },
+    async startBillingPortal(session: Session, publicBaseUrl: string) {
+      await scoped(session, db => authorizeWorkspace(db, session));
+      return startPortal(systemDb, { workspaceId: session.workspaceId, publicBaseUrl });
+    },
+    async instanceBilling(session: Session) {
+      await requireAdmin(session);
+      const [settings, plans, config] = await Promise.all([
+        loadBillingSettings(systemDb), listPlans(systemDb), billingConfigSummary(systemDb),
+      ]);
+      return { settings, plans, config, freeEnd: freeBetaEnd(settings.freeUntil) };
+    },
+    async saveInstanceBilling(session: Session, input: Partial<Record<keyof BillingSettings, unknown>>) {
+      await requireAdmin(session);
+      return saveBillingSettings(systemDb, input, session.userId);
     },
     async usageView(session:Session): Promise<WorkspaceUsage | null> {
       // Sessions resolved by the web auth carry the feature flag, so pages pay nothing when quotas are off.

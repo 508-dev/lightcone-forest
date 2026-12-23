@@ -8,6 +8,7 @@ import type { Database } from './db/types.ts';
 import { hashToken } from './tokens.ts';
 import { DUMMY_HASH, hashPassword, needsRehash, normalizeEmail, passwordError, verifyPassword } from './passwords.ts';
 import { quotasFeatureValue } from './quotas.ts';
+import { billingEnabledFrom } from './billing/config.ts';
 import { suspendAccount } from './console/actions.ts';
 
 export const LOGIN_ERROR = 'Email or password is incorrect.';
@@ -19,6 +20,8 @@ export interface Session {
   isAdmin?: boolean;
   /** Whether quotas are on, resolved with the session so pages need no extra feature read. */
   quotas?: boolean;
+  /** Whether billing is on (hosted feature and both Stripe keys), for showing the Billing link. */
+  billing?: boolean;
   /** Whether the account's email address is verified. */
   emailVerified?: boolean;
 }
@@ -175,19 +178,21 @@ export function createLoginAuth(systemDb: Kysely<Database>, verify = verifyPassw
     },
     async resolve(token: string | undefined): Promise<Session | null> {
       if (!token || !/^[\w-]{43}$/.test(token)) return null;
-      const row = (await sql<{id: string; user_id: string; workspace_id: string; csrf_secret: string; is_admin: boolean; quotas_setting: unknown; email_verified: boolean}>`
+      const row = (await sql<{id: string; user_id: string; workspace_id: string; csrf_secret: string; is_admin: boolean; quotas_setting: unknown; billing_setting: unknown; email_verified: boolean}>`
         update user_session s set last_seen_at=now(),idle_expires_at=least(now()+interval '14 days',absolute_expires_at)
         from login_identity l, app_user u left join instance_setting qs on qs.key='feature.quotas'
+          left join instance_setting bs on bs.key='feature.billing'
         where s.token_hash=${hashToken(token)} and s.user_id=l.user_id and u.id=s.user_id
           and l.disabled_at is null and s.revoked_at is null
           and s.idle_expires_at>now() and s.absolute_expires_at>now()
           and exists(select 1 from membership m where m.user_id=s.user_id and m.workspace_id=s.workspace_id)
         returning s.id,s.user_id,s.workspace_id,s.csrf_secret,u.is_admin,qs.value as quotas_setting,
-          (l.email_verified_at is not null) as email_verified`.execute(systemDb)).rows[0];
+          bs.value as billing_setting,(l.email_verified_at is not null) as email_verified`.execute(systemDb)).rows[0];
       if (!row) return null;
       const quotas = quotasFeatureValue(row.quotas_setting);
+      const billing = billingEnabledFrom(row.billing_setting);
       return { id: row.id, userId: row.user_id, workspaceId: row.workspace_id, csrfSecret: row.csrf_secret,
-        isAdmin: row.is_admin, quotas, emailVerified: row.email_verified };
+        isAdmin: row.is_admin, quotas, billing, emailVerified: row.email_verified };
     },
     async revoke(session: Session): Promise<void> {
       await sql`update user_session set revoked_at=now() where id=${session.id}`.execute(systemDb);

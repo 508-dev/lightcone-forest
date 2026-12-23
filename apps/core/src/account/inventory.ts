@@ -84,6 +84,18 @@ export const ACCOUNT_INVENTORY: Readonly<Record<string, TableInventory>> = {
     delete: 'keep',
     note: 'Plans are instance configuration; a workspace only holds its plan name.',
   },
+  workspace_billing: {
+    link: 'workspace; Stripe customer and subscription ids',
+    export: { mode: 'include', note: 'Billing state, dates and Stripe customer/subscription ids in billing.json; no card data.' },
+    delete: 'delete',
+    note: 'Deleted with the workspace after a cleanup job cancels the Stripe subscription and deletes the customer.',
+  },
+  stripe_event: {
+    link: 'instance (no account)',
+    export: { mode: 'exclude', reason: 'Processed Stripe webhook event ids, kept 30 days to make replays no-ops; no reader data.' },
+    delete: 'keep',
+    note: 'Instance-wide replay protection; purged after 30 days.',
+  },
   quota_exclusion: {
     link: 'workspace and held item',
     export: { mode: 'exclude', reason: 'Quota hold markers; the held items themselves are exported.' },

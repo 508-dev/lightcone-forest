@@ -21,6 +21,7 @@ import { requestRun } from './pipeline/runs.ts';
 import { HN_SETTLE_MS } from './pipeline/steps.ts';
 import { addDays, slotInstant, wallClock } from './local-time.ts';
 import { workspaceEmailVerified } from './signup/verification.ts';
+import { billingRunCheck } from './billing/state.ts';
 export { addDays, slotInstant, wallClock };
 
 export const DEFAULT_TIME = '06:00';
@@ -152,7 +153,7 @@ export async function saveSchedule(db: Kysely<Database>, workspaceId: string, in
       last_day = excluded.last_day, updated_by = excluded.updated_by, updated_at = now()`.execute(db);
 }
 
-export interface TickOutcome { workspaceId: string; day: string; outcome: 'queued' | 'missed' | 'already-running' | 'no-account' | 'suspended' | 'unverified' | 'waiting'; runId?: string }
+export interface TickOutcome { workspaceId: string; day: string; outcome: 'queued' | 'missed' | 'already-running' | 'no-account' | 'suspended' | 'unverified' | 'billing-paused' | 'waiting'; runId?: string }
 
 /** One check: queue the due slots, record the missed ones. Runs only in the core that holds the job runner. */
 export async function tick(db: Kysely<Database>, now: Date, log: (message: string) => void = () => {}): Promise<TickOutcome[]> {
@@ -194,6 +195,13 @@ export async function tick(db: Kysely<Database>, now: Date, log: (message: strin
       if (!await workspaceEmailVerified(db, ws.workspace_id)) {
         outcomes.push({ workspaceId: ws.workspace_id, day, outcome: 'unverified' });
         break;
+      }
+      const billingBlock = await billingRunCheck(db, ws.workspace_id, now);
+      if (billingBlock.blocked) {
+        const message = `Paused the ${ws.local_time} edition of ${day}: the workspace's subscription has lapsed or is not active.`;
+        await record('billing-paused', message);
+        log(`Schedule: ${message}`);
+        continue;
       }
       if (now.getTime() - slotAt.getTime() > hours * 3600_000) {
         const message = `Missed the ${ws.local_time} edition of ${day}: the core was not running within ${hours} hours of it.`;

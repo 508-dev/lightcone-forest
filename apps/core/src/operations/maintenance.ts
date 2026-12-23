@@ -13,17 +13,26 @@ import { purgeUnverifiedAccounts } from '../signup/accounts.ts';
 import { purgeExpiredLimitHits } from '../instance/limit-hits.ts';
 import { purgeExpiredSignupJobs, purgeExpiredSignupRequests } from '../signup/requests.ts';
 import { purgeExpiredForwardingMessages } from '../forwarding/messages.ts';
+import { runBillingMaintenance } from '../billing/maintenance.ts';
+import { purgeExpiredStripeEvents } from '../billing/cleanup.ts';
 
 export interface MaintenanceResult {
   errorsPurged: number; deletionsPruned: number; mailPurged: number; mailResolved: number;
   waitlistPurged: number; accountsPurged: number; limitHitsPurged: number;
   signupRequestsPurged: number; signupJobsPurged: number; forwardingPurged: number;
+  billingLapsed: number; billingPaused: number; billingWarnings: number; billingDeletions: number;
+  stripeEventsPurged: number;
 }
 
-export async function runMaintenance(db: Kysely<Database>, now: Date = new Date()): Promise<MaintenanceResult> {
+export async function runMaintenance(
+  db: Kysely<Database>, now: Date = new Date(), env: NodeJS.ProcessEnv = process.env,
+): Promise<MaintenanceResult> {
+  const billing = await runBillingMaintenance(db, now, env).catch(() => ({
+    lapsedStarted: 0, graceMails: 0, paused: 0, warnings: 0, deletions: 0,
+  }));
   return {
     errorsPurged: await purgeExpiredErrors(db, now),
-    deletionsPruned: await pruneDeletionLedger(deletionLedgerPath(), now).catch(() => 0),
+    deletionsPruned: await pruneDeletionLedger(deletionLedgerPath(env), now).catch(() => 0),
     mailPurged: await purgeExpiredMailSends(db, now),
     mailResolved: await resolveStaleMailSends(db, now),
     waitlistPurged: await purgeWaitlist(db, now),
@@ -32,6 +41,11 @@ export async function runMaintenance(db: Kysely<Database>, now: Date = new Date(
     signupRequestsPurged: await purgeExpiredSignupRequests(db, now),
     signupJobsPurged: await purgeExpiredSignupJobs(db, now),
     forwardingPurged: await purgeExpiredForwardingMessages(db, now),
+    billingLapsed: billing.lapsedStarted,
+    billingPaused: billing.paused,
+    billingWarnings: billing.warnings,
+    billingDeletions: billing.deletions,
+    stripeEventsPurged: await purgeExpiredStripeEvents(db, now),
   };
 }
 
@@ -58,6 +72,10 @@ export function startMaintenance(
         if (result.limitHitsPurged > 0) log(`Maintenance: purged ${result.limitHitsPurged} old cap-hit records.`);
         if (result.signupRequestsPurged > 0) log(`Maintenance: purged ${result.signupRequestsPurged} old signup request rows.`);
         if (result.signupJobsPurged > 0) log(`Maintenance: purged ${result.signupJobsPurged} old signup-related jobs.`);
+        if (result.billingPaused > 0) log(`Maintenance: paused ${result.billingPaused} lapsed workspace${result.billingPaused === 1 ? '' : 's'}.`);
+        if (result.billingWarnings > 0) log(`Maintenance: sent ${result.billingWarnings} deletion warning${result.billingWarnings === 1 ? '' : 's'}.`);
+        if (result.billingDeletions > 0) log(`Maintenance: deleted ${result.billingDeletions} lapsed workspace${result.billingDeletions === 1 ? '' : 's'}.`);
+        if (result.stripeEventsPurged > 0) log(`Maintenance: purged ${result.stripeEventsPurged} old Stripe event records.`);
       })
       .catch(() => log('Maintenance: housekeeping failed; it will try again later.'));
   };
