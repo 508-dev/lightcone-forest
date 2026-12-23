@@ -156,6 +156,8 @@ form > fieldset + fieldset, form > .field + fieldset, form > fieldset + .field {
 @media (prefers-reduced-motion: no-preference) { .badge--run::before { animation: pulse 1.6s ease-in-out infinite; } }
 .badge--fail { color: var(--err); }
 .badge--fail::before { content: "\2715" / ""; }
+.badge--warn { color: var(--warn); }
+.badge--warn::before { content: "!" / ""; }
 .badge--wait::before { content: "\25CB" / ""; }
 .badge--skip::before { content: "\2013" / ""; }
 
