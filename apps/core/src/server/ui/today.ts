@@ -15,98 +15,429 @@ import { nearLimits, QuotaError } from '../../quotas.ts';
 import { EmailNotVerifiedError } from '../../signup/verification.ts';
 import { BillingRunError } from '../../billing/state.ts';
 import { formatBillingDate } from '../../billing/settings.ts';
+import { flowProgress } from './onboarding-components.ts';
+import { firstRunSteps, stepIndex } from './start.ts';
 
-const labels: Record<StepName,string> = {hn:'Fetch Hacker News',feeds:'Poll feeds',social:'Fetch Bluesky and Mastodon',
-  newsletters:'Fetch newsletters',enrich:'Enrich the day',signals:'Social signals',build:'Build the edition'};
-const countWords: Record<string,string> = {fetched:'fetched',new:'new',stored:'stored',failed:'failed',enriched:'enriched',
-  total:'total',duplicates:'already seen',stories:'stories',posts:'posts',matched:'matched to stories',topics:'topics',overLimit:'over limit'};
+const labels: Record<StepName, string> = {
+  hn: 'Fetch Hacker News',
+  feeds: 'Poll feeds',
+  social: 'Fetch Bluesky and Mastodon',
+  newsletters: 'Fetch newsletters',
+  enrich: 'Enrich the day',
+  signals: 'Social signals',
+  build: 'Build the edition',
+};
+
+const countWords: Record<string, string> = {
+  fetched: 'fetched',
+  new: 'new',
+  stored: 'stored',
+  failed: 'failed',
+  enriched: 'enriched',
+  total: 'total',
+  duplicates: 'already seen',
+  stories: 'stories',
+  posts: 'posts',
+  matched: 'matched to stories',
+  topics: 'topics',
+  overLimit: 'over limit',
+};
+
 /** Plain words for why runs can't start in this process. */
 export function jobsMessage(reason: string | undefined): Html {
   if (reason === 'LF_JOBS') return html`Jobs are off: <code>LF_JOBS=off</code>. Remove it and restart <code>pnpm core</code> to make editions.`;
   if (reason === 'migrations') return html`Run <code>pnpm lf migrate</code> first, then restart <code>pnpm core</code>. Jobs did not start because the database needed an update.`;
-  return html`The job runner is not running, so editions can't be made from here. Restart <code>pnpm core</code>.`;
+  return html`The job runner is not running, so editions can’t be made from here. Restart <code>pnpm core</code>.`;
 }
+
 const text = (value: Html) => value.value.replace(/<[^>]+>/g, '');
 const validDay = (day: string | undefined) => { try { validateDay(day ?? ''); return true; } catch { return false; } };
 
+/** Parse YYYY-MM-DD as a calendar date (noon UTC so formatting in UTC never shifts days). */
+function parseCalendarDay(day: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!m) return null;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0));
+  return Number.isFinite(d.getTime()) ? d : null;
+}
+
+export function formatDayLong(day: string): string {
+  const d = parseCalendarDay(day);
+  if (!d) return day;
+  return new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(d);
+}
+
+export function formatDayWeekday(day: string): string {
+  const d = parseCalendarDay(day);
+  if (!d) return day;
+  return new Intl.DateTimeFormat('en-GB', { weekday: 'long', timeZone: 'UTC' }).format(d);
+}
+
+export function formatDayShort(day: string): string {
+  const d = parseCalendarDay(day);
+  if (!d) return day;
+  return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' }).format(d);
+}
+
+/** Format "Built Friday 18 December at 22:45, in 35 minutes" in the reader's time zone. */
+export function formatBuiltLine(
+  builtAt: Date,
+  zone: string,
+  run?: { started_at: Date | null; finished_at: Date | null } | null,
+): Html {
+  const datePart = new Intl.DateTimeFormat('en-GB', {
+    timeZone: zone,
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+  }).format(builtAt).replace(',', '');
+  const timePart = new Intl.DateTimeFormat('en-GB', {
+    timeZone: zone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(builtAt);
+  let duration = '';
+  if (run?.started_at && run?.finished_at) {
+    const ms = run.finished_at.getTime() - run.started_at.getTime();
+    if (Number.isFinite(ms) && ms >= 0) {
+      const minutes = Math.round(ms / 60_000);
+      duration = minutes < 1 ? ', in under a minute' : `, in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
+    }
+  }
+  return html`Built <time datetime="${builtAt.toISOString()}">${datePart} at ${timePart}</time>${duration}`;
+}
+
 type Db = Parameters<Parameters<typeof withUserScope>[3]>[0];
-interface RunEdition { id: string; title: string }
-/** The edition for the run's day, once the run has ended. */
+interface RunEdition { id: string; title: string; period: string }
+interface LatestEditionRow { id: string; title: string; period: string; html: string; trace: unknown; updated_at: Date }
+
 async function runEdition(db: Db, workspaceId: string, run: Run): Promise<RunEdition | undefined> {
   if (ACTIVE_STATUSES.includes(run.status)) return undefined;
-  return (await sql<RunEdition>`select id,title from edition where workspace_id=${workspaceId} and period=${run.day}
+  return (await sql<RunEdition>`select id, title, period from edition where workspace_id=${workspaceId} and period=${run.day}
     order by updated_at desc limit 1`.execute(db)).rows[0];
 }
-const stepCounts = (step: Step) => Object.entries(step.counts).map(([name, value]) => `${value} ${countWords[name] ?? name}`).join(' · ');
+
+const stepCounts = (step: Step) => Object.entries(step.counts)
+  .filter(([, value]) => Number.isFinite(value))
+  .map(([name, value]) => `${value} ${countWords[name] ?? name}`)
+  .join(' · ');
+
+const objectOf = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+
+interface EditionSummaryMeta {
+  storyCount: number | null;
+  minutes: number | null;
+  leftOutCount: number | null;
+  teaser: string | null;
+  leadTitle: string | null;
+}
+
+function editionMeta(row: LatestEditionRow): EditionSummaryMeta {
+  const trace = objectOf(row.trace);
+  const storiesRaw = Array.isArray(trace?.stories) ? trace.stories.filter(s => objectOf(s) !== null) as Array<Record<string, unknown>> : [];
+  let storyCount: number | null = storiesRaw.length
+    ? storiesRaw.filter(s => s.decision === 'lead' || s.decision === 'brief').length
+    : null;
+  let minutes: number | null = typeof trace?.minutes === 'number' && Number.isFinite(trace.minutes) ? trace.minutes : null;
+  if (storyCount === null) {
+    const m = /<p>(\d+)\s+stories\s+·\s+about\s+(\d+)\s+minutes?<\/p>/.exec(row.html ?? '');
+    if (m) {
+      storyCount = Number(m[1]);
+      if (minutes === null) minutes = Number(m[2]);
+    }
+  }
+  const groupedCount = Array.isArray(trace?.grouped) ? trace.grouped.length : 0;
+  const heldCount = Array.isArray(trace?.heldBack) ? trace.heldBack.length : 0;
+  const omittedCount = storiesRaw.filter(s => s.decision === 'omitted').length;
+  const leftOutCount = typeof trace?.leftOutCount === 'number' && Number.isFinite(trace.leftOutCount)
+    ? trace.leftOutCount
+    : (storiesRaw.length || groupedCount || heldCount ? omittedCount + groupedCount + heldCount : null);
+
+  const social = objectOf(trace?.social);
+  const summaryCheck = objectOf(social?.summaryCheck);
+  const summaryObj = objectOf(social?.summary);
+  const socialText = (typeof summaryCheck?.text === 'string' && summaryCheck.text.trim())
+    || (typeof summaryObj?.text === 'string' && summaryObj.text.trim())
+    || null;
+  const topLead = storiesRaw.find(s => s.decision === 'lead');
+  const leadTitle = typeof topLead?.title === 'string' && topLead.title.trim() ? topLead.title.trim() : null;
+  const leadGist = typeof topLead?.gist === 'string' && topLead.gist.trim() ? topLead.gist.trim() : null;
+  const teaser = socialText ?? (leadGist && leadGist !== leadTitle ? leadGist : leadTitle);
+
+  return { storyCount, minutes, leftOutCount, teaser, leadTitle };
+}
+
+/** Whether a completed step carried a non-fatal warning (e.g. a feed timed out, or a non-fatal step failed). */
+function stepHasWarning(step: Step): boolean {
+  if (step.status === 'failed') return true;
+  if (step.status !== 'done') return false;
+  if (['hn', 'feeds', 'social', 'newsletters'].includes(step.name) && (step.counts.failed ?? 0) > 0) return true;
+  if ((step.counts.overLimit ?? 0) > 0) return true;
+  return false;
+}
 
 /**
- * The run's progress. While the run is active it names its own progress URL in data-poll; the script
- * re-fetches it every 2 s and swaps it in. Without JavaScript, a noscript refresh reloads the page.
+ * Reader-safe step message: hides redundant "Waiting." text on queued steps, and
+ * strips model-settings / endpoint references for readers who cannot configure models.
  */
-export function runSection(session: Session, run: Run, steps: Step[], edition: RunEdition | undefined, zone: string): Html {
-  const active = ACTIVE_STATUSES.includes(run.status);
-  const when = (date: Date | null) => localTime(date, zone);
-  return html`<section id="run-progress" tabindex="-1" aria-labelledby="run" ${active ? html`data-poll="/runs/${run.id}/progress"` : html``}>
-    <h2 id="run">${active ? 'This run' : 'Last run'}: ${run.day}</h2>
-    <p data-result>${statusBadge(run.status)}<span class="sr">.</span>
-    ${run.started_at ? html` Started ${when(run.started_at)}.` : html` Waiting to start.`}
-    ${run.finished_at ? html` Finished ${when(run.finished_at)}.` : html``}
-    ${edition ? html` <a href="/editions/${edition.id}">Read the edition: ${edition.title}</a>` : html``}</p>
-    ${active ? html`<p class="hint">This page updates until the run ends.</p>
-      ${run.status === 'cancelling' ? html`` : html`<form data-swap="#main" method="post" action="/runs/${run.id}/stop">${hiddenCsrf(session)}<button class="btn btn--danger" id="stop-run">Stop</button></form>`}` : html``}
-    <ol class="steps">${join(steps.map(step => html`<li class="step step--${step.status}"><p class="step__name"><span>${labels[step.name] ?? step.name}<span class="sr">:</span></span> ${statusBadge(step.status)}</p>
-      <p class="step__note">${step.message}</p>${Object.keys(step.counts).length ? html`<p class="step__stats">${stepCounts(step)}</p>` : html``}</li>`))}</ol></section>`;
+function stepMessageFor(step: Step, canConfigureModels: boolean): string {
+  const raw = (step.message ?? '').trim();
+  if (!raw) return '';
+  if (step.status === 'queued' && /^waiting\.?$/i.test(raw)) return '';
+  if (!canConfigureModels && /model|llm|settings\s*→\s*models/i.test(raw)) {
+    if (step.name === 'enrich' && step.status === 'failed') return 'Story summarization could not finish. Try again in a moment.';
+    if (step.name === 'signals' && step.status === 'failed') return 'Social signals could not be summarized for this edition.';
+    return raw.replace(/\s*Check\s+(?:Settings\s*→\s*Models|the\s+model\s+settings)\s+and\s+try\s+again\.?/gi, ' Try again in a moment.').trim();
+  }
+  return raw;
 }
 
-const mark = (done: boolean) => html`<span class="mark" aria-hidden="true">${done ? '✓' : '○'}</span>`;
-function modelLine(name: string, model: string, url: string, answering: boolean): Html {
-  return model && url ? html`<li>${mark(answering)} ${name} <code>${model}</code> at <code>${url}</code>: ${answering ? 'answering.' : 'not answering.'}</li>`
-    : html`<li>${mark(false)} ${name}: not set.</li>`;
+function warningSummaryLine(steps: Step[], canConfigureModels: boolean): string | null {
+  const warned = steps.filter(stepHasWarning);
+  if (!warned.length) return null;
+  if (warned.length === 1) {
+    const msg = stepMessageFor(warned[0]!, canConfigureModels);
+    return msg || `${labels[warned[0]!.name] ?? warned[0]!.name} finished with a warning.`;
+  }
+  const names = warned.map(s => (labels[s.name] ?? s.name).toLowerCase()).join(', ');
+  return `${warned.length} steps finished with warnings (${names}). See the build log below for details.`;
 }
+
+function stepListHtml(steps: Step[], canConfigureModels: boolean, showWarnings: boolean): Html {
+  return html`<ol class="run-steps">${join(steps.map((step, i) => {
+    const warned = showWarnings && step.status === 'done' && stepHasWarning(step);
+    const cls = warned ? 'warn' : step.status;
+    const badge = warned ? statusBadge('warn') : statusBadge(step.status);
+    const note = stepMessageFor(step, canConfigureModels);
+    const counts = Object.keys(step.counts).length ? stepCounts(step) : '';
+    return html`<li class="step step--${cls}"><p class="step__name"><span>${i + 1}. ${labels[step.name] ?? step.name}<span class="sr">:</span></span> ${badge}</p>${note ? html`<p class="step__note">${note}</p>` : html``}${counts ? html`<p class="step__stats">${counts}</p>` : html``}</li>`;
+  }))}</ol>`;
+}
+
+function activeStepIndex(steps: Step[]): number {
+  const runningIdx = steps.findIndex(s => s.status === 'running' || s.status === 'cancelling');
+  if (runningIdx >= 0) return runningIdx;
+  const queuedIdx = steps.findIndex(s => s.status === 'queued');
+  if (queuedIdx >= 0) return queuedIdx;
+  return Math.max(0, steps.length - 1);
+}
+
+function listWords(items: string[]): string {
+  if (items.length <= 1) return items[0] ?? '';
+  if (items.length === 2) return `${items[0]} and ${items[1]}`;
+  return `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
+}
+
+/**
+ * The run progress fragment. While active, it carries `data-poll="/runs/:id/progress"` so
+ * app.js swaps it in every 2 s and announces completion via `#live-status`.
+ * Without JavaScript, the page's `<noscript><meta http-equiv="refresh" content="5"></noscript>` reloads Today.
+ */
+export function runSection(
+  session: Session,
+  run: Run,
+  steps: Step[],
+  edition: RunEdition | undefined,
+  zone: string,
+  canConfigureModels = Boolean(session.isAdmin),
+  embeddedInFailed = false,
+): Html {
+  const active = ACTIVE_STATUSES.includes(run.status);
+  const when = (date: Date | null) => localTime(date, zone);
+  const total = Math.max(1, steps.length);
+  const idx = activeStepIndex(steps);
+  const doneCount = steps.filter(s => s.status === 'done' || s.status === 'skipped').length;
+  const dayWeekday = formatDayWeekday(run.day);
+  const dayLong = formatDayLong(run.day);
+  if (active) {
+    const statusLabel = run.status === 'cancelling'
+      ? `Stopping · step ${idx + 1} of ${total}`
+      : run.status === 'queued'
+      ? `Waiting to start · step ${idx + 1} of ${total}`
+      : `Building · step ${idx + 1} of ${total}`;
+    return html`<section class="today-hero today-hero--running" id="run-progress" tabindex="-1" aria-labelledby="run-heading" data-poll="/runs/${run.id}/progress">
+      <div class="today-hero__status" data-result><span class="badge badge--run">${statusLabel}</span></div>
+      <h2 id="run-heading">Building ${dayWeekday}’s edition</h2>
+      <p class="today-hero__meta">${dayLong}${run.started_at ? html` · Started ${when(run.started_at)}` : html` · Waiting to start`}</p>
+      <p class="hint">This page updates automatically until the build ends. You can leave it open or come back later.</p>
+      <progress class="run-progress" value="${doneCount}" max="${total}" aria-label="Build progress: step ${idx + 1} of ${total}">${idx + 1} of ${total}</progress>
+      ${stepListHtml(steps, canConfigureModels, false)}
+      ${run.status === 'cancelling'
+        ? html`<p class="hint">Stopping after the current item…</p>`
+        : html`<form data-swap="#main" method="post" action="/runs/${run.id}/stop">${hiddenCsrf(session)}<button class="btn" id="stop-run">Stop after the current item</button></form>`}
+    </section>`;
+  }
+
+  const warned = run.status === 'done' && steps.some(stepHasWarning);
+  const times = [
+    run.started_at ? html`Started ${when(run.started_at)}` : null,
+    run.finished_at ? html`Finished ${when(run.finished_at)}` : null,
+  ].filter((part): part is Html => part !== null);
+  return html`<section id="run-progress" class="run-log" tabindex="-1" aria-labelledby="run-heading">
+    <h2 id="run-heading" class="sr">Build log for ${dayLong}</h2>
+    <p class="run-log__meta" data-result>${embeddedInFailed ? html`` : html`${warned ? statusBadge('warn') : statusBadge(run.status)}<span class="sr">.</span> `}${join(times.map((t, i) => html`${i ? ' · ' : ''}${t}`))}${edition ? html`${times.length ? ' · ' : ''}<a href="/editions/${edition.id}">Read today’s edition</a>` : html``}</p>
+    ${stepListHtml(steps, canConfigureModels, run.status === 'done')}
+  </section>`;
+}
+
+function scheduleSummaryBadge(
+  schedule: { enabled: boolean; timezone: string; next: { day: string; at: Date; due: boolean } | null } | null,
+  jobsEnabled: boolean,
+): Html {
+  if (!schedule?.enabled) return html`<span class="tag tag--muted">Schedule off</span>`;
+  if (!jobsEnabled) return html`<span class="tag tag--warn">Schedule paused</span>`;
+  if (!schedule.next) return html`<span class="tag tag--ok">Schedule on</span>`;
+  if (schedule.next.due) return html`<span class="tag tag--ok">Schedule on · next due now</span>`;
+  const nextShort = new Intl.DateTimeFormat('en-GB', {
+    timeZone: schedule.timezone,
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(schedule.next.at);
+  return html`<span class="tag tag--ok">Schedule on · next ${nextShort}</span>`;
+}
+
+function makeAnotherDisclosure(opts: {
+  session: Session;
+  zone: string;
+  day: string;
+  disabled: Html;
+  schedule: Awaited<ReturnType<UiContext['actions']['scheduleFor']>>;
+  enabled: boolean;
+  isAdmin: boolean;
+  readerSchedules: boolean;
+  hasUsage: boolean;
+  summaryTitle?: string;
+}): Html {
+  const { session, zone, day, disabled, schedule, enabled, isAdmin, readerSchedules, hasUsage } = opts;
+  return html`<details class="disclosure today-fold" id="make">
+    <summary><span>${opts.summaryTitle ?? 'Make another edition'}</span> <span class="today-fold__meta">${scheduleSummaryBadge(schedule, enabled)}</span></summary>
+    <div class="today-fold__body">
+      <form class="stack" data-swap="#main" method="post" action="/runs">
+        ${hiddenCsrf(session)}
+        <div class="field">
+          <label for="day">Edition day (${zone})</label>
+          <input id="day" name="day" type="date" value="${day}" required aria-describedby="day-hint">
+          <p class="hint" id="day-hint">Yesterday is filled in. Pick another day to build that day’s edition instead. This fetches every source, summarizes new stories and builds the edition.</p>
+        </div>
+        <div class="actions"><button class="btn" ${disabled}>Make edition</button></div>
+        <p class="hint" id="schedule-status">${nextEditionText(schedule, enabled)}${isAdmin ? html` <a href="/settings/schedule">Change the schedule</a>` : readerSchedules ? html` <a href="/settings/my-schedule">Change the schedule</a>` : html``}${hasUsage ? html` · <a href="/settings/usage">Usage</a>` : html``}</p>
+        <details class="disclosure">
+          <summary>Advanced</summary>
+          <p>Run one step on its own for the day above.</p>
+          <label class="choice choice--plain" for="refresh-hn"><input id="refresh-hn" type="checkbox" name="refreshHn" value="1"><span>Fetch Hacker News again even if that day is already complete</span></label>
+          <ul class="actions">${join(STEPS.map(name => html`<li><button class="btn btn--sm" name="step" value="${name}" ${disabled}>${labels[name]}</button></li>`))}</ul>
+        </details>
+      </form>
+    </div>
+  </details>`;
+}
+
+function buildLogDisclosure(session: Session, run: Run, steps: Step[], edition: RunEdition | undefined, zone: string, canConfigureModels: boolean): Html {
+  const doneCount = steps.filter(s => s.status === 'done').length;
+  const warnedCount = run.status === 'done' ? steps.filter(stepHasWarning).length : 0;
+  const shortDay = formatDayShort(run.day);
+  const summaryMeta = run.status === 'done'
+    ? html`<span class="badge ${warnedCount ? 'badge--warn' : 'badge--done'}">${doneCount} of ${steps.length} steps done${warnedCount ? ` · ${warnedCount} ${warnedCount === 1 ? 'warning' : 'warnings'}` : ''}</span>`
+    : statusBadge(run.status);
+  return html`<details class="disclosure today-fold" id="last-run">
+    <summary><span>Last build log · ${shortDay}</span> <span class="today-fold__meta">${summaryMeta}</span></summary>
+    <div class="today-fold__body">${runSection(session, run, steps, edition, zone, canConfigureModels)}</div>
+  </details>`;
+}
+
+function earlierEditionBlock(latest: LatestEditionRow): Html {
+  const meta = editionMeta(latest);
+  const formattedDay = formatDayLong(latest.period);
+  const parts = [
+    meta.storyCount !== null ? `${meta.storyCount} ${meta.storyCount === 1 ? 'story' : 'stories'}` : '',
+    meta.minutes !== null ? `about ${meta.minutes} ${meta.minutes === 1 ? 'minute' : 'minutes'}` : '',
+  ].filter(Boolean);
+  return html`<section class="today-previous" aria-labelledby="previous-edition-h">
+    <p class="kicker">Earlier edition</p>
+    <h2 id="previous-edition-h">${formattedDay}</h2>
+    ${parts.length ? html`<p class="today-hero__meta num">${parts.join(' · ')}</p>` : html``}
+    ${meta.teaser ? html`<p class="today-hero__teaser">${meta.teaser}</p>` : html``}
+    <div class="actions">
+      <a class="btn" href="/editions/${latest.id}">Read ${formatDayWeekday(latest.period)}’s edition</a>
+      <a class="btn btn--text" href="/editions/${latest.id}/left-out">What was left out${meta.leftOutCount !== null ? ` (${meta.leftOutCount})` : ''}</a>
+      <a class="btn btn--text" href="/editions">Past editions</a>
+    </div>
+  </section>`;
+}
+
 export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
   app.get('/runs/:id/progress', async c => {
     const session = c.get('session');
-    const data = await withUserScope(ctx.appDb, session.userId, session.workspaceId, async db => {
-      const run = (await sql<Run>`select * from pipeline_run where workspace_id=${session.workspaceId}
-        and id::text=${c.req.param('id')}`.execute(db)).rows[0];
-      if (!run) throw new UiNotFound();
-      return {run, settings: await loadEditionSettings(db, session.workspaceId),
-        steps: (await sql<Step>`select * from pipeline_step where run_id=${run.id} order by position`.execute(db)).rows,
-        edition: await runEdition(db, session.workspaceId, run)};
-    });
+    const [isAdmin, data] = await Promise.all([
+      ctx.actions.isAdmin(session),
+      withUserScope(ctx.appDb, session.userId, session.workspaceId, async db => {
+        const run = (await sql<Run>`select * from pipeline_run where workspace_id=${session.workspaceId}
+          and id::text=${c.req.param('id')}`.execute(db)).rows[0];
+        if (!run) throw new UiNotFound();
+        return {
+          run,
+          settings: await loadEditionSettings(db, session.workspaceId),
+          steps: (await sql<Step>`select * from pipeline_step where run_id=${run.id} order by position`.execute(db)).rows,
+          edition: await runEdition(db, session.workspaceId, run),
+        };
+      }),
+    ]);
     c.header('Cache-Control', 'no-store');
-    return c.html(page('Run progress', html`${runSection(session, data.run, data.steps, data.edition, data.settings.timezone)}
-      <p><a href="/today?run=${data.run.id}">Back to Today</a></p>`, session));
+    return c.html(page('Run progress', html`<div class="today-main">${runSection(session, data.run, data.steps, data.edition, data.settings.timezone, isAdmin)}
+      <p><a href="/today?run=${data.run.id}">Back to Today</a></p></div>`, session));
   });
 
   app.get('/today', async c => {
     const session = c.get('session');
     const flash = await ctx.auth.takeFlash(session);
     if (await ctx.actions.migrationsPending(session)) return c.html(page('Today', html`
-      <section><h2>Getting started</h2><p>The database needs an update. Stop the core, run this command, then start the core again:</p>
+      <section class="section"><h2>Database update needed</h2><p>The database needs an update. Stop the core, run this command, then start the core again:</p>
       <pre><code>pnpm lf migrate</code></pre><p>Nothing else runs until the update is done.</p></section>`, session), 503);
+
     const runId = c.req.query('run');
     const data = await withUserScope(ctx.appDb, session.userId, session.workspaceId, async db => {
       const run = (await sql<Run>`select * from pipeline_run where workspace_id=${session.workspaceId}
         and (${runId ?? null}::text is null or id::text=${runId ?? null})
         order by (status in ('queued','running','cancelling')) desc, created_at desc limit 1`.execute(db)).rows[0];
       if (runId && !run) throw new UiNotFound();
+      const latest = (await sql<LatestEditionRow>`select id, title, period, html, trace, updated_at from edition
+        where workspace_id=${session.workspaceId} order by period desc, updated_at desc limit 1`.execute(db)).rows[0];
+      const latestBuildRun = latest
+        ? (await sql<{ started_at: Date | null; finished_at: Date | null }>`select started_at, finished_at from pipeline_run
+            where workspace_id=${session.workspaceId} and day=${latest.period} and status='done'
+            order by finished_at desc nulls last, created_at desc limit 1`.execute(db)).rows[0] ?? null
+        : null;
       return {
-        settings: await loadEditionSettings(db, session.workspaceId), run,
+        settings: await loadEditionSettings(db, session.workspaceId),
+        run,
         steps: run ? (await sql<Step>`select * from pipeline_step where run_id=${run.id} order by position`.execute(db)).rows : [],
         runEdition: run ? await runEdition(db, session.workspaceId, run) : undefined,
-        latest: (await sql<{id:string;title:string;period:string;updated_at:Date}>`select id,title,period,updated_at from edition
-          where workspace_id=${session.workspaceId} order by period desc, updated_at desc limit 1`.execute(db)).rows[0],
-        sources: (await sql<{kind:string}>`select s.kind from source s join subscription sub on sub.source_id=s.id
+        latest,
+        latestBuildRun,
+        sources: (await sql<{ kind: string }>`select s.kind from source s join subscription sub on sub.source_id=s.id
           where sub.workspace_id=${session.workspaceId} and sub.ended_at is null`.execute(db)).rows,
-        tokens: (await sql<{scopes:string[];last_used_at:Date|null}>`select scopes,last_used_at from api_token
-          where workspace_id=${session.workspaceId} and user_id=${session.userId} and revoked_at is null
-          and source_id is null and pipeline_run_id is null`.execute(db)).rows,
       };
     });
-    const [social, mailbox, forwarded, health, models, notice, schedule, usage, packs, billing] = await Promise.all([ctx.actions.socialList(session), ctx.actions.mailboxInfo(session), ctx.actions.hasForwarding(session),
-      ctx.actions.modelHealth(session), ctx.actions.modelConfig(session), ctx.actions.modelNotice(session), ctx.actions.scheduleFor(session),
-      ctx.actions.usageView(session), ctx.actions.listPacks(session), ctx.actions.billingToday(session)]);
+
+    const [isAdmin, social, mailbox, forwarded, health, models, notice, schedule, usage, packs, readerSchedules, billing] = await Promise.all([
+      ctx.actions.isAdmin(session),
+      ctx.actions.socialList(session),
+      ctx.actions.mailboxInfo(session),
+      ctx.actions.hasForwarding(session),
+      ctx.actions.modelHealth(session),
+      ctx.actions.modelConfig(session),
+      ctx.actions.modelNotice(session),
+      ctx.actions.scheduleFor(session),
+      ctx.actions.usageView(session),
+      ctx.actions.listPacks(session),
+      ctx.actions.readerSchedulesEnabled(session),
+      ctx.actions.billingToday(session),
+    ]);
     const billingBlocked = billing ? !billing.canRun : false;
     const billingNotice = !billing ? html``
       : billing.state === 'grace' ? callout('warn', html`<p>Payment failed for this workspace. Editions are still being made until ${formatBillingDate(billing.graceEndsAt)}. <a href="/settings/billing">Update payment in Billing</a>.</p>`, 'status')
@@ -116,6 +447,7 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       : billing.state === 'trial' ? callout('info', html`<p>This workspace is on a free trial until ${formatBillingDate(billing.trialEndsAt)}. <a href="/settings/billing">Billing</a>.</p>`, 'status')
       : billing.state === 'not_subscribed' ? callout('info', html`<p>This workspace has no active subscription yet. <a href="/settings/billing">Subscribe in Billing</a> to make new editions.</p>`, 'status')
       : html``;
+
     const near = usage ? nearLimits(usage.entries) : [];
     const shortLabel = (label: string) => label.replace(/^Connected /, '').replace(/^Active /, '').toLowerCase();
     const reached = near.filter(e => e.limit !== null && e.used >= e.limit);
@@ -123,76 +455,173 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const quotaNotice = reached.length
       ? html`${reached.length === near.length ? html`You've reached your plan's limit` : html`You've reached a plan limit and are near others`}: ${nearText}.`
       : html`You're near your plan's limit: ${nearText}.`;
+
     const zone = data.settings.timezone;
-    const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
     const yesterday = yesterdayInZone(zone);
     const day = validDay(c.req.query('day')) ? c.req.query('day')! : yesterday;
     const active = !!data.run && ACTIVE_STATUSES.includes(data.run.status);
     const enabled = ctx.actions.jobsEnabled();
-    const secrets = ctx.actions.socialAvailable();
-    const when = (date: Date | null) => localTime(date, zone);
-    const connected = (network: string) => social.accounts.some(a => a.network === network && !a.disconnected_at);
-    const extension = data.tokens.filter(t => t.scopes.includes('ingest'));
-    const reader = data.tokens.filter(t => t.scopes.includes('feed'));
-    const item = (name: string, done: boolean, href: string, todo: string | Html, ready = 'Ready.') =>
-      html`<li class="${done ? 'is-done' : 'is-todo'}">${mark(done)} <a href="${href}">${name}</a>: ${done ? ready : todo}</li>`;
     const unverified = session.emailVerified === false;
     const disabled = enabled && !unverified && !billingBlocked ? html`` : html`disabled`;
     const modelsReady = !!(models.llm && models.embedding && health.llm && health.embedding);
-    const packsPointer = !data.sources.some(s => s.kind === 'rss') && packs.length > 0;
-    return c.html(page('Today', html`${notices(flash)}
-      ${billingNotice}
-      ${notice ? callout('warn', html`<p>${notice.text} ${join(notice.keys.map((k, i) => html`${i ? ', ' : ''}${settingLabels[k] ?? k}`))}${notice.keys.length ? '.' : ''}</p>`, 'status') : html``}
-      ${near.length ? callout('warn', html`<p>${quotaNotice} <a href="/settings/usage">See your usage</a>.</p>`, 'status') : html``}
-      ${packsPointer ? html`<div class="notice" id="starter-packs-empty" role="status"><p>No feeds yet. <a href="/sources#starter-packs">Choose a starter pack</a> to add a set of good feeds and folders in one click.</p></div>` : html``}
-      ${enabled ? html`` : callout('warn', html`<p>${jobsMessage(ctx.actions.jobsOff())}</p>`, 'status')}
-      ${unverified ? html`<section class="notice notice--warn" id="verify-email" role="status"><h2>Verify your email address</h2>
-        <p>Editions can’t be made until your email address is verified. Check your inbox for the link we sent, or ask for another one.</p>
-        <form method="post" action="/verify/resend">${hiddenCsrf(session)}<button class="btn">Resend verification email</button></form></section>` : html``}
-      <section class="section" aria-labelledby="make"><h2 id="make">Make an edition</h2>
-      <form data-swap="#main" method="post" action="/runs">${hiddenCsrf(session)}
-      <div class="field"><label for="day">Edition day (${zone})</label><input id="day" name="day" type="date" value="${day}" required aria-describedby="day-hint">
-      <p class="hint" id="day-hint">Yesterday is filled in. Pick another day to make that day's edition instead. This fetches every source, enriches the stories and builds the edition.</p></div>
-      <div class="actions"><button class="btn btn--primary" ${disabled}>Make yesterday's edition</button></div>
-      <p class="hint" id="schedule-status">${nextEditionText(schedule, enabled)}${session.isAdmin ? html` <a href="/settings/schedule">Change the schedule</a>` : readerSchedules ? html` <a href="/settings/my-schedule">Change the schedule</a>` : html``}${usage ? html` · <a href="/settings/usage">Usage</a>` : html``}</p>
-      <details class="disclosure"><summary>Advanced</summary><p>Run one step on its own for the day above.</p>
-      <label class="choice choice--plain" for="refresh-hn"><input id="refresh-hn" type="checkbox" name="refreshHn" value="1"><span>Fetch Hacker News again even if that day is already complete</span></label>
-      <ul class="actions">${join(STEPS.map(name => html`<li><button class="btn btn--sm" name="step" value="${name}" ${disabled}>${labels[name]}</button></li>`))}</ul></details></form></section>
-      ${data.run ? runSection(session, data.run, data.steps, data.runEdition, zone) : html``}
-      <section class="section" aria-labelledby="latest"><h2 id="latest">Latest edition</h2>${data.latest ? html`<p><a href="/editions/${data.latest.id}">${data.latest.title}</a> · ${data.latest.period} · built ${when(data.latest.updated_at)}</p><p><a href="/editions">All editions</a></p>` : html`<p>No edition yet. Press the button above to make one.</p>`}</section>
-      <section class="section" aria-labelledby="start"><h2 id="start">Getting started</h2>
-      <p>Connect a model, then the sources you want (you don't need every one), then make an edition.</p><ol class="checklist">
-      <li class="${modelsReady ? 'is-done' : 'is-todo'}">${mark(modelsReady)} ${session.isAdmin ? html`<a href="/settings/models">Connect a model</a>` : html`Connect a model`}: ${modelsReady ? 'Both models answer.' :
-        session.isAdmin ? 'Set a language model and an embedding model under Settings → Models.' : 'The instance admin sets them under Settings → Models.'}<ul class="checklist">
-        ${session.isAdmin ? modelLine('Language model', models.llm, models.llmUrl, health.llm) : html`<li>Language model: ${health.llm ? 'answering.' : 'not answering.'}</li>`}
-        ${session.isAdmin ? modelLine('Embedding model', models.embedding, models.embeddingUrl, health.embedding) : html`<li>Embedding model: ${health.embedding ? 'answering.' : 'not answering.'}</li>`}
-      </ul><p>Checked at most once a minute. Fetching works without models; enriching and building need both.</p></li>
-      <li>Sources<ul class="checklist">
-        ${item('Feeds', data.sources.some(s => s.kind === 'rss'), '/sources', packsPointer ? html`<a href="/sources#starter-packs">Choose a starter pack</a> or add a feed.` : 'Add a feed or import OPML.', 'Subscribed.')}
-        ${item('Hacker News', data.sources.some(s => s.kind === 'hn'), '/sources#hacker-news', 'Subscribe on Sources & feeds.', 'Subscribed.')}
-        ${item('Email newsletters', !!mailbox || forwarded, '/sources#newsletters', secrets ? 'Enter your mailbox details.' : 'Needs LF_SECRETS_KEY (see Secrets below).', 'Connected.')}
-        ${item('Bluesky', connected('bluesky'), '/sources#social', secrets ? 'Connect with an app password.' : 'Needs LF_SECRETS_KEY (see Secrets below).', 'Connected.')}
-        ${item('Mastodon', connected('mastodon'), '/sources#social', secrets ? 'Connect with an access token.' : 'Needs LF_SECRETS_KEY (see Secrets below).', 'Connected.')}
-        ${item('Reddit extension', extension.some(t => t.last_used_at), '/devices', extension.length ? 'A device token exists but the extension has not used it yet.' : 'Add a device and paste its token into the extension.', 'Paired.')}
-      </ul></li>
-      ${item("Make yesterday's edition", !!data.latest, '#make', 'Not built yet. Use the button at the top of this page.', 'Built.')}
-      <li class="${secrets ? 'is-done' : 'is-todo'}">${mark(secrets)} Secrets: ${secrets ? 'LF_SECRETS_KEY is set. Newsletters and social accounts can be connected.' : html`<code>LF_SECRETS_KEY</code> is not set, so newsletters, Bluesky and Mastodon are off. Run <code>pnpm lf secrets generate-key</code>, put the result in <code>LF_SECRETS_KEY</code> and restart the core.`}</li>
-      <li class="is-done">${mark(true)} Database: up to date.</li>
-      ${item('A feed reader', reader.some(t => t.last_used_at), '/feed-reader', reader.length ? 'A feed link exists but no reader has fetched it yet.' : 'Create a feed link to read editions in your feed reader.', 'Subscribed.')}
-      </ol></section>
-      <details class="disclosure"><summary>How this works</summary>
-      <p>${readerSchedules ? html`Nothing runs on its own unless this workspace's schedule is on` : html`Nothing runs on its own unless the instance admin turns on this workspace's schedule (Settings → Schedule)`}: then the edition for yesterday is made every day at a set time, with the same steps as the button. Otherwise each step runs only when you press a button here.</p>
-      <ul>
-        <li><strong>${labels.hn}</strong> reads that day's Hacker News front page (a UTC day) with its comments. A day that is already complete is not fetched again.</li>
-        <li><strong>${labels.feeds}</strong> checks your subscribed feeds. A feed is fetched at most every five minutes, and failing feeds back off.</li>
-        <li><strong>${labels.social}</strong> saves posts from the feeds you enabled for connected accounts. Posts are never listed in the edition on their own; they become signals.</li>
-        <li><strong>${labels.newsletters}</strong> reads new mail from the folder you connected and saves the newsletters.</li>
-        <li><strong>${labels.enrich}</strong> fetches article text, writes summaries and makes embeddings with your models. On local models this often takes several minutes, and up to an hour on a busy day. Stories that can't be enriched (paywalls, blocked sites) are left out; the rest go ahead.</li>
-        <li><strong>${labels.signals}</strong> matches the day's posts to stories, groups the rest into topics, and has your language model write how people you follow reacted, the topics and a short summary. If it fails, the edition is built without them.</li>
-        <li><strong>${labels.build}</strong> ranks the day's stories and saves a finished edition you can read here or in a feed reader.</li>
-      </ul>
-      <p>If a fetch fails, the run says so and carries on. If enriching or building fails, the run stops. Stop ends a run after the current item.</p></details>`, session, active));
+    const rssCount = data.sources.filter(s => s.kind === 'rss').length;
+    const hasHn = data.sources.some(s => s.kind === 'hn');
+    const hasSocial = social.accounts.some(a => !a.disconnected_at);
+    const hasNewsletters = Boolean(mailbox) || forwarded;
+    const hasSources = data.sources.length > 0 || hasSocial || hasNewsletters;
+    const packsPointer = rssCount === 0 && packs.length > 0;
+
+    // A failed run leads the page when it is the most recent event (or was explicitly requested via ?run=).
+    const failedLeads = !active && data.run?.status === 'failed'
+      && (Boolean(runId) || !data.latest || data.run.created_at.getTime() >= data.latest.updated_at.getTime());
+
+    // Build the primary content for the active Today state.
+    let hero: Html;
+    let secondary: Html = html``;
+
+    if (active && data.run) {
+      // STATE: RUNNING
+      hero = runSection(session, data.run, data.steps, data.runEdition, zone, isAdmin);
+      if (data.latest) secondary = earlierEditionBlock(data.latest);
+    } else if (failedLeads && data.run) {
+      // STATE: FAILED
+      const failedStep = data.steps.find(s => s.status === 'failed');
+      const failedPos = failedStep ? data.steps.indexOf(failedStep) + 1 : 0;
+      const failedWeekday = formatDayWeekday(data.run.day);
+      const failedLong = formatDayLong(data.run.day);
+      const reason = failedStep ? stepMessageFor(failedStep, isAdmin) : 'The build stopped before finishing.';
+      const anyFetched = data.steps.some(s => ['hn', 'feeds', 'social', 'newsletters'].includes(s.name) && s.status === 'done');
+      const safeLine = anyFetched
+        ? 'Nothing was lost: the stories already fetched are kept, and trying again picks up from there.'
+        : 'Your sources and past editions are untouched.';
+      const badgeText = failedPos > 0 ? `Failed · step ${failedPos} of ${data.steps.length}` : 'Failed';
+      hero = html`<section class="today-hero today-hero--failed" aria-labelledby="failed-heading">
+        <div class="today-hero__status"><span class="badge badge--fail">${badgeText}</span></div>
+        <h2 id="failed-heading">Couldn’t finish ${failedWeekday}’s edition</h2>
+        <p class="today-hero__meta">${failedLong}${failedStep ? html` · Stopped at ${labels[failedStep.name] ?? failedStep.name}` : html``}</p>
+        <p class="today-hero__teaser">${reason}</p>
+        <p class="today-hero__safe">${safeLine}</p>
+        <div class="actions">
+          <form data-swap="#main" method="post" action="/runs">
+            ${hiddenCsrf(session)}
+            <input type="hidden" name="day" value="${data.run.day}">
+            <button class="btn btn--primary btn--big" ${disabled}>Try again</button>
+          </form>
+          ${isAdmin ? html`<a class="btn" href="/settings/models">Open model settings</a>` : html``}
+        </div>
+        <div class="today-failed-log">${runSection(session, data.run, data.steps, data.runEdition, zone, isAdmin, true)}</div>
+      </section>`;
+      secondary = html`${data.latest ? earlierEditionBlock(data.latest) : html``}
+        ${makeAnotherDisclosure({ session, zone, day, disabled, schedule, enabled, isAdmin, readerSchedules, hasUsage: Boolean(usage) })}`;
+    } else if (data.latest) {
+      // STATE: READY (or PARTIAL SUCCESS if the matching run finished with warnings)
+      const meta = editionMeta(data.latest);
+      const runMatchesLatest = data.run?.status === 'done' && data.run.day === data.latest.period;
+      const warningLine = runMatchesLatest ? warningSummaryLine(data.steps, isAdmin) : null;
+      const isPartial = Boolean(warningLine);
+      const formattedDay = formatDayLong(data.latest.period);
+      const metaParts = [
+        meta.storyCount !== null ? `${meta.storyCount} ${meta.storyCount === 1 ? 'story' : 'stories'}` : '',
+        meta.minutes !== null ? `about ${meta.minutes} ${meta.minutes === 1 ? 'minute' : 'minutes'}` : '',
+      ].filter(Boolean);
+      hero = html`<section class="today-hero ${isPartial ? 'today-hero--partial' : 'today-hero--ready'}" aria-labelledby="edition-heading">
+        <div class="today-hero__status">${isPartial
+          ? html`<span class="badge badge--warn">Ready with warnings</span>`
+          : html`<span class="badge badge--done">Ready to read</span>`}</div>
+        <h2 id="edition-heading">${formattedDay}</h2>
+        ${metaParts.length ? html`<p class="today-hero__meta num">${metaParts.join(' · ')}</p>` : html``}
+        ${meta.teaser ? html`<p class="today-hero__teaser">${meta.teaser}</p>` : html``}
+        ${warningLine ? html`<p class="today-hero__warning">${warningLine}</p>` : html``}
+        <div class="actions">
+          <a class="btn btn--primary btn--big" href="/editions/${data.latest.id}">Read today’s edition</a>
+          <a class="btn" href="/editions/${data.latest.id}/left-out">What was left out${meta.leftOutCount !== null ? ` (${meta.leftOutCount})` : ''}</a>
+          <a class="btn btn--text" href="/editions">Past editions</a>
+        </div>
+      </section>`;
+      secondary = html`${makeAnotherDisclosure({ session, zone, day, disabled, schedule, enabled, isAdmin, readerSchedules, hasUsage: Boolean(usage) })}
+        ${data.run ? buildLogDisclosure(session, data.run, data.steps, data.runEdition, zone, isAdmin) : html``}`;
+    } else if (hasSources) {
+      // STATE: NEVER RUN (WITH SOURCES)
+      const sourceBits: string[] = [];
+      if (rssCount > 0) sourceBits.push(`${rssCount} ${rssCount === 1 ? 'feed' : 'feeds'}`);
+      if (hasHn) sourceBits.push('Hacker News');
+      if (hasNewsletters) sourceBits.push('newsletters');
+      if (hasSocial) sourceBits.push('social accounts');
+      const sourceSummary = sourceBits.length ? listWords(sourceBits) : 'your connected sources';
+      const needsModels = isAdmin && !modelsReady;
+      hero = html`<section class="today-hero today-hero--fresh" aria-labelledby="first-edition-h">
+        <div class="today-hero__status"><span class="badge ${needsModels ? 'badge--warn' : 'badge--wait'}">${needsModels ? 'Models needed' : 'Ready to build'}</span></div>
+        <h2 id="first-edition-h">Make your first edition</h2>
+        <p class="today-hero__teaser">You have ${sourceSummary} connected. Build yesterday’s edition to fetch your sources, summarize new stories, and put everything into one daily page.</p>
+        ${needsModels ? html`<p class="today-hero__warning">Connect a language model and an embedding model first so stories can be summarized. <a href="/settings/models">Open model settings</a>.</p>` : html``}
+        <div class="actions">
+          <form data-swap="#main" method="post" action="/runs">
+            ${hiddenCsrf(session)}
+            <input type="hidden" name="day" value="${yesterday}">
+            <button class="btn btn--primary btn--big" ${disabled}>Make your first edition</button>
+          </form>
+          <a class="btn" href="/start/sources">Adjust sources</a>
+          ${isAdmin || readerSchedules ? html`<a class="btn btn--text" href="/start/schedule">Set schedule</a>` : html``}
+        </div>
+        ${packsPointer ? html`<p class="hint" id="starter-packs-empty">No feeds yet. <a href="/sources#starter-packs">Choose a starter pack</a> to add a set of feeds in one click.</p>` : html``}
+      </section>`;
+      secondary = html`${makeAnotherDisclosure({ session, zone, day, disabled, schedule, enabled, isAdmin, readerSchedules, hasUsage: Boolean(usage), summaryTitle: 'Choose a different day or run one step' })}
+        ${data.run ? buildLogDisclosure(session, data.run, data.steps, data.runEdition, zone, isAdmin) : html``}`;
+    } else {
+      // STATE: NEVER RUN (WITHOUT SOURCES) — guided first run leads the page
+      const steps = firstRunSteps({
+        isAdmin,
+        canSchedule: readerSchedules,
+        modelsReady,
+        hasSources: false,
+        scheduleSet: Boolean(schedule?.enabled),
+        hasEdition: false,
+      });
+      const currentStepId = isAdmin && !modelsReady ? 'models' : 'sources';
+      const idx = stepIndex(steps, currentStepId);
+      hero = html`<section class="today-hero today-hero--onboarding" aria-labelledby="first-run-h">
+        <p class="kicker">Step ${idx + 1} of ${steps.length}</p>
+        ${flowProgress(steps, idx, 'First-run progress')}
+        <h2 id="first-run-h">${currentStepId === 'models' ? 'Finish setting up your instance' : 'Choose what goes into your edition'}</h2>
+        <p class="today-hero__teaser">${currentStepId === 'models'
+          ? 'Connect your language and embedding models, pick a few sources, and build your first daily edition.'
+          : 'Pick a few starter packs, add feeds, or follow Hacker News. You can change your sources anytime, and your first edition takes just a few minutes.'}</p>
+        <div class="actions">
+          ${currentStepId === 'models'
+            ? html`<a class="btn btn--primary btn--big" href="/start/models">Connect your models</a>
+                <a class="btn" href="/settings/models">Open model settings</a>
+                <a class="btn btn--text" href="/start/sources">Skip to sources</a>`
+            : html`<a class="btn btn--primary btn--big" href="/start/sources">Add your sources</a>
+                ${packsPointer ? html`<a class="btn" id="starter-packs-empty" href="/sources#starter-packs">Choose a starter pack</a>` : html``}`}
+        </div>
+        ${currentStepId === 'models' && packsPointer ? html`<p class="hint" id="starter-packs-empty">No feeds yet. <a href="/sources#starter-packs">Choose a starter pack</a> to add a set of feeds in one click.</p>` : html``}
+      </section>`;
+      secondary = html`${makeAnotherDisclosure({ session, zone, day, disabled, schedule, enabled, isAdmin, readerSchedules, hasUsage: Boolean(usage), summaryTitle: 'Make an edition' })}
+        ${data.run ? buildLogDisclosure(session, data.run, data.steps, data.runEdition, zone, isAdmin) : html``}`;
+    }
+
+    const builtFooter = data.latest
+      ? html`<p class="today-built" id="edition-built">${formatBuiltLine(data.latest.updated_at, zone, data.latestBuildRun)}</p>`
+      : html``;
+
+    return c.html(page('Today', html`
+      <div class="today-main">
+        ${unverified ? html`<section class="notice notice--warn" id="verify-email" role="status" aria-labelledby="verify-email-h">
+          <h2 id="verify-email-h">Verify your email address</h2>
+          <p>Editions start once your email address is verified. Check your inbox for the link we sent, or ask for another one.</p>
+          <form method="post" action="/verify/resend">${hiddenCsrf(session)}<button class="btn">Resend verification email</button></form>
+        </section>` : html``}
+        ${notices(flash)}
+        ${billingNotice}
+        ${notice ? callout('warn', html`<p>${notice.text} ${join(notice.keys.map((k, i) => html`${i ? ', ' : ''}${settingLabels[k] ?? k}`))}${notice.keys.length ? '.' : ''}</p>`, 'status') : html``}
+        ${near.length ? callout('warn', html`<p>${quotaNotice} <a href="/settings/usage">See your usage</a>.</p>`, 'status') : html``}
+        ${enabled ? html`` : callout('warn', html`<p>${jobsMessage(ctx.actions.jobsOff())}</p>`, 'status')}
+        ${hero}
+        ${secondary}
+        ${builtFooter}
+      </div>`, session, active));
   });
+
   app.post('/runs', async c => {
     const session = c.get('session'), form = c.get('form'), day = formText(form, 'day'), step = formText(form, 'step');
     let run;
@@ -201,17 +630,20 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       if (step && !STEPS.includes(step as StepName)) throw new Error('invalid step');
       run = await ctx.actions.requestRun(session, day, step ? [step as StepName] : STEPS, formText(form, 'refreshHn') === '1');
     } catch (error) {
-      await ctx.auth.flash(session, {message: error instanceof QuotaError || error instanceof EmailNotVerifiedError || error instanceof BillingRunError ? error.message :
-        ctx.actions.jobsEnabled() ? 'Could not start. Check the date and try again.' :
-        `Could not start. ${text(jobsMessage(ctx.actions.jobsOff()))}`});
+      await ctx.auth.flash(session, {
+        message: error instanceof QuotaError || error instanceof EmailNotVerifiedError || error instanceof BillingRunError ? error.message :
+          ctx.actions.jobsEnabled() ? 'Could not start. Check the date and try again.' :
+          `Could not start. ${text(jobsMessage(ctx.actions.jobsOff()))}`,
+      });
       return c.redirect('/today', 303);
     }
-    if (run.existing) await ctx.auth.flash(session, {message: 'A run is already in progress. Here it is. Stop it first to start another.'});
+    if (run.existing) await ctx.auth.flash(session, { message: 'A run is already in progress. Here it is. Stop it first to start another.' });
     return c.redirect(`/today?run=${run.id}`, 303);
   });
+
   app.post('/runs/:id/stop', async c => {
     await ctx.actions.stopRun(c.get('session'), c.req.param('id'));
-    await ctx.auth.flash(c.get('session'), {message: 'Stopping. The current item finishes first.'});
+    await ctx.auth.flash(c.get('session'), { message: 'Stopping. The current item finishes first.' });
     return c.redirect(`/today?run=${encodeURIComponent(c.req.param('id'))}`, 303);
   });
 }
