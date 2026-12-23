@@ -22,6 +22,9 @@ import { usageRoutes } from './usage.ts';
 import { consoleRoutes } from './console.ts';
 import { html, page, notices, invalid, fieldError } from './html.ts';
 import { setupPages } from './setup.ts';
+import { publicSignupRoutes } from './signup.ts';
+import { addressHourlyLimit, signupAvailability } from '../../signup/settings.ts';
+import { resolveMailSettings } from '../../mail/settings.ts';
 import { AddressLimiter, anonymousCsrf, assertUiOrigin, clientAddress as address, cookieName, csrfToken, CSP, equal, safeNext, sameOrigin, sessionCookie } from './protection.ts';
 import { recordErrorSafely, routePlace } from '../../operations/errors.ts';
 
@@ -30,6 +33,11 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
   assertUiOrigin(config);
   const app = new Hono<UiEnv>();
   const limiter = new AddressLimiter();
+  const signupLimiters = {
+    signup: new AddressLimiter({ limit: addressHourlyLimit('signup'), windowMs: 3600_000 }),
+    waitlist: new AddressLimiter({ limit: addressHourlyLimit('waitlist'), windowMs: 3600_000 }),
+    reset: new AddressLimiter({ limit: addressHourlyLimit('reset'), windowMs: 3600_000 }),
+  };
   const errors = new Map<string, { expires: number; message: string }>();
   const script = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
   const css = readFileSync(new URL('./app.css', import.meta.url), 'utf8');
@@ -54,6 +62,11 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
     const failed = entry && entry.expires > Date.now() ? entry.message : null;
     errors.delete(csrf);
     const fresh = !await ctx.actions.firstRun.hasAccounts();
+    const [mail, availability] = await Promise.all([resolveMailSettings(ctx.systemDb), signupAvailability(ctx.systemDb)]);
+    const signupLink = availability.mode === 'open' && availability.mailConfigured
+      ? html`<p>New here? <a href="/signup">Create an account</a>.</p>`
+      : availability.mode === 'waitlist' && availability.mailConfigured
+      ? html`<p>New here? <a href="/waitlist">Join the waitlist</a>.</p>` : html``;
     return c.html(page('Sign in', html`
       ${fresh ? html`<p class="notice" role="status">No account exists yet. Open the one-time setup link printed in the core's log (it starts with <code>/setup?token=</code>).</p>` : html``}
       ${notices(failed ? {errors: {email: failed, password: failed}} : {})}
@@ -61,7 +74,9 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
       <input type="hidden" name="next" value="${safeNext(c.req.query('next'))}">
       <label for="email">Email</label><input type="email" id="email" name="email" autocomplete="username" required maxlength="320" ${invalid('email', failed ? {email: failed} : {})}>${fieldError('email', failed ? {email: failed} : {})}
       <label for="password">Password</label><input type="password" id="password" name="password" autocomplete="current-password" required maxlength="256" ${invalid('password', failed ? {password: failed} : {})}>${fieldError('password', failed ? {password: failed} : {})}
-      <button>Sign in</button></form><p>Need a setup or reset link? Ask your administrator.</p>`));
+      <button>Sign in</button></form>
+      ${mail.config ? html`<p><a href="/forgot-password">Forgot your password?</a></p>` : html`<p>Need a setup or reset link? Ask your administrator.</p>`}
+      ${signupLink}`));
   });
   app.post('/login', async c => {
     const form = await c.req.parseBody(); const csrf = anonymousCsrf(c, config, false);
@@ -76,6 +91,7 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
     sessionCookie(c, config, outcome.session.token);
     return c.redirect(safeNext(formText(form, 'next')), 303);
   });
+  publicSignupRoutes(app, ctx, limiter, signupLimiters);
   app.use('*', async (c, next) => {
     if (c.req.path.startsWith('/static/')) return next();
     const token = getCookie(c, cookieName(config));

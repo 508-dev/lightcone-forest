@@ -142,16 +142,35 @@ export function isLoopbackAddress(address: string): boolean {
   return value === 'localhost' || value === '::1' || /^127\./.test(value);
 }
 
+export interface AddressLimiterOptions {
+  /** Most allowed requests per address in one window (default 10, the existing shared form budget). */
+  limit?: number;
+  /** Window in milliseconds (default one minute). */
+  windowMs?: number;
+}
+
 /** Socket addresses only: forwarded headers are untrusted unless LF_TRUSTED_PROXIES names the peer. Bounded, no timer. */
 export class AddressLimiter {
   private entries = new Map<string, { count: number; until: number }>();
+  private readonly limit: number;
+  private readonly windowMs: number;
+  constructor(options: AddressLimiterOptions = {}) {
+    this.limit = options.limit ?? 10;
+    this.windowMs = options.windowMs ?? 60_000;
+  }
   allow(address: string, now = Date.now()): boolean {
     for (const [key, value] of this.entries) if (value.until <= now) this.entries.delete(key);
     let row = this.entries.get(address);
     if (!row) {
       if (this.entries.size >= 10_000) return false;
-      row = { count: 0, until: now + 60_000 }; this.entries.set(address, row);
+      row = { count: 0, until: now + this.windowMs }; this.entries.set(address, row);
     }
-    return ++row.count <= 10;
+    return ++row.count <= this.limit;
+  }
+  /** Milliseconds until this address's current window ends, or 0 when allowed. */
+  retryAfterMs(address: string, now = Date.now()): number {
+    const row = this.entries.get(address);
+    if (!row || row.until <= now) return 0;
+    return row.count > this.limit ? row.until - now : 0;
   }
 }

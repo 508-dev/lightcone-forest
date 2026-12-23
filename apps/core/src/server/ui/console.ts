@@ -3,7 +3,7 @@ import { statfs } from 'node:fs/promises';
 import type { Session } from '../../login-auth.ts';
 import {
   ACCOUNT_SORTS, accountView, actionLog, databaseSize, errorSummary24h, feedHealthCounts, listAccounts,
-  modelErrors24h, queueDepth, runsLast24h, sharedFeedHosts, type AccountSort,
+  listWaitlistEntries, modelErrors24h, queueDepth, runsLast24h, sharedFeedHosts, type AccountSort,
 } from '../../console/queries.ts';
 import { accountsCsv, assignAccountPlan, logAdminAction, suspendAccount, unsuspendAccount } from '../../console/actions.ts';
 import { blockedHosts } from '../../enrich/host-limit.ts';
@@ -20,6 +20,7 @@ const SORT_LABELS: Record<AccountSort, string> = {
 };
 const ACTION_WORDS: Record<string, string> = {
   suspend: 'Suspended account', unsuspend: 'Unsuspended account', plan_assign: 'Assigned plan', export: 'Exported accounts CSV',
+  waitlist_invite: 'Invited waitlist entries', waitlist_remove: 'Removed waitlist entry',
 };
 
 const MAX_PAGE = 1_000_000;
@@ -51,9 +52,10 @@ function listPath(q: Pick<ListQuery, 'search' | 'sort' | 'dir'> & { page?: numbe
   return `/admin/accounts?${params.toString()}`;
 }
 
-function consoleNav(active: 'overview' | 'accounts'): Html {
+function consoleNav(active: 'overview' | 'accounts' | 'waitlist'): Html {
   return html`<nav aria-label="Operator console">${active === 'overview' ? html`<strong>Overview</strong>` : html`<a href="/admin">Overview</a>`}
-    ${active === 'accounts' ? html`<strong>Accounts</strong>` : html`<a href="/admin/accounts">Accounts</a>`}</nav>`;
+    ${active === 'accounts' ? html`<strong>Accounts</strong>` : html`<a href="/admin/accounts">Accounts</a>`}
+    ${active === 'waitlist' ? html`<strong>Waitlist</strong>` : html`<a href="/admin/waitlist">Waitlist</a>`}</nav>`;
 }
 
 function formatBytes(value: number | null): string {
@@ -108,12 +110,15 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const namedBlocked = sharedBlocked.filter(host => host.hn || (hostWorkspaces.get(host.host) ?? 0) >= 3);
     const otherBlockedCount = sharedBlocked.length - namedBlocked.length;
     const actionRows = actions.map(row => {
-      const detail = row.detail && typeof row.detail === 'object' ? row.detail as { plan?: unknown; rows?: unknown; searched?: unknown } : {};
+      const detail = row.detail && typeof row.detail === 'object' ? row.detail as { plan?: unknown; rows?: unknown; searched?: unknown; invited?: unknown; failed?: unknown; oldest?: unknown } : {};
       const what = ACTION_WORDS[row.action] ?? row.action;
       const details = row.action === 'plan_assign' && typeof detail.plan === 'string' ? html` plan ${detail.plan}`
-        : row.action === 'export' ? html`${detail.searched === true ? ' (search used)' : ''}${typeof detail.rows === 'number' ? ` (${detail.rows} rows)` : ''}` : html``;
+        : row.action === 'export' ? html`${detail.searched === true ? ' (search used)' : ''}${typeof detail.rows === 'number' ? ` (${detail.rows} rows)` : ''}`
+        : row.action === 'waitlist_invite' ? html`${typeof detail.invited === 'number' ? ` (${detail.invited} invited` : ''}${typeof detail.failed === 'number' && detail.failed > 0 ? `, ${detail.failed} failed` : ''}${typeof detail.invited === 'number' ? ')' : ''}`
+        : row.action === 'waitlist_remove' ? html` (1 removed)` : html``;
       const who = row.actor_email ?? (row.source === 'cli' ? 'Operator (CLI)' : 'Former account');
-      const account = row.target_email ?? (row.action === 'export' ? 'All accounts' : 'Deleted account');
+      const account = row.action.startsWith('waitlist_') ? 'Waitlist'
+        : row.target_email ?? (row.action === 'export' ? 'All accounts' : 'Deleted account');
       return html`<tr><td>${localTime(row.created_at, 'UTC')}</td><td>${who}</td><td>${what}${details}</td><td>${account}</td><td>${row.note ?? ''}</td></tr>`;
     });
     return c.html(page('Operator console', html`${consoleNav('overview')}${notices(flash)}
@@ -184,6 +189,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const rows = result.rows.map(row => html`<tr>
       <th scope="row"><a href="/admin/accounts/${row.id}">${row.email}</a></th>
       <td>${localTime(row.created_at, 'UTC')}</td>
+      <td>${localTime(row.verified_at, 'UTC')}</td>
       <td>${row.plan}</td>
       <td>${row.billing_status ?? 'Not available yet'}</td>
       <td>${localTime(row.last_edition_at, 'UTC')}</td>
@@ -211,6 +217,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <thead><tr>
           <th scope="col">${sortHeader(q, 'email', 'Email')}</th>
           <th scope="col">${sortHeader(q, 'created', 'Created')}</th>
+          <th scope="col">Verified</th>
           <th scope="col">${sortHeader(q, 'plan', 'Plan')}</th>
           <th scope="col">Billing status</th>
           <th scope="col">${sortHeader(q, 'last_edition', 'Last edition')}</th>
@@ -270,6 +277,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <dl>
           <dt>Email</dt><dd>${account.email}</dd>
           <dt>Created</dt><dd>${localTime(account.created_at, 'UTC')}</dd>
+          <dt>Verified</dt><dd>${account.verified_at ? localTime(account.verified_at, 'UTC') : 'Not verified'}</dd>
           <dt>Plan</dt><dd>${account.plan}</dd>
           <dt>Billing status</dt><dd>${account.billing_status ?? 'Not available yet'}</dd>
           <dt>Last edition</dt><dd>${localTime(account.last_edition_at, 'UTC')}</dd>
@@ -382,5 +390,71 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       await ctx.auth.flash(session, { errors: { plan: error instanceof Error ? error.message : 'Could not assign that plan.' } });
     }
     return c.redirect(`/admin/accounts/${encodeURIComponent(id)}`, 303);
+  });
+
+  app.get('/admin/waitlist', async c => {
+    const session = c.get('session');
+    await requireAdmin(ctx, session);
+    const flash = await ctx.auth.takeFlash(session);
+    const entries = await listWaitlistEntries(db);
+    const rows = entries.map(entry => html`<tr>
+      <td><input type="checkbox" form="invite-selected" name="entry[]" value="${entry.id}" aria-label="Select ${entry.email}" ${entry.confirmed_at ? html`` : html`disabled`}></td>
+      <th scope="row">${entry.email}</th>
+      <td>${localTime(entry.created_at, 'UTC')}</td>
+      <td>${entry.confirmed_at ? localTime(entry.confirmed_at, 'UTC') : 'Not confirmed'}</td>
+      <td>${entry.invited_at ? localTime(entry.invited_at, 'UTC') : '—'}</td>
+      <td><form method="post" action="/admin/waitlist/remove">${hiddenCsrf(session)}
+        <input type="hidden" name="id" value="${entry.id}">
+        <button>Remove</button></form></td>
+    </tr>`);
+    return c.html(page('Waitlist', html`${consoleNav('waitlist')}${notices(flash)}
+      <p>Waitlist entries with their email address and dates only. Only confirmed entries can be invited. Unconfirmed entries are deleted after 7 days; confirmed entries are deleted after an invitation is used, after 12 months, or when removed.</p>
+      ${entries.length ? html`<form id="invite-selected" method="post" action="/admin/waitlist/invite">${hiddenCsrf(session)}
+        <button name="mode" value="selected">Invite selected</button>
+      </form>
+      <div class="table-wrap"><table><caption>Waitlist entries</caption>
+        <thead><tr><th scope="col">Select</th><th scope="col">Email</th><th scope="col">Added</th><th scope="col">Confirmed</th><th scope="col">Invited</th><th scope="col">Remove</th></tr></thead>
+        <tbody>${join(rows)}</tbody></table></div>
+      <form method="post" action="/admin/waitlist/invite">${hiddenCsrf(session)}
+        <label for="waitlist-oldest">Invite the oldest confirmed entries</label>
+        <input id="waitlist-oldest" name="oldest" type="number" min="1" max="1000" value="10" required>
+        <button name="mode" value="oldest">Invite oldest</button>
+      </form>` : html`<p>The waitlist is empty.</p>`}`, session));
+  });
+
+  app.post('/admin/waitlist/invite', async c => {
+    const session = c.get('session');
+    await requireAdmin(ctx, session);
+    const form = c.get('form');
+    const mode = formText(form, 'mode');
+    try {
+      let result;
+      if (mode === 'oldest') {
+        const raw = formText(form, 'oldest').trim();
+        const oldest = /^\d+$/.test(raw) ? Number(raw) : NaN;
+        result = await ctx.actions.inviteWaitlist(session, { oldest });
+      } else {
+        const raw = (form as unknown as Record<string, unknown>)['entry[]'] ?? (form as unknown as Record<string, unknown>)['entry'];
+        const ids = (Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : []).map(String).filter(Boolean);
+        result = await ctx.actions.inviteWaitlist(session, { ids });
+      }
+      await ctx.auth.flash(session, { message: `Invited ${result.invited} waitlist ${result.invited === 1 ? 'entry' : 'entries'}.${result.failed ? ` ${result.failed} could not be queued.` : ''}` });
+    } catch (error) {
+      await ctx.auth.flash(session, { message: error instanceof Error ? error.message : 'Could not invite waitlist entries.' });
+    }
+    return c.redirect('/admin/waitlist', 303);
+  });
+
+  app.post('/admin/waitlist/remove', async c => {
+    const session = c.get('session');
+    await requireAdmin(ctx, session);
+    const id = formText(c.get('form'), 'id').trim();
+    try {
+      await ctx.actions.removeWaitlist(session, { id });
+      await ctx.auth.flash(session, { message: 'Waitlist entry removed.' });
+    } catch (error) {
+      await ctx.auth.flash(session, { message: error instanceof Error ? error.message : 'Could not remove that waitlist entry.' });
+    }
+    return c.redirect('/admin/waitlist', 303);
   });
 }
