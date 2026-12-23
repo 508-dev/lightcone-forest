@@ -137,7 +137,7 @@ export async function startJobs(pool: Pool, db: Kysely<Database>, handlers: Hand
     const runner=await run({pgPool:pool,taskList:{...makePipelineTasks(db,handlers,shutdown.signal),
       interest_proposals:async payload=>runProposalJob(db,await resolveEnrichConfig(db,enrich),payload,()=>shutdown.signal.throwIfAborted()),
       reembed:async payload=>runReembedJob(db,await resolveEnrichConfig(db,enrich),payload,()=>shutdown.signal.throwIfAborted()),
-      mail_send:async (payload,helpers)=>runMailJob(db,payload,{maxAttempts:helpers.job.max_attempts}),
+      mail_send:async (payload,helpers)=>runMailJob(db,payload,{attempt:helpers.job.attempts,maxAttempts:helpers.job.max_attempts}),
       shared_prefetch:async ()=>{
         try {
           const config=await resolveEnrichConfig(db,enrich);

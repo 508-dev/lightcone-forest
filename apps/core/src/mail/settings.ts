@@ -12,7 +12,7 @@ import { decryptSecret, encryptSecret, secretsAvailable, type SecretContext } fr
 export const MAIL_SECURITY_VALUES = ['tls', 'starttls', 'none'] as const;
 export type MailSecurity = typeof MAIL_SECURITY_VALUES[number];
 
-export const MAIL_FIELDS = ['host', 'port', 'security', 'username', 'password', 'fromAddress', 'fromName', 'replyTo', 'allowSelfSigned'] as const;
+export const MAIL_FIELDS = ['host', 'port', 'security', 'username', 'password', 'fromAddress', 'fromName', 'replyTo', 'allowSelfSigned', 'globalHourlyLimit'] as const;
 export type MailField = typeof MAIL_FIELDS[number];
 export type MailValueSource = 'saved' | 'environment' | 'unset';
 
@@ -26,10 +26,13 @@ export const MAIL_ENV: Record<MailField, string> = {
   fromName: 'LF_SMTP_FROM_NAME',
   replyTo: 'LF_SMTP_REPLY_TO',
   allowSelfSigned: 'LF_SMTP_ALLOW_SELF_SIGNED',
+  globalHourlyLimit: 'LF_MAIL_GLOBAL_HOURLY_LIMIT',
 };
 
 export const DEFAULT_MAIL_PORT = 587;
 export const DEFAULT_MAIL_SECURITY: MailSecurity = 'starttls';
+export const DEFAULT_MAIL_GLOBAL_HOURLY_LIMIT = 100;
+export const MAX_MAIL_GLOBAL_HOURLY_LIMIT = 1_000_000;
 export const MAIL_NOT_CONFIGURED = 'Mail is not set up. Set it up under Settings → Instance.';
 
 export interface MailConfig {
@@ -42,6 +45,7 @@ export interface MailConfig {
   fromName: string;
   replyTo: string;
   allowSelfSigned: boolean;
+  globalHourlyLimit: number;
 }
 
 export interface MailInput {
@@ -50,10 +54,12 @@ export interface MailInput {
   security?: unknown;
   username?: unknown;
   password?: unknown;
+  clearPassword?: unknown;
   fromAddress?: unknown;
   fromName?: unknown;
   replyTo?: unknown;
   allowSelfSigned?: unknown;
+  globalHourlyLimit?: unknown;
 }
 
 interface SavedSmtp {
@@ -66,6 +72,7 @@ interface SavedSmtp {
   fromName?: string;
   replyTo?: string;
   allowSelfSigned?: boolean;
+  globalHourlyLimit?: number;
 }
 
 interface SmtpFieldView { value: string; source: MailValueSource }
@@ -80,6 +87,7 @@ export interface MailSettingsView {
   fromName: SmtpFieldView;
   replyTo: SmtpFieldView;
   allowSelfSigned: SmtpFieldView;
+  globalHourlyLimit: SmtpFieldView;
   environment: MailField[];
   configured: boolean;
   problem: string | null;
@@ -146,9 +154,30 @@ function envFlag(raw: string): boolean {
   return value === 'on' || value === '1' || value === 'true';
 }
 
+/**
+ * Strict ASCII addr-spec: one @, a dot-atom local part, and LDH domain labels with a dot.
+ * Quoted local parts, commas, angle brackets, spaces and IDN domains are refused.
+ */
 export function validMailAddress(raw: string): boolean {
+  if (/[\r\n\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(raw)) return false;
   const value = raw.trim();
-  return value.length <= 320 && !/[\r\n]/.test(value) && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+  if (!value || value.length > 320) return false;
+  const at = value.indexOf('@');
+  if (at <= 0 || at !== value.lastIndexOf('@')) return false;
+  const local = value.slice(0, at);
+  const domain = value.slice(at + 1);
+  if (local.length > 64) return false;
+  if (!/^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*$/.test(local)) return false;
+  if (!domain || domain.length > 253 || !domain.includes('.') || /[^A-Za-z0-9.-]/.test(domain)) return false;
+  return domain.split('.').every(label => label.length > 0 && label.length <= 63
+    && /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(label));
+}
+
+function parseGlobalLimit(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const value = Number(trimmed);
+  return Number.isSafeInteger(value) && value >= 1 && value <= MAX_MAIL_GLOBAL_HOURLY_LIMIT ? value : null;
 }
 
 function cleanAddress(raw: string, field: 'fromAddress' | 'replyTo', required: boolean): string {
@@ -229,6 +258,10 @@ export async function resolveMailSettings(db: Kysely<Database>, env: NodeJS.Proc
     ? envFlag(env[MAIL_ENV.allowSelfSigned] ?? '')
     : saved.allowSelfSigned === true;
 
+  let globalHourlyLimit = saved.globalHourlyLimit ?? DEFAULT_MAIL_GLOBAL_HOURLY_LIMIT;
+  if (hasEnv(env, 'globalHourlyLimit')) {
+    globalHourlyLimit = parseGlobalLimit(env[MAIL_ENV.globalHourlyLimit] ?? '') ?? DEFAULT_MAIL_GLOBAL_HOURLY_LIMIT;
+  }
   const username = hasEnv(env, 'username') ? (env[MAIL_ENV.username] ?? '').trim() : saved.username ?? '';
   const password = unlockSavedPassword(saved, env);
   const fromAddress = hasEnv(env, 'fromAddress') ? (env[MAIL_ENV.fromAddress] ?? '').trim() : saved.fromAddress ?? '';
@@ -249,7 +282,7 @@ export async function resolveMailSettings(db: Kysely<Database>, env: NodeJS.Proc
   if (!configured) {
     return { view: viewFrom(saved, env, environment, password, false, null), config: null, problem: null };
   }
-  const config: MailConfig = { host, port, security, username, password: password.value, fromAddress, fromName, replyTo, allowSelfSigned };
+  const config: MailConfig = { host, port, security, username, password: password.value, fromAddress, fromName, replyTo, allowSelfSigned, globalHourlyLimit };
   return { view: viewFrom(saved, env, environment, password, true, null), config, problem: null };
 }
 
@@ -269,6 +302,7 @@ function viewFrom(saved: SavedSmtp, env: NodeJS.ProcessEnv, environment: MailFie
     fromName: fieldView(saved.fromName, envField('fromName')),
     replyTo: fieldView(saved.replyTo, envField('replyTo')),
     allowSelfSigned: fieldView(saved.allowSelfSigned === undefined ? undefined : saved.allowSelfSigned ? 'true' : 'false', envField('allowSelfSigned')),
+    globalHourlyLimit: fieldView(saved.globalHourlyLimit?.toString(), envField('globalHourlyLimit')),
     environment,
     configured,
     problem,
@@ -289,13 +323,24 @@ export async function saveMailSettings(db: Kysely<Database>, input: MailInput, a
     if (JSON.stringify(value ?? null) === JSON.stringify(oldValue ?? null)) return;
     if (value === undefined) delete next[field as keyof SavedSmtp];
     else (next as Record<string, unknown>)[field] = value;
-    changes.push({ field, oldValue: oldValue ?? null, newValue: value ?? null });
+    if (field === 'username') {
+      changes.push({ field, oldValue: oldValue === undefined ? null : 'changed', newValue: value === undefined ? null : 'changed' });
+    } else {
+      changes.push({ field, oldValue: oldValue ?? null, newValue: value ?? null });
+    }
   };
 
   if (!hasEnv(env, 'host')) setField('host', normalizeMailHost(text(input.host)) || undefined, saved.host);
   if (!hasEnv(env, 'port')) {
     const rawPort = input.port === undefined || text(input.port).trim() === '' ? String(DEFAULT_MAIL_PORT) : text(input.port);
     setField('port', parsePort(rawPort), saved.port);
+  }
+  if (!hasEnv(env, 'globalHourlyLimit')) {
+    const raw = input.globalHourlyLimit === undefined || text(input.globalHourlyLimit).trim() === ''
+      ? String(saved.globalHourlyLimit ?? DEFAULT_MAIL_GLOBAL_HOURLY_LIMIT) : text(input.globalHourlyLimit);
+    const parsed = parseGlobalLimit(raw);
+    if (parsed === null) throw new MailSettingsError('globalHourlyLimit', `Enter a whole number from 1 to ${MAX_MAIL_GLOBAL_HOURLY_LIMIT}.`);
+    setField('globalHourlyLimit', parsed, saved.globalHourlyLimit);
   }
   let security = saved.security ?? DEFAULT_MAIL_SECURITY;
   if (!hasEnv(env, 'security')) {
@@ -312,10 +357,14 @@ export async function saveMailSettings(db: Kysely<Database>, input: MailInput, a
   if (!hasEnv(env, 'password')) {
     const value = text(input.password);
     if (value.length > 1000) throw new MailSettingsError('password', 'That password is too long.');
+    const clear = parseFlag(input.clearPassword);
     if (value !== '') {
       if (!secretsAvailable()) throw new MailSettingsError('password', 'Set LF_SECRETS_KEY before saving a password here, or set LF_SMTP_PASSWORD in the environment.');
       next.password = encryptSecret(value, secretContext());
       changes.push({ field: 'password', oldValue: saved.password ? 'set' : null, newValue: 'set' });
+    } else if (clear && saved.password) {
+      delete next.password;
+      changes.push({ field: 'password', oldValue: 'set', newValue: null });
     }
   }
   if (!hasEnv(env, 'fromAddress')) setField('fromAddress', cleanAddress(text(input.fromAddress), 'fromAddress', false) || undefined, saved.fromAddress);
@@ -338,7 +387,8 @@ export async function saveMailSettings(db: Kysely<Database>, input: MailInput, a
   if (effectiveFrom && !validMailAddress(effectiveFrom)) {
     throw new MailSettingsError('fromAddress', 'Enter a valid email address.');
   }
-  if (next.replyTo && !validMailAddress(next.replyTo)) {
+  const effectiveReplyTo = hasEnv(env, 'replyTo') ? (env[MAIL_ENV.replyTo] ?? '').trim() : next.replyTo ?? '';
+  if (effectiveReplyTo && !validMailAddress(effectiveReplyTo)) {
     throw new MailSettingsError('replyTo', 'Enter a valid email address.');
   }
 

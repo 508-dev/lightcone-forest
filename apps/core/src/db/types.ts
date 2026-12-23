@@ -213,9 +213,11 @@ export interface MailSend {
   id: string;
   workspace_id: string | null;
   user_id: string | null;
+  token_id: string | null;
   recipient: string;
+  rate_key: string;
   kind: string;
-  status: 'queued' | 'sent' | 'failed';
+  status: 'queued' | 'sending' | 'sent' | 'failed' | 'unknown';
   attempts: number;
   error_code: string | null;
   created_at: Date;

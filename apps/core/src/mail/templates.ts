@@ -1,7 +1,9 @@
-import type { Kysely } from 'kysely';
+import { createHmac } from 'node:crypto';
+import { sql, type Kysely } from 'kysely';
 import type { Database, MailSend } from '../db/types.ts';
 import { withLegacyEnv } from '../env.ts';
-import { issueSetupToken } from '../login-auth.ts';
+import { createSetupToken } from '../login-auth.ts';
+import { hashToken } from '../tokens.ts';
 
 /** Every kind of mail the module can send. Adding a kind means adding it here and in the dispatcher. */
 export const MAIL_KINDS = ['test', 'one-time-link'] as const;
@@ -23,11 +25,22 @@ export interface MailMessageContent {
   autoSubmitted?: boolean;
 }
 
+export interface RenderedMail {
+  content: MailMessageContent;
+  /** The setup_token row created for this send row, stored on mail_send.token_id. */
+  tokenId?: string;
+}
+
 export interface MailRenderContext {
   db: Kysely<Database>;
   send: MailSend;
   payload: MailJobPayload;
   publicBaseUrl: string;
+}
+
+/** A known, deterministic rendering problem; anything else from rendering is treated as transient. */
+export class MailRenderError extends Error {
+  constructor(message: string) { super(message); this.name = 'MailRenderError'; }
 }
 
 export function mailPublicBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
@@ -47,7 +60,8 @@ function wrapHtml(paragraphs: string[]): string {
 }
 
 export function testContent(publicBaseUrl: string): MailMessageContent {
-  const url = new URL('/', publicBaseUrl).href;
+  const base = publicBaseUrl.trim() || 'http://127.0.0.1:47801';
+  const url = base.endsWith('/') ? base : `${base}/`;
   const escaped = escapeHtml(url);
   const text = `This is a test message from Lightcone Forest.\n\nIf you received it, mail is set up correctly.\n\n${url}\n`;
   const html = wrapHtml([
@@ -69,24 +83,45 @@ export function oneTimeLinkContent(url: string): MailMessageContent {
   return { subject: 'Your Lightcone Forest link', text, html, autoSubmitted: true };
 }
 
+/** One token per send row, derived so a retry reuses the same link without storing the token. */
+function oneTimeTokenForSend(sendId: string): string {
+  const secret = withLegacyEnv(process.env).LF_LINK_SECRET ?? 'lf_link_secret_dev';
+  return createHmac('sha256', secret).update(`mail-one-time-link:${sendId}`).digest('base64url');
+}
+
 /** Render one kind. One-time tokens are created here, at send time, and only their hash is stored. */
-export async function renderMailContent(kind: MailKind, context: MailRenderContext): Promise<MailMessageContent> {
+export async function renderMailContent(kind: MailKind, context: MailRenderContext): Promise<RenderedMail> {
   switch (kind) {
     case 'test':
-      return testContent(context.publicBaseUrl);
+      return { content: testContent(context.publicBaseUrl) };
     case 'one-time-link': {
       const userId = typeof context.payload.userId === 'string' ? context.payload.userId : context.send.user_id;
-      if (!userId) throw new Error('One-time link mail needs an account id.');
-      const token = await issueSetupToken(context.db, userId, 'reset');
+      if (!userId) throw new MailRenderError('One-time link mail needs an account id.');
+      const account = (await sql<{ disabled_at: Date | null }>`
+        select l.disabled_at from login_identity l where l.user_id::text = ${userId}
+      `.execute(context.db)).rows[0];
+      if (!account || account.disabled_at) throw new MailRenderError('The account is not active.');
+      const token = oneTimeTokenForSend(context.send.id);
+      let tokenId = context.send.token_id;
+      if (tokenId) {
+        const existing = (await sql<{ token_hash: string; used_at: Date | null }>`
+          select token_hash, used_at from setup_token where id = ${tokenId}
+        `.execute(context.db)).rows[0];
+        if (!existing || existing.token_hash !== hashToken(token)) throw new MailRenderError('The one-time link could not be built.');
+        if (existing.used_at) throw new MailRenderError('The one-time link was already used.');
+      } else {
+        const created = await createSetupToken(context.db, userId, 'reset', { revokeOthers: false, token });
+        tokenId = created.id;
+      }
       try {
-        return oneTimeLinkContent(new URL(`/setup/${token}`, `${context.publicBaseUrl}/`).href);
+        return { content: oneTimeLinkContent(new URL(`/setup/${token}`, `${context.publicBaseUrl}/`).href), tokenId };
       } catch {
-        throw new Error('Could not build the one-time link.');
+        throw new MailRenderError('The one-time link could not be built.');
       }
     }
     default: {
       const never: never = kind;
-      throw new Error(`Unknown mail kind: ${String(never)}`);
+      throw new MailRenderError(`Unknown mail kind: ${String(never)}`);
     }
   }
 }

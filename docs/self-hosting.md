@@ -224,12 +224,13 @@ The instance admin configures it under **Settings → Instance → Mail**:
 
 "None" security is allowed only when the host is loopback (`localhost`, `127.x.x.x` or `::1`), for a
 local relay on the same machine. Any other host must use TLS, and certificates are verified. If a
-local loopback relay uses a self-signed certificate, tick **Allow a self-signed certificate** (only
-shown for loopback hosts) or set `LF_SMTP_ALLOW_SELF_SIGNED=1`; do not disable certificate checking
-for a remote host.
+local loopback relay uses a self-signed certificate, tick **Allow a self-signed certificate** in the
+form (it is accepted only for a loopback host) or set `LF_SMTP_ALLOW_SELF_SIGNED=1`; do not disable
+certificate checking for a remote host.
 
 The saved SMTP password is encrypted with `LF_SECRETS_KEY` and is never shown back; leave the field
-blank to keep it, or enter a new value to replace it. Every setting can instead be set from the
+blank to keep it, enter a new value to replace it, or tick **Remove the saved password** to clear
+it. Every setting can instead be set from the
 environment, which wins over the saved value and is marked as coming from the environment on the
 page:
 
@@ -244,19 +245,25 @@ page:
 | `LF_SMTP_FROM_NAME` | From display name |
 | `LF_SMTP_REPLY_TO` | Reply-to address |
 | `LF_SMTP_ALLOW_SELF_SIGNED` | `1` allows a self-signed certificate from a loopback relay only |
+| `LF_MAIL_GLOBAL_HOURLY_LIMIT` | Most messages of one kind across all addresses per hour (default 100) |
 
-Use **Test** on that page to send a short message to the instance admin's own address; it reports
-"Test message sent." or what failed in plain words. The same test is available from the shell:
+Use **Test** on that page to send a short message to the instance admin's own address; it waits at
+most 15 seconds and reports "Test message sent." or what failed in plain words. The same test is
+available from the shell:
 
 ```sh
 docker compose exec core lf-entrypoint lf mail test you@example.org
 ```
 
-Mail is queued as a job with retries and backoff. Temporary failures (4xx replies, connection errors
-and timeouts) retry up to five attempts; permanent 5xx replies stop at once. The same kind of message
-to one address is limited to five an hour. Failed or successful sends are recorded for 30 days as the
-recipient, kind, status, attempts, time and a sanitised error code only — never the subject, body,
-links or tokens. Tokens for one-time links are created at send time and stored only as a hash.
+Mail is queued as a job with retries and backoff. Temporary failures before DATA (4xx replies,
+connection errors and timeouts) retry up to eight attempts (about 29 minutes); permanent 5xx replies
+stop at once. A failure after DATA with no final reply is recorded as `unknown` and not retried, so a
+message is never sent twice; a send row is marked `sending` before SMTP. The same kind of message to
+one address is limited to five an hour, and each kind has a global hourly cap across all addresses
+(default 100, set under Settings → Instance or with `LF_MAIL_GLOBAL_HOURLY_LIMIT`). Failed or
+successful sends are recorded for 30 days as the recipient, kind, status, attempts, time and a
+sanitised error code only — never the subject, body, links or tokens. Tokens for one-time links are
+created at send time, reused by retries of the same send row, and stored only as a hash.
 
 Lightcone Forest never adds open-tracking pixels, click tracking or link rewriting; links in mail are
 plain links to your instance. Check your provider's dashboard and turn off anything named open

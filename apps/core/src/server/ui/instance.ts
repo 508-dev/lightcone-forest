@@ -101,6 +101,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <input id="mail-password" name="password" type="password" autocomplete="off" spellcheck="false" maxlength="1000" value="" ${invalid('mail-password', mailErrors)} ${disabledField('password')}>
           ${fieldError('mail-password', mailErrors)}${envNote('password')}
           <small>Leave blank to keep the current password. A saved password is stored encrypted and never shown again.</small>
+          ${mail.password.source === 'saved' ? html`<label><input type="checkbox" name="clearPassword" value="1"> Remove the saved password</label>` : html``}
           <label for="mail-from-address">From address</label>
           <input id="mail-from-address" name="fromAddress" type="email" maxlength="320" autocomplete="off" spellcheck="false" value="${mailValue('fromAddress', mail.fromAddress.value)}" ${invalid('mail-from-address', mailErrors)} ${disabledField('fromAddress')}>
           ${fieldError('mail-from-address', mailErrors)}${envNote('fromAddress')}
@@ -110,6 +111,10 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <label for="mail-reply-to">Reply-to (optional)</label>
           <input id="mail-reply-to" name="replyTo" type="email" maxlength="320" autocomplete="off" spellcheck="false" value="${mailValue('replyTo', mail.replyTo.value)}" ${invalid('mail-reply-to', mailErrors)} ${disabledField('replyTo')}>
           ${fieldError('mail-reply-to', mailErrors)}${envNote('replyTo')}
+          <label for="mail-globalHourlyLimit">Hourly message cap per kind (all addresses)</label>
+          <input id="mail-globalHourlyLimit" name="globalHourlyLimit" type="number" min="1" max="1000000" value="${mailValue('globalHourlyLimit', mail.globalHourlyLimit.value || '100')}" ${invalid('mail-globalHourlyLimit', mailErrors)} ${disabledField('globalHourlyLimit')}>
+          ${fieldError('mail-globalHourlyLimit', mailErrors)}${envNote('globalHourlyLimit')}
+          <small>At most five messages of one kind to one address are allowed per hour regardless; this caps all addresses together for one kind.</small>
           <label><input id="mail-allowSelfSigned" type="checkbox" name="allowSelfSigned" value="1" ${mailValue('allowSelfSigned', mail.allowSelfSigned.value) === 'true' ? html`checked` : html``} ${disabledField('allowSelfSigned')}> Allow a self-signed certificate (loopback hosts only)</label>
           ${fieldError('mail-allowSelfSigned', mailErrors)}${envNote('allowSelfSigned')}
           <button>Save mail settings</button>
@@ -126,7 +131,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <tbody>${join(mail.counts.map(row => html`<tr><th scope="row">${row.kind}</th><td>${row.status}</td><td>${row.count}</td></tr>`))}</tbody></table></div>`
           : html`<p>No mail has been sent yet.</p>`}
       </section>
-      <section><h2>Recent changes</h2><ul>${join(view.history.map(change => html`<li>${localTime(change.created_at, 'UTC')} (UTC): ${change.key} ${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}</li>`))}</ul></section>
+      <section><h2>Recent changes</h2><ul>${join(view.history.map(change => html`<li>${localTime(change.created_at, 'UTC')} (UTC): ${change.key} ${change.key === 'mail.smtp.username' ? html`changed` : html`${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}`}</li>`))}</ul></section>
       ${view.values.quotas ? html`<section id="plans"><h2>Quota plans</h2>
         <p>Read-only. Manage plans and assignments with <code>pnpm lf plans</code>; each workspace counts only, with no reader content here.</p>
         <div class="table-wrap"><table><caption>Plans and workspaces using them</caption>
@@ -155,9 +160,11 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       fromName: formText(form, 'fromName'),
       replyTo: formText(form, 'replyTo'),
       allowSelfSigned: ['1', 'on', 'true'].includes(formText(form, 'allowSelfSigned')),
+      globalHourlyLimit: formText(form, 'globalHourlyLimit'),
+      clearPassword: ['1', 'on', 'true'].includes(formText(form, 'clearPassword')),
     };
     const submitted: Record<string, string> = Object.fromEntries(
-      Object.entries(input).filter(([key]) => key !== 'password').map(([key, value]) => [`mail-${key}`, String(value)]),
+      Object.entries(input).filter(([key]) => key !== 'password' && key !== 'clearPassword').map(([key, value]) => [`mail-${key}`, String(value)]),
     );
     try {
       await ctx.actions.saveMailSettings(session, input);
