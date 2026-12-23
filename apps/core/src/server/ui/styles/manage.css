@@ -34,7 +34,7 @@
 }
 
 /* Sources: inline add form, OPML panel and starter packs. */
-.manage-inline-form { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s-3); }
+.manage-inline-form { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s-3); max-inline-size: 44rem; }
 .manage-inline-form .field { flex: 1 1 18rem; }
 .manage-inline-form .field + button { margin-block-start: 0; }
 .source-opml__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: var(--s-5); }
@@ -80,7 +80,7 @@
 .schedule-form { max-inline-size: 32rem; }
 .schedule-form .field { min-inline-size: 8rem; }
 .schedule-form .choice { min-block-size: var(--target-min); }
-.schedule-form input[type="time"] { max-inline-size: 8rem; }
+.schedule-form input[type="time"] { max-inline-size: 10.5rem; }
 .social-feeds { margin-block-start: var(--s-3); }
 .manage-proposal { padding-block: var(--s-4); border-block-end: 1px solid var(--hairline); }
 .manage-proposal > * + * { margin-block-start: var(--s-2); }
@@ -89,3 +89,8 @@
 .manage-row__more > h4 { margin-block-start: var(--s-4); }
 
 .manage-subhead { font-family: var(--font-text); font-size: var(--fs-label); font-weight: 700; font-variant-caps: all-small-caps; letter-spacing: 0.14em; margin-block: var(--s-5) var(--s-2); }
+
+@media (max-width: 40em) {
+  .manage-subnav ul { flex-wrap: wrap; gap: 0 var(--s-3); overflow-x: visible; }
+  .manage-subnav a { min-block-size: var(--target-min); }
+}

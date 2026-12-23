@@ -45,5 +45,5 @@ test('second-level navigation marks one current page and lists destinations in o
   assert.deepEqual([...settings.querySelectorAll('[aria-current="page"]')].map(a => a.textContent), ['Models']);
   const readerSettings = new JSDOM(`${settingsSubnav(reader, 'edition', { readerSchedules: false, usage: false })}`).window.document;
   assert.deepEqual([...readerSettings.querySelectorAll('nav[aria-label="Settings"] a')].map(a => a.textContent), ['Edition', 'Interests']);
-  assert.equal(subnav('Empty', []).value, '<nav class="subnav" aria-label="Empty"><ul></ul></nav>');
+  assert.equal(subnav('Empty', []).value, '<nav class="subnav manage-subnav" aria-label="Empty"><ul></ul></nav>');
 });

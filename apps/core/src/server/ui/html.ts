@@ -38,7 +38,7 @@ const NAV: readonly NavItem[] = [
 /** A second-level index of the pages inside one top-level destination. */
 export interface SubnavItem { href: string; label: string; current?: boolean }
 export function subnav(label: string, items: readonly SubnavItem[]): Html {
-  return html`<nav class="subnav" aria-label="${label}"><ul>${join(items.map(item =>
+  return html`<nav class="subnav manage-subnav" aria-label="${label}"><ul>${join(items.map(item =>
     html`<li><a href="${item.href}"${item.current ? raw(' aria-current="page"') : raw('')}>${item.label}</a></li>`))}</ul></nav>`;
 }
 export function sourcesSubnav(current: 'sources' | 'social' | 'newsletters' | 'devices' | 'feed-reader'): Html {
