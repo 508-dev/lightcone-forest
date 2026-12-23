@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import ssl
+import sys
 import tempfile
 import time
 import unittest
@@ -11,6 +12,7 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location('bridge', Path(__file__).parents[1] / 'bridge.py')
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
+lfmail = sys.modules['lfmail']  # the parser shared with the inbound bridge
 
 DIGEST = b'''From: Example Editor <editor@example.test>
 To: reader@example.test
@@ -54,7 +56,7 @@ class BridgeTests(unittest.TestCase):
         # The HTML goes to the core for digest detection, unchanged; plain-text mail has none.
         self.assertIn('<a href="https://example.test/digest">',item['contentHtml'])
         self.assertNotIn('contentHtml',bridge.email_item(ESSAY))
-        with patch.object(bridge,'MAX_HTML_BYTES',10):
+        with patch.object(lfmail,'MAX_HTML_BYTES',10):
             self.assertNotIn('contentHtml',bridge.email_item(DIGEST))
 
     def test_state_dedupe_uidvalidity_and_seen(self):
