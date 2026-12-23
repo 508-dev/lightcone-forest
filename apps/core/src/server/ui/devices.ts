@@ -19,7 +19,7 @@ export function devicesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     select id,name,scopes,created_at,last_used_at,revoked_at from api_token
     where user_id=${s.userId} and workspace_id=${s.workspaceId} order by created_at desc`.execute(db)).rows);
   const render = async (s: Session, token?: string, error?: string) => { const zone = await workspaceZone(ctx,s); return page('Connected devices', html`<p><a href="/feed-reader">Read editions in a feed reader</a></p>
-    ${token ? html`<section class="section" aria-labelledby="new-device-token"><h2 id="new-device-token">New device token</h2><p>Copy this token now and paste it into the extension. It will not be shown again.</p><p><code class="mono" id="device-token">${token}</code></p><p><a href="/devices">Done</a></p></section>` : html``}
+    ${token ? html`<section class="section" aria-labelledby="new-device-token"><h2 id="new-device-token">New device token</h2><p>Copy this token now and paste it into the extension. It will not be shown again.</p><p><code class="mono" id="device-token">${token}</code></p><p><a href="/sources/devices">Done</a></p></section>` : html``}
     ${notices(error ? {errors: {name: error}} : {})}
     <form data-swap="#main" method="post" action="/devices">${hiddenCsrf(s)}<fieldset class="stack"><legend>Add a device</legend>
     <div class="field"><label for="name">Device name</label><input id="name" name="name" required maxlength="100" placeholder="Firefox on desktop" ${invalid('name', error ? {name:error} : {})}>${fieldError('name', error ? {name:error} : {})}</div>
@@ -27,7 +27,8 @@ export function devicesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     <section class="section" aria-labelledby="device-list"><h2 id="device-list">Your API tokens</h2><table class="table"><thead><tr><th scope="col">Name</th><th scope="col">Scopes</th><th scope="col">Created</th><th scope="col">Last used</th><th scope="col">Revoked</th><th scope="col">Action</th></tr></thead><tbody>
     ${join((await devices(s)).map(d => html`<tr><td data-label="Name">${d.name}</td><td data-label="Scopes">${d.scopes.join(', ')}</td><td data-label="Created">${localTime(d.created_at,zone)}</td><td data-label="Last used">${localTime(d.last_used_at,zone)}</td><td data-label="Revoked">${localTime(d.revoked_at,zone)}</td><td data-label="Action">${d.revoked_at ? html`` : html`<a class="btn btn--danger btn--sm" aria-label="Revoke ${d.name}" data-confirm href="/devices/${d.id}/revoke">Revoke</a>`}</td></tr>`))}
     </tbody></table></section>`, s); };
-  app.get('/devices', async c => c.html(await render(c.get('session'))));
+  app.get('/devices', c => c.redirect('/sources/devices', 303));
+  app.get('/sources/devices', async c => c.html(await render(c.get('session'))));
   app.post('/devices', async c => {
     const session = c.get('session'); const name = formText(c.get('form'), 'name').trim();
     if (!name || name.length > 100) return c.html(await render(session, undefined, 'Enter a device name of 1–100 characters.'), 400);
@@ -39,13 +40,13 @@ export function devicesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const device = (await devices(session)).find(d => d.id === c.req.param('id'));
     if (!device) throw new UiNotFound();
     return c.html(page(`Revoke ${device.name}?`, html`<div class="confirm"><p>This device will no longer be able to connect.</p>
-      <form data-swap="#main" method="post">${hiddenCsrf(session)}<button class="btn btn--danger">Confirm revoke</button></form><a class="btn btn--text" href="/devices">Cancel</a></div>`, session, false, 'narrow'));
+      <form data-swap="#main" method="post">${hiddenCsrf(session)}<button class="btn btn--danger">Confirm revoke</button></form><a class="btn btn--text" href="/sources/devices">Cancel</a></div>`, session, false, 'narrow'));
   });
   app.post('/devices/:id/revoke', async c => {
     const session = c.get('session');
     const result = await scoped(session, db => sql`update api_token set revoked_at=coalesce(revoked_at,now()),updated_at=now()
       where id::text=${c.req.param('id')} and user_id=${session.userId} and workspace_id=${session.workspaceId} returning id`.execute(db));
     if (!result.rows.length) throw new UiNotFound();
-    return c.redirect('/devices', 303);
+    return c.redirect('/sources/devices', 303);
   });
 }

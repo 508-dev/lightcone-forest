@@ -589,10 +589,10 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
   {
     page: 'devices',
     state: 'default',
-    route: '/devices',
+    route: '/sources/devices',
     account: 'reader',
     label: 'Connected devices',
-    resolvePath: () => '/devices',
+    resolvePath: () => '/sources/devices',
   },
   {
     page: 'device-revoke',
@@ -689,6 +689,7 @@ export const EXCLUDED_ROUTES: Readonly<Record<string, string>> = {
   '/settings/export': 'ZIP export download attachment, not an HTML UI page.',
   '/sources/add': 'Transient feed-discovery draft page that redirects to /sources without a live external fetch.',
   '/sources/import': 'Transient post-upload OPML import results page that requires a prior POST upload.',
+  '/devices': 'Legacy connected-devices URL redirects to the Sources section.',
   '/social/:id/lists': 'Queries a live Bluesky or Mastodon API endpoint, which is blocked in the offline harness.',
   '/settings/usage': 'Shown only when quotas are enabled (hosted mode); it returns 404 on the default self-hosted demo.',
   '/verify/:token': 'Email verification page requires a live one-time token sent by mail; not part of the seeded demo.',
