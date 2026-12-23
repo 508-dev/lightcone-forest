@@ -128,11 +128,11 @@ test('feed-reader links are shown once, listed, revoked, and scoped to their own
   assert.match(listed, /Reader app/);
   assert.match(listed, /Not read yet/);
 
-  // The Atom feed works with the token, and the checklist sees a subscribed reader.
+  // The Atom feed works with the token and records last_used_at on /feed-reader.
   const feed = await a.app.request(new URL(atom).pathname);
   assert.equal(feed.status, 200);
   assert.match(await feed.text(), /Feed reader story/);
-  assert.match(await a.browser.get('/today'), /A feed reader<\/a>: Subscribed\./);
+  assert.match(await a.browser.get('/feed-reader'), /Last read /);
 
   const id = (await sql<{id: string}>`select id from api_token where workspace_id=${a.workspaceId} and name='Reader app'`.execute(t.systemDb)).rows[0]!.id;
   assert.equal((await b.browser.post(`/feed-reader/${id}/revoke`, {}, b.csrf)).status, 404, 'IDOR');

@@ -30,12 +30,13 @@ and Mastodon can be connected. There are no built-in models: set
 pnpm core            # http://127.0.0.1:47801
 ```
 
-Open the setup link, choose a password, and you land on **Today**. Everything
-else is on the Today page: its Getting started checklist links to each source,
-says whether the models answer, and the "Make yesterday's edition" button
-fetches every source, enriches the day and builds the edition. Nothing runs on
-its own unless the instance admin turns on a workspace's schedule (Settings →
-Schedule). `LF_JOBS=off` starts the core read-only, with no schedule.
+Open the setup link, choose a password, and you land on **Today**. On a fresh
+workspace, Today guides you through connecting models (for the instance admin),
+adding sources, setting a schedule and making your first edition. Once built,
+Today leads with the latest edition and folds "Make another edition" and the
+build log underneath. Nothing runs on its own unless the instance admin turns on
+a workspace's schedule (Settings → Schedule). `LF_JOBS=off` starts the core
+read-only, with no schedule.
 
 The sections below are the CLI for reference: everything Today does can still
 be done step by step from the terminal.
