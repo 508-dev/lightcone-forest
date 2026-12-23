@@ -696,7 +696,9 @@ web-edition link, feedback links re-signed for the recipient's own account (GET 
 POST votes), and a footer with unsubscribe and setting links. Theme votes are left out of mail with
 a pointer to the web edition. The encoded HTML part on the wire (quoted-printable or base64) is kept
 at or under 90 KB on the demo data's largest edition; larger editions trim In brief per section and
-say how many more items are on the web, never cutting a lead below its headline and summary.
+say how many more items are on the web, and if leads alone are still over budget they drop
+discussion and reactions from the lowest-ranked leads first while keeping every lead's headline,
+summary, links and feedback.
 Edition mail carries `List-Id`, `List-Unsubscribe` (an HTTPS URL) and
 `List-Unsubscribe-Post: List-Unsubscribe=One-Click`; the mail provider must DKIM-sign those two
 unsubscribe headers for one-click unsubscribe at Gmail and Yahoo. The unsubscribe URL uses a token

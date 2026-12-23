@@ -205,13 +205,14 @@ export function buildFeedbackUrl(baseUrl: string, secret: string, payload: LinkP
 
 /**
  * Re-sign an edition feedback link for one mail recipient. Links in the edition data are signed for
- * the workspace account that built it; mail must never carry another reader's vote link. Unknown or
- * malformed links are returned unchanged.
+ * the workspace account that built it; mail must never carry another reader's vote link. A `/f/`
+ * link that does not verify returns null so mail omits it instead of carrying someone else's link;
+ * a string that is not a feedback link is returned unchanged.
  */
-export function reissueFeedbackUrl(secret: string, baseUrl: string, href: string, userId: string): string {
+export function reissueFeedbackUrl(secret: string, baseUrl: string, href: string, userId: string): string | null {
   const match = /\/f\/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?)(?:[?#].*)?$/.exec(href);
   if (!match) return href;
   const payload = verifyLinkToken(secret, match[1]!);
-  if (!payload) return href;
+  if (!payload) return null;
   return buildFeedbackUrl(baseUrl, secret, { ...payload, user: userId });
 }

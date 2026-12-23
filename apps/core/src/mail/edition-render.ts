@@ -41,7 +41,7 @@ const S = {
   small: `margin:0 0 5px;font-size:13px;line-height:1.45;color:${MUTED};`,
   links: 'margin:4px 0 0;line-height:1.4;',
   feedback: 'margin:2px 0 0;line-height:1.4;',
-  tap: `display:inline-block;padding:8px 12px 8px 0;font-size:15px;line-height:1.2;color:${ACCENT};`,
+  tap: `display:inline-block;padding:10px 8px;font-size:15px;line-height:1.2;color:${ACCENT};`,
   footer: `margin:0 0 4px;font-size:12px;line-height:1.55;color:${MUTED};`,
   hr: `border:0;border-top:1px solid ${HAIRLINE};margin:16px 0;`,
   ul: 'margin:4px 0 8px;padding-left:18px;',
@@ -64,21 +64,35 @@ function sourceLabel(story: { domain?: string; sourceTitle?: string }): string {
 
 interface LinkContext {
   editionUrl: string;
-  reissue: (href: string) => string;
+  reissue: (href: string) => string | null;
+}
+
+function reissueLink(ctx: LinkContext, links: Array<[string, string]>, label: string, href: string | undefined): void {
+  if (!href) return;
+  const out = ctx.reissue(href);
+  if (out) links.push([label, out]);
 }
 
 function feedbackLinks(story: { likeHref?: string; lessHref?: string }, ctx: LinkContext, anchor?: string, extra: Array<[string, string]> = []): Array<[string, string]> {
   const links: Array<[string, string]> = [];
-  if (story.likeHref) links.push(['Like', ctx.reissue(story.likeHref)]);
-  if (story.lessHref) links.push(['Less like this', ctx.reissue(story.lessHref)]);
-  for (const [label, href] of extra) if (href) links.push([label, ctx.reissue(href)]);
+  reissueLink(ctx, links, 'Like', story.likeHref);
+  reissueLink(ctx, links, 'Less like this', story.lessHref);
+  for (const [label, href] of extra) reissueLink(ctx, links, label, href);
   links.push(['Why is this here?', anchorUrl(ctx.editionUrl, anchor)]);
+  return links;
+}
+
+function topicFeedbackLinks(topic: RenderTopic, ctx: LinkContext): Array<[string, string]> {
+  const links: Array<[string, string]> = [];
+  reissueLink(ctx, links, 'Like', topic.likeHref);
+  reissueLink(ctx, links, 'Less like this', topic.lessHref);
+  if (topic.muteHref) reissueLink(ctx, links, 'Mute this topic', topic.muteHref);
   return links;
 }
 
 function linkRowHtml(links: Array<[string, string]>): string {
   if (!links.length) return '';
-  return `<p style="${S.feedback}">${links.map(([label, href]) => a(href, label, S.tap)).join(' · ')}</p>`;
+  return `<p style="${S.feedback}">${links.map(([label, href]) => a(href, label, S.tap)).join('·')}</p>`;
 }
 
 function linkRowText(links: Array<[string, string]>): string[] {
@@ -178,33 +192,35 @@ function leadArticlePlain(lead: LeadStory, style: EditionRenderInput['style']): 
   return lead.summary ? [lead.summary] : [];
 }
 
-function leadHtml(lead: LeadStory, input: EditionRenderInput, ctx: LinkContext): string {
+function leadHtml(lead: LeadStory, input: EditionRenderInput, ctx: LinkContext, detail: boolean): string {
   const out: string[] = [`<div style="${S.story}">`];
   const titleUrl = safeHref(lead.url, safeHref(lead.discussionUrl, ''));
   out.push(`<h3 style="${S.leadTitle}">${titleUrl ? a(titleUrl, lead.title, `color:${INK};`) : escapeHtml(lead.title)}</h3>`);
   out.push(leadMetaHtml(lead));
   out.push(leadArticleHtml(lead, input.style));
-  if ((lead.isHn !== false || lead.isReddit) && lead.narrative) {
-    out.push(`<p style="${S.discussion}">Discussion</p><p style="${S.summary}">${escapeHtml(lead.narrative)}</p>`);
-  }
-  for (const quote of (lead.isHn !== false || lead.isReddit) ? lead.quotes : []) {
-    let attribution: string;
-    if (lead.isReddit) {
-      const redditLink = redditQuoteUrl(lead.discussionUrl, quote.commentId);
-      attribution = redditLink ? a(redditLink, 'a commenter') : 'a commenter';
-    } else {
-      attribution = a(hnCommentUrl(quote.commentId), quote.author);
+  if (detail) {
+    if ((lead.isHn !== false || lead.isReddit) && lead.narrative) {
+      out.push(`<p style="${S.discussion}">Discussion</p><p style="${S.summary}">${escapeHtml(lead.narrative)}</p>`);
     }
-    out.push(`<blockquote style="${S.quote}">${escapeHtml(quote.text)} — ${attribution}</blockquote>`);
+    for (const quote of (lead.isHn !== false || lead.isReddit) ? lead.quotes : []) {
+      let attribution: string;
+      if (lead.isReddit) {
+        const redditLink = redditQuoteUrl(lead.discussionUrl, quote.commentId);
+        attribution = redditLink ? a(redditLink, 'a commenter') : 'a commenter';
+      } else {
+        attribution = a(hnCommentUrl(quote.commentId), quote.author);
+      }
+      out.push(`<blockquote style="${S.quote}">${escapeHtml(quote.text)} — ${attribution}</blockquote>`);
+    }
+    const reactions = reactionHtml(lead);
+    if (reactions) out.push(reactions);
   }
-  const reactions = reactionHtml(lead);
-  if (reactions) out.push(reactions);
   out.push(linkRowHtml(feedbackLinks(lead, ctx, lead.anchor)));
   out.push('</div>');
   return out.join('');
 }
 
-function leadPlain(lead: LeadStory, input: EditionRenderInput, ctx: LinkContext): string[] {
+function leadPlain(lead: LeadStory, input: EditionRenderInput, ctx: LinkContext, detail: boolean): string[] {
   const lines: string[] = [];
   lines.push(lead.title);
   const titleUrl = safeHref(lead.url, safeHref(lead.discussionUrl, ''));
@@ -212,21 +228,23 @@ function leadPlain(lead: LeadStory, input: EditionRenderInput, ctx: LinkContext)
   const meta = leadMetaPlain(lead);
   if (meta) lines.push(meta);
   lines.push(...leadArticlePlain(lead, input.style).map(line => `  ${line}`));
-  if ((lead.isHn !== false || lead.isReddit) && lead.narrative) {
-    lines.push('Discussion', `  ${lead.narrative}`);
-  }
-  for (const quote of (lead.isHn !== false || lead.isReddit) ? lead.quotes : []) {
-    let attribution: string;
-    if (lead.isReddit) {
-      const redditLink = redditQuoteUrl(lead.discussionUrl, quote.commentId);
-      attribution = redditLink ? `a commenter <${redditLink}>` : 'a commenter';
-    } else {
-      attribution = `${quote.author} <${hnCommentUrl(quote.commentId)}>`;
+  if (detail) {
+    if ((lead.isHn !== false || lead.isReddit) && lead.narrative) {
+      lines.push('Discussion', `  ${lead.narrative}`);
     }
-    lines.push(`  “${quote.text}” — ${attribution}`);
+    for (const quote of (lead.isHn !== false || lead.isReddit) ? lead.quotes : []) {
+      let attribution: string;
+      if (lead.isReddit) {
+        const redditLink = redditQuoteUrl(lead.discussionUrl, quote.commentId);
+        attribution = redditLink ? `a commenter <${redditLink}>` : 'a commenter';
+      } else {
+        attribution = `${quote.author} <${hnCommentUrl(quote.commentId)}>`;
+      }
+      lines.push(`  “${quote.text}” — ${attribution}`);
+    }
+    const reactions = reactionPlain(lead);
+    if (reactions) lines.push(reactions);
   }
-  const reactions = reactionPlain(lead);
-  if (reactions) lines.push(reactions);
   lines.push(...linkRowText(feedbackLinks(lead, ctx, lead.anchor)));
   return lines;
 }
@@ -241,9 +259,7 @@ function topicHtml(topic: RenderTopic, ctx: LinkContext): string {
       return `<li style="${S.li}">${handle}: ${escapeHtml(l.text)}</li>`;
     }).join('')}</ul>`);
   }
-  const links: Array<[string, string]> = [['Like', ctx.reissue(topic.likeHref)], ['Less like this', ctx.reissue(topic.lessHref)]];
-  if (topic.muteHref) links.push(['Mute this topic', ctx.reissue(topic.muteHref)]);
-  out.push(linkRowHtml(links));
+  out.push(linkRowHtml(topicFeedbackLinks(topic, ctx)));
   out.push('</div>');
   return out.join('');
 }
@@ -254,9 +270,7 @@ function topicPlain(topic: RenderTopic, ctx: LinkContext): string[] {
     const href = safeHref(l.url ?? '', '');
     lines.push(`  ${socialLinkLabel(l)}${href ? ` <${href}>` : ''}: ${l.text}`);
   }
-  const links: Array<[string, string]> = [['Like', ctx.reissue(topic.likeHref)], ['Less like this', ctx.reissue(topic.lessHref)]];
-  if (topic.muteHref) links.push(['Mute this topic', ctx.reissue(topic.muteHref)]);
-  lines.push(...linkRowText(links));
+  lines.push(...linkRowText(topicFeedbackLinks(topic, ctx)));
   return lines;
 }
 
@@ -276,7 +290,7 @@ function briefHtml(brief: BriefStory, ctx: LinkContext): string {
   return out.join('');
 }
 
-function briefPlain(brief: BriefStory, ctx: LinkContext): string[] {
+function briefPlainBody(brief: BriefStory): string[] {
   const lines: string[] = [brief.title];
   const href = safeHref(brief.url, '');
   if (href) lines.push(href);
@@ -284,7 +298,6 @@ function briefPlain(brief: BriefStory, ctx: LinkContext): string[] {
   const source = sourceLabel(brief);
   const metaParts = [source, ...coverageText(brief)].filter(Boolean).join(' · ');
   if (line || metaParts) lines.push(`  ${line}${metaParts ? `${line ? ' ' : ''}(${metaParts})` : ''}`.trimEnd());
-  lines.push(...linkRowText(feedbackLinks(brief, ctx, brief.anchor)));
   return lines;
 }
 
@@ -319,8 +332,8 @@ function prepareBriefs(input: EditionRenderInput, keep: number): PreparedBriefs 
 
 function renderWith(input: EditionRenderInput, opts: {
   editionUrl: string; unsubscribeUrl: string; settingsUrl: string; subject: string; heading: string;
-  reissue: (href: string) => string;
-}, prepared: PreparedBriefs): { html: string; text: string } {
+  reissue: (href: string) => string | null;
+}, prepared: PreparedBriefs, stripLowest: number): { html: string; text: string } {
   const { sections } = prepared;
   const ctx: LinkContext = { editionUrl: opts.editionUrl, reissue: opts.reissue };
   const html: string[] = [];
@@ -346,9 +359,11 @@ function renderWith(input: EditionRenderInput, opts: {
   if (input.leads.length) {
     html.push(`<h2 style="${S.label}">Front page</h2>`);
     text.push('FRONT PAGE', '');
-    for (const lead of input.leads) {
-      html.push(leadHtml(lead, input, ctx));
-      text.push(...leadPlain(lead, input, ctx), '');
+    for (let i = 0; i < input.leads.length; i++) {
+      const lead = input.leads[i]!;
+      const showDetail = i < input.leads.length - stripLowest;
+      html.push(leadHtml(lead, input, ctx, showDetail));
+      text.push(...leadPlain(lead, input, ctx, showDetail), '');
     }
   }
 
@@ -369,10 +384,17 @@ function renderWith(input: EditionRenderInput, opts: {
       if (!section.briefs.length && !section.omittedCount && !section.dropped) continue;
       html.push(`<h3 style="${S.sublabel}">${escapeHtml(section.name)}</h3>`);
       text.push(section.name.toUpperCase());
+      const feedbackBlock: string[] = [];
+      let number = 0;
       for (const brief of section.briefs) {
+        number++;
         html.push(briefHtml(brief, ctx));
-        text.push(...briefPlain(brief, ctx), '');
+        const body = briefPlainBody(brief);
+        text.push(`[${number}] ${body[0]!}`, ...body.slice(1), '');
+        const links = linkRowText(feedbackLinks(brief, ctx, brief.anchor));
+        if (links.length) feedbackBlock.push(`[${number}] ${links.join(' · ')}`);
       }
+      if (feedbackBlock.length) text.push('FEEDBACK LINKS', ...feedbackBlock, '');
       const more = section.omittedCount + section.dropped;
       if (more > 0) {
         const label = `and ${more} more ${more === 1 ? 'item' : 'items'} on the web`;
@@ -383,7 +405,8 @@ function renderWith(input: EditionRenderInput, opts: {
   }
 
   html.push(`<hr style="${S.hr}">`);
-  html.push(`<p style="${S.links}">${a(opts.editionUrl, 'Read the full edition on the web')} · ${a(opts.editionUrl, 'To tune themes, open the edition on the web.')}</p>`);
+  html.push(`<p style="${S.links}">${a(opts.editionUrl, 'Read the full edition on the web')}</p>`);
+  html.push(`<p style="${S.footer}">To tune themes, open the edition on the web.</p>`);
   html.push(`<p style="${S.footer}">You are receiving this because you turned on “Send each new edition by email” for your Lightcone Forest account.</p>`);
   html.push(`<p style="${S.footer}">${a(opts.unsubscribeUrl, 'Unsubscribe from edition emails')} · ${a(opts.settingsUrl, 'Change this setting')}</p>`);
   html.push('</div></div></div></body></html>');
@@ -429,6 +452,7 @@ export interface EditionEmailRendered {
   text: string;
   briefsShown: number;
   briefsDropped: number;
+  leadsTrimmed: number;
   htmlBytes: number;
   encodedHtmlBytes: number;
 }
@@ -460,7 +484,7 @@ export function renderEditionEmail(opts: RenderEditionEmailOptions): EditionEmai
   const dateline = formatEditionDateline(opts.day);
   const subject = `Daily edition: ${dateline}`;
   const heading = `Your daily edition, ${dateline}`;
-  const reissue = (href: string): string => {
+  const reissue = (href: string): string | null => {
     if (!opts.linkSecret || !opts.feedbackBaseUrl || !opts.recipientUserId) return href;
     return reissueFeedbackUrl(opts.linkSecret, opts.feedbackBaseUrl, href, opts.recipientUserId);
   };
@@ -470,14 +494,16 @@ export function renderEditionEmail(opts: RenderEditionEmailOptions): EditionEmai
   };
   const totalBriefs = fullSections(opts.data).reduce((n, section) => n + section.briefs.length, 0);
   let shown = totalBriefs;
-  let rendered = renderWith(opts.data, renderOpts, prepareBriefs(opts.data, totalBriefs));
+  let leadsTrimmed = 0;
+  let rendered = renderWith(opts.data, renderOpts, prepareBriefs(opts.data, totalBriefs), 0);
   if (encodedHtmlBytes(rendered.html) > maxEncoded && totalBriefs > 0) {
     let low = 0;
     let high = totalBriefs;
-    let best = renderWith(opts.data, renderOpts, prepareBriefs(opts.data, 0));
+    let best = renderWith(opts.data, renderOpts, prepareBriefs(opts.data, 0), 0);
+    shown = 0;
     while (low <= high) {
       const mid = Math.floor((low + high) / 2);
-      const candidate = renderWith(opts.data, renderOpts, prepareBriefs(opts.data, mid));
+      const candidate = renderWith(opts.data, renderOpts, prepareBriefs(opts.data, mid), 0);
       if (encodedHtmlBytes(candidate.html) <= maxEncoded) {
         best = candidate;
         shown = mid;
@@ -488,12 +514,35 @@ export function renderEditionEmail(opts: RenderEditionEmailOptions): EditionEmai
     }
     rendered = best;
   }
+  if (encodedHtmlBytes(rendered.html) > maxEncoded && opts.data.leads.length > 0) {
+    // Last resort: leads alone are over budget. Drop discussion and reactions from the lowest-ranked
+    // leads first; every lead always keeps its headline, summary (or key points), links and feedback.
+    let low = 0;
+    let high = opts.data.leads.length;
+    let best: { html: string; text: string } | null = null;
+    let bestStrip = opts.data.leads.length;
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      const candidate = renderWith(opts.data, renderOpts, prepareBriefs(opts.data, shown), mid);
+      if (encodedHtmlBytes(candidate.html) <= maxEncoded) {
+        best = candidate;
+        bestStrip = mid;
+        high = mid - 1;
+      } else {
+        low = mid + 1;
+      }
+    }
+    if (!best) best = renderWith(opts.data, renderOpts, prepareBriefs(opts.data, shown), opts.data.leads.length);
+    rendered = best;
+    leadsTrimmed = bestStrip;
+  }
   return {
     subject,
     html: rendered.html,
     text: rendered.text,
     briefsShown: shown,
     briefsDropped: totalBriefs - shown,
+    leadsTrimmed,
     htmlBytes: Buffer.byteLength(rendered.html, 'utf8'),
     encodedHtmlBytes: encodedHtmlBytes(rendered.html),
   };

@@ -388,11 +388,14 @@ rather than the stored ISO date. Feedback links use a compact binary token (abou
 and the `/f/` route still accepts the older tokens for 60 days. Both parts are real: an
 inline-styled HTML part in the Broadsheet look (system serif stack, paper, ink and forest-green
 colours, hairline rules and letter-spaced section labels, larger tap targets for feedback links)
-and a plain-text part that reads on its own with bare URLs and each story's feedback links. There
-are no web fonts and no images. The HTML budget is measured as the encoded part on the wire (quoted-
-printable or base64) and kept at or under 90 KB on the largest demo edition. Larger editions are
-trimmed per In brief section with "n more items on the web"; leads are never cut below their
-headline and summary.
+and a plain-text part that reads on its own with bare URLs and each story's feedback links (In
+brief's feedback links are grouped per section at the end of the section). There are no web fonts and
+no images. The HTML budget is measured as the encoded part on the wire (quoted-printable or base64)
+and kept at or under 90 KB on the largest demo edition. Larger editions are trimmed per In brief
+section with "n more items on the web". If the leads alone still exceed the budget, discussion and
+reactions are dropped from the lowest-ranked leads first; every lead always keeps its headline,
+summary (or key points), links and feedback links. Leads' headlines and summaries are never cut, so
+very many or very long lead summaries can still make a message larger than the 90 KB target.
 
 There is no tracking of any kind: no pixels or images, no remote CSS or fonts, no redirects or link
 rewriting through the core, and no per-recipient parameters added to third-party URLs. The
