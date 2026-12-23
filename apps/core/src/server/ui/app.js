@@ -129,13 +129,21 @@ async function poll() {
       const focused = node.contains(document.activeElement) ? document.activeElement.id || node.id : '';
       if (!fresh.hasAttribute('data-poll')) {
         const badgeText = fresh.querySelector('[data-result] .badge')?.textContent?.trim() ?? '';
+        const editionLink = node.dataset.pollLand === 'edition'
+          ? fresh.querySelector('a.btn--primary[href^="/editions/"]')
+          : null;
+        if (editionLink instanceof HTMLAnchorElement && sameOrigin(editionLink.href)) {
+          location.assign(editionLink.href);
+          return;
+        }
         const finishUrl = node.dataset.pollFinish;
         if (finishUrl && sameOrigin(finishUrl)) {
           try {
             const pageRes = await fetch(finishUrl, {credentials:'same-origin', cache:'no-store'});
             if (pageRes.ok) {
-              const mainFresh = await fragment(pageRes, '.today-main');
-              const mainOld = document.querySelector('.today-main');
+              const swapSelector = document.querySelector('.today-main') ? '.today-main' : '.flow';
+              const mainFresh = await fragment(pageRes, swapSelector);
+              const mainOld = document.querySelector(swapSelector);
               if (mainOld) {
                 mainOld.replaceWith(mainFresh);
                 (mainFresh.querySelector('.btn--primary') || mainFresh).focus?.({preventScroll:true});
@@ -170,10 +178,22 @@ document.addEventListener('change', event => {
   const input = document.getElementById(select.dataset.presetFor);
   if (url && input instanceof HTMLInputElement) { input.value = url; announce(`Base URL set to ${url}`); }
 });
-// First run: fill in the browser's time zone unless the form is being shown again with the reader's own choice.
-const zoneInput = document.querySelector('input[data-local-timezone]');
-if (zoneInput instanceof HTMLInputElement) {
-  try { const zone = Intl.DateTimeFormat().resolvedOptions().timeZone; if (zone) zoneInput.value = zone; } catch { /* keep UTC */ }
+// First run & hosted onboarding: fill in the browser's time zone unless the reader already chose one.
+const zoneControl = document.querySelector('[data-local-timezone]');
+if (zoneControl instanceof HTMLInputElement) {
+  try { const zone = Intl.DateTimeFormat().resolvedOptions().timeZone; if (zone) zoneControl.value = zone; } catch { /* keep UTC */ }
+} else if (zoneControl instanceof HTMLSelectElement) {
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (zone) {
+      if (![...zoneControl.options].some(opt => opt.value === zone)) {
+        const option = document.createElement('option');
+        option.value = zone; option.textContent = zone;
+        zoneControl.append(option);
+      }
+      zoneControl.value = zone;
+    }
+  } catch { /* keep default */ }
 }
 
 
@@ -222,7 +242,9 @@ function openTargetEntry() {
   try { id = decodeURIComponent(location.hash.slice(1)); } catch { return; }
   const el = id ? document.getElementById(id) : null;
   if (!el) return;
-  if (el.matches('details.entry')) el.open = true;
+  if (el.matches('details.entry, details.disclosure')) el.open = true;
+  const child = el.querySelector(':scope > details');
+  if (child instanceof HTMLDetailsElement) child.open = true;
   for (let parent = el.parentElement?.closest('details'); parent; parent = parent.parentElement?.closest('details')) parent.open = true;
   el.scrollIntoView({ block: 'start' });
 }

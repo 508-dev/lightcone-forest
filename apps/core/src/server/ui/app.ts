@@ -107,7 +107,11 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
       return c.redirect('/login', 303);
     }
     sessionCookie(c, config, outcome.session.token);
-    return c.redirect(safeNext(formText(form, 'next')), 303);
+    const requestedNext = safeNext(formText(form, 'next'));
+    if (requestedNext === '/today' && await ctx.actions.shouldEnterHostedOnboarding(outcome.session.session)) {
+      return c.redirect('/start', 303);
+    }
+    return c.redirect(requestedNext, 303);
   });
   publicSignupRoutes(app, ctx, limiter, signupLimiters);
   app.use('*', async (c, next) => {

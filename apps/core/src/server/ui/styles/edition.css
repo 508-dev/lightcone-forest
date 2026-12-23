@@ -47,6 +47,8 @@
 .edition__stats { color: var(--muted); font-size: var(--fs-meta); text-align: center; margin-block-start: var(--s-3); max-inline-size: none; font-variant-numeric: lining-nums; }
 .edition__empty { display: grid; justify-items: center; gap: var(--s-4); margin-block: var(--s-7); padding: var(--s-6) var(--s-5); text-align: center; color: var(--ink-2); background: var(--paper-2); border-radius: var(--radius); max-inline-size: none; }
 .edition__empty > * { margin-block: 0; }
+.edition-thin { margin-block: var(--s-4) var(--s-2); max-inline-size: 40rem; display: grid; gap: var(--s-3); }
+.edition-thin > * { margin-block: 0; }
 
 /* ── Opening summary and the "In this edition" box ────────────────────── */
 .opening { display: grid; gap: var(--s-5) var(--s-6); padding-block: var(--s-5) var(--s-5); }
