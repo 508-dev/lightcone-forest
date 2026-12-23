@@ -173,7 +173,7 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
         <ul class="rows">
         <li><span class="rows__name"><a href="/settings/export">Export your data</a></span><span class="rows__facts"><span>Download a zip of your workspace's data.</span></span></li>
         <li><span class="rows__name"><a href="/settings/account/delete">Delete account</a></span><span class="rows__facts"><span>Permanently delete your account and personal data.</span></span></li></ul>
-      </section><section class="section"><h2>Session</h2><form method="post" action="/logout">${hiddenCsrf(session)}<button>Sign out</button></form></section>`, session));
+      </section><section class="section"><h2>Session</h2><p>Sign out of this browser. Other sessions stay signed in until they expire.</p><form method="post" action="/logout">${hiddenCsrf(session)}<button class="btn">Sign out</button></form></section>`, session));
   });
   app.post('/account', async c => {
     const session = c.get('session'); const form = c.get('form');

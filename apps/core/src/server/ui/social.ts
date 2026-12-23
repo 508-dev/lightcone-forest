@@ -11,30 +11,49 @@ import { QuotaError } from '../../quotas.ts';
 import { workspaceZone } from './time.ts';
 
 export function socialSection(accounts:AccountSummary[],feeds:FeedSummary[],session:Session,available:boolean,errors?:Record<string,string>,zone = 'UTC'):Html {
+  const networkName = (network: string) => network === 'bluesky' ? 'Bluesky' : 'Mastodon';
+  const accountRows = accounts.map(a => {
+    const network = networkName(a.network);
+    const accountFeeds = feeds.filter(f => f.credential_id === a.id);
+    const status = a.disconnected_at ? html`<span class="badge badge--skip">Disconnected</span>` : html`<span class="badge badge--done">Connected</span>`;
+    return html`<li class="manage-row social-account">
+      <div class="manage-row__main">
+        <div class="manage-row__title"><span class="manage-row__name">${network}</span>${status}</div>
+        <div class="manage-row__value"><span>@${a.handle}</span><span>${a.server}</span><span>${a.posts} posts in the last 7 days</span><span>Last used ${localTime(a.last_used_at,zone)}</span>${a.last_error ? html`<span>Last error: ${a.last_error}</span>` : html``}</div>
+      </div>
+      <div class="manage-row__actions">${!a.disconnected_at ? html`<form data-swap="#main" method="post" action="/social/${a.id}/fetch">${hiddenCsrf(session)}<button class="btn btn--text btn--sm" aria-label="Fetch now ${network} @${a.handle}">Fetch now</button></form>` : html``}</div>
+      <details class="manage-row__more" ${errors?.[`input-${a.id}`] || errors?.[`kind-${a.id}`] ? html`open` : html``}><summary aria-label="Manage ${network} @${a.handle}">Manage ${network}</summary>
+        <p>${a.disconnected_at ? 'Disconnected' : 'Connected'} as @${a.handle} on ${a.server}. Fetched posts remain after disconnecting.</p>
+        ${!a.disconnected_at ? html`<div class="actions">
+          <a class="btn btn--danger btn--sm" aria-label="Disconnect @${a.handle}" data-confirm href="/social/${a.id}/disconnect">Disconnect</a>
+          <a class="btn btn--text btn--sm" href="/social/${a.id}/lists">Choose a list</a>
+        </div>` : html``}
+        ${accountFeeds.length ? html`<ul class="manage-list social-feeds">${join(accountFeeds.map(f => html`<li class="manage-row">
+          <div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${f.title}</span>${f.enabled ? html`<span class="badge badge--done">Enabled</span>` : html`<span class="badge badge--skip">Disabled</span>`}</div>
+          <div class="manage-row__value"><span>${f.kind}</span><span>${f.posts} posts in the last 7 days</span><span>Last fetched: ${localTime(f.last_fetch_at,zone)}</span>${f.last_error ? html`<span>Last error: ${f.last_error}</span>` : html``}</div></div>
+          ${!a.disconnected_at ? html`<div class="manage-row__actions"><form data-swap="#main" method="post" action="/social/feeds/${f.id}/toggle">${hiddenCsrf(session)}<button class="btn btn--text btn--sm" name="enabled" value="${f.enabled?'0':'1'}" aria-label="${f.enabled?'Disable':'Enable'} ${f.title}">${f.enabled?'Disable':'Enable'}</button></form></div>` : html``}
+        </li>`))}</ul>` : html`<p class="hint">No feeds for this account yet.</p>`}
+        ${!a.disconnected_at ? html`<form class="stack" data-swap="#main" method="post" action="/social/${a.id}/add">${hiddenCsrf(session)}
+        <h4>Add a feed</h4>
+        <div class="field"><label for="kind-${a.id}">Feed kind</label><select id="kind-${a.id}" name="kind">${a.network==='bluesky'?html`<option value="custom">Custom feed</option><option value="list">List link or AT-URI</option>`:html`<option value="hashtag">Hashtag</option>`}</select></div>
+        <div class="field"><label for="input-${a.id}">${a.network==='bluesky'?'Feed or list link / AT-URI':'Hashtag'}</label><input id="input-${a.id}" name="input" required maxlength="4096" ${invalid(`input-${a.id}`,errors)}>${fieldError(`input-${a.id}`,errors)}</div><button class="btn btn--sm">Add feed</button></form>` : html``}
+      </details></li>`;
+  });
+  const empty = html`<div class="notice"><p>No social accounts yet. Connect Bluesky or Mastodon to use posts as signals in your edition.</p><p class="actions"><a class="btn btn--primary" href="#connect-social">Connect an account</a></p></div>`;
   return html`<section class="section" id="social" aria-labelledby="social-heading"><h2 id="social-heading">Social accounts</h2><p>Social posts are saved as signals for a future edition summary. They do not appear as edition stories.</p>
+    ${accounts.length ? html`<ul class="manage-list social-accounts">${join(accountRows)}</ul>` : empty}
     ${available?html`
-      <form data-swap="#main" method="post" action="/social/connect/bluesky">${hiddenCsrf(session)}<fieldset class="stack"><legend>Connect Bluesky</legend>
+      <details class="disclosure" id="connect-social" ${accounts.length ? html`` : html`open`}><summary>Connect an account</summary>
+      <h3>Connect Bluesky</h3><form data-swap="#main" method="post" action="/social/connect/bluesky">${hiddenCsrf(session)}<fieldset class="stack"><legend>Connect Bluesky</legend>
       <p>In Bluesky Settings, create an app password without direct-message access.</p>
       <div class="field"><label for="bluesky-handle">Handle</label><input id="bluesky-handle" name="identity" required maxlength="253" placeholder="alice.example.test" autocomplete="off" ${invalid('bluesky-handle',errors)}>${fieldError('bluesky-handle',errors)}</div>
       <div class="field"><label for="bluesky-password">App password</label><input id="bluesky-password" type="password" name="secret" required maxlength="1024" autocomplete="new-password"></div>
-      <button>Connect Bluesky</button></fieldset></form>
-      <form data-swap="#main" method="post" action="/social/connect/mastodon">${hiddenCsrf(session)}<fieldset class="stack"><legend>Connect Mastodon</legend>
+      <button class="btn">Connect Bluesky</button></fieldset></form>
+      <h3>Connect Mastodon</h3><form data-swap="#main" method="post" action="/social/connect/mastodon">${hiddenCsrf(session)}<fieldset class="stack"><legend>Connect Mastodon</legend>
       <p>On your server, open Preferences → Development, create an application with only read:statuses, read:lists and read:accounts, then copy its access token.</p>
       <div class="field"><label for="mastodon-server">Server URL</label><input id="mastodon-server" type="url" name="identity" required maxlength="4096" placeholder="https://social.example.test" ${invalid('mastodon-server',errors)}>${fieldError('mastodon-server',errors)}</div>
       <div class="field"><label for="mastodon-token">Access token</label><input id="mastodon-token" type="password" name="secret" required maxlength="4096" autocomplete="new-password"></div>
-      <button>Connect Mastodon</button></fieldset></form>`:html`<p>Set LF_SECRETS_KEY to connect accounts</p>`}
-    ${join(accounts.map(a=>html`<article class="stack"><h3>${a.network==='bluesky'?'Bluesky':'Mastodon'}</h3>
-      <p>${a.disconnected_at?'Disconnected':'Connected'} as @${a.handle} on ${a.server}</p>
-      <p>Last fetched / used: ${localTime(a.last_used_at,zone)} · ${a.posts} posts in the last 7 days · Last error: ${a.last_error??'None'}</p>
-      ${!a.disconnected_at?html`<div class="actions"><form data-swap="#main" method="post" action="/social/${a.id}/fetch">${hiddenCsrf(session)}<button>Fetch now</button></form>
-      <a class="btn btn--danger btn--sm" aria-label="Disconnect @${a.handle}" data-confirm href="/social/${a.id}/disconnect">Disconnect</a><a href="/social/${a.id}/lists">Choose a list</a></div>
-      <form data-swap="#main" method="post" action="/social/${a.id}/add">${hiddenCsrf(session)}
-      <div class="field"><label for="kind-${a.id}">Feed kind</label><select id="kind-${a.id}" name="kind">${a.network==='bluesky'?html`<option value="custom">Custom feed</option><option value="list">List link or AT-URI</option>`:html`<option value="hashtag">Hashtag</option>`}</select></div>
-      <div class="field"><label for="input-${a.id}">${a.network==='bluesky'?'Feed or list link / AT-URI':'Hashtag'}</label><input id="input-${a.id}" name="input" required maxlength="4096" ${invalid(`input-${a.id}`,errors)}>${fieldError(`input-${a.id}`,errors)}</div><button>Add feed</button></form>`:html``}
-      ${join(feeds.filter(f=>f.credential_id===a.id).map(f=>html`<div class="stack"><h4>${f.title}</h4>
-        <p>${f.kind} · ${f.enabled?'Enabled':'Disabled'} · Last fetched: ${localTime(f.last_fetch_at,zone)} · ${f.posts} posts in the last 7 days</p>
-        ${f.last_error?html`<p>Last error: ${f.last_error}</p>`:html``}
-        ${!a.disconnected_at?html`<form data-swap="#main" method="post" action="/social/feeds/${f.id}/toggle">${hiddenCsrf(session)}<button name="enabled" value="${f.enabled?'0':'1'}">${f.enabled?'Disable':'Enable'} ${f.title}</button></form>`:html``}</div>`))}</article>`))}</section>`;
+      <button class="btn">Connect Mastodon</button></fieldset></form></details>`:html`<p>Set LF_SECRETS_KEY to connect accounts</p>`}</section>`;
 }
 export function socialRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
   app.get('/social', c => c.redirect('/sources/social', 303));

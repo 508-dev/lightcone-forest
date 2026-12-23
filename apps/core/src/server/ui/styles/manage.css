@@ -72,3 +72,18 @@
 #forwarding-help { margin-block-start: var(--s-5); }
 #forwarding-help h4 { margin-block-start: var(--s-5); }
 #forwarding-help ol { margin-block-start: var(--s-2); }
+
+/* Page width for management forms and compact list details. */
+.manage-form { max-inline-size: 52rem; }
+.manage-row--head { padding-block: var(--s-1); color: var(--muted); font-size: var(--fs-label); font-variant-caps: all-small-caps; letter-spacing: var(--tracking-caps); }
+.manage-row--head .manage-row__name { font-weight: 600; }
+.schedule-form { max-inline-size: 32rem; }
+.schedule-form .field { min-inline-size: 8rem; }
+.schedule-form .choice { min-block-size: var(--target-min); }
+.schedule-form input[type="time"] { max-inline-size: 8rem; }
+.social-feeds { margin-block-start: var(--s-3); }
+.manage-proposal { padding-block: var(--s-4); border-block-end: 1px solid var(--hairline); }
+.manage-proposal > * + * { margin-block-start: var(--s-2); }
+.manage-proposal h3 { font-family: var(--font-text); font-size: var(--fs-h3); }
+.manage-flags { padding-inline-start: 1.25em; list-style: disc; color: var(--muted); font-size: var(--fs-meta); }
+.manage-row__more > h4 { margin-block-start: var(--s-4); }

@@ -8,12 +8,14 @@ import { AddressLimiter, clientAddress } from './protection.ts';
 import { forwardingBlock } from './forwarding.ts';
 import { workspaceZone } from './time.ts';
 export function newsletterSection(settings:MailSettings|null,session:Session,secrets:boolean,python:boolean,errors?:Record<string,string>,forwarding?:Html) {
+  const connectionTitle = forwarding ? 'Or connect a mailbox' : 'Mailbox connection';
   return html`<section class="section" id="newsletters" aria-labelledby="newsletters-heading"><h2 id="newsletters-heading">Email newsletters</h2>
     ${forwarding??html``}
-    ${forwarding?html`<h3>Or connect a mailbox</h3>`:html``}
+    <h3>${connectionTitle}</h3>
     <p>${settings?'Connected. Fetch newsletters from Today.':'Connect a mailbox or a folder for your newsletters.'} Nothing is fetched until you ask.</p>
     ${!python?html`<p>Python 3 is not available. Install Python 3 to fetch newsletters.</p>`:html``}
     ${!secrets?html`<p>Set LF_SECRETS_KEY to connect newsletters.</p>`:html`
+    <details class="disclosure" ${!settings || errors?.['imap-host'] ? html`open` : html``}><summary>${settings ? 'Change mailbox connection' : 'Connect a mailbox'}</summary>
     <form data-swap="#main" method="post" action="/newsletters">${hiddenCsrf(session)}<fieldset class="stack"><legend>Mailbox connection</legend>
     <div class="field"><label for="imap-host">IMAP host</label><input id="imap-host" name="host" required maxlength="253" value="${settings?.host??''}" ${invalid('imap-host',errors)}>${fieldError('imap-host',errors)}</div>
     <div class="field"><label for="imap-port">Port</label><select id="imap-port" name="port"><option value="993">993 — TLS</option><option value="143" ${settings?.port===143?html`selected`:html``}>143 — STARTTLS</option></select></div>
@@ -21,8 +23,10 @@ export function newsletterSection(settings:MailSettings|null,session:Session,sec
     <div class="field"><label for="imap-password">Password (enter to save)</label><input type="password" id="imap-password" name="password" required maxlength="4096" autocomplete="new-password"></div>
     <div class="field"><label for="imap-folder">Folder</label><input id="imap-folder" name="folder" required maxlength="200" value="${settings?.folder??'INBOX'}"></div>
     <label class="choice" for="imap-seen"><input id="imap-seen" type="checkbox" name="markSeen" value="1" ${settings?.markSeen!==false?html`checked`:html``}><span class="choice__title">Mark imported mail as read</span></label>
-    <button>Save newsletter connection</button></fieldset></form>
-    ${settings&&python?html`<form data-swap="#main" method="post" action="/newsletters/test">${hiddenCsrf(session)}<p>Test connection logs in and counts messages. It does not fetch or mark mail.</p><button>Test connection</button></form>`:html``}`}</section>`;
+    <button class="btn btn--primary">Save newsletter connection</button></fieldset></form>
+    ${settings&&python?html`<form data-swap="#main" method="post" action="/newsletters/test">${hiddenCsrf(session)}<p>Test connection logs in and counts messages. It does not fetch or mark mail.</p><button class="btn">Test connection</button></form>`:html``}
+    </details>`}
+  </section>`;
 }
 export function newsletterRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
   const limiter=new AddressLimiter();

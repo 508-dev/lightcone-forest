@@ -38,7 +38,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const usage = await ctx.actions.usageView(session);
     return c.html(page('Instance', html`${settingsSubnav(session, 'instance', { readerSchedules, usage: !!usage })}${notices(flash)}
       <p>These settings apply to the whole instance. Signup defaults to closed, and needs mail to be opened; billing is off and reserved for future work.</p>
-      <form method="post">${hiddenCsrf(session)}
+      <form class="manage-form" id="instance-settings" method="post">${hiddenCsrf(session)}
       ${join(FEATURE_KEYS.map(key => {
         const overridden = view.environment.includes(key);
         const value = key === 'signup' ? view.values[key] : view.values[key] ? 'on' : 'off';
@@ -147,15 +147,15 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         ${mail.counts.length ? html`<table class="table"><caption>Mail sends in the last 30 days</caption>
           <thead><tr><th scope="col">Kind</th><th scope="col">Status</th><th scope="col">Count</th></tr></thead>
           <tbody>${join(mail.counts.map(row => html`<tr><th scope="row">${row.kind}</th><td data-label="Status">${row.status}</td><td class="num" data-label="Count">${row.count}</td></tr>`))}</tbody></table>`
-          : html`<p>No mail has been sent yet.</p>`}
+          : html`<div class="notice"><p>No mail has been sent yet. Set up mail below, then test it.</p><p class="actions"><a class="btn btn--text btn--sm" href="#mail">Set up mail</a></p></div>`}
       </section>
-      <section class="section"><h2>Recent changes</h2><ul>${join(view.history.map(change => html`<li>${localTime(change.created_at, 'UTC')} (UTC): ${change.key} ${change.key === 'mail.smtp.username' ? html`changed` : html`${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}`}</li>`))}</ul></section>
+      <section class="section"><h2>Recent changes</h2>${view.history.length ? html`<ul class="manage-list">${join(view.history.map(change => html`<li class="manage-row"><div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${change.key}</span></div><div class="manage-row__value"><span>${localTime(change.created_at, 'UTC')}</span><span>${change.key === 'mail.smtp.username' ? html`changed` : html`${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}`}</span></div></div></li>`))}</ul>` : html`<div class="notice"><p>No instance settings have changed yet.</p><p class="actions"><a class="btn btn--text btn--sm" href="#instance-settings">Change a setting</a></p></div>`}</section>
       ${view.values.quotas ? html`<section class="section" id="plans"><h2>Quota plans</h2>
         <p>Read-only. Manage plans and assignments with <code>pnpm lf plans</code>; each workspace counts only, with no reader content here.</p>
-        <table class="table"><caption>Plans and workspaces using them</caption>
+        ${view.plans.length ? html`<table class="table"><caption>Plans and workspaces using them</caption>
         <thead><tr><th scope="col">Plan</th><th scope="col">Workspaces</th>${join(LIMIT_KEYS.map(key => html`<th scope="col">${LIMIT_LABELS[key]}</th>`))}</tr></thead>
         <tbody>${join(view.plans.map(plan => html`<tr><th scope="row">${plan.name}</th><td class="num" data-label="Workspaces">${plan.workspaces}</td>
-          ${join(LIMIT_KEYS.map(key => html`<td class="num" data-label="${LIMIT_LABELS[key]}">${plan.limits[key] ?? 'Unlimited'}</td>`))}</tr>`))}</tbody></table></section>` : html``}
+          ${join(LIMIT_KEYS.map(key => html`<td class="num" data-label="${LIMIT_LABELS[key]}">${plan.limits[key] ?? 'Unlimited'}</td>`))}</tr>`))}</tbody></table>` : html`<div class="notice"><p>No quota plans yet. Create one with <code>pnpm lf plans</code>.</p><p class="actions"><a class="btn btn--text btn--sm" href="/admin">Open the operator console</a></p></div>`}</section>` : html``}
       <section class="section" id="import"><h2>Import an export</h2>
         <p>Restore a Lightcone Forest export (version 1 zip) into your own workspace: filter file, subscriptions, votes and editions.
           Credentials, passwords and other workspaces are never imported. Files must be at most ${Math.floor(MAX_IMPORT_ZIP_BYTES / (1024 * 1024))} MB.</p>
