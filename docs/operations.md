@@ -265,11 +265,18 @@ so live keys never touch staging.
    `parent.subscription_details.subscription` (with fallbacks for older payloads). The endpoint is
    POST only, has a 256 KB body limit, skips sessions and CSRF, checks `Stripe-Signature` against
    the raw body (HMAC-SHA256 of `t.payload`, a five-minute tolerance and every `v1` value tried),
-   and stores each event id so a replay is a no-op. For subscription events it fetches the current
-   subscription from Stripe rather than trusting the event copy. A per-workspace sequence and
-   advisory lock ensure an older fetch cannot overwrite a newer one, so out-of-order events cannot
-   move state backwards. Keep the host clock synchronised (NTP): a clock more than five minutes off
-   makes signatures fail with 400.
+   and records each event id so a replay is a no-op. For subscription events it fetches the current
+   subscription from Stripe rather than trusting the event copy. Each sync reserves a per-workspace
+   `sync_seq` under the workspace advisory lock, fetches outside any database transaction (bounded
+   by the HTTP timeout), and writes only if its sequence is greater than `applied_seq`; an accepted
+   write sets `applied_seq` to that sequence. A reservation that is ignored (a late older
+   subscription or a 404) or fails does not advance `applied_seq`, so it cannot block an older
+   in-flight valid sync. The event id is inserted with `on conflict do nothing` only after the sync
+   has applied, been superseded (`applied_seq` already at or above its sequence) or been ignored for
+   a definite reason; an event-id conflict at write time never skips the apply. Out-of-order events
+   therefore cannot move state backwards, and concurrent duplicate deliveries still apply once.
+   Keep the host clock synchronised (NTP): a clock more than five minutes off makes signatures fail
+   with 400.
 4. **Customer Portal.** In the Stripe dashboard under Billing → Customer portal, enable updating
    payment methods and cards, and allow customers to cancel their subscriptions. Choose cancel at
    the end of the billing period; the app keeps the workspace active until the period ends and then
@@ -287,15 +294,18 @@ so live keys never touch staging.
 6. **Turn it on.** Under **Settings → Instance**, set Billing to on (or `LF_BILLING=on`), restart
    the core if you changed the env file, and open **Settings → Billing** while signed in as a
    reader. Check the Billing page, a test-mode Checkout, the Customer Portal and a test webhook.
-   Turning billing on never blocks every existing workspace at once: the moment is recorded in
-   `instance_setting` as `billing.started_at`, instance admins' workspaces are comped
-   automatically, and existing workspaces with no billing state start the trial (or use the free
-   beta if one is set) from that moment. If neither a trial nor a free beta is configured, existing
-   workspaces start grace from that moment so they can still make editions while they subscribe;
-   new workspaces created later with no trial or free beta start as not subscribed. The staging run
-   must use test mode only. Set `LF_PUBLIC_BASE_URL` to an HTTPS URL before going live: the core
-   logs a warning when billing is on and the base URL is not HTTPS, because Checkout and Portal
-   return there.
+   Turning billing on never blocks every existing workspace at once: the first moment is recorded
+   in `instance_setting` as `billing.started_at`, instance admins' workspaces are comped
+   automatically (logged as `billing_comp` with the note `automatic: instance admin`), and
+   workspaces with no billing state start the trial (or use the free beta if one is set) from the
+   moment they are first seen with billing enabled. If neither a trial nor a free beta is
+   configured, they start grace from that moment so they can still make editions while they
+   subscribe. The fallback runs whenever billing is found enabled, so a workspace created during a
+   period when billing was off (for example during a config outage) is not blocked when billing is
+   restored. New workspaces created while billing is on with no trial or free beta start as not
+   subscribed. The staging run must use test mode only. Set `LF_PUBLIC_BASE_URL` to an HTTPS URL
+   before going live: the core logs a warning when billing is on and the base URL is not HTTPS,
+   because Checkout and Portal return there.
 
 ### Operator settings and console
 
@@ -308,17 +318,19 @@ recorded in the instance setting history:
 | Grace period | 14 days | Editions are still made; the first lapse mail is sent. |
 | Paused period | 60 days | No new manual or scheduled runs start; readers can still sign in, read old editions and export. |
 | Deletion warning | 7 days | Sent this many days before deletion (counted back from the end of the paused period). |
-| Free beta until | off | Everyone is free until the start of this UTC date. Existing workspaces with no billing state get the free beta from the moment billing is first enabled. |
-| Trial days | 0 (off) | New workspaces created while set get a trial of this many days; existing workspaces with no billing state start the trial from the moment billing is first enabled. Choose either a free beta date or trial days, not both. |
+| Free beta until | off | Everyone is free until the start of this UTC date. Workspaces with no billing state get the free beta from the moment they are first seen with billing enabled. |
+| Trial days | 0 (off) | New workspaces created while set get a trial of this many days; workspaces with no billing state start the trial when first seen with billing enabled. Choose either a free beta date or trial days, not both. |
 
 The operator console (`/admin`) shows the billing configuration, free beta/trial setting and the
 number of failed `billing_cleanup` jobs in the last 24 hours, and each account page shows its
 workspace's billing state, dates and Stripe ids, with no card data. The account page has **Comp
 workspace** and **Remove comp**: comping makes a workspace free with no Stripe subscription. Comp
-clears the workspace's Stripe ids, schedules an active subscription to cancel at period end and
-keeps the Stripe customer so invoice and tax history stay at Stripe. Late Stripe events for a
-comped workspace's old subscription are recorded but never overwrite its state. Both actions are
-recorded in the action log.
+clears the subscription fields but keeps the workspace's Stripe customer id, schedules an active
+subscription to cancel at period end and keeps the Stripe customer so invoice and tax history stay
+at Stripe; removing the comp and subscribing again reuses that customer, and later deletion of the
+comped workspace queues the cleanup job that deletes the customer. Late Stripe events for a comped
+workspace's old subscription are recorded but never overwrite its state. Comp, uncomp and
+automatic admin comps are recorded in the action log.
 
 On the Billing page an active subscription says **Renews on** or **Ends on** according to its
 cancel-at-period-end flag. Incomplete and incomplete-expired subscriptions count as not subscribed
@@ -328,33 +340,47 @@ shared workspaces become common).
 
 Lapsed payment runs from the hourly maintenance job: grace, paused, deletion warning, then deletion
 through the same account-deletion code path as `lf account delete`, with the deletion ledger record
-(it never goes straight to deletion). Each step sends one mail through the mail module and shows a
-plain notice on Today and Billing; maintenance is idempotent and safe if it runs late. The three
-lapse mail kinds are critical account-state notices: they are exempt from the global per-kind mail
-cap (the per-recipient limit stays), and a step is marked notified only in the same transaction that
-queues its mail, so a failed queue is retried on the next run and a workspace is never deleted
-without its warning mail having been queued. A very late run skips the grace mail and sends the
-paused notice instead. Paying in the Customer Portal returns the workspace to active at once when
-Stripe sends the update.
+(it never goes straight to deletion). Each step queues one mail for every active, verified member
+through the mail module and shows a plain notice on Today and Billing; maintenance is idempotent and
+safe if it runs late. The grace mail has payment wording for a real payment lapse and free-period
+wording (“The free period … has ended”, with a Subscribe link) for a trial, free beta or the
+no-billing-state fallback. The three lapse mail kinds are critical account-state notices: they are
+exempt from the global per-kind mail cap (the per-recipient limit stays), and a step is marked
+notified only in the same transaction that queues its mail, so a failed queue (for example SMTP not
+configured or a cap) is retried on the next run. A workspace with no verified, unsuspended
+recipient does not fail every hour: one operator `error_event` (`billing-mail-no-recipient`) is
+recorded, the step still advances, and deletion still requires the deletion-warning step to have
+been recorded. Non-mail maintenance errors are counted separately from mail failures. “Queued”
+means written to the mail queue, not delivered: a later permanent SMTP failure does not stop the
+lapse steps or deletion. A very late run skips the grace mail and sends the paused notice instead.
+Paying in the Customer Portal returns the workspace to active at once when Stripe sends the update.
 
 Before deletion, the maintenance run re-checks the workspace inside the deletion's own
 transaction with the billing row locked `FOR UPDATE`: it must still be in the deletion-due step and
-past its deadline, and it makes one read-only Stripe fetch of the stored subscription. If Stripe
-says the subscription is active or trialing, the workspace is synced and recovered instead. If
-Stripe cannot be reached (or is not configured), deletion is postponed and retried on the next
-maintenance run; it never deletes on an unknown answer. A run already queued or running when a
-workspace pauses keeps going (the check is at run start), and ingest and inbound mail stay open for
-paused workspaces, so a paused workspace can keep filling storage for up to 60 days.
+past its deadline, and it makes read-only Stripe checks: the stored subscription id is fetched, and
+the customer's subscriptions are listed by `customer_id` so a newer active subscription whose
+webhook never got linked still rescues the workspace. If Stripe says a subscription is active or
+trialing, the workspace is synced and recovered instead. If Stripe cannot be reached (or is not
+configured), deletion is postponed and retried on the next maintenance run; it never deletes on an
+unknown answer. The deletion transaction holds the workspace lock and row locks across that Stripe
+call (at most the 10 s HTTP timeout), so webhooks for that workspace wait briefly; acceptable at
+this volume. A run already queued or running when a workspace pauses keeps going (the check is at
+run start), and ingest and inbound mail stay open for paused workspaces, so a paused workspace can
+keep filling storage for up to 60 days.
 
 Deleting a workspace or account queues a `billing_cleanup` job: for a deletion it cancels the
 Stripe subscription immediately (asking Stripe to invoice any final unbilled amount now) and then
 deletes the Stripe customer; for a comp it schedules cancellation at period end and keeps the
-customer. The deletion transaction never waits on Stripe. If Stripe is unreachable or not
+customer (a later deletion of the comped workspace queues the deletion cleanup using the retained
+customer id). The deletion transaction never waits on Stripe. If Stripe is unreachable or not
 configured, the job throws a fixed error code (`stripe-not-configured` when not configured) and
 retries, keeping failed-job records visible in the console; no secret appears in job payloads, logs
-or error records. Stripe keeps its own invoice and tax records according to Stripe's retention
-policies; the app stores none of them. Processed Stripe event ids are kept 30 days and purged by
-maintenance.
+or error records. Customer creation is serialised per workspace with an advisory lock and uses a
+deterministic key `lf-customer-<workspaceId>-<creation counter>` so a retry after a failed commit
+reuses the same customer; this lock is held across the Stripe create call (bounded by the timeout),
+which is acceptable at this volume. Stripe keeps its own invoice and tax records according to
+Stripe's retention policies; the app stores none of them. Processed Stripe event ids are kept 30
+days and purged by maintenance.
 
 ## First deploy
 

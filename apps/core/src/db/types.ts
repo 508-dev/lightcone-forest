@@ -221,6 +221,8 @@ export interface WorkspaceBilling {
   subscription_created_at: Date | null;
   subscription_ended_at: Date | null;
   sync_seq: number;
+  applied_seq: number;
+  customer_creation_seq: number;
   lapse_started_at: Date | null;
   grace_ends_at: Date | null;
   grace_notified_at: Date | null;

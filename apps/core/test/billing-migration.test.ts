@@ -80,8 +80,15 @@ test('0043 migrates a database with rows, adds the hosted plan and keeps existin
       const forcedRows: Array<{ relforcerowsecurity: boolean }> = (await scratch.query(`select relforcerowsecurity from pg_class where oid = $1::regclass`, [`lf.${table}`])).rows;
       assert.equal(forcedRows[0]?.relforcerowsecurity, true, `${table} has forced RLS`);
     }
-    await scratch.query(`insert into lf.workspace_billing(workspace_id, customer_id, subscription_id, subscription_status, current_period_end)
-      values ($1,'cus_migration_fake','sub_migration_fake','active','2027-01-01T00:00:00Z')`, [ws]);
+    const billing = (await scratch.query(`insert into lf.workspace_billing(workspace_id, customer_id, subscription_id, subscription_status, current_period_end)
+      values ($1,'cus_migration_fake','sub_migration_fake','active','2027-01-01T00:00:00Z')
+      returning cancel_at_period_end, subscription_created_at, subscription_ended_at, sync_seq, applied_seq, customer_creation_seq`, [ws])).rows[0];
+    assert.equal(billing.cancel_at_period_end, false, 'new boolean column defaults false');
+    assert.equal(billing.subscription_created_at, null);
+    assert.equal(billing.subscription_ended_at, null);
+    assert.equal(billing.sync_seq, 0, 'sync sequence starts at zero');
+    assert.equal(billing.applied_seq, 0, 'applied sequence starts at zero');
+    assert.equal(billing.customer_creation_seq, 0, 'customer creation counter starts at zero');
     await scratch.query(`insert into lf.stripe_event(id) values ('evt_migration_fake')`);
     await scratch.query(`insert into lf.admin_action(source,action) values ('console','billing_comp')`);
     await scratch.query(`update lf.edition_schedule set last_outcome='billing-paused' where workspace_id=$1`, [ws]);

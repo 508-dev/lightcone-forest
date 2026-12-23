@@ -220,14 +220,20 @@ test('R3 comp then Stripe cancel event re-writes ids/lapse on a comped workspace
   const res = await setWorkspaceComp(t.systemDb, reader.workspaceId, true, { actorUserId: reader.userId });
   assert.ok(res.ok);
   assert.equal((await row(reader.workspaceId)).subscription_id, null);
-  // cleanup job runs against fake -> cancels sub, deletes customer
-  await runBillingCleanupJob(t.systemDb, { workspaceId: reader.workspaceId, customerId, subscriptionId: subscription.id });
+  const job = (await sql<{ payload: { action?: string } }>`select j.payload from graphile_worker._private_jobs j
+    join graphile_worker._private_tasks k on k.id = j.task_id where k.identifier = 'billing_cleanup'`.execute(t.systemDb)).rows[0]!;
+  assert.equal(job.payload.action, 'comp');
+  await runBillingCleanupJob(t.systemDb, job.payload);
+  assert.equal(fake.customers.get(customerId)?.deleted, undefined, 'comp keeps the customer');
   // Stripe then sends the deleted event for the cancelled subscription
   const r = await postWebhook(reader.app, { id: 'evt_fake_r3', type: 'customer.subscription.deleted', data: { object: { id: subscription.id, customer: customerId, metadata: { workspace_id: reader.workspaceId } } } });
   assert.equal(r.status, 200);
   const final = await row(reader.workspaceId);
   console.log('R3 final:', { cust: final.customer_id, sub: final.subscription_id, status: final.subscription_status, lapse: final.lapse_started_at, comped: final.comped_at, plan: await planOf(reader.workspaceId) });
-  assert.equal(final.customer_id, null, 'R3 FINDING: deleted customer id written back onto comped workspace');
+  assert.equal(final.customer_id, customerId, 'comp keeps the customer id; late event does not overwrite it');
+  assert.equal(final.subscription_id, null, 'late event does not write a subscription id back onto a comped workspace');
+  assert.equal(final.subscription_status, null);
+  assert.equal(final.lapse_started_at, null);
   assert.equal(await planOf(reader.workspaceId), 'hosted', 'R3 FINDING: comped plan reset to default');
 });
 
@@ -317,9 +323,12 @@ test('R9 concurrent duplicate deliveries of one event apply once', async () => {
   const sig = signStripePayload(raw, Math.floor(Date.now() / 1000), WEBHOOK);
   const results = await Promise.all(Array.from({ length: 6 }, () => handleStripeWebhook(t.systemDb, { rawBody: raw, signature: sig })));
   fake.delayMs = 0;
-  const applied = results.filter(r => !(r.body as any).replay).length;
-  console.log('R9 applied', applied, 'of', results.length, 'events stored', (await sql`select 1 from stripe_event where id='evt_fake_r9'`.execute(t.systemDb)).rows.length);
-  assert.equal(applied, 1);
+  const final = await row(reader.workspaceId);
+  const stored = (await sql`select 1 from stripe_event where id='evt_fake_r9'`.execute(t.systemDb)).rows.length;
+  console.log('R9 results', JSON.stringify(results.map(r => r.body)), 'final status', final.subscription_status, 'events stored', stored);
+  assert.ok(results.every(r => r.status === 200));
+  assert.equal(final.subscription_status, 'past_due', 'R9 FINDING: concurrent duplicate deliveries applied nothing');
+  assert.equal(stored, 1);
 });
 
 test('R10 webhook edge cases', async () => {

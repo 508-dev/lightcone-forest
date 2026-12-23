@@ -76,11 +76,16 @@ export async function startCheckout(
         throw new BillingActionError('already-subscribed', 'This workspace already has a subscription. Use Manage billing to change it.');
       }
       if (existing?.customer_id) return existing.customer_id;
-      const customer = await createStripeCustomer(config, { email: opts.email, workspaceId: opts.workspaceId }, opts.fetchOptions);
-      await sql`insert into workspace_billing(workspace_id, customer_id)
-        values (${opts.workspaceId}, ${customer.id})
+      const creationSeq = (existing?.customer_creation_seq ?? 0) + 1;
+      const customer = await createStripeCustomer(config, {
+        email: opts.email, workspaceId: opts.workspaceId, creationSeq,
+      }, opts.fetchOptions);
+      await sql`insert into workspace_billing(workspace_id, customer_id, customer_creation_seq)
+        values (${opts.workspaceId}, ${customer.id}, ${creationSeq})
         on conflict (workspace_id) do update set
-          customer_id = coalesce(workspace_billing.customer_id, excluded.customer_id), updated_at = now()`.execute(trx);
+          customer_id = coalesce(workspace_billing.customer_id, excluded.customer_id),
+          customer_creation_seq = greatest(workspace_billing.customer_creation_seq, excluded.customer_creation_seq),
+          updated_at = now()`.execute(trx);
       return customer.id;
     });
     const base = opts.publicBaseUrl.replace(/\/+$/, '');
@@ -173,19 +178,24 @@ export async function setWorkspaceComp(
       await sql`insert into workspace_billing(workspace_id, comped_at, customer_id, subscription_id, subscription_status,
           current_period_end, cancel_at_period_end, subscription_created_at, subscription_ended_at,
           lapse_started_at, grace_ends_at, grace_notified_at, paused_at,
-          deletion_warned_at, deletion_due_at, sync_seq)
-        values (${workspace.id}, now(), null, null, null, null, false, null, null, null, null, null, null, null, null, 1)
-        on conflict (workspace_id) do update set comped_at = now(), customer_id = null, subscription_id = null,
-          subscription_status = null, current_period_end = null, cancel_at_period_end = false,
-          subscription_created_at = null, subscription_ended_at = null,
+          deletion_warned_at, deletion_due_at)
+        values (${workspace.id}, now(), ${row?.customer_id ?? null}, null, null, null, false, null, null,
+          null, null, null, null, null, null)
+        on conflict (workspace_id) do update set comped_at = now(),
+          customer_id = coalesce(workspace_billing.customer_id, excluded.customer_id),
+          subscription_id = null, subscription_status = null, current_period_end = null,
+          cancel_at_period_end = false, subscription_created_at = null, subscription_ended_at = null,
           lapse_started_at = null, grace_ends_at = null, grace_notified_at = null, paused_at = null,
           deletion_warned_at = null, deletion_due_at = null,
-          sync_seq = workspace_billing.sync_seq + 1, updated_at = now()`.execute(trx);
+          sync_seq = workspace_billing.sync_seq + 1,
+          applied_seq = greatest(workspace_billing.applied_seq, workspace_billing.sync_seq + 1),
+          updated_at = now()`.execute(trx);
       if (cleanup.length) await enqueueBillingCleanup(trx, cleanup);
       const planExists = (await sql`select 1 from quota_plan where name = ${settings.paidPlan}`.execute(trx)).rows.length > 0;
       if (planExists) await sql`update workspace set plan = ${settings.paidPlan}, updated_at = now() where id = ${workspace.id}`.execute(trx);
     } else {
-      await sql`update workspace_billing set comped_at = null, sync_seq = sync_seq + 1, updated_at = now()
+      await sql`update workspace_billing set comped_at = null, sync_seq = sync_seq + 1,
+        applied_seq = greatest(applied_seq, sync_seq + 1), updated_at = now()
         where workspace_id = ${workspace.id}`.execute(trx);
       await sql`update workspace set plan = 'default', updated_at = now()
         where id = ${workspace.id} and plan = ${settings.paidPlan}`.execute(trx);

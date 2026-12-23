@@ -7,12 +7,12 @@ import {
 } from './state.ts';
 import { loadBillingSettings, type BillingSettings } from './settings.ts';
 import { queueMailInTransaction } from '../mail/send.ts';
-import { MailNotConfiguredError, MailRateLimitError } from '../mail/send.ts';
+import { MailInputError, MailNotConfiguredError, MailRateLimitError } from '../mail/send.ts';
 import { recordErrorSafely, safeCode } from '../operations/errors.ts';
 import { deleteAccountInTransaction, recordDeletionLedger } from '../account/delete.ts';
 import { deletionLedgerPath } from '../account/deletions.ts';
 import { enqueueBillingCleanup } from './cleanup.ts';
-import { fetchStripeSubscription, StripeError } from './stripe.ts';
+import { fetchStripeSubscription, listStripeSubscriptions, StripeError } from './stripe.ts';
 
 export type BillingMailKind = 'billing-grace' | 'billing-paused' | 'billing-deletion-warning';
 
@@ -23,10 +23,11 @@ export interface BillingMaintenanceResult {
   warnings: number;
   deletions: number;
   mailFailures: number;
+  otherErrors: number;
 }
 
 const EMPTY_RESULT: BillingMaintenanceResult = {
-  lapsedStarted: 0, graceMails: 0, paused: 0, warnings: 0, deletions: 0, mailFailures: 0,
+  lapsedStarted: 0, graceMails: 0, paused: 0, warnings: 0, deletions: 0, mailFailures: 0, otherErrors: 0,
 };
 
 // Keep this explicit so a new billing column cannot silently be missed by the state machine.
@@ -52,10 +53,15 @@ function stateRow(row: WorkspaceBilling | null): BillingRowForState | null {
   };
 }
 
-/** Queue one lapse-step mail for every active, verified member inside the caller's transaction. */
+/**
+ * Queue one lapse-step mail for every active, verified member inside the caller's transaction.
+ * No recipient is reported, not thrown: the step still advances (so it does not fail every hour)
+ * and the caller records one operator error_event; the deletion-warning marker is still required
+ * before deletion.
+ */
 async function queueBillingStepMailInTrx(
   trx: Kysely<Database>, workspaceId: string, kind: BillingMailKind, env: NodeJS.ProcessEnv,
-): Promise<number> {
+): Promise<{ queued: number; missingRecipient: boolean }> {
   const members = (await sql<{ user_id: string }>`
     select distinct l.user_id
     from membership m
@@ -64,13 +70,13 @@ async function queueBillingStepMailInTrx(
       and l.disabled_at is null and l.email_verified_at is not null
     order by l.user_id
   `.execute(trx)).rows;
-  if (!members.length) throw new Error('billing-mail-no-recipient');
+  if (!members.length) return { queued: 0, missingRecipient: true };
   let queued = 0;
   for (const member of members) {
     await queueMailInTransaction(trx, { kind, userId: member.user_id, workspaceId }, { env });
     queued++;
   }
-  return queued;
+  return { queued, missingRecipient: false };
 }
 
 class BillingDeletionAbort extends Error {
@@ -105,9 +111,11 @@ async function attemptBillingDeletion(
         || now.getTime() < row.deletion_due_at.getTime()) {
         return { outcome: 'skipped' as const };
       }
-      if (row.subscription_id) {
-        const config = stripeConfig(env).config;
+      const config = stripeConfig(env).config;
+      if (row.subscription_id || row.customer_id) {
         if (!config) throw new StripeError('stripe-not-configured');
+      }
+      if (row.subscription_id && config) {
         let fetched = null;
         try {
           fetched = await fetchStripeSubscription(config, row.subscription_id);
@@ -119,8 +127,22 @@ async function attemptBillingDeletion(
           }
         }
         if (fetched && (fetched.status === 'active' || fetched.status === 'trialing')) {
-          await applySubscriptionState(trx, workspaceId, subscriptionFromStripe(fetched), settings, now);
-          return { outcome: 'recovered' as const };
+          const applied = await applySubscriptionState(trx, workspaceId, subscriptionFromStripe(fetched), settings, now);
+          if (applied.accepted) return { outcome: 'recovered' as const };
+          // A real deletion-due row is never comped; skip only for the other definite rejection.
+          if (applied.reason !== 'comped') return { outcome: 'skipped' as const };
+        }
+      }
+      if (row.customer_id && config) {
+        // A newer subscription whose webhook never got linked can still rescue the workspace.
+        const subscriptions = await listStripeSubscriptions(config, row.customer_id);
+        const active = subscriptions
+          .filter(subscription => subscription.status === 'active' || subscription.status === 'trialing')
+          .sort((a, b) => (b.created ?? 0) - (a.created ?? 0))[0];
+        if (active) {
+          const applied = await applySubscriptionState(trx, workspaceId, subscriptionFromStripe(active), settings, now);
+          if (applied.accepted) return { outcome: 'recovered' as const };
+          if (applied.reason !== 'comped') return { outcome: 'skipped' as const };
         }
       }
       const users = (await sql<{ id: string }>`
@@ -205,9 +227,11 @@ export async function runBillingMaintenance(
         const needsLapse = before.state === 'grace' || before.state === 'paused'
           || before.state === 'deletion_warning' || before.state === 'deletion_due'
           || (before.rawLapseStart !== null && before.state !== 'comped');
-        if (!needsLapse) return { lapsedStarted: 0, graceMails: 0, paused: 0, warnings: 0, delete: false };
+        if (!needsLapse) {
+          return { lapsedStarted: 0, graceMails: 0, paused: 0, warnings: 0, delete: false, missingRecipient: false };
+        }
 
-        let lapsedStarted = 0, graceMails = 0, paused = 0, warnings = 0;
+        let lapsedStarted = 0, graceMails = 0, paused = 0, warnings = 0, missingRecipient = false;
         if (!row) {
           const start = before.rawLapseStart ?? now;
           row = (await sql<WorkspaceBilling>`insert into workspace_billing
@@ -227,7 +251,9 @@ export async function runBillingMaintenance(
             where id = ${workspace.id} and plan = ${settings.paidPlan}`.execute(trx);
         }
         const lapseStartedAt = row.lapse_started_at;
-        if (!lapseStartedAt) return { lapsedStarted, graceMails, paused, warnings, delete: false };
+        if (!lapseStartedAt) {
+          return { lapsedStarted, graceMails, paused, warnings, delete: false, missingRecipient };
+        }
         const graceEndsAt = row.grace_ends_at ?? addDaysFrom(lapseStartedAt, settings.graceDays);
         if (now.getTime() >= graceEndsAt.getTime() && !row.paused_at) {
           // Grace has already ended (a late run): skip the grace mail and send the paused notice.
@@ -235,17 +261,19 @@ export async function runBillingMaintenance(
             row = (await sql<WorkspaceBilling>`update workspace_billing set grace_notified_at = ${now}, updated_at = now()
               where workspace_id = ${workspace.id} returning *`.execute(trx)).rows[0]!;
           }
-          await queueBillingStepMailInTrx(trx, workspace.id, 'billing-paused', env);
+          const pausedMail = await queueBillingStepMailInTrx(trx, workspace.id, 'billing-paused', env);
+          missingRecipient ||= pausedMail.missingRecipient;
           const deletionDue = addDaysFrom(graceEndsAt, settings.pausedDays);
           row = (await sql<WorkspaceBilling>`update workspace_billing set
             paused_at = ${graceEndsAt}, deletion_due_at = ${deletionDue}, updated_at = now()
             where workspace_id = ${workspace.id} returning *`.execute(trx)).rows[0]!;
           paused++;
         } else if (!row.grace_notified_at) {
-          const queued = await queueBillingStepMailInTrx(trx, workspace.id, 'billing-grace', env);
+          const graceMail = await queueBillingStepMailInTrx(trx, workspace.id, 'billing-grace', env);
+          missingRecipient ||= graceMail.missingRecipient;
           row = (await sql<WorkspaceBilling>`update workspace_billing set grace_notified_at = ${now}, updated_at = now()
             where workspace_id = ${workspace.id} returning *`.execute(trx)).rows[0]!;
-          graceMails += queued;
+          graceMails += graceMail.queued;
         }
         let deleteDue = false;
         if (row.paused_at) {
@@ -255,7 +283,8 @@ export async function runBillingMaintenance(
             deletionDue.getTime() - settings.deletionWarningDays * 24 * 3600_000,
           ));
           if (!row.deletion_warned_at && now.getTime() >= warningDue.getTime()) {
-            await queueBillingStepMailInTrx(trx, workspace.id, 'billing-deletion-warning', env);
+            const warningMail = await queueBillingStepMailInTrx(trx, workspace.id, 'billing-deletion-warning', env);
+            missingRecipient ||= warningMail.missingRecipient;
             const grantedDue = addDaysFrom(now, settings.deletionWarningDays);
             const nextDue = grantedDue.getTime() > deletionDue.getTime() ? grantedDue : deletionDue;
             row = (await sql<WorkspaceBilling>`update workspace_billing set
@@ -265,20 +294,29 @@ export async function runBillingMaintenance(
           }
           deleteDue = Boolean(row.deletion_warned_at && row.deletion_due_at && now.getTime() >= row.deletion_due_at.getTime());
         }
-        return { lapsedStarted, graceMails, paused, warnings, delete: deleteDue };
+        return { lapsedStarted, graceMails, paused, warnings, delete: deleteDue, missingRecipient };
       });
       result.lapsedStarted += step.lapsedStarted;
       result.graceMails += step.graceMails;
       result.paused += step.paused;
       result.warnings += step.warnings;
+      if (step.missingRecipient) {
+        // Record once for this workspace in this run; the step marker has advanced so it does not
+        // repeat every hour. Deletion still requires deletion_warned_at to have been recorded.
+        await recordErrorSafely(db, { place: 'billing:mail', code: safeCode('billing-mail-no-recipient') });
+      }
       if (step.delete) deletions.push(workspace.id);
     } catch (error) {
-      result.mailFailures++;
-      const code = error instanceof MailNotConfiguredError ? 'billing-mail-not-configured'
-        : error instanceof MailRateLimitError ? 'billing-mail-rate-limited'
-          : error instanceof Error && error.message === 'billing-mail-no-recipient' ? 'billing-mail-no-recipient'
+      if (error instanceof MailNotConfiguredError || error instanceof MailRateLimitError || error instanceof MailInputError) {
+        result.mailFailures++;
+        const code = error instanceof MailNotConfiguredError ? 'billing-mail-not-configured'
+          : error instanceof MailRateLimitError ? 'billing-mail-rate-limited'
             : 'billing-mail-queue-failed';
-      await recordErrorSafely(db, { place: 'billing:mail', code: safeCode(code) });
+        await recordErrorSafely(db, { place: 'billing:mail', code: safeCode(code) });
+      } else {
+        result.otherErrors++;
+        await recordErrorSafely(db, { place: 'billing:maintenance', code: safeCode('billing-maintenance-error') });
+      }
     }
   }
 

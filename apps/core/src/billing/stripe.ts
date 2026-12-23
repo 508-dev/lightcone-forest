@@ -152,13 +152,14 @@ export async function stripeRequest<T>(
 }
 
 export async function createStripeCustomer(
-  config: StripeConfig, input: { email: string; workspaceId: string }, options: StripeRequestOptions = {},
+  config: StripeConfig, input: { email: string; workspaceId: string; creationSeq?: number }, options: StripeRequestOptions = {},
 ): Promise<StripeCustomer> {
   const result = await stripeRequest<StripeCustomer>(config, 'POST', '/v1/customers', {
     ...options,
-    // Callers serialise customer creation in the database; a random key avoids Stripe's 24-hour
-    // idempotency cache rejecting a retry when the account email changed.
-    idempotencyKey: `lf-customer-${input.workspaceId}-${randomUUID()}`,
+    // Deterministic per workspace and creation attempt: if the transaction that records the
+    // created customer rolls back, the retry uses the same key and Stripe returns that customer
+    // instead of orphaning a second one. Callers hold the workspace advisory lock around it.
+    idempotencyKey: `lf-customer-${input.workspaceId}-${input.creationSeq ?? 0}`,
     body: {
       email: input.email,
       'metadata[workspace_id]': input.workspaceId,
@@ -228,6 +229,18 @@ export async function fetchStripeSubscription(
   );
   if (typeof result.id !== 'string' || typeof result.status !== 'string') throw new StripeError('stripe-invalid-response');
   return result;
+}
+
+/** Read-only: list a customer's subscriptions (used by the deletion-time rescue check). */
+export async function listStripeSubscriptions(
+  config: StripeConfig, customerId: string, options: StripeRequestOptions = {},
+): Promise<StripeSubscription[]> {
+  const result = await stripeRequest<{ data?: StripeSubscription[] }>(
+    config, 'GET', '/v1/subscriptions', { ...options, query: { customer: customerId, limit: '100' } },
+  );
+  if (!Array.isArray(result.data)) throw new StripeError('stripe-invalid-response');
+  return result.data.filter(subscription =>
+    subscription && typeof subscription.id === 'string' && typeof subscription.status === 'string');
 }
 
 /**

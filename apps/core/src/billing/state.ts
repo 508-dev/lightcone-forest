@@ -194,13 +194,29 @@ export interface WorkspaceBillingContext {
 export async function loadWorkspaceBilling(
   db: Kysely<Database>, workspaceId: string, opts: { now?: Date; settings?: BillingSettings } = {},
 ): Promise<WorkspaceBillingContext | null> {
-  const workspace = (await sql<{ id: string; name: string; slug: string; plan: string; created_at: Date }>`
+  let workspace = (await sql<{ id: string; name: string; slug: string; plan: string; created_at: Date }>`
     select id, name, slug, plan, created_at from workspace where id = ${workspaceId}
   `.execute(db)).rows[0];
   if (!workspace) return null;
   const settings = opts.settings ?? await loadBillingSettings(db);
-  const row = await getWorkspaceBillingRow(db, workspaceId);
   const now = opts.now ?? new Date();
+  let row = await getWorkspaceBillingRow(db, workspaceId);
+  if (!row) {
+    // A workspace created while billing was off (or before any hook saw it) still gets the
+    // no-billing-state fallback as soon as billing is found enabled again. New workspaces created
+    // while billing is on have a marker row, so they stay not_subscribed unless given a trial.
+    const { billingEnabled } = await import('./config.ts');
+    if (await billingEnabled(db)) {
+      const changed = await withBillingTransaction(db, trx => ensureWorkspaceFallbackInTrx(trx, workspaceId, now));
+      if (changed) {
+        const refreshed = (await sql<{ id: string; name: string; slug: string; plan: string; created_at: Date }>`
+          select id, name, slug, plan, created_at from workspace where id = ${workspaceId}
+        `.execute(db)).rows[0];
+        if (refreshed) workspace = refreshed;
+        row = await getWorkspaceBillingRow(db, workspaceId);
+      }
+    }
+  }
   return {
     workspaceId,
     workspaceName: workspace.name,
@@ -256,55 +272,52 @@ async function withBillingTransaction<T>(db: Kysely<Database>, fn: (trx: Kysely<
   return inTransaction(db) ? fn(db) : db.transaction().execute(fn);
 }
 
-async function ensureBillingStartedInTrx(
-  trx: Kysely<Database>, now: Date, env: NodeJS.ProcessEnv, excludeWorkspaceId?: string,
+async function logAutomaticAdminComp(trx: Kysely<Database>, workspaceId: string, adminUserId: string): Promise<void> {
+  await sql`insert into admin_action (actor_user_id, target_user_id, source, action, note, detail)
+    values (null, ${adminUserId}, 'cli', 'billing_comp', 'automatic: instance admin',
+      ${JSON.stringify({ workspaceId, automatic: true })}::jsonb)`.execute(trx);
+}
+
+/** Fallback for a workspace with no billing row; the caller holds the workspace billing lock. */
+async function applyNoRowFallbackLocked(
+  trx: Kysely<Database>, workspace: { id: string; plan: string }, settings: BillingSettings, now: Date,
 ): Promise<boolean> {
-  await sql`select pg_advisory_xact_lock(5151, 15)`.execute(trx);
-  const existing = (await sql<{ value: unknown }>`select value from instance_setting where key = ${BILLING_STARTED_KEY}`.execute(trx)).rows[0]?.value;
-  if (typeof existing === 'string' && existing.length > 0) return false;
-  await sql`insert into instance_setting(key, value) values (${BILLING_STARTED_KEY}, ${JSON.stringify(now.toISOString())}::jsonb)
-    on conflict (key) do update set value = excluded.value, updated_at = now()`.execute(trx);
-  const settings = await loadBillingSettings(trx);
-  const workspaces = (await sql<{ id: string; plan: string; created_at: Date }>`
-    select id, plan, created_at from workspace order by created_at, id
-  `.execute(trx)).rows;
+  const existing = await getWorkspaceBillingRow(trx, workspace.id);
+  if (existing) return false;
+  const admin = (await sql<{ id: string }>`
+    select id from app_user where workspace_id = ${workspace.id} and is_admin order by created_at, id limit 1
+  `.execute(trx)).rows[0];
   const planExists = (await sql`select 1 from quota_plan where name = ${settings.paidPlan}`.execute(trx)).rows.length > 0;
+  if (admin) {
+    await sql`insert into workspace_billing(workspace_id, comped_at) values (${workspace.id}, ${now})
+      on conflict (workspace_id) do nothing`.execute(trx);
+    if (planExists && workspace.plan === 'default') {
+      await sql`update workspace set plan = ${settings.paidPlan}, updated_at = now() where id = ${workspace.id}`.execute(trx);
+    }
+    await logAutomaticAdminComp(trx, workspace.id, admin.id);
+    return true;
+  }
   const freeEnd = freeBetaEnd(settings.freeUntil);
   const freeActive = Boolean(freeEnd && now.getTime() < freeEnd.getTime());
-  for (const workspace of workspaces) {
-    if (excludeWorkspaceId && workspace.id === excludeWorkspaceId) continue;
-    const admin = (await sql<{ found: boolean }>`select exists(select 1 from app_user where workspace_id = ${workspace.id} and is_admin) as found`.execute(trx)).rows[0]?.found === true;
-    const row = await getWorkspaceBillingRow(trx, workspace.id);
-    const hasState = Boolean(row && (row.customer_id || row.subscription_id || row.comped_at || row.trial_ends_at || row.lapse_started_at || row.subscription_status));
-    if (admin) {
-      if (!row?.comped_at) {
-        await sql`insert into workspace_billing(workspace_id, comped_at) values (${workspace.id}, ${now})
-          on conflict (workspace_id) do update set comped_at = coalesce(workspace_billing.comped_at, excluded.comped_at), updated_at = now()`.execute(trx);
-      }
-      if (planExists && workspace.plan === 'default') {
-        await sql`update workspace set plan = ${settings.paidPlan}, updated_at = now() where id = ${workspace.id}`.execute(trx);
-      }
-      continue;
+  if (freeActive) {
+    await sql`insert into workspace_billing(workspace_id) values (${workspace.id}) on conflict (workspace_id) do nothing`.execute(trx);
+    if (planExists && workspace.plan === 'default') {
+      await sql`update workspace set plan = ${settings.paidPlan}, updated_at = now() where id = ${workspace.id}`.execute(trx);
     }
-    if (hasState) continue;
-    if (freeActive) {
-      if (planExists && workspace.plan === 'default') {
-        await sql`update workspace set plan = ${settings.paidPlan}, updated_at = now() where id = ${workspace.id}`.execute(trx);
-      }
-    } else if (settings.trialDays > 0) {
-      const trialEnd = addDaysFrom(now, settings.trialDays);
-      await sql`insert into workspace_billing(workspace_id, trial_ends_at) values (${workspace.id}, ${trialEnd})
-        on conflict (workspace_id) do update set trial_ends_at = coalesce(workspace_billing.trial_ends_at, excluded.trial_ends_at), updated_at = now()`.execute(trx);
-      if (planExists && workspace.plan === 'default') {
-        await sql`update workspace set plan = ${settings.paidPlan}, updated_at = now() where id = ${workspace.id}`.execute(trx);
-      }
-    } else {
-      // Never block every existing workspace at once when billing is first turned on: start grace
-      // from this moment. The next maintenance run sends the grace notice.
-      await sql`insert into workspace_billing(workspace_id, lapse_started_at, grace_ends_at)
-        values (${workspace.id}, ${now}, ${addDaysFrom(now, settings.graceDays)})
-        on conflict (workspace_id) do update set lapse_started_at = coalesce(workspace_billing.lapse_started_at, excluded.lapse_started_at),
-          grace_ends_at = coalesce(workspace_billing.grace_ends_at, excluded.grace_ends_at), updated_at = now()`.execute(trx);
+  } else if (settings.trialDays > 0) {
+    const trialEnd = addDaysFrom(now, settings.trialDays);
+    await sql`insert into workspace_billing(workspace_id, trial_ends_at) values (${workspace.id}, ${trialEnd})
+      on conflict (workspace_id) do nothing`.execute(trx);
+    if (planExists && workspace.plan === 'default') {
+      await sql`update workspace set plan = ${settings.paidPlan}, updated_at = now() where id = ${workspace.id}`.execute(trx);
+    }
+  } else {
+    // Never block a workspace with no billing state at once: start grace from this moment. The
+    // next maintenance run sends the free-period-ended grace notice.
+    await sql`insert into workspace_billing(workspace_id, lapse_started_at, grace_ends_at)
+      values (${workspace.id}, ${now}, ${addDaysFrom(now, settings.graceDays)})
+      on conflict (workspace_id) do nothing`.execute(trx);
+    if (planExists) {
       await sql`update workspace set plan = 'default', updated_at = now()
         where id = ${workspace.id} and plan = ${settings.paidPlan}`.execute(trx);
     }
@@ -312,10 +325,46 @@ async function ensureBillingStartedInTrx(
   return true;
 }
 
+async function ensureWorkspaceFallbackInTrx(trx: Kysely<Database>, workspaceId: string, now: Date): Promise<boolean> {
+  await lockBillingWorkspace(trx, workspaceId);
+  const workspace = (await sql<{ id: string; plan: string }>`
+    select id, plan from workspace where id = ${workspaceId}
+  `.execute(trx)).rows[0];
+  if (!workspace) return false;
+  const settings = await loadBillingSettings(trx);
+  return applyNoRowFallbackLocked(trx, workspace, settings, now);
+}
+
+async function ensureBillingStartedInTrx(
+  trx: Kysely<Database>, now: Date, env: NodeJS.ProcessEnv, excludeWorkspaceId?: string,
+): Promise<boolean> {
+  await sql`select pg_advisory_xact_lock(5151, 15)`.execute(trx);
+  const existing = (await sql<{ value: unknown }>`select value from instance_setting where key = ${BILLING_STARTED_KEY}`.execute(trx)).rows[0]?.value;
+  let newlyStarted = false;
+  if (!(typeof existing === 'string' && existing.length > 0)) {
+    await sql`insert into instance_setting(key, value) values (${BILLING_STARTED_KEY}, ${JSON.stringify(now.toISOString())}::jsonb)
+      on conflict (key) do update set value = excluded.value, updated_at = now()`.execute(trx);
+    newlyStarted = true;
+  }
+  const settings = await loadBillingSettings(trx);
+  const workspaces = (await sql<{ id: string; plan: string }>`
+    select id, plan from workspace order by created_at, id
+  `.execute(trx)).rows;
+  for (const workspace of workspaces) {
+    if (excludeWorkspaceId && workspace.id === excludeWorkspaceId) continue;
+    const row = await getWorkspaceBillingRow(trx, workspace.id);
+    if (row) continue;
+    await lockBillingWorkspace(trx, workspace.id);
+    await applyNoRowFallbackLocked(trx, workspace, settings, now);
+  }
+  return newlyStarted;
+}
+
 /**
- * Record the moment billing is first enabled and give existing workspaces a starting entitlement
- * (admin workspaces comped, trial/free beta when configured, otherwise grace), so turning billing
- * on never locks every existing workspace out at once. Idempotent: runs once.
+ * Record the moment billing is first enabled and give workspaces with no billing state a starting
+ * entitlement (admin workspaces comped, trial/free beta when configured, otherwise grace). Runs
+ * whenever billing is found enabled, so a workspace created while billing was off is not blocked
+ * later. Idempotent: billing.started_at is recorded once and rows with state are left alone.
  */
 export async function ensureBillingStarted(
   db: Kysely<Database>, now: Date = new Date(), env: NodeJS.ProcessEnv = process.env,
@@ -323,8 +372,6 @@ export async function ensureBillingStarted(
 ): Promise<boolean> {
   const { billingEnabled } = await import('./config.ts');
   if (!await billingEnabled(db, env)) return false;
-  const existing = (await sql<{ value: unknown }>`select value from instance_setting where key = ${BILLING_STARTED_KEY}`.execute(db)).rows[0]?.value;
-  if (typeof existing === 'string' && existing.length > 0) return false;
   return withBillingTransaction(db, trx => ensureBillingStartedInTrx(trx, now, env, options.excludeWorkspaceId));
 }
 
@@ -338,15 +385,20 @@ export async function initializeBilling(db: Kysely<Database>, workspaceId: strin
     select plan, created_at from workspace where id = ${workspaceId}
   `.execute(db)).rows[0];
   if (!workspace) return;
-  const admin = (await sql<{ found: boolean }>`select exists(select 1 from app_user where workspace_id = ${workspaceId} and is_admin) as found`.execute(db)).rows[0]?.found === true;
+  const existing = await getWorkspaceBillingRow(db, workspaceId);
+  const admin = (await sql<{ id: string }>`
+    select id from app_user where workspace_id = ${workspaceId} and is_admin order by created_at, id limit 1
+  `.execute(db)).rows[0];
   if (admin) {
-    await sql`insert into workspace_billing(workspace_id, comped_at) values (${workspaceId}, ${now})
-      on conflict (workspace_id) do update set comped_at = coalesce(workspace_billing.comped_at, excluded.comped_at), updated_at = now()`.execute(db);
+    if (!existing?.comped_at) {
+      await sql`insert into workspace_billing(workspace_id, comped_at) values (${workspaceId}, ${now})
+        on conflict (workspace_id) do update set comped_at = coalesce(workspace_billing.comped_at, excluded.comped_at), updated_at = now()`.execute(db);
+      await logAutomaticAdminComp(db, workspaceId, admin.id);
+    }
     const planExists = (await sql`select 1 from quota_plan where name = ${settings.paidPlan}`.execute(db)).rows.length > 0;
     if (planExists) await sql`update workspace set plan = ${settings.paidPlan}, updated_at = now() where id = ${workspaceId}`.execute(db);
     return;
   }
-  const row = await getWorkspaceBillingRow(db, workspaceId);
   const freeEnd = freeBetaEnd(settings.freeUntil);
   const freeActive = Boolean(freeEnd && now.getTime() < freeEnd.getTime());
   const trialEnd = settings.trialDays > 0 ? addDaysFrom(workspace.created_at, settings.trialDays) : null;
@@ -355,8 +407,13 @@ export async function initializeBilling(db: Kysely<Database>, workspaceId: strin
       values (${workspaceId}, ${trialEnd})
       on conflict (workspace_id) do update set trial_ends_at = coalesce(workspace_billing.trial_ends_at, excluded.trial_ends_at),
         updated_at = now()`.execute(db);
+  } else if (!existing) {
+    // Marker row: this workspace was created while billing was on, so it stays not_subscribed
+    // unless a trial/free beta applies; it must not be treated as a pre-billing workspace later.
+    await sql`insert into workspace_billing(workspace_id) values (${workspaceId})
+      on conflict (workspace_id) do nothing`.execute(db);
   }
-  const trialActive = Boolean(row?.trial_ends_at ? row.trial_ends_at.getTime() > now.getTime() : trialEnd && trialEnd.getTime() > now.getTime());
+  const trialActive = Boolean(existing?.trial_ends_at ? existing.trial_ends_at.getTime() > now.getTime() : trialEnd && trialEnd.getTime() > now.getTime());
   if ((freeActive || trialActive) && workspace.plan === 'default') {
     const planExists = (await sql`select 1 from quota_plan where name = ${settings.paidPlan}`.execute(db)).rows.length > 0;
     if (planExists) await sql`update workspace set plan = ${settings.paidPlan}, updated_at = now() where id = ${workspaceId}`.execute(db);

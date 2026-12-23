@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sql } from 'kysely';
+import { Client } from 'pg';
 import { setupTestDb, teardownTestDb, type TestDb } from './helpers.ts';
 import { signedIn } from './run-fixtures.ts';
 import { field } from './ui-helpers.ts';
@@ -14,6 +15,7 @@ import { signStripePayload } from '../src/billing/webhook.ts';
 import { BillingRunError, loadWorkspaceBilling } from '../src/billing/state.ts';
 import { BillingSettingsError, DEFAULT_BILLING_SETTINGS, loadBillingSettings, saveBillingSettings } from '../src/billing/settings.ts';
 import { runMaintenance } from '../src/operations/maintenance.ts';
+import { runBillingMaintenance } from '../src/billing/maintenance.ts';
 import { requestRun } from '../src/pipeline/runs.ts';
 import { startJobs } from '../src/pipeline/runner.ts';
 import { saveSchedule, tick } from '../src/schedule.ts';
@@ -527,4 +529,119 @@ test('turning billing on during a free beta gives existing workspaces the free b
   const adminSummary = (await loadWorkspaceBilling(t.systemDb, admin.workspaceId))!.summary;
   assert.equal(adminSummary.state, 'comped');
   assert.equal(adminSummary.canRun, true);
+});
+
+
+test('turning billing on with no trial starts existing workspaces in grace, logs automatic admin comp, and sends free-period wording', async () => {
+  await sql`delete from instance_setting where key = 'feature.billing' or key like 'billing.%'`.execute(t.systemDb);
+  const admin = await signedIn(t, 'Fallback admin', { jobsEnabled: false });
+  await sql`update app_user set is_admin = true where id = ${admin.userId}`.execute(t.systemDb);
+  const existing = await signedIn(t, 'Fallback existing', { jobsEnabled: false });
+  await sql`update app_user set is_admin = false where id = ${existing.userId}`.execute(t.systemDb);
+  const csrf = field(await admin.browser.get('/settings/instance'), 'csrf');
+  assert.equal((await admin.browser.post('/settings/instance', {
+    signup: 'closed', billing: 'on', quotas: 'off', reader_schedules: 'off', packs: 'on',
+    shared_prefetch: 'off', search_indexing: 'off', edition_mail: 'on',
+  }, csrf)).status, 303);
+
+  const existingSummary = (await loadWorkspaceBilling(t.systemDb, existing.workspaceId))!.summary;
+  assert.equal(existingSummary.state, 'grace');
+  assert.equal(existingSummary.canRun, true);
+  const adminSummary = (await loadWorkspaceBilling(t.systemDb, admin.workspaceId))!.summary;
+  assert.equal(adminSummary.state, 'comped');
+  assert.equal(adminSummary.canRun, true);
+  const actions = (await sql<{ action: string; source: string; note: string | null; actor_user_id: string | null }>`
+    select action, source, note, actor_user_id from admin_action
+    where target_user_id = ${admin.userId} and action = 'billing_comp'`.execute(t.systemDb)).rows;
+  assert.equal(actions.length, 1, 'automatic admin comp is logged once');
+  assert.ok(actions[0]!.source === 'cli' || actions[0]!.source === 'console');
+  assert.match(actions[0]!.note ?? '', /automatic: instance admin/i);
+  assert.equal(actions[0]!.actor_user_id, null);
+  assert.match(await admin.browser.get('/admin'), /automatic: instance admin/i);
+
+  await runMaintenance(t.systemDb, new Date(Date.now() + 3600_000), process.env);
+  const mails = await drainMail();
+  assert.equal(mails.messages.length, 1);
+  assert.match(mails.messages[0]!.header('Subject') ?? '', /free period has ended/i);
+  assert.match(mails.messages[0]!.text, /The free period for your Lightcone Forest workspace has ended/);
+  assert.match(mails.messages[0]!.text, /Subscribe: https:\/\/forest\.example\.test\/settings\/billing/);
+  assert.doesNotMatch(mails.messages[0]!.text, /could not collect|Payment failed/i);
+  assert.match(mails.messages[0]!.html, /<strong>/);
+
+  // Later maintenance/ensure passes must not log the automatic comp again.
+  await runMaintenance(t.systemDb, new Date(Date.now() + 7200_000), process.env);
+  const again = (await sql<{ n: number }>`select count(*)::int as n from admin_action
+    where target_user_id = ${admin.userId} and action = 'billing_comp'`.execute(t.systemDb)).rows[0]!.n;
+  assert.equal(again, 1);
+});
+
+test('a workspace with no verified recipient records one error and advances; non-mail errors count separately', async () => {
+  const { reader, subscription } = await activeWorkspace('No recipient reader');
+  await sql`update login_identity set email_verified_at = null where user_id = ${reader.userId}`.execute(t.systemDb);
+  await lapse(reader, subscription.id);
+  const row = await billingRows(reader.workspaceId);
+  const time = new Date(row.lapse_started_at!.getTime() + 3600_000);
+  const first = await runBillingMaintenance(t.systemDb, time, process.env);
+  assert.equal(first.mailFailures, 0);
+  assert.equal(first.otherErrors, 0);
+  assert.ok((await billingRows(reader.workspaceId)).grace_notified_at, 'step advances with no recipient');
+  assert.deepEqual(await mailRows(reader.workspaceId), []);
+  const noRecipientErrors = (await sql<{ n: number }>`select count(*)::int as n from error_event
+    where place = 'billing:mail' and code = 'billing-mail-no-recipient'`.execute(t.systemDb)).rows[0]!.n;
+  assert.equal(noRecipientErrors, 1, 'recorded once, not thrown every hour');
+  await runBillingMaintenance(t.systemDb, time, process.env);
+  assert.equal((await sql<{ n: number }>`select count(*)::int as n from error_event
+    where place = 'billing:mail' and code = 'billing-mail-no-recipient'`.execute(t.systemDb)).rows[0]!.n, 1,
+    'running again at the same point records nothing more');
+
+  const dbError = await activeWorkspace('DB error reader');
+  await lapse(dbError.reader, dbError.subscription.id);
+  const dbRow = await billingRows(dbError.reader.workspaceId);
+  const admin = new Client({
+    host: t.config.host, port: t.config.port, user: t.config.admin.user,
+    password: t.config.admin.password, database: t.name,
+  });
+  await admin.connect();
+  try {
+    await admin.query(`create or replace function lf.test_fail_mail_insert() returns trigger language plpgsql as $$
+      begin raise exception 'simulated mail insert failure'; end $$`);
+    await admin.query(`create trigger test_fail_mail_insert before insert on lf.mail_send
+      for each row execute function lf.test_fail_mail_insert()`);
+    const failed = await runBillingMaintenance(t.systemDb, new Date(dbRow.lapse_started_at!.getTime() + 3600_000), process.env);
+    assert.equal(failed.otherErrors, 1, 'database failure counted separately from mail failures');
+    assert.equal(failed.mailFailures, 0);
+    assert.equal((await billingRows(dbError.reader.workspaceId)).grace_notified_at, null, 'transaction rolled back');
+    assert.equal((await sql<{ code: string }>`select code from error_event
+      where place = 'billing:maintenance'`.execute(t.systemDb)).rows[0]?.code, 'billing-maintenance-error');
+  } finally {
+    await admin.query(`drop trigger if exists test_fail_mail_insert on lf.mail_send`).catch(() => {});
+    await admin.query(`drop function if exists lf.test_fail_mail_insert()`).catch(() => {});
+    await admin.end().catch(() => {});
+  }
+  const retried = await runBillingMaintenance(t.systemDb, new Date(dbRow.lapse_started_at!.getTime() + 3600_000), process.env);
+  assert.equal(retried.otherErrors, 0);
+  assert.equal(retried.mailFailures, 0);
+  assert.ok((await billingRows(dbError.reader.workspaceId)).grace_notified_at);
+});
+
+test('deletion-time Stripe check rescues a newer active subscription found by customer id', { timeout: 60000 }, async () => {
+  const { reader, customerId, subscription: stored } = await activeWorkspace('Customer rescue reader');
+  await sql`update workspace_billing set subscription_status = 'canceled',
+    subscription_ended_at = now() - interval '1 hour',
+    lapse_started_at = now() - interval '10 days', grace_ends_at = now() - interval '9 days',
+    grace_notified_at = now() - interval '10 days', paused_at = now() - interval '9 days',
+    deletion_warned_at = now() - interval '2 days', deletion_due_at = now() - interval '1 hour'
+    where workspace_id = ${reader.workspaceId}`.execute(t.systemDb);
+  fake.setSubscription(stored.id, { status: 'canceled' });
+  const newer = fake.addSubscription({ customer: customerId, status: 'active', metadata: { workspace_id: reader.workspaceId } });
+  assert.notEqual(newer.id, stored.id);
+  const result = await runBillingMaintenance(t.systemDb, new Date(), process.env);
+  assert.equal(result.deletions, 0);
+  assert.equal((await sql`select 1 from workspace where id = ${reader.workspaceId}`.execute(t.systemDb)).rows.length, 1,
+    'workspace rescued by the unlinked newer subscription');
+  const row = await billingRows(reader.workspaceId);
+  assert.equal(row.subscription_status, 'active');
+  const live = (await sql<{ subscription_id: string }>`select subscription_id from workspace_billing
+    where workspace_id = ${reader.workspaceId}`.execute(t.systemDb)).rows[0]!;
+  assert.equal(live.subscription_id, newer.id);
 });
