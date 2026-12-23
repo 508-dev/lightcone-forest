@@ -5,7 +5,8 @@ with Docker Compose and a domain, and nothing else. The deploy kit lives in `dep
 single self-hosted install, see [self-hosting.md](self-hosting.md); the same core commands and
 backup scripts work there too.
 
-The production stack is Postgres 17, the core (a published image pinned by tag) and Caddy for TLS.
+The production stack is Postgres 17, the core (a published image pinned by tag), the inbound SMTP
+bridge for newsletter forwarding (the same image) and Caddy for TLS.
 Migrations run on deploy, in the core entrypoint, as they do for self-hosting. The deploy script
 waits for `/readyz` before it reports success.
 
@@ -16,6 +17,8 @@ waits for `/readyz` before it reports success.
   scripts read only the keys they need from it, line by line; they never execute it as shell.
 - **Domain records.** DNS points `LF_DOMAIN` at the server (ports 80 and 443 open). Caddy gets a
   certificate automatically.
+- **Inbound mail records and port 25.** Newsletter forwarding needs its own domain, an MX host, an
+  inbound token and port 25 open to the world. See [Inbound mail](#inbound-mail-newsletter-forwarding).
 - **Image registry access.** The core runs `LF_IMAGE`, default
   `ghcr.io/508-dev/lightcone-forest:0.1.0`. The operator must be able to pull it.
 - **Off-site backup target.** An SSH account on another machine and a directory for encrypted
@@ -70,6 +73,104 @@ provider's tracking settings, send a test under **Settings → Instance → Mail
 `lf-entrypoint lf mail test <address>`), and inspect the received source for pixels or rewritten
 links. Mail records live in `mail_send` for 30 days without message content, and account deletion
 removes that account's records.
+
+## Inbound mail (newsletter forwarding)
+
+The hosted service runs its own MX for readers' private forwarding addresses (#23): no inbound mail
+provider sees a reader's mail. The `inbound` service in `compose.yaml` is the same image as the core,
+started as `lf-entrypoint inbound`. It receives mail on port 25, asks the core which addresses are
+active, and posts each accepted message to the core. See [ARCHITECTURE.md](../ARCHITECTURE.md) for the
+design.
+
+**Decide and provide before the first deploy:**
+
+- **The inbound subdomain**, for example `in.example.net`: a subdomain of the service's domain that
+  holds nothing else, because it will get MX records. Set it as `LF_INBOUND_DOMAIN`. Reader addresses
+  look like `random-characters@in.example.net`.
+- **The MX host**, for example `mx.example.net`, a name for this server's mail port. Set it as
+  `LF_INBOUND_MX_HOST`. It must differ from `LF_DOMAIN`.
+- **The inbound token**, 32 or more random characters (`openssl rand -base64 32`), as
+  `LF_INBOUND_TOKEN`. The core and the bridge share it; it opens the bridge's two core endpoints and
+  nothing else.
+- **DNS records** at your DNS provider, with the server's real addresses:
+
+  ```dns
+  ; Mail for the inbound domain goes to the MX host.
+  in.example.net.     MX   10 mx.example.net.
+
+  ; The MX host's address. An MX target must be an A or AAAA record, not a CNAME.
+  mx.example.net.     A      203.0.113.10
+  mx.example.net.     AAAA   2001:db8::10
+  ```
+
+  Add the AAAA record only if the server really accepts IPv6 connections on port 25, including
+  through Docker. Keep a reverse DNS (PTR) record for the server's address pointing at
+  `mx.example.net`; some senders check it. Do not add SPF, DKIM or DMARC for the inbound domain: it
+  never sends.
+- **Port 25 open** to the world, in the firewall and with the hosting provider. Many providers block
+  inbound or outbound port 25 on new accounts and need a request to lift it. Inbound mail needs
+  only inbound 25. Compose publishes the host's port 25 to the bridge's 2525, so nothing else on the
+  host can use 25.
+- **The TLS certificate.** Caddy obtains and renews the certificate for `LF_INBOUND_MX_HOST` (the
+  Caddyfile has a block for it, which serves only a 404, and needs ports 80 and 443). The bridge reads
+  it from Caddy's data volume (mounted read-only) and offers it with STARTTLS; it picks up a renewal on
+  its own. The private key is written by Caddy, as root, with mode 0600, so the bridge container runs
+  as root with every capability dropped and a read-only filesystem. If you would rather not, get the
+  certificate another way (for example certbot or your own CA), put the files where a non-root user can
+  read them, mount them into the container, set `LF_INBOUND_TLS_CERT_FILE` and `LF_INBOUND_TLS_KEY_FILE`
+  to their paths and remove the `user: "0:0"` line. Senders use STARTTLS opportunistically and most do
+  not check the certificate, so a missing certificate delays nothing, but offer one.
+  The bridge refuses to start if the certificate files are missing; on the first deploy it may restart
+  a few times until Caddy has obtained the certificate.
+
+**Check it** after deploying (from another machine, with a throwaway address on the inbound domain):
+
+```sh
+dig +short MX in.example.net            # 10 mx.example.net.
+dig +short A mx.example.net
+openssl s_client -starttls smtp -connect mx.example.net:25 -servername mx.example.net </dev/null
+# EHLO should list STARTTLS and SIZE 10485760, and no AUTH. An unknown address is refused at RCPT:
+#   RCPT TO:<nobody@in.example.net>   ->   550 5.1.1 Mailbox unavailable
+```
+
+Then create an address on Sources & feeds → Email newsletters and forward a test newsletter to it.
+
+**Limits** (the defaults; every one has an `LF_INBOUND_*` setting, listed in
+[bridges/inbound/README.md](../bridges/inbound/README.md)):
+
+| Limit | Default |
+|---|---|
+| Message size (advertised with `SIZE`) | 10 MB |
+| Recipients per message | 5 (`452` after that) |
+| Message text line | 4096 bytes (`554`); command line 1024 bytes (`500`) |
+| Connections at once, and per client address | 25, and 3 (`421` over the limit) |
+| Idle between commands, while receiving a message, and the whole message | 60 s, 60 s, 300 s |
+| STARTTLS handshake, and the whole connection | 30 s, 30 min |
+| Unknown recipients, and refused commands, per connection | 10, 20 (then `421` and close) |
+| Address answers from the core cached | 60 s for yes, 10 s for no |
+
+**What is stored, and for how long.** Nothing of a message is stored by the bridge, which keeps it in
+memory until the core has it. For each message received at a forwarding address the core keeps the
+sender, subject and time, the last 10 per address, for 7 days, and for a message that looks like a mail
+service's forwarding confirmation also its text (up to 4000 characters), so the reader can find the
+code. They are visible only to that workspace and go when the address is rotated or turned off, when
+the workspace is deleted and after 7 days (hourly maintenance). A newsletter itself becomes an
+ordinary personal item with the rest of the reader's data. Reply codes and counts are logged per
+connection; no address, subject, content or client address is.
+
+**Monitor.** `docker compose logs inbound` shows one JSON line per connection with reply codes. Many
+`451` replies with `core-error` lines mean the bridge can't reach or authenticate to the core: check
+that `LF_INBOUND_TOKEN` is the same in both and that the core is healthy. A client that opens
+connections and sends nothing shows as outcome `timeout`. A `421` outcome `limit` means a limit was
+hit.
+
+**Rotate the inbound token** by changing `LF_INBOUND_TOKEN` in the env file and running
+`docker compose --env-file "$LF_ENV_FILE" up -d` so the core and the bridge restart with it. Mail that
+arrives meanwhile gets a `451` and is retried by the sender.
+
+**Turn forwarding off** by removing `LF_INBOUND_DOMAIN` (and stopping the `inbound` service). The
+section disappears from the page and the endpoints answer 404; existing addresses and their rows
+remain and work again if the setting returns.
 
 ## First deploy
 

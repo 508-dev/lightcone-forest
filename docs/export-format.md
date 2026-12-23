@@ -42,7 +42,7 @@ the exporting member's own mute events and other votes.
 | `votes.json` | `{ "votes": [...] }`: every vote, theme/topic feedback and click, with undone state, origin, theme text, topic vector and model, absorbed interest id, and for story votes the item's URL, canonical URL, title, platform, source id, type and publication time. |
 | `interests.json` | `{ "interests": [...], "proposals": [...], "textMutes": [...] }`: every interest in every state, every proposal with its supporting clicks, and text mutes. Internal user and workspace ids are left out. |
 | `captures.json` | `{ "items": [...], "appearances": [...] }`: personal non-email items owned by the workspace (Reddit captures, social posts, personal feed items) and their social appearances. |
-| `newsletters.json` | `{ "connection": { "settings", "updatedAt" } \| null, "items": [...] }`: mailbox settings without the mailbox secret, and newsletter items. |
+| `newsletters.json` | `{ "connection": { "settings", "updatedAt" } \| null, "items": [...] }`: mailbox settings without the mailbox secret, and newsletter items (including those that arrived by forwarding). The forwarding address itself and its recent-message list are not exported: the address is a secret that is only useful live, and the list is a 7-day delivery log. |
 | `social.json` | `{ "accounts": [...], "feeds": [...] }`: connected account metadata and configured social feeds, without secrets, session tokens or fetch cursors. |
 | `settings.json` | `{ "settings": { key: value }, "history": [...] }`: stored workspace settings and setting history without user ids. |
 | `schedules.json` | `{ "schedule": { "enabled", "localTime", ... } \| null }`: the workspace edition schedule. |

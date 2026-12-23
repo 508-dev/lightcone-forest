@@ -545,6 +545,18 @@ Tests run against a real Postgres. Start Postgres first, then:
 pnpm test
 ```
 
+The inbound SMTP bridge has its own suite, which needs no database or network beyond loopback:
+
+```sh
+python3 -B -m unittest discover -s bridges/inbound/test
+python3 -B -m unittest discover -s bridges/imap/test
+```
+
+`apps/core/test/forwarding-e2e.test.ts` starts the real bridge as a subprocess on a free loopback
+port against a test core and speaks SMTP to it. Tests never send real mail or open a public port.
+To try the bridge by hand, pick a free loopback port and set `LF_INBOUND_BIND=127.0.0.1`
+(the default), so nothing outside the machine can reach it.
+
 Each integration test file creates its own throwaway database (`lf_test_*`),
 bootstraps roles/schemas, runs migrations, and drops the database afterwards, so
 tests do not touch your own database's data.
@@ -1072,6 +1084,7 @@ Hono app and fails if a route is neither in `SCREENSHOT_TARGETS` nor listed in
 | `LF_ADMIN_PASSWORD`    | `postgres`    |
 | `LF_LINK_SECRET`       | `lf_link_secret_dev` |
 | `LF_SECRETS_KEY`       | unset (required to connect newsletters and social accounts) |
+| `LF_INBOUND_DOMAIN` / `LF_INBOUND_TOKEN` | unset (newsletter forwarding is off; the token needs 32+ characters and is shared with the inbound bridge, which has its own `LF_INBOUND_*` settings, see `bridges/inbound/README.md`) |
 | `LF_JOBS`              | unset (`off` starts the core without its job runner) |
 | `LF_PACKS`             | unset (`on` or `off`; overrides the Starter packs instance setting, default on) |
 | `LF_SHARED_PREFETCH`   | unset (feature `shared_prefetch`; `on` or `off`) |

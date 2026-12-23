@@ -51,3 +51,7 @@ the test certificate, with GreenMail on loopback ports 993 and 143. Tests use
 only synthetic mail and verify TLS/STARTTLS, read flags, UIDVALIDITY and dedupe.
 
 Licence: [AGPL-3.0-or-later](../../LICENSE), like the rest of Lightcone Forest.
+
+The parser that turns a message into an item lives in `bridges/lfmail.py` and is shared with the
+inbound SMTP bridge (`bridges/inbound`), which receives forwarded newsletters instead of reading
+a mailbox.
