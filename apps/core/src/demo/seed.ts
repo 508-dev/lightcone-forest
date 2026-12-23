@@ -13,6 +13,7 @@ import { filterQuotes, verifyQuotes, type IncludedComment } from '../enrich/quot
 import { EMBEDDING_KIND, EMBEDDING_QUERY_KIND, normalizeTheme, storyEmbeddingInput } from '../enrich/embedding.ts';
 import type { EnrichConfig } from '../enrich/config.ts';
 import { loadEditionSettings } from '../edition/settings.ts';
+import { renderEdition } from '../edition/render.ts';
 import { buildEditionForWorkspace, loadEnrichments, loadListingId, loadStories } from '../edition/build.ts';
 import { loadWindowItems, validateDay } from '../edition/window.ts';
 import { dayCandidate, SAME_STORY_PROMPT } from '../edition/group-store.ts';
@@ -51,6 +52,12 @@ export const DEMO_ACCOUNTS = {
   sourced: { email: 'sourced@demo.example', workspace: 'Ready to Build', slug: 'ready-to-build', role: 'Today state: never run (with sources)' },
   unverified: { email: 'unverified@demo.example', workspace: 'New Reader', slug: 'new-reader', role: 'Today state: unverified email' },
   partial: { email: 'partial@demo.example', workspace: 'Coastal Desk', slug: 'coastal-desk', role: 'Today state: partial success (ready with warning)' },
+  hostedTimezone: { email: 'hosted-tz@demo.example', workspace: 'Step Two Desk', slug: 'hosted-tz', role: 'Hosted onboarding step 2: time zone (sources added)' },
+  hostedExtras: { email: 'hosted-extras@demo.example', workspace: 'Step Three Desk', slug: 'hosted-extras', role: 'Hosted onboarding step 3: optional extras (re-entry mid-way)' },
+  hostedReady: { email: 'hosted-ready@demo.example', workspace: 'Step Four Desk', slug: 'hosted-ready', role: 'Hosted onboarding step 4: ready for the first edition' },
+  hostedBuilding: { email: 'hosted-building@demo.example', workspace: 'Building Desk', slug: 'hosted-building', role: 'Hosted onboarding step 4: first edition building' },
+  hostedEmpty: { email: 'hosted-empty@demo.example', workspace: 'Quiet Start', slug: 'quiet-start', role: 'Hosted onboarding empty first build (one quiet source)' },
+  thin: { email: 'thin@demo.example', workspace: 'Quiet Corner', slug: 'quiet-corner', role: 'Thin edition state (one quiet source)' },
   invited: { email: 'invited@demo.example', workspace: 'Invited Reader', slug: 'invited-reader', role: 'Pending invite (valid one-time setup link)' },
 } as const;
 
@@ -440,6 +447,66 @@ async function populateDemoData(
     isAdmin: false,
     createdAt: baseTs,
   });
+  const hostedTimezoneAcc = await seedAccount(db, {
+    key: 'hosted:timezone',
+    workspaceName: DEMO_ACCOUNTS.hostedTimezone.workspace,
+    workspaceSlug: DEMO_ACCOUNTS.hostedTimezone.slug,
+    handle: 'hosted-tz',
+    email: DEMO_ACCOUNTS.hostedTimezone.email,
+    passwordHash,
+    isAdmin: false,
+    createdAt: baseTs,
+  });
+  const hostedExtrasAcc = await seedAccount(db, {
+    key: 'hosted:extras',
+    workspaceName: DEMO_ACCOUNTS.hostedExtras.workspace,
+    workspaceSlug: DEMO_ACCOUNTS.hostedExtras.slug,
+    handle: 'hosted-extras',
+    email: DEMO_ACCOUNTS.hostedExtras.email,
+    passwordHash,
+    isAdmin: false,
+    createdAt: baseTs,
+  });
+  const hostedReadyAcc = await seedAccount(db, {
+    key: 'hosted:ready',
+    workspaceName: DEMO_ACCOUNTS.hostedReady.workspace,
+    workspaceSlug: DEMO_ACCOUNTS.hostedReady.slug,
+    handle: 'hosted-ready',
+    email: DEMO_ACCOUNTS.hostedReady.email,
+    passwordHash,
+    isAdmin: false,
+    createdAt: baseTs,
+  });
+  const hostedBuildingAcc = await seedAccount(db, {
+    key: 'hosted:building',
+    workspaceName: DEMO_ACCOUNTS.hostedBuilding.workspace,
+    workspaceSlug: DEMO_ACCOUNTS.hostedBuilding.slug,
+    handle: 'hosted-building',
+    email: DEMO_ACCOUNTS.hostedBuilding.email,
+    passwordHash,
+    isAdmin: false,
+    createdAt: baseTs,
+  });
+  const hostedEmptyAcc = await seedAccount(db, {
+    key: 'hosted:empty',
+    workspaceName: DEMO_ACCOUNTS.hostedEmpty.workspace,
+    workspaceSlug: DEMO_ACCOUNTS.hostedEmpty.slug,
+    handle: 'hosted-empty',
+    email: DEMO_ACCOUNTS.hostedEmpty.email,
+    passwordHash,
+    isAdmin: false,
+    createdAt: baseTs,
+  });
+  const thinAcc = await seedAccount(db, {
+    key: 'thin',
+    workspaceName: DEMO_ACCOUNTS.thin.workspace,
+    workspaceSlug: DEMO_ACCOUNTS.thin.slug,
+    handle: 'thin',
+    email: DEMO_ACCOUNTS.thin.email,
+    passwordHash,
+    isAdmin: false,
+    createdAt: baseTs,
+  });
   await seedAccount(db, {
     key: 'unverified',
     workspaceName: DEMO_ACCOUNTS.unverified.workspace,
@@ -531,7 +598,11 @@ async function populateDemoData(
     insert into edition_schedule (workspace_id, enabled, local_time, last_day, last_outcome, last_message, last_at, updated_by, updated_at)
     values
       (${readerAcc.workspaceId}, true, '06:30', ${today}, 'queued', 'Started the daily run.', ${isoAt(today, 6, 30)}::timestamptz, ${adminAcc.userId}, ${isoAt(today, 6, 30)}::timestamptz),
-      (${adminAcc.workspaceId}, false, '07:00', null, null, null, null, ${adminAcc.userId}, ${baseTs}::timestamptz)
+      (${adminAcc.workspaceId}, false, '07:00', null, null, null, null, ${adminAcc.userId}, ${baseTs}::timestamptz),
+      (${hostedExtrasAcc.workspaceId}, true, '06:00', ${addDays(today, 1)}, null, null, null, ${hostedExtrasAcc.userId}, ${baseTs}::timestamptz),
+      (${hostedReadyAcc.workspaceId}, true, '06:00', ${addDays(today, 1)}, null, null, null, ${hostedReadyAcc.userId}, ${baseTs}::timestamptz),
+      (${hostedBuildingAcc.workspaceId}, true, '06:00', ${addDays(today, 1)}, null, null, null, ${hostedBuildingAcc.userId}, ${baseTs}::timestamptz),
+      (${hostedEmptyAcc.workspaceId}, true, '06:00', ${addDays(today, 1)}, null, null, null, ${hostedEmptyAcc.userId}, ${baseTs}::timestamptz)
   `.execute(db);
 
   // 4. Sources & subscriptions.
@@ -552,6 +623,12 @@ async function populateDemoData(
     ['stale', staleAcc.workspaceId],
     ['sourced', sourcedAcc.workspaceId],
     ['partial', partialAcc.workspaceId],
+    ['hosted:timezone', hostedTimezoneAcc.workspaceId],
+    ['hosted:extras', hostedExtrasAcc.workspaceId],
+    ['hosted:ready', hostedReadyAcc.workspaceId],
+    ['hosted:building', hostedBuildingAcc.workspaceId],
+    ['hosted:empty', hostedEmptyAcc.workspaceId],
+    ['thin', thinAcc.workspaceId],
   ] as const) {
     await sql`
       insert into subscription (id, workspace_id, source_id, folder, folder_order, created_at)
@@ -727,6 +804,19 @@ async function populateDemoData(
     await sql`
       insert into workspace_setting (workspace_id, key, value, created_at, updated_at)
       values (${readerAcc.workspaceId}, ${key}, ${JSON.stringify(value)}::jsonb, ${baseTs}::timestamptz, ${latestTs}::timestamptz)
+    `.execute(db);
+  }
+  // Hosted onboarding states: step 3 has sources + time zone; step 4 adds the completed extras choice.
+  for (const wsId of [hostedExtrasAcc.workspaceId, hostedReadyAcc.workspaceId, hostedBuildingAcc.workspaceId, hostedEmptyAcc.workspaceId]) {
+    await sql`
+      insert into workspace_setting (workspace_id, key, value, created_at, updated_at)
+      values (${wsId}, 'edition.timezone', '"UTC"'::jsonb, ${baseTs}::timestamptz, ${latestTs}::timestamptz)
+    `.execute(db);
+  }
+  for (const wsId of [hostedReadyAcc.workspaceId, hostedBuildingAcc.workspaceId, hostedEmptyAcc.workspaceId]) {
+    await sql`
+      insert into workspace_setting (workspace_id, key, value, created_at, updated_at)
+      values (${wsId}, 'onboarding.extras_done', 'true'::jsonb, ${baseTs}::timestamptz, ${latestTs}::timestamptz)
     `.execute(db);
   }
   await sql`
@@ -1544,6 +1634,58 @@ async function populateDemoData(
     `.execute(db);
   }
 
+  // Hosted onboarding: first edition building (hosted-building@demo.example).
+  const hostedBuildingRunId = demoUuid('run', `hosted-building:${today}`);
+  await sql`
+    insert into pipeline_run (id, workspace_id, user_id, day, requested_steps, status, created_at, started_at)
+    values (
+      ${hostedBuildingRunId}, ${hostedBuildingAcc.workspaceId}, ${hostedBuildingAcc.userId}, ${today},
+      array['hn','feeds','social','newsletters','enrich','signals','build']::text[],
+      'running', ${isoAt(today, 22, 20)}::timestamptz, ${isoAt(today, 22, 20)}::timestamptz
+    )
+  `.execute(db);
+  for (const [name, position, status, message, counts] of runningSteps) {
+    await sql`
+      insert into pipeline_step (run_id, workspace_id, name, position, status, counts, message, started_at, finished_at)
+      values (
+        ${hostedBuildingRunId}, ${hostedBuildingAcc.workspaceId}, ${name}, ${position}, ${status},
+        ${JSON.stringify(counts)}::jsonb, ${message},
+        ${status === 'queued' ? null : isoAt(today, 22, 20 + position)}::timestamptz,
+        ${status === 'done' || status === 'skipped' ? isoAt(today, 22, 21 + position) : null}::timestamptz
+      )
+    `.execute(db);
+  }
+
+  // Hosted onboarding: empty first build from one quiet source (hosted-empty@demo.example).
+  const hostedEmptyRunId = demoUuid('run', `hosted-empty:${today}`);
+  await sql`
+    insert into pipeline_run (id, workspace_id, user_id, day, requested_steps, origin, status, created_at, started_at, finished_at)
+    values (
+      ${hostedEmptyRunId}, ${hostedEmptyAcc.workspaceId}, ${hostedEmptyAcc.userId}, ${today},
+      array['hn','feeds','social','newsletters','enrich','signals','build']::text[], 'manual',
+      'done', ${isoAt(today, 21, 50)}::timestamptz, ${isoAt(today, 21, 50)}::timestamptz, ${isoAt(today, 21, 55)}::timestamptz
+    )
+  `.execute(db);
+  const hostedEmptySteps: Array<[string, number, string, string, Record<string, number>]> = [
+    ['hn', 0, 'done', 'Fetched Hacker News front page.', { fetched: 0, stored: 0 }],
+    ['feeds', 1, 'skipped', 'No feeds are due.', {}],
+    ['social', 2, 'skipped', 'No connected social accounts.', {}],
+    ['newsletters', 3, 'skipped', 'No mailbox connected.', {}],
+    ['enrich', 4, 'done', 'Enrichment complete.', { enriched: 0, total: 0, failed: 0 }],
+    ['signals', 5, 'skipped', 'No social posts to match.', {}],
+    ['build', 6, 'skipped', 'No stories are available for this day.', { stories: 0 }],
+  ];
+  for (const [name, position, status, message, counts] of hostedEmptySteps) {
+    await sql`
+      insert into pipeline_step (run_id, workspace_id, name, position, status, counts, message, started_at, finished_at)
+      values (
+        ${hostedEmptyRunId}, ${hostedEmptyAcc.workspaceId}, ${name}, ${position}, ${status},
+        ${JSON.stringify(counts)}::jsonb, ${message},
+        ${isoAt(today, 21, 50 + position)}::timestamptz, ${isoAt(today, 21, 51 + position)}::timestamptz
+      )
+    `.execute(db);
+  }
+
   // Failed state (failed@demo.example).
   const failedRunId = demoUuid('run', `failed:${today}`);
   await sql`
@@ -1665,6 +1807,41 @@ async function populateDemoData(
       values (${staleRunId}, ${staleAcc.workspaceId}, ${name}, ${position}, 'done', ${JSON.stringify(counts)}::jsonb, ${message}, ${isoAt(days[1]!, 22, 15 + position * 4)}::timestamptz, ${isoAt(days[1]!, 22, 19 + position * 4)}::timestamptz)
     `.execute(db);
   }
+
+  // Thin edition state (thin@demo.example): one quiet source and one story, no omitted stories.
+  const thinItemId = '00000000-0000-4000-8000-0000000000c1';
+  const thinPeriod = '2026-12-04';
+  const thinHtml = renderEdition({
+    day: thinPeriod,
+    leads: [{
+      itemId: thinItemId, section: 'Hacker News', rank: 1,
+      title: 'A quiet day on the harbour front',
+      url: 'https://harbor-ledger.example/2026/12/quiet-harbour',
+      domain: 'harbor-ledger.example', points: 0, comments: 0, discussionUrl: '',
+      summary: 'One short report from a single source about winter tides and harbour schedules.',
+      keyPoints: ['Tide gauges were serviced before winter.'], narrative: '', quotes: [],
+      likeHref: '', lessHref: '', themeLinks: [], archived: false, isHn: false,
+    }],
+    sections: [], briefs: [], omittedCount: 0, models: [], style: 'editorial', showThemeLinks: false,
+    storyCount: 1, minutes: 1,
+  });
+  await sql`
+    insert into edition (id, workspace_id, kind, period, title, html, trace, created_at, updated_at)
+    values (
+      ${demoUuid('edition', `thin:${thinPeriod}`)}, ${thinAcc.workspaceId}, 'daily', ${thinPeriod},
+      ${`Daily edition — ${thinPeriod}`}, ${thinHtml},
+      ${JSON.stringify({
+        leftOutCount: 0,
+        sectionOrder: ['Hacker News'],
+        grouped: [],
+        stories: [{
+          itemId: thinItemId, title: 'A quiet day on the harbour front', decision: 'lead',
+          section: 'Hacker News', score: 1, reasons: ['Hacker News: percentile 1.00'],
+        }],
+      })}::jsonb,
+      ${isoAt(thinPeriod, 22, 45)}::timestamptz, ${isoAt(thinPeriod, 22, 45)}::timestamptz
+    )
+  `.execute(db);
 
   // Write the demo marker last, inside the same transaction, so a failed seed never leaves a marker behind.
   await sql`

@@ -127,10 +127,10 @@ test('hosted readers never see model settings, env vars, or self-hosted operator
   }, admin.session.userId);
   try {
     const reader = await signedIn(t, 'Hosted reader', { enrich: enrichFor(models.url), jobsEnabled: true });
-    // Never-run without sources: 4-step reader flow, no Models step.
+    // Never-run without sources: 4-step hosted onboarding flow (#20), no Models step.
     const emptyBody = await reader.browser.get('/today');
     const empty = parse(emptyBody);
-    assert.match(empty.words, /Step 2 of 4/);
+    assert.match(empty.words, /Step 1 of 4/);
     assert.doesNotMatch(emptyBody, /\/settings\/models|\/start\/models/);
     assert.doesNotMatch(empty.words, /model settings|Settings → Models/i);
     assert.equal((await reader.browser.request('/start/models')).status, 403);

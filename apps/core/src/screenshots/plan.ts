@@ -10,6 +10,12 @@ export type DemoAccountKey =
   | 'running'
   | 'failed'
   | 'stopped'
+  | 'hostedTimezone'
+  | 'hostedExtras'
+  | 'hostedReady'
+  | 'hostedBuilding'
+  | 'hostedEmpty'
+  | 'thin'
   | 'admin';
 
 export const DEFAULT_WIDTHS: readonly number[] = [360, 768, 1280];
@@ -17,9 +23,10 @@ export const DEFAULT_SCHEMES: readonly ColorScheme[] = ['light', 'dark'];
 
 export interface DynamicRoutes {
   latestEditionId: string;
-  /** An edition with no stories, and one stored by the older renderer (seeded by the harness). */
+  /** An edition with no stories, one stored by the older renderer, and a thin edition from one quiet source. */
   emptyEditionId: string;
   legacyEditionId: string;
+  thinEditionId: string;
   /** The `?why=…#why-…` href of the first "Why?" link in the latest edition. */
   whyHref: string;
   feedbackPath: string;
@@ -213,6 +220,63 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     resolvePath: () => '/today',
   },
   {
+    page: 'today',
+    state: 'empty-build',
+    route: '/today',
+    account: 'hostedEmpty',
+    label: 'Today — first build found no stories yet (one quiet source)',
+    resolvePath: () => '/today',
+  },
+  {
+    page: 'hosted-onboarding',
+    state: 'sources',
+    route: '/start/sources',
+    account: 'fresh',
+    label: 'Hosted onboarding — step 1: choose your sources',
+    resolvePath: () => '/start/sources',
+  },
+  {
+    page: 'hosted-onboarding',
+    state: 'timezone',
+    route: '/start/timezone',
+    account: 'hostedTimezone',
+    label: 'Hosted onboarding — step 2: your time zone',
+    resolvePath: () => '/start/timezone',
+    jsOff: true,
+  },
+  {
+    page: 'hosted-onboarding',
+    state: 'extras',
+    route: '/start/extras',
+    account: 'hostedExtras',
+    label: 'Hosted onboarding — step 3: optional extras (folded cards)',
+    resolvePath: () => '/start/extras',
+  },
+  {
+    page: 'hosted-onboarding',
+    state: 'reentry',
+    route: '/start',
+    account: 'hostedExtras',
+    label: 'Hosted onboarding — re-entry mid-way (/start lands on the next incomplete step)',
+    resolvePath: () => '/start',
+  },
+  {
+    page: 'hosted-onboarding',
+    state: 'first-edition',
+    route: '/start/first-edition',
+    account: 'hostedReady',
+    label: 'Hosted onboarding — step 4: ready for the first edition',
+    resolvePath: () => '/start/first-edition',
+  },
+  {
+    page: 'hosted-onboarding',
+    state: 'building',
+    route: '/start/first-edition',
+    account: 'hostedBuilding',
+    label: 'Hosted onboarding — first edition building',
+    resolvePath: () => '/start/first-edition',
+  },
+  {
     page: 'first-run',
     state: 'models',
     route: '/start/models',
@@ -230,14 +294,6 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
   },
   {
     page: 'first-run',
-    state: 'reader-sources',
-    route: '/start/sources',
-    account: 'fresh',
-    label: 'First run — step 2: add sources (reader)',
-    resolvePath: () => '/start/sources',
-  },
-  {
-    page: 'first-run',
     state: 'schedule',
     route: '/start/schedule',
     account: 'admin',
@@ -246,18 +302,10 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
   },
   {
     page: 'first-run',
-    state: 'reader-schedule',
-    route: '/start/schedule',
-    account: 'fresh',
-    label: 'First run — step 3: set schedule (reader)',
-    resolvePath: () => '/start/schedule',
-  },
-  {
-    page: 'first-run',
     state: 'first-edition',
     route: '/start/first-edition',
-    account: 'sourced',
-    label: 'First run — final step: make first edition (reader)',
+    account: 'admin',
+    label: 'First run — final step: make first edition (admin)',
     resolvePath: () => '/start/first-edition',
   },
   {
@@ -392,6 +440,14 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     account: 'reader',
     label: 'An edition stored by the older renderer',
     resolvePath: (r) => `/editions/${r.legacyEditionId}`,
+  },
+  {
+    page: 'edition',
+    state: 'thin',
+    route: '/editions/:id',
+    account: 'thin',
+    label: 'Thin edition — one quiet source, one story',
+    resolvePath: (r) => `/editions/${r.thinEditionId}`,
   },
   {
     page: 'left-out',
@@ -792,7 +848,6 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
  */
 export const EXCLUDED_ROUTES: Readonly<Record<string, string>> = {
   '/': 'Redirects immediately to /today (303).',
-  '/start': 'Redirects immediately to the next incomplete first-run step (303).',
   '/healthz': 'JSON liveness probe, not an HTML UI page.',
   '/readyz': 'JSON readiness probe, not an HTML UI page.',
   '/metrics': 'Prometheus text metrics endpoint, not an HTML UI page.',

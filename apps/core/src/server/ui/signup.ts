@@ -5,6 +5,7 @@ import { html, notices, invalid, fieldError, page, type Html } from './html.ts';
 import { getCookie } from 'hono/cookie';
 import { type AddressLimiter, anonymousCsrf, clientAddress, cookieName, csrfToken, equal, sameOrigin, sessionCookie } from './protection.ts';
 import { validMailAddress, resolveMailSettings } from '../../mail/settings.ts';
+import { quotasEnabled } from '../../quotas.ts';
 import { MailNotConfiguredError } from '../../mail/send.ts';
 import { instanceHasAdmin, InstanceNotSetUpError, signupAvailability, signupLegal, type SignupLegal } from '../../signup/settings.ts';
 import {
@@ -395,8 +396,13 @@ export function publicSignupRoutes(app: Hono<UiEnv>, ctx: UiContext, scryptLimit
     }
     const result = await ctx.auth.finishEmailVerification(token);
     if (result !== 'ok') return c.html(linkUnavailable('Verification link unavailable', INVALID_LINK), 400);
+    const [session, hosted] = await Promise.all([sessionFor(c), quotasEnabled(db)]);
+    if (session && hosted && !session.isAdmin) {
+      return c.redirect('/start', 303);
+    }
+    const signInHref = hosted ? '/login?next=%2Fstart' : '/login';
     return c.html(narrowPage('Email verified', html`<p>Your email address is verified. You can now sign in and make editions.</p>
-      <p><a href="/login">Sign in</a></p>`));
+      <p><a class="btn btn--primary" href="${signInHref}">Sign in</a></p>`));
   });
 
   app.get('/waitlist/confirm/:token', async c => {
