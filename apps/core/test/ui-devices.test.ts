@@ -24,6 +24,10 @@ async function fixture(name: string) {
 }
 test('devices create ingest-only hashed tokens, show once, confirm and revoke', async () => {
   const a = await fixture('Device A'); const b = await fixture('Device B');
+  const oldUrl = await a.browser.request('/devices');
+  assert.equal(oldUrl.status, 303);
+  assert.equal(oldUrl.headers.get('location'), '/sources/devices');
+  assert.match(await a.browser.get('/sources/devices'), /Connected devices/);
   const csrf = field(await a.browser.get('/devices'), 'csrf');
   const response = await a.browser.post('/devices', {name:'Firefox <desktop>', scopes:'admin', user_id:b.userId, workspace_id:b.workspaceId}, csrf);
   assert.equal(response.status, 200); assert.equal(response.headers.get('cache-control'), 'no-store');

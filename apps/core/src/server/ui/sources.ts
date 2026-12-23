@@ -108,7 +108,7 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <input type="hidden" name="errorField" value="rename-${index}"><div class="field"><label for="rename-${index}">Rename folder</label><input id="rename-${index}" name="name" value="${folder}" maxlength="200" ${invalid(`rename-${index}`,flash.errors)}>${fieldError(`rename-${index}`,flash.errors)}</div><button class="btn btn--sm">Rename</button></form></details>
       ${feedTable(rows.filter(r=>r.kind==='rss'&&!r.ended_at&&(r.folder ?? '')===folder).map(r=>feedRow(r,session,settings.timezone,folders,flash.errors)))}</section>`);
     return c.html(page('Sources & feeds',html`${notices(flash)}
-      <nav class="manage-index" aria-label="Sources"><ul><li><a href="#add-feed">Feeds and OPML</a></li><li><a href="#social">Social</a></li><li><a href="#newsletters">Newsletters</a></li><li><a href="/devices">Devices</a></li><li><a href="/feed-reader">Feed reader</a></li></ul></nav>
+      <nav class="manage-index" aria-label="Sources"><ul><li><a href="#add-feed">Feeds and OPML</a></li><li><a href="#social">Social</a></li><li><a href="#newsletters">Newsletters</a></li><li><a href="/sources/devices">Devices</a></li><li><a href="/feed-reader">Feed reader</a></li></ul></nav>
       ${join(groups)}${!rows.length?html`<div class="notice"><p>No sources yet. Add a feed to get started.</p><p class="actions"><a class="btn btn--primary" href="#add-feed">Add a feed</a></p></div>`:html``}
       ${packs.length ? html`<section class="section source-packs" id="starter-packs" aria-labelledby="starter-packs-heading"><h2 id="starter-packs-heading">Starter packs</h2>
         <p>Add a set of good feeds in one click. Each pack subscribes its public feeds in folders, and shared sources are reused.</p>

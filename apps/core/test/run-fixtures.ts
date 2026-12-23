@@ -8,7 +8,8 @@ import { readEnrichConfig } from '../src/enrich/config.ts';
 import type { UiOptions } from '../src/server/ui/system-actions.ts';
 import type { SocialDeps } from '../src/social/http.ts';
 import { createWorkspaceUser, type TestDb } from './helpers.ts';
-import { Browser, field } from './ui-helpers.ts';
+import { Browser } from './ui-helpers.ts';
+import { csrfToken } from '../src/server/ui/protection.ts';
 
 /** A loopback OpenAI-compatible fake: /models, /embeddings and chat completions. */
 export async function fakeModels(): Promise<{url: string; requests: string[]; close: () => Promise<void>}> {
@@ -53,7 +54,7 @@ export async function signedIn(t: TestDb, name: string, options: UiOptions = {},
   const result = await auth.finishSetup(token, PASSWORD);
   if (typeof result === 'string') throw new Error(result);
   browser.cookies.set('lf_session', result.token);
-  const csrf = field(await browser.get('/account'), 'csrf');
+  const csrf = csrfToken(result.session);
   return {...ws, email, app, browser, csrf, session: result.session};
 }
 
