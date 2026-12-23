@@ -686,12 +686,13 @@ subscribed. The operator settings for the paid plan, grace (14 days), paused (60
 warning (7 days), a free-beta end date and trial days for new workspaces are stored in
 `instance_setting` and shown in the console and Settings → Instance; comp/uncomp is a logged
 console action. The first moment billing is enabled is recorded as `instance_setting`
-`billing.started_at`. Whenever billing is found enabled, a workspace with no billing state gets the
-fallback: instance admin workspaces are comped automatically (logged as `billing_comp` with source
-`cli` and note `automatic: instance admin`), and others start the trial (or use the free beta if
-set) or start grace if neither is configured, so turning billing on (or restoring it after a
-config outage) never blocks every existing workspace at once. New workspaces created while billing
-is on with no trial or free beta have a marker row and stay not subscribed. On the Billing page an
+`billing.started_at`. A workspace with no billing state gets the fallback (instance admin
+workspaces comped automatically with a logged `billing_comp`, source `cli`, note `automatic:
+instance admin`; others start the trial, or use the free beta if set, or start grace if neither is
+configured) when billing is first enabled, per workspace when its billing is read via
+`loadWorkspaceBilling`, and in the hourly maintenance sweep. Once started, normal run checks do not
+take the instance-wide lock or sweep every workspace. New workspaces created while billing is on
+with no trial or free beta have a marker row and stay not subscribed. On the Billing page an
 active subscription says **Renews on** or **Ends on** according to its cancel-at-period-end flag;
 the success redirect only says thanks and waits for the webhook.
 
@@ -710,8 +711,12 @@ The event id is inserted with `on conflict do nothing` after the sync has applie
 (`applied_seq` already at or above its sequence), or been ignored for a definite reason; an
 event-id conflict at write time never skips the apply, the early seen check handles ordinary
 replays, and a fetch failure stores nothing and returns 500 so Stripe retries. Out-of-order events
-therefore cannot move state backwards and concurrent duplicate deliveries still apply once.
-Handled events are `checkout.session.completed`, `customer.subscription.created`, `.updated`,
+therefore cannot move state backwards and concurrent duplicate deliveries still apply once. One
+edge case remains: the guard orders by reservation, not by Stripe's snapshot time. If Stripe serves
+a later reservation an older state than an earlier reservation (swapped serving), that older
+snapshot stays applied and the later reservation is recorded as superseded; it heals when the
+change's own handled webhook arrives, reserves after both and fetches the post-change state,
+because every subscription state change emits a handled event. Handled events are `checkout.session.completed`, `customer.subscription.created`, `.updated`,
 `.deleted`, `invoice.paid` and `invoice.payment_failed`; others are ignored with 200. Active or
 trialing subscriptions clear the lapse dates and set the paid plan. `incomplete` and
 `incomplete_expired` count as not subscribed and do not start grace unless the workspace was
@@ -750,8 +755,8 @@ billing row locked `FOR UPDATE`, still past the deadline, and makes read-only St
 stored subscription fetch and a list of the customer's subscriptions so a newer active subscription
 whose webhook never got linked still rescues the workspace. An active or trialing subscription syncs
 and aborts the deletion, and an unreachable Stripe postpones deletion to the next run. That lock is
-held across the Stripe call (at most the 10 s timeout), so webhooks for the workspace wait briefly;
-acceptable at this volume. Comping never deletes the Stripe customer and keeps its id on the row:
+held across those read-only Stripe calls (up to two 10 s request timeouts, about 20 s total), so
+webhooks for the workspace wait boundedly; acceptable at this volume. Comping never deletes the Stripe customer and keeps its id on the row:
 the comp cleanup job schedules cancellation at period end, removing the comp and subscribing again
 reuses the customer, and later deletion of the comped workspace queues the deletion cleanup using
 that retained id. Stripe keeps its invoice and tax records according to Stripe's own retention

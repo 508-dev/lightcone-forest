@@ -205,7 +205,7 @@ export async function runBillingMaintenance(
 ): Promise<BillingMaintenanceResult> {
   if (!await billingEnabled(db, env)) return { ...EMPTY_RESULT };
   if (!stripeConfig(env).config) return { ...EMPTY_RESULT };
-  await ensureBillingStarted(db, now, env);
+  await ensureBillingStarted(db, now, env, { sweep: true });
   const settings = await loadBillingSettings(db);
   const workspaces = (await sql<{ id: string; plan: string; created_at: Date }>`
     select id, plan, created_at from workspace order by created_at, id

@@ -300,10 +300,11 @@ so live keys never touch staging.
    workspaces with no billing state start the trial (or use the free beta if one is set) from the
    moment they are first seen with billing enabled. If neither a trial nor a free beta is
    configured, they start grace from that moment so they can still make editions while they
-   subscribe. The fallback runs whenever billing is found enabled, so a workspace created during a
-   period when billing was off (for example during a config outage) is not blocked when billing is
-   restored. New workspaces created while billing is on with no trial or free beta start as not
-   subscribed. The staging run must use test mode only. Set `LF_PUBLIC_BASE_URL` to an HTTPS URL
+   subscribe. The fallback also runs per workspace when its billing is read (so a workspace created
+   during a period when billing was off, for example a config outage, is not blocked when billing
+   is restored) and the hourly maintenance job sweeps any workspaces still without billing state;
+   normal run checks do not sweep every workspace. New workspaces created while billing is on with
+   no trial or free beta start as not subscribed. The staging run must use test mode only. Set `LF_PUBLIC_BASE_URL` to an HTTPS URL
    before going live: the core logs a warning when billing is on and the base URL is not HTTPS,
    because Checkout and Portal return there.
 
@@ -362,9 +363,9 @@ the customer's subscriptions are listed by `customer_id` so a newer active subsc
 webhook never got linked still rescues the workspace. If Stripe says a subscription is active or
 trialing, the workspace is synced and recovered instead. If Stripe cannot be reached (or is not
 configured), deletion is postponed and retried on the next maintenance run; it never deletes on an
-unknown answer. The deletion transaction holds the workspace lock and row locks across that Stripe
-call (at most the 10 s HTTP timeout), so webhooks for that workspace wait briefly; acceptable at
-this volume. A run already queued or running when a workspace pauses keeps going (the check is at
+unknown answer. The deletion transaction holds the workspace lock and row locks across those
+read-only Stripe calls (up to two 10 s request timeouts, about 20 s total), so webhooks for that
+workspace wait boundedly; acceptable at this volume. A run already queued or running when a workspace pauses keeps going (the check is at
 run start), and ingest and inbound mail stay open for paused workspaces, so a paused workspace can
 keep filling storage for up to 60 days.
 

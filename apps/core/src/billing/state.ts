@@ -362,16 +362,23 @@ async function ensureBillingStartedInTrx(
 
 /**
  * Record the moment billing is first enabled and give workspaces with no billing state a starting
- * entitlement (admin workspaces comped, trial/free beta when configured, otherwise grace). Runs
- * whenever billing is found enabled, so a workspace created while billing was off is not blocked
- * later. Idempotent: billing.started_at is recorded once and rows with state are left alone.
+ * entitlement (admin workspaces comped, trial/free beta when configured, otherwise grace).
+ * Normally this returns immediately once `billing.started_at` is set, so run checks and other hot
+ * paths do not take the instance-wide lock or sweep workspaces. `sweep: true` is for the hourly
+ * maintenance job, which catches any workspace left without billing state after the first start;
+ * `loadWorkspaceBilling` also has a per-workspace fallback. Idempotent: rows with state are left
+ * alone.
  */
 export async function ensureBillingStarted(
   db: Kysely<Database>, now: Date = new Date(), env: NodeJS.ProcessEnv = process.env,
-  options: { excludeWorkspaceId?: string } = {},
+  options: { excludeWorkspaceId?: string; sweep?: boolean } = {},
 ): Promise<boolean> {
   const { billingEnabled } = await import('./config.ts');
   if (!await billingEnabled(db, env)) return false;
+  if (!options.sweep) {
+    const existing = (await sql<{ value: unknown }>`select value from instance_setting where key = ${BILLING_STARTED_KEY}`.execute(db)).rows[0]?.value;
+    if (typeof existing === 'string' && existing.length > 0) return false;
+  }
   return withBillingTransaction(db, trx => ensureBillingStartedInTrx(trx, now, env, options.excludeWorkspaceId));
 }
 

@@ -218,11 +218,15 @@ export interface StripeWebhookResult { status: number; body: Record<string, unkn
 
 /**
  * The webhook endpoint logic. Returns a plain status and small JSON body; never includes secrets.
- * A replay returns 200 before fetching anything. For handled events, a per-workspace sequence is
+ * A replay returns 200 before fetching anything. For handled events, a per-workspace `sync_seq` is
  * reserved under the workspace advisory lock, the current subscription is fetched from Stripe
- * outside any database transaction (bounded by the HTTP timeout), and the write only applies if no
- * newer sync has reserved the workspace since. Out-of-order events therefore cannot move state
- * backwards, while a stalled fetch cannot block another event for long.
+ * outside any database transaction (bounded by the HTTP timeout), and the write applies only if
+ * `syncSeq > applied_seq`, setting `applied_seq = syncSeq`. Ignored or failed reservations do not
+ * advance `applied_seq`; the event id is inserted with `on conflict do nothing` only after the
+ * sync has applied, been superseded (`applied_seq` already at or above its sequence), or been
+ * ignored for a definite reason. Out-of-order events therefore cannot move state backwards, while
+ * a stalled fetch cannot block another event for long. The remaining swapped-serving edge case
+ * (Stripe serves an older snapshot to a newer reservation) is documented in ARCHITECTURE.md §8.
  */
 export async function handleStripeWebhook(
   db: Kysely<Database>,
@@ -299,7 +303,9 @@ export async function handleStripeWebhook(
     }
     const row = (await sql<WorkspaceBilling>`select * from workspace_billing where workspace_id = ${workspaceId} for update`.execute(trx)).rows[0];
     // A later-reserved snapshot was already applied: this older fetch is superseded. Record the
-    // event id so a replay is a no-op, but do not apply the stale snapshot.
+    // event id so a replay is a no-op, but do not apply the stale snapshot. If Stripe itself served
+    // a newer reservation an older snapshot, the stale snapshot stays until the change's own
+    // webhook arrives and corrects it (see ARCHITECTURE.md §8).
     if (!row || syncSeq <= Number(row.applied_seq)) {
       await sql`insert into stripe_event(id) values (${event.id}) on conflict (id) do nothing`.execute(trx);
       return 'superseded' as const;
