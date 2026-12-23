@@ -82,7 +82,7 @@ select { appearance: none; padding-inline-end: 2.25rem;
 fieldset { border: 0; padding: 0; margin: 0; min-inline-size: 0; }
 legend { padding: 0; margin-block-end: var(--s-3); font-weight: 700; font-size: var(--fs-label); font-variant-caps: all-small-caps; letter-spacing: 0.14em; }
 /* A button or an action row under a field, a choice or a group sits a clear line below it. */
-:is(.field, .choice, .choices, fieldset, details, label, section) + :is(button, .btn, .actions) { margin-block-start: var(--s-4); }
+:is(.field, .choice, .choices, fieldset, details, label, section, p) + :is(button, .btn, .actions) { margin-block-start: var(--s-4); }
 .field > .btn--text { justify-self: start; margin-inline-start: calc(var(--s-2) * -1); margin-block-start: 0; }
 /* Children of a grid that sets its own gap take no flow margin. */
 .field > *, .choice > *, .step > *, .out > *, .rows > li > *, .kv > div > *, .votes > * { margin-block: 0; }
@@ -181,7 +181,8 @@ details > summary::before {
 details[open] > summary::before { transform: translateY(-0.2em) rotate(45deg); }
 @media (prefers-reduced-motion: no-preference) { details > summary::before { transition: transform 0.12s ease-out; } }
 .disclosure { border-block: 1px solid var(--hairline); }
-.disclosure > summary { display: flex; align-items: center; min-block-size: var(--target); padding-block: var(--s-2); font-weight: 600; }
+.disclosure > summary { display: flex; align-items: flex-start; min-block-size: var(--target); padding-block: var(--s-2); font-weight: 600; }
+.disclosure > summary::before { flex: none; margin-block-start: 0.6em; }
 .disclosure > summary .muted { margin-inline-start: auto; font-weight: 400; font-size: var(--fs-meta); padding-inline-start: var(--s-3); }
 .disclosure > :not(summary) { padding-block-end: var(--s-4); }
 .disclosure + .disclosure { border-block-start: 0; margin-block-start: 0; }

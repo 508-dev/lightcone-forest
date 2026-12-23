@@ -21,3 +21,14 @@
 .subnav a:hover, .subnav a[aria-current="page"] { color: var(--accent); border-block-end-color: var(--accent); }
 #suspend form, #plan form { margin-block-start: var(--s-4); }
 #suspend .field + button, #plan .field + button, form[action="/admin/accounts"] .field + button { margin-block-start: var(--s-4); }
+
+/* Newsletter forwarding (inside Email newsletters on Sources & feeds). */
+#forwarding > h3 { margin-block: var(--s-4) 0; }
+#forwarding > h4 { margin-block: var(--s-5) 0; }
+#forwarding .kv { margin-block-start: var(--s-4); }
+#forwarding .kv code { font-size: 1rem; }
+#forwarding .actions { margin-block-start: var(--s-3); }
+#forwarding > .table { margin-block-start: var(--s-3); }
+#forwarding-help { margin-block-start: var(--s-5); }
+#forwarding-help h4 { margin-block-start: var(--s-5); }
+#forwarding-help ol { margin-block-start: var(--s-2); }

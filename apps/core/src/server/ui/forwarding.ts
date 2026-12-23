@@ -2,7 +2,7 @@ import type { Context, Hono } from 'hono';
 import type { Session } from '../../login-auth.ts';
 import type { RecentMessage } from '../../forwarding/messages.ts';
 import { MESSAGE_RETENTION_DAYS } from '../../forwarding/messages.ts';
-import { html, join, type Html } from './html.ts';
+import { html, join, page, type Html } from './html.ts';
 import { hiddenCsrf, type UiEnv, type UiContext } from './context.ts';
 import { localTime } from './time.ts';
 
@@ -23,7 +23,7 @@ export const HELP_LINKS = {
 const helpLink = (href: string, label: string) => html`<a href="${href}" rel="noopener noreferrer">${label}</a>`;
 
 function setupHelp(): Html {
-  return html`<details id="forwarding-help"><summary>How to set up forwarding in your mail</summary>
+  return html`<details class="disclosure" id="forwarding-help"><summary>How to set up forwarding in your mail</summary>
     <p>Do this once in your own mail account. The steps differ a little between services, so each one links to its own help page.</p>
     <h4>Gmail</h4>
     <ol>
@@ -58,12 +58,12 @@ function setupHelp(): Html {
 }
 
 function messageList(messages: RecentMessage[], zone: string): Html {
-  if (!messages.length) return html`<p>Nothing has arrived yet.</p>`;
-  return html`<table><thead><tr><th scope="col">Received</th><th scope="col">From</th><th scope="col">Subject</th></tr></thead><tbody>
-    ${join(messages.map(m => html`<tr><td>${localTime(m.receivedAt, zone)}</td><td>${m.sender || 'Unknown'}</td><td>${m.subject || '(no subject)'}</td></tr>`))}</tbody></table>
-    ${join(messages.filter(m => m.confirmationText).map(m => html`<details open><summary>Forwarding confirmation: ${m.subject || '(no subject)'}</summary>
+  if (!messages.length) return html`<div class="notice"><p>Nothing has arrived yet.</p></div>`;
+  return html`<table class="table"><thead><tr><th scope="col">Received</th><th scope="col">From</th><th scope="col">Subject</th></tr></thead><tbody>
+    ${join(messages.map(m => html`<tr><td data-label="Received">${localTime(m.receivedAt, zone)}</td><td data-label="From">${m.sender || 'Unknown'}</td><td data-label="Subject">${m.subject || '(no subject)'}</td></tr>`))}</tbody></table>
+    ${join(messages.filter(m => m.confirmationText).map(m => html`<details class="disclosure" open><summary>Forwarding confirmation: ${m.subject || '(no subject)'}</summary>
       <p>This message came from ${m.sender || 'an unknown sender'}. Find the code or link in it and use it in your mail service. Nothing in it is opened for you; copy any link yourself if you trust it.</p>
-      <pre class="confirmation">${m.confirmationText}</pre></details>`))}`;
+      <pre>${m.confirmationText}</pre></details>`))}`;
 }
 
 /** The forwarding block of the Email newsletters section. Shown only when the instance has an inbound domain. */
@@ -71,15 +71,14 @@ export function forwardingBlock(view: ForwardingView, session: Session, zone: st
   return html`<div id="forwarding"><h3>Forward newsletters to a private address</h3>
     <p>This needs no mailbox password. You get a private address, and a filter in your own mail forwards newsletters to it. They appear in your next edition like any other newsletter.</p>
     ${view.address === null ? html`
-    <form data-swap="#main" method="post" action="/newsletters/forwarding/create">${hiddenCsrf(session)}<button>Create a forwarding address</button></form>` : html`
-    <p>Your forwarding address:</p>
-    <p><code id="forwarding-address">${view.address}</code></p>
-    <p>Anyone who has this address can send mail into your workspace, so keep it private. If it leaks, make a new one.</p>
+    <div class="actions"><form data-swap="#main" method="post" action="/newsletters/forwarding/create">${hiddenCsrf(session)}<button class="btn">Create a forwarding address</button></form></div>` : html`
+    <dl class="kv"><div><dt>Your forwarding address</dt><dd><code id="forwarding-address">${view.address}</code></dd></div></dl>
+    <p class="hint">Anyone who has this address can send mail into your workspace, so keep it private. If it leaks, make a new one.</p>
     <div class="actions">
-    <form data-swap="#main" method="post" action="/newsletters/forwarding/rotate">${hiddenCsrf(session)}<button>Make a new address</button></form>
-    <form data-swap="#main" method="post" action="/newsletters/forwarding/disable">${hiddenCsrf(session)}<button>Turn off forwarding</button></form>
+    <a class="btn" href="/newsletters/forwarding/rotate" data-confirm>Make a new address</a>
+    <a class="btn btn--danger" href="/newsletters/forwarding/disable" data-confirm>Turn off forwarding</a>
     </div>
-    <p>A new address stops the old one at once, so update your forwarding filter. Turning forwarding off deletes the address and its recent messages.</p>
+    <p class="hint">A new address stops the old one at once, so update your forwarding filter. Turning forwarding off deletes the address and its recent messages.</p>
     <h4>Recent messages</h4>
     <p>The sender, subject and time of the last messages sent to this address, kept for ${MESSAGE_RETENTION_DAYS} days. Mail services send a confirmation message when you add a forwarding address; it shows here.</p>
     ${messageList(view.messages, zone)}`}
@@ -92,6 +91,27 @@ export function forwardingRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     return c.redirect('/sources#forwarding', 303);
   };
   const off = 'Forwarding is not set up on this instance.';
+  // The two actions that cannot be taken back ask first, on a page of their own (a dialog when scripts run).
+  const confirmPage = (c: Context<UiEnv>, view: ForwardingView, title: string, consequence: Html, action: string, danger: string, keep: string) =>
+    c.html(page(title, html`<div class="confirm">
+      <dl class="kv"><div><dt>Address</dt><dd><code>${view.address}</code></dd></div></dl>
+      <p>${consequence}</p>
+      <form method="post" action="${action}">${hiddenCsrf(c.get('session'))}<button class="btn btn--danger">${danger}</button></form>
+      <a class="btn btn--text" href="/sources#forwarding">${keep}</a></div>`, c.get('session'), false, 'narrow'));
+  app.get('/newsletters/forwarding/rotate', async c => {
+    const view = await ctx.actions.forwardingView(c.get('session'));
+    if (!view?.address) return c.redirect('/sources#forwarding', 303);
+    return confirmPage(c, view, 'Replace your forwarding address?',
+      html`The new address works at once and this one stops at once. Update the forwarding filter in your mail, or newsletters will not arrive.`,
+      '/newsletters/forwarding/rotate', 'Make a new address', 'Keep this address');
+  });
+  app.get('/newsletters/forwarding/disable', async c => {
+    const view = await ctx.actions.forwardingView(c.get('session'));
+    if (!view?.address) return c.redirect('/sources#forwarding', 303);
+    return confirmPage(c, view, 'Turn off forwarding?',
+      html`This deletes the address and its recent messages, and it stops working at once. Newsletters already in your editions stay.`,
+      '/newsletters/forwarding/disable', 'Turn off forwarding', 'Keep forwarding on');
+  });
   app.post('/newsletters/forwarding/create', async c =>
     back(c, await ctx.actions.createForwarding(c.get('session')) ? 'Forwarding address created. Set up a filter in your mail to use it.' : off));
   app.post('/newsletters/forwarding/rotate', async c =>

@@ -209,6 +209,48 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     label: 'Sources & feeds (empty)',
     resolvePath: () => '/sources',
   },
+  // Newsletter forwarding. The harness gives the instance an inbound domain and seeds an address for two accounts:
+  // `reader` has one with a received newsletter and a Gmail confirmation, `running` has one with nothing received.
+  {
+    page: 'forwarding',
+    state: 'none',
+    route: '/sources',
+    account: 'fresh',
+    label: 'Forwarding: no address yet',
+    resolvePath: () => '/sources',
+  },
+  {
+    page: 'forwarding',
+    state: 'address',
+    route: '/sources',
+    account: 'running',
+    label: 'Forwarding: an address, nothing received',
+    resolvePath: () => '/sources',
+  },
+  {
+    page: 'forwarding',
+    state: 'confirmation',
+    route: '/sources',
+    account: 'reader',
+    label: 'Forwarding: recent messages and a confirmation message',
+    resolvePath: () => '/sources',
+  },
+  {
+    page: 'forwarding-rotate',
+    state: 'confirm',
+    route: '/newsletters/forwarding/rotate',
+    account: 'reader',
+    label: 'Replace the forwarding address (confirmation)',
+    resolvePath: () => '/newsletters/forwarding/rotate',
+  },
+  {
+    page: 'forwarding-disable',
+    state: 'confirm',
+    route: '/newsletters/forwarding/disable',
+    account: 'reader',
+    label: 'Turn off forwarding (confirmation)',
+    resolvePath: () => '/newsletters/forwarding/disable',
+  },
   {
     page: 'source-unsubscribe',
     state: 'confirm',

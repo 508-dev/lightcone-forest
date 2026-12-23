@@ -1090,7 +1090,9 @@ widths `360`, `768` and `1280` in `light` and `dark` (switched with Firefox's
 `layout.css.prefers-color-scheme.content-override` preference), runs a
 JavaScript-off pass on the edition, Today and the feedback confirmation page,
 and drops the scratch database afterwards. The operator console and the component page
-are included, and it lists a `PROBLEM` line for each failed check described under
+are included. It gives the demo instance a made-up inbound domain and token, and seeds forwarding
+addresses (one with a received message and a Gmail confirmation, one with nothing received), so the
+forwarding states and its two confirmation pages are captured. It lists a `PROBLEM` line for each failed check described under
 "Design system".
 
 ```sh
