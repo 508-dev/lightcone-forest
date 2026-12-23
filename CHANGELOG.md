@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Today and self-hosted first run (#14): Today now leads with one focused card for the current
+  state — Ready to read, Partial success (quiet warning), Latest edition when today’s edition is
+  not built yet, Building, Failed, Stopped, Never run, or Unverified email — with "Make another
+  edition" and "Last build log" folded underneath and the build time at the bottom in one
+  consistent date and 24-hour time format in the reader’s time zone. Live runs swap in the full
+  finished hero when complete; non-admins and hosted readers never see model settings, environment
+  variables or operator commands. Self-hosted first run walks new admins and invited readers
+  through Account/Password, Models (admin only), Sources, Schedule (optional) and First edition on
+  `/start/*` using shared onboarding components (`onboarding-components.ts`).
 - Edition page redesign (#13): the edition, "Why is this here?" and "What was left out" are set
   in the Broadsheet design. The date is in words ("Friday 18 December 2026"; no ISO dates, and
   editions are named by what they are); a masthead, an "In this edition" contents box with
