@@ -25,6 +25,7 @@ import { deleteAccount } from '../src/account/delete.ts';
 import { exportAccount } from '../src/account/export.ts';
 import { readZip } from '../src/archive/zip.ts';
 import { runMaintenance } from '../src/operations/maintenance.ts';
+import { JSDOM } from 'jsdom';
 
 const DOMAIN = 'in.example.net';
 const TOKEN = 'synthetic-inbound-token-0123456789abcdef';
@@ -80,11 +81,26 @@ const itemCount = async (workspaceId: string) =>
 
 test('the forwarding address stays selectable text and only gains a Copy button with scripts', async () => {
   const a = await signedIn(t, 'Forwarding copy button');
+  const before = await a.browser.get('/sources/newsletters');
+  assert.match(before, /class="btn btn--primary">Create a forwarding address<\/button>/, 'create forwarding is the primary action when none exists');
+  assert.doesNotMatch(before, /<details class="disclosure" open[^>]*><summary>(?:Connect|Change) mailbox/, 'mailbox form is collapsed by default');
   await a.browser.post('/newsletters/forwarding/create', {}, a.csrf);
   const page = await a.browser.get('/sources/newsletters');
+  assert.match(page, /class="btn btn--danger btn--sm" href="\/newsletters\/forwarding\/disable" data-confirm>Turn off forwarding<\/a>/, 'turn off forwarding reads as destructive');
+  if (page.includes('Save newsletter connection')) assert.match(page, /<button class="btn">Save newsletter connection<\/button>/, 'mailbox save is not the competing primary action when forwarding exists');
   const address = /<code id="forwarding-address">([^<]+)<\/code>/.exec(page)?.[1];
   assert.ok(address, 'the address is plain text in a code element');
-  assert.match(page, /<button[^>]*type="button"[^>]*data-copy="#forwarding-address"[^>]*data-copy-announce="Forwarding address copied\."[^>]*aria-label="Copy forwarding address"[^>]*hidden>Copy<\/button>/);
+  const baseCss = readFileSync(new URL('../src/server/ui/styles/base.css', import.meta.url), 'utf8');
+  const componentsCss = readFileSync(new URL('../src/server/ui/styles/components.css', import.meta.url), 'utf8');
+  const document = new JSDOM(page.replace('</head>', `<style>${baseCss}\n${componentsCss}</style></head>`)).window;
+  const copy = document.document.querySelector('[data-copy]');
+  assert.ok(copy, 'the Copy button is present for scripts');
+  assert.equal(copy.getAttribute('type'), 'button');
+  assert.equal(copy.getAttribute('data-copy'), '#forwarding-address');
+  assert.equal(copy.getAttribute('data-copy-announce'), 'Forwarding address copied.');
+  assert.equal(copy.parentElement?.tagName, 'DD', 'the button is inside the dd, not directly in the dl');
+  assert.equal(copy.hasAttribute('hidden'), true);
+  assert.equal(document.getComputedStyle(copy).display, 'none', 'without scripts the hidden Copy button is not shown');
   const script = readFileSync(new URL('../src/server/ui/app.js', import.meta.url), 'utf8');
   assert.match(script, /querySelectorAll\('\[data-copy\]'\)\) button\.hidden = false/);
   assert.match(script, /navigator\.clipboard\.writeText\(text\)/);
@@ -138,7 +154,7 @@ test('local parts are long, random, from an alphabet without look-alikes, and te
   }
 });
 
-test('a workspace creates, rotates and turns off its address from Email newsletters', async () => {
+test('a workspace creates, rotates and turns off its address from Newsletters', async () => {
   const a = await signedIn(t, 'Forwarding A');
   const b = await signedIn(t, 'Forwarding B');
   let page = await a.browser.get('/sources/newsletters');
@@ -641,6 +657,7 @@ test('replacing and turning off ask first, name the address, and a refusal chang
     assert.match(page, new RegExp(`action="/newsletters/forwarding/${path}"`));
     assert.match(page, new RegExp(`<button class="btn btn--danger">${danger}</button>`));
     assert.match(page, /<a class="btn btn--text" href="\/sources\/newsletters#forwarding">/, 'one way out');
+    assert.match(page, /<nav class="nav"[\s\S]*?href="\/sources" aria-current="page"/, 'Sources stays marked on the confirmation');
   }
   assert.match(await a.browser.get('/sources/newsletters'), new RegExp(before), 'asking changed nothing');
   await a.browser.post('/newsletters/forwarding/disable', {}, a.csrf);

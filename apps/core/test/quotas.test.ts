@@ -673,8 +673,8 @@ test('Settings → Usage shows limits, usage and reset; Today notices at 80%; In
       assert.match(words, /Pacific\/Kiritimati/);
       assert.match(words, /Daily limits reset/);
       const resetCells = [...dom.window.document.querySelectorAll('#usage > li')].map(li => li.querySelector('.manage-row__actions')?.textContent);
-      assert.equal(resetCells.filter(cell => cell === 'Daily').length, 5, 'daily rows share the reset note at the top');
-      assert.deepEqual(resetCells.filter(cell => cell === 'Not daily').length, 2);
+      assert.equal(resetCells.filter(cell => cell === 'Resets daily').length, 5, 'daily rows share the reset note at the top');
+      assert.deepEqual(resetCells.filter(cell => cell === 'No daily reset').length, 2);
       assert.ok(dom.window.document.querySelector('#usage'));
       assert.ok(dom.window.document.querySelector('ul.manage-list#usage'));
     } finally { dom.window.close(); }

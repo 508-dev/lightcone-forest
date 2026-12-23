@@ -163,8 +163,8 @@ import { feedsStatus, feedsMessage } from '../src/pipeline/steps.ts';
 import type { Run } from '../src/pipeline/runs.ts';
 test('the Feeds step fails only when every due feed failed; some failures are reported and the run goes on',{timeout:30000},async()=> {
   assert.equal(feedsStatus(0,0),'skipped');assert.equal(feedsStatus(4,3),'done');assert.equal(feedsStatus(3,3),'failed');
-  assert.equal(feedsMessage(5,3),"3 feeds couldn't be fetched; see Sources & feeds. 2 feeds polled.");
-  assert.equal(feedsMessage(1,1),"The due feed couldn't be fetched; see Sources & feeds.");
+  assert.equal(feedsMessage(5,3),"3 feeds couldn't be fetched; see Sources → Feeds. 2 feeds polled.");
+  assert.equal(feedsMessage(1,1),"The due feed couldn't be fetched; see Sources → Feeds.");
   const t=await setupTestDb();
   try {
     const a=await createWorkspaceUser(t.systemDb,'Feed health','a');
@@ -180,10 +180,10 @@ test('the Feeds step fails only when every due feed failed; some failures are re
     const partial=await handlers.feeds!(ctx);
     assert.equal(partial.status,'done');
     assert.deepEqual(partial.counts,{fetched:1,new:1,failed:2});
-    assert.equal(partial.message,"2 feeds couldn't be fetched; see Sources & feeds. 1 feed polled.");
+    assert.equal(partial.message,"2 feeds couldn't be fetched; see Sources → Feeds. 1 feed polled.");
     // Every due feed failing is a failed step. Only the broken one is due again (the gone one is dead).
     await sql`update source set ui_last_fetch_at=null,config=config-'nextPollAt' where key in ('broken','gone')`.execute(t.systemDb);
     const all=await handlers.feeds!(ctx);
-    assert.equal(all.status,'failed');assert.equal(all.message,"The due feed couldn't be fetched; see Sources & feeds.");
+    assert.equal(all.status,'failed');assert.equal(all.message,"The due feed couldn't be fetched; see Sources → Feeds.");
   } finally {await teardownTestDb(t);}
 });

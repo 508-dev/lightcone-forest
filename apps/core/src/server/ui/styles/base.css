@@ -5,6 +5,9 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 
+/* The hidden attribute must win over component display rules (for example .btn's inline-flex). */
+[hidden] { display: none !important; }
+
 html {
   background: var(--desk);
   color: var(--ink);

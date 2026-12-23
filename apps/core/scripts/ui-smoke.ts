@@ -46,7 +46,7 @@ try {
     (${reader.workspaceId},${reader.userId},'Shared community gardens','Allotments, seed swaps and planting advice.','more',1.6,'new',
      ${JSON.stringify(['Seed swap draws a crowd','Allotment waiting lists grow','Neighbours plant a shared garden'].map((title,n)=>({id:`00000000-0000-4000-8000-00000000000${n}`,title,direction:'more',createdAt:'2026-11-19T09:00:00.000Z',origin:n===0?'left_out':'edition',private:false})))}::jsonb,
      '{1,0,0}',${['includes clicks from left out']}::text[],'interest-wording-v1')`.execute(t.systemDb);
-  // A failing feed for the Sources & feeds health screenshot. Nothing is fetched: Try again is never pressed.
+  // A failing feed for the Feeds health screenshot. Nothing is fetched: Try again is never pressed.
   const feed=(await sql<{id:string}>`insert into source(kind,platform,key,scope,owner_workspace_id,config) values('rss','rss','smoke-feed','personal',${reader.workspaceId},
     ${JSON.stringify({url:'https://feeds.example.test/repair.xml',title:'Repair café notes',consecutiveErrors:3,lastStatus:null,lastError:'timed out',
       lastPollAt:'2026-11-20T08:00:00Z',lastErrorAt:'2026-11-20T08:00:00Z',lastSuccessAt:'2026-11-18T08:00:00Z',nextPollAt:'2026-11-20T08:08:00Z'})}::jsonb) returning id`.execute(t.systemDb)).rows[0]!.id;

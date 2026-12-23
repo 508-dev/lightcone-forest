@@ -352,8 +352,9 @@ dialog::backdrop { background: rgb(0 0 0 / 0.6); overscroll-behavior: contain; }
 .specimen-top .nav { margin-inline: 0; }
 .spec__body > * { max-inline-size: 100%; }
 .badges { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-5); }
-.swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); gap: var(--s-3) var(--s-5); }
-.swatches li { display: flex; align-items: center; gap: var(--s-3); }
+.swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(16rem, 100%), 1fr)); gap: var(--s-3) var(--s-5); }
+.swatches li { display: flex; align-items: center; gap: var(--s-3); min-inline-size: 0; }
+.swatches li > span:last-child { min-inline-size: 0; overflow-wrap: anywhere; }
 .swatch { flex: none; inline-size: 2.5rem; block-size: 2.5rem; border: 1px solid var(--control-border); border-radius: var(--radius); }
 .swatch--paper { background: var(--paper); }
 .swatch--paper-2 { background: var(--paper-2); }

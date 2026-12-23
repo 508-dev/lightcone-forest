@@ -4,8 +4,8 @@
 
 /* Five destinations fit on one line without hiding the last one on phones. */
 @media (max-width: 40em) {
-  .nav { overflow-x: auto; }
-  .nav ul { inline-size: auto; justify-content: space-between; padding-inline: var(--gutter); }
+  .nav { overflow-x: visible; margin-inline: calc(var(--gutter) * -1); }
+  .nav ul { flex-wrap: wrap; inline-size: auto; justify-content: space-between; padding-inline: var(--gutter); }
   .nav a { padding-inline: 0.2rem; letter-spacing: 0.04em; }
 }
 .manage-index ul { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-4); }
@@ -38,7 +38,7 @@
 .manage-inline-form .field { flex: 1 1 18rem; max-inline-size: 28rem; }
 .manage-inline-form .field:has(input[type="date"], input[type="time"]) { flex: 0 1 12rem; max-inline-size: 12rem; }
 .manage-inline-form .field + button { margin-block-start: 0; }
-.source-opml__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: var(--s-5); }
+.source-opml__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr)); gap: var(--s-5); }
 .source-opml h3, .source-add-more h3 { font-size: var(--fs-h3); margin-block-end: var(--s-2); }
 .source-add-more h4 { font-family: var(--font-text); font-size: 1.0625rem; font-weight: 650; margin-block-end: var(--s-1); }
 .source-packs .manage-row__more-item { padding-block: var(--s-4); border-block-end: 1px solid var(--hairline); }
@@ -64,7 +64,7 @@
 #suspend form, #plan form { margin-block-start: var(--s-4); }
 #suspend .field + button, #plan .field + button, form[action="/admin/accounts"] .field + button { margin-block-start: var(--s-4); }
 
-/* Newsletter forwarding (inside Email newsletters on Sources & feeds). */
+/* Newsletter forwarding (inside Newsletters under Sources). */
 #forwarding > h3 { margin-block: var(--s-4) 0; }
 #forwarding > h4 { margin-block: var(--s-5) 0; }
 #forwarding .kv { margin-block-start: var(--s-4); }
@@ -83,10 +83,11 @@ main:has(> #chat) > :not(.page-title):not(.subnav),
 main:has(> #my-schedule) > :not(.page-title):not(.subnav) { max-inline-size: 48rem; }
 .manage-row--head { padding-block: var(--s-1); color: var(--muted); font-size: var(--fs-label); font-variant-caps: all-small-caps; letter-spacing: var(--tracking-caps); }
 .manage-row--head .manage-row__name { font-weight: 600; }
-.schedule-form { max-inline-size: 32rem; }
-.schedule-form .field { min-inline-size: 8rem; }
-.schedule-form .choice { min-block-size: var(--target-min); }
+.schedule-form { display: grid; grid-template-columns: minmax(0, 10.5rem) auto; align-items: end; justify-content: start; gap: var(--s-2) var(--s-3); max-inline-size: 24rem; }
+.schedule-form .choice { grid-column: 1 / -1; min-block-size: var(--target-min); }
+.schedule-form .field { min-inline-size: 0; margin: 0; }
 .schedule-form input[type="time"] { max-inline-size: 10.5rem; }
+.schedule-form button { justify-self: start; }
 .social-feeds { margin-block-start: var(--s-3); }
 .manage-proposal { padding-block: var(--s-4); border-block-end: 1px solid var(--hairline); }
 .manage-proposal > * + * { margin-block-start: var(--s-2); }
@@ -109,7 +110,7 @@ main.page--narrow:has(.confirm) .page-title { overflow-wrap: break-word; text-wr
 main.page--narrow .confirm { max-inline-size: 100%; }
 .confirm .kv > div { grid-template-columns: minmax(0, 8rem) minmax(0, 1fr); }
 .confirm .kv dd { overflow-wrap: anywhere; }
-.kv [data-copy] { justify-self: start; }
+.kv [data-copy] { justify-self: start; margin-inline-start: var(--s-2); }
 .rows__name--danger a { color: var(--err); }
 .account-identity { margin-block-end: var(--s-5); }
 .fieldset > .hint { margin-block-start: var(--s-3); }

@@ -44,14 +44,14 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       ${join(FEATURE_KEYS.map(key => {
         const overridden = view.environment.includes(key);
         const value = key === 'signup' ? view.values[key] : view.values[key] ? 'on' : 'off';
-        const options = key === 'signup' ? ['closed', 'waitlist', 'open'] : ['off', 'on'];
+        const options: Array<[string, string]> = key === 'signup' ? [['closed', 'Closed'], ['waitlist', 'Waitlist'], ['open', 'Open']] : [['off', 'Off'], ['on', 'On']];
         const hintIds = [
           ...(key === 'signup' ? ['signup-terms-hint'] : []),
           ...(key === 'signup' && !signupSettings.mailConfigured ? ['signup-mail-note'] : []),
           ...(overridden ? [`${key}-env-hint`] : []),
         ];
         return html`<div class="field"><label for="${key}">${labels[key]}</label><select id="${key}" name="${key}" ${invalid(key, flash.errors, hintIds)} ${overridden ? html`disabled` : html``}>
-          ${join(options.map(option => html`<option value="${option}" ${value === option ? html`selected` : html``}>${option}</option>`))}</select>
+          ${join(options.map(([option, text]) => html`<option value="${option}" ${value === option ? html`selected` : html``}>${text}</option>`))}</select>
           ${fieldError(key, flash.errors)}
           ${key === 'signup' && !signupSettings.mailConfigured ? html`<p class="hint" id="signup-mail-note">Mail is not set up, so signup and the waitlist can't be opened. Set up mail below first.</p>` : html``}
           ${key === 'signup' ? html`<p class="hint" id="signup-terms-hint">Terms and privacy links for the signup page are set from the environment (${TERMS_ENV}, ${PRIVACY_ENV}); leave both unset to hide the checkbox.</p>` : html``}

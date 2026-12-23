@@ -282,7 +282,7 @@ test('the Social signals settings fieldset validates, saves, resets and records 
   assert.equal(await getSetting(t.systemDb, s.workspaceId, 'social.mastodon'), false);
   assert.equal(await getSetting(t.systemDb, s.workspaceId, 'edition.summary_words'), 80);
   page = await s.browser.get(path);
-  assert.match(page, /Edition settings saved/);
+  assert.match(page, /Edition saved/);
   assert.match(page, /Match threshold/); assert.match(page, /0\.6 → 0\.55/);
   assert.match(page, /Use Mastodon/); assert.match(page, /true → false/);
 

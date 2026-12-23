@@ -30,7 +30,7 @@
   Times on the edition pages read like the date, "Friday 18 December 2026, 22:30 UTC", in 24-hour time in your zone.
 - Settings, sources and navigation redesign (#15): five top destinations (Today, Editions, Sources,
   Settings, Account); moved pages have their own URLs with second-level navigation and old URLs
-  redirect with 303. Settings → Delivery holds My schedule, editions by email and feed reader links.
+  redirect with 303. Settings → Delivery holds the schedule, editions by email and feed reader links.
   Sources leads with Add a feed, puts starter packs and OPML under Add more sources, and summarises
   feeds that need attention with their reasons. Management pages use compact rows, accessible forms
   with labels, tied hints/errors and an error summary, saved confirmations announced after redirect,
@@ -44,7 +44,7 @@
   The public site uses the same tokens and fonts. The only security-header change is
   `font-src 'self'`.
 - Newsletter forwarding (#23): a workspace can make a private forwarding address, rotate it (the
-  old one stops at the next RCPT) or turn it off, on Sources & feeds → Email newsletters, and send or
+  old one stops at the next RCPT) or turn it off, on Sources → Newsletters, and send or
   forward newsletters to it instead of connecting a mailbox. The hosted service receives them with its
   own inbound SMTP bridge (`bridges/inbound`, Python standard library; STARTTLS, size, connection and
   memory limits, one recipient per transaction, no relaying), which accepts only active addresses and
@@ -66,7 +66,7 @@
   and the HTML is dropped, keeping the text, when the whole item would pass 4 MiB (it already was above
   2 MB of HTML). Everything else, for ordinary messages, is byte for byte what it was; a regression test
   compares the shared parser with the old IMAP one.
-- Starter source packs (#21): Sources & feeds lists curated packs of public feeds (Tech news,
+- Starter source packs (#21): Sources → Feeds lists curated packs of public feeds (Tech news,
   Science, Open source, AI policy, Climate, Cybersecurity and World news). Adding a pack
   subscribes its feeds in folders, reuses shared sources, leaves feeds you already follow alone
   and respects feed quotas; removing it unsubscribes only unchanged feeds the pack added. Packs
@@ -89,7 +89,7 @@ left out and why.
 ### Sources
 
 - Feeds (RSS, Atom, JSON Feed), added one by one or imported from OPML, with folders as edition
-  sections and feed health on Sources & feeds.
+  sections and feed health on Sources → Feeds.
 - Hacker News: the day's front page with summarized discussions and verified quotes.
 - Newsletters from a mailbox folder over IMAP (TLS only).
 - Bluesky and Mastodon, as signals: who you follow shared or discussed a story, their reactions,

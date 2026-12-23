@@ -295,7 +295,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       const used = entry.limit === null
         ? `${entry.used} used ${entry.daily ? 'today' : 'now'} · No limit on this plan`
         : `${entry.used} of ${entry.limit} used ${entry.daily ? 'today' : 'now'}`;
-      return html`<tr><th scope="row">${entry.label}</th><td data-label="Used">${used}</td><td data-label="Resets">${entry.daily ? 'Daily' : 'Not daily'}</td></tr>`;
+      return html`<tr><th scope="row">${entry.label}</th><td data-label="Used">${used}</td><td data-label="Resets">${entry.daily ? 'Resets daily' : 'No daily reset'}</td></tr>`;
     });
     const runRows = view.runs.map(run => html`<tr>
       <td data-label="Date">${localTime(run.created_at, 'UTC')}</td><td data-label="Status">${run.status}</td><td data-label="Steps">${run.steps.length ? run.steps.join(', ') : '—'}</td>

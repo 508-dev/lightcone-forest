@@ -10,6 +10,7 @@ import { readConfig } from '../src/config.ts';
 import { Browser } from './ui-helpers.ts';
 import { csrfToken } from '../src/server/ui/protection.ts';
 import { features } from '../src/instance/features.ts';
+import { addFeed } from '../src/feeds/admin.ts';
 
 let t: TestDb;
 before(async () => { t = await setupTestDb(); });
@@ -108,4 +109,49 @@ test('legacy POST endpoints keep working after the moves', async () => {
   const schedule = await reader.browser.post('/settings/my-schedule', { enabled: '1', time: '06:30' }, reader.csrf);
   assert.equal(schedule.status, 303);
   assert.equal(schedule.headers.get('location'), '/settings/delivery#my-schedule');
+});
+
+test('every reachable sub-page and confirmation marks its top destination and sub-page', async () => {
+  await sql`insert into instance_setting(key,value) values ('feature.reader_schedules','true'::jsonb), ('feature.quotas','true'::jsonb)
+    on conflict (key) do update set value=excluded.value`.execute(t.systemDb);
+  const reader = await account('Nav walk reader');
+  const sourceId = await addFeed(t.systemDb, reader.workspaceId, 'https://nav.example.test/feed', { title: 'Walk feed' });
+  const feedId = (await sql<{ id: string }>`select id from subscription where workspace_id=${reader.workspaceId} and source_id=${sourceId}`.execute(t.systemDb)).rows[0]!.id;
+  const devicePage = await reader.browser.post('/sources/devices', { name: 'Walk device' }, reader.csrf);
+  assert.equal(devicePage.status, 200);
+  const deviceId = (await sql<{ id: string }>`select id from api_token where workspace_id=${reader.workspaceId} and name='Walk device'`.execute(t.systemDb)).rows[0]!.id;
+  const readerPage = await reader.browser.post('/settings/delivery/feed-reader', { name: 'Walk reader' }, reader.csrf);
+  assert.equal(readerPage.status, 200);
+  const readerId = (await sql<{ id: string }>`select id from api_token where workspace_id=${reader.workspaceId} and name='Walk reader'`.execute(t.systemDb)).rows[0]!.id;
+  const cases: Array<[string, string, string | null]> = [
+    ['/sources', 'Sources', 'Feeds'],
+    ['/sources/social', 'Sources', 'Social'],
+    ['/sources/newsletters', 'Sources', 'Newsletters'],
+    ['/sources/devices', 'Sources', 'Devices'],
+    [`/sources/${feedId}/unsubscribe`, 'Sources', null],
+    [`/devices/${deviceId}/revoke`, 'Sources', null],
+    [`/feed-reader/${readerId}/revoke`, 'Settings', null],
+    ['/settings', 'Settings', null],
+    ['/settings/edition', 'Settings', 'Edition'],
+    ['/settings/interests', 'Settings', 'Interests'],
+    ['/settings/delivery', 'Settings', 'Delivery'],
+    ['/settings/usage', 'Settings', 'Usage'],
+    ['/account', 'Account', null],
+    ['/settings/account/delete', 'Account', null],
+  ];
+  for (const [path, destination, subPage] of cases) {
+    const response = await reader.browser.request(path);
+    assert.equal(response.status, 200, path);
+    const d = doc(await response.text());
+    assert.deepEqual([...d.querySelectorAll('nav[aria-label="Main"] [aria-current="page"]')].map(a => a.textContent), [destination], path);
+    assert.equal(d.querySelectorAll('nav[aria-label="Main"] [aria-current="page"]').length, 1, path);
+    if (subPage) assert.deepEqual([...d.querySelectorAll('nav[aria-label="Settings"] [aria-current="page"], nav[aria-label="Sources"] [aria-current="page"]')].map(a => a.textContent), [subPage], path);
+  }
+  const admin = await account('Nav walk admin', true);
+  for (const path of ['/settings/models', '/settings/schedule', '/settings/instance', '/admin', '/admin/accounts', '/admin/waitlist', '/admin/components']) {
+    const response = await admin.browser.request(path);
+    assert.equal(response.status, 200, path);
+    const d = doc(await response.text());
+    assert.deepEqual([...d.querySelectorAll('nav[aria-label="Main"] [aria-current="page"]')].map(a => a.textContent), ['Settings'], path);
+  }
 });
