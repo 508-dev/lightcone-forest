@@ -11,7 +11,6 @@ import { getSetting, loadEditionSettings } from '../../edition/settings.ts';
 import { exportOpml } from '../../feeds/opml.ts';
 import { isPersonalFeed, type FeedConfig } from '../../feeds/detect.ts';
 import { maskFeedUrl } from '../../feeds/discover.ts';
-import { httpUrl } from '../../feeds/sanitize.ts';
 import { authorizeFeed } from './system-actions.ts';
 import { AddressLimiter, clientAddress } from './protection.ts';
 import { QuotaError } from '../../quotas.ts';
@@ -46,9 +45,7 @@ function folderInput(id: string, value: string, folders: string[], errors?: Reco
 }
 function sourceTitle(row: SourceRow): Html {
   const title = row.config.title || (row.platform==='reddit' ? 'Reddit' : row.platform==='email' ? 'Newsletters' : 'Hacker News');
-  const url = httpUrl(row.config.siteUrl ?? '');
-  // A secret-looking site URL is not a safe navigation target to expose.
-  return url && !isPersonalFeed(url) ? html`<a href="${url}" rel="noreferrer">${title}</a>` : html`${title}`;
+  return html`${title}`;
 }
 /** A feed's health in plain words: last success, failures in a row, the last error and the next retry. */
 export function feedHealth(config: FeedConfig, timezone: string): Html {
