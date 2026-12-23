@@ -19,11 +19,12 @@ import { socialRoutes } from './social.ts';
 import { UiForbidden, UiNotFound } from './system-actions.ts';
 import { modelsRoutes } from './models.ts';
 import { scheduleRoutes } from './schedule.ts';
+import { deliveryRoutes } from './delivery.ts';
 import { instanceRoutes } from './instance.ts';
 import { usageRoutes } from './usage.ts';
 import { consoleRoutes } from './console.ts';
 import { componentsRoutes } from './components-page.ts';
-import { html, page, notices, callout, invalid, fieldError, withRequestPath, settingsSubnav } from './html.ts';
+import { html, page, notices, callout, invalid, fieldError, withRequestPath } from './html.ts';
 import { fonts, IMMUTABLE_CACHE, stylesheet, stylesheetEtag, stylesheetVersion } from './assets.ts';
 import { setupPages } from './setup.ts';
 import { publicSignupRoutes } from './signup.ts';
@@ -144,13 +145,12 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
   app.get('/settings', async c => {
     const session = c.get('session');
     const usage = await ctx.actions.usageView(session);
-    const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
-    return c.html(page('Settings', html`${settingsSubnav(session, 'settings', { readerSchedules, usage: !!usage })}
+    return c.html(page('Settings', html`
       <p>Choose what you want to change.</p>
       <ul class="rows manage-settings">
         <li><span class="rows__name"><a href="/settings/edition">Edition</a></span><span class="rows__facts">Appearance, sections and ranking</span></li>
         <li><span class="rows__name"><a href="/settings/interests">Interests</a></span><span class="rows__facts">Review the topics that guide your edition</span></li>
-        ${readerSchedules ? html`<li><span class="rows__name"><a href="/settings/my-schedule">My schedule</a></span><span class="rows__facts">When to make your edition</span></li>` : html``}
+        <li><span class="rows__name"><a href="/settings/delivery">Delivery</a></span><span class="rows__facts">My schedule, editions by email and feed reader</span></li>
         ${usage ? html`<li><span class="rows__name"><a href="/settings/usage">Usage</a></span><span class="rows__facts">Your plan and limits</span></li>` : html``}
         ${session.isAdmin ? html`<li><span class="rows__name"><a href="/settings/models">Models</a></span><span class="rows__facts">Model endpoints and usage</span></li>
         <li><span class="rows__name"><a href="/settings/schedule">Schedule</a></span><span class="rows__facts">Instance scheduling</span></li>
@@ -189,6 +189,7 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
   settingsRoutes(app,ctx);
   modelsRoutes(app,ctx);
   scheduleRoutes(app,ctx);
+  deliveryRoutes(app,ctx);
   instanceRoutes(app,ctx);
   usageRoutes(app,ctx);
   consoleRoutes(app,ctx);

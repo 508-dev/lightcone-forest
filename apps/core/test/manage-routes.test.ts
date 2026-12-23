@@ -9,6 +9,7 @@ import { withSystem } from '../src/db/scope.ts';
 import { readConfig } from '../src/config.ts';
 import { Browser } from './ui-helpers.ts';
 import { csrfToken } from '../src/server/ui/protection.ts';
+import { features } from '../src/instance/features.ts';
 
 let t: TestDb;
 before(async () => { t = await setupTestDb(); });
@@ -35,7 +36,9 @@ test('old Sources URLs redirect to their new homes and the second-level navigati
     ['/devices', '/sources/devices'],
     ['/social', '/sources/social'],
     ['/newsletters', '/sources/newsletters'],
-    ['/feed-reader', '/sources/feed-reader'],
+    ['/feed-reader', '/settings/delivery#feed-reader'],
+    ['/sources/feed-reader', '/settings/delivery#feed-reader'],
+    ['/settings/my-schedule', '/settings/delivery#my-schedule'],
   ] as const) {
     const response = await reader.browser.request(from);
     assert.equal(response.status, 303, from);
@@ -46,7 +49,6 @@ test('old Sources URLs redirect to their new homes and the second-level navigati
     ['/sources/social', 'Social'],
     ['/sources/newsletters', 'Newsletters'],
     ['/sources/devices', 'Devices'],
-    ['/sources/feed-reader', 'Feed reader'],
   ] as const) {
     const d = doc(await reader.browser.get(path));
     assert.deepEqual([...d.querySelectorAll('nav[aria-label="Sources"] [aria-current="page"]')].map(a => a.textContent), [label], path);
@@ -55,7 +57,7 @@ test('old Sources URLs redirect to their new homes and the second-level navigati
   for (const [path, label] of [
     ['/settings/edition', 'Edition'],
     ['/settings/interests', 'Interests'],
-    ['/settings/my-schedule', 'My schedule'],
+    ['/settings/delivery', 'Delivery'],
   ] as const) {
     const d = doc(await reader.browser.get(path));
     assert.deepEqual([...d.querySelectorAll('nav[aria-label="Settings"] [aria-current="page"]')].map(a => a.textContent), [label], path);
@@ -66,6 +68,7 @@ test('old Sources URLs redirect to their new homes and the second-level navigati
 test('hosted mode hides model settings from readers and keeps them for the instance admin', async () => {
   await sql`insert into instance_setting(key,value) values ('feature.billing','true'::jsonb), ('feature.quotas','true'::jsonb)
     on conflict (key) do update set value=excluded.value`.execute(t.systemDb);
+  assert.deepEqual(await features(t.systemDb).then(f => ({ billing: f.values.billing, quotas: f.values.quotas })), { billing: true, quotas: true });
   const reader = await account('Hosted reader');
   const admin = await account('Hosted admin', true);
   assert.equal((await reader.browser.request('/settings/models')).status, 403);
@@ -75,8 +78,11 @@ test('hosted mode hides model settings from readers and keeps them for the insta
   assert.doesNotMatch(settings, /href="\/settings\/models"/);
   assert.doesNotMatch(settings, /Model endpoints/);
   const main = doc(settings);
-  assert.deepEqual([...main.querySelectorAll('nav[aria-label="Settings"] a')].map(a => a.textContent), ['Edition', 'Interests', 'My schedule', 'Usage']);
-  for (const path of ['/sources', '/sources/social', '/sources/newsletters', '/sources/devices', '/sources/feed-reader', '/today']) {
+  assert.equal(main.querySelector('nav[aria-label="Settings"]'), null, 'the Settings index does not repeat the sub-navigation');
+  assert.deepEqual([...main.querySelectorAll('.manage-settings a')].map(a => a.textContent), ['Edition', 'Interests', 'Delivery', 'Usage']);
+  const edition = doc(await reader.browser.get('/settings/edition'));
+  assert.deepEqual([...edition.querySelectorAll('nav[aria-label="Settings"] a')].map(a => a.textContent), ['Edition', 'Interests', 'Delivery', 'Usage']);
+  for (const path of ['/sources', '/sources/social', '/sources/newsletters', '/sources/devices', '/settings/delivery', '/today']) {
     assert.doesNotMatch(await reader.browser.get(path), /href="\/settings\/models"/, path);
   }
   assert.equal((await reader.browser.post('/settings/models', { endpoint: 'chat', base_url: 'https://example.test/v1', model: 'x', action: 'save' }, reader.csrf)).status, 403);

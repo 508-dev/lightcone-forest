@@ -240,11 +240,10 @@ describe('demo seed (#8)', () => {
         '/sources',
         '/settings/edition',
         '/settings/interests',
-        '/settings/my-schedule',
+        '/settings/delivery',
         '/sources/social',
         '/sources/newsletters',
         '/sources/devices',
-        '/sources/feed-reader',
         '/account',
       ]) {
         const res = await reader.request(path);
@@ -254,7 +253,7 @@ describe('demo seed (#8)', () => {
           assert.match(body, /href="\/f\/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?"/, 'web reader should rewrite matching feedback links to relative paths');
           assert.ok(!body.includes('127.0.0.1:47801/f/'), 'web reader must not leak 47801 feedback links');
         }
-        if (path === '/settings/my-schedule') {
+        if (path === '/settings/delivery') {
           const body = await res.text();
           assert.match(body, /Make the edition every day/);
           assert.match(body, /value="06:30"/);

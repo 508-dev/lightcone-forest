@@ -34,8 +34,8 @@ test('every management form field has a label and every hint and error is tied t
   await sql`insert into instance_setting(key,value) values ('feature.reader_schedules','true'::jsonb)
     on conflict (key) do update set value=excluded.value`.execute(t.systemDb);
   const reader = await signedIn(t, 'Manage forms reader', { jobsEnabled: false });
-  for (const path of ['/sources', '/sources/social', '/sources/newsletters', '/sources/devices', '/sources/feed-reader',
-    '/settings', '/settings/edition', '/settings/interests', '/settings/my-schedule', '/account', '/settings/account/delete']) {
+  for (const path of ['/sources', '/sources/social', '/sources/newsletters', '/sources/devices',
+    '/settings', '/settings/edition', '/settings/interests', '/settings/delivery', '/account', '/settings/account/delete']) {
     assertFormsAndHints(await reader.browser.get(path), path);
   }
   await sql`update app_user set is_admin=true where id=${reader.userId}`.execute(t.systemDb);
@@ -48,15 +48,15 @@ test('a saved confirmation is announced through the live region, and several err
   await sql`insert into instance_setting(key,value) values ('feature.reader_schedules','true'::jsonb)
     on conflict (key) do update set value=excluded.value`.execute(t.systemDb);
   const reader = await signedIn(t, 'Manage live region', { jobsEnabled: false });
-  const saved = await reader.browser.post('/settings/my-schedule', { enabled: '1', time: '06:30' }, reader.csrf);
+  const saved = await reader.browser.post('/settings/delivery/schedule', { enabled: '1', time: '06:30' }, reader.csrf);
   assert.equal(saved.status, 303);
-  const afterSave = new JSDOM(await reader.browser.get('/settings/my-schedule')).window.document;
+  const afterSave = new JSDOM(await reader.browser.get('/settings/delivery')).window.document;
   assert.match(afterSave.querySelector('#live-status')!.textContent ?? '', /Schedule saved/);
   assert.match(afterSave.querySelector('.notice--ok')?.textContent ?? '', /Schedule saved/);
 
-  const bad = await reader.browser.post('/settings/my-schedule', { enabled: '1', time: '25:99' }, reader.csrf);
+  const bad = await reader.browser.post('/settings/delivery/schedule', { enabled: '1', time: '25:99' }, reader.csrf);
   assert.equal(bad.status, 303);
-  const afterError = new JSDOM(await reader.browser.get('/settings/my-schedule')).window.document;
+  const afterError = new JSDOM(await reader.browser.get('/settings/delivery')).window.document;
   assert.equal(afterError.querySelector('#time-error')?.textContent, 'Enter a time such as 06:00.');
   assert.equal(afterError.querySelector('#time')?.getAttribute('aria-invalid'), 'true');
   assert.match(afterError.querySelector('#time')?.getAttribute('aria-describedby') ?? '', /\btime-error\b/);
