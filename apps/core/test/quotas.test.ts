@@ -672,11 +672,11 @@ test('Settings → Usage shows limits, usage and reset; Today notices at 80%; In
         'Captured items today', 'Model tokens today', 'Manual editions today']) assert.ok(words.includes(label), label);
       assert.match(words, /Pacific\/Kiritimati/);
       assert.match(words, /Daily limits reset/);
-      const resetCells = [...dom.window.document.querySelectorAll('#usage tbody tr')].map(tr => tr.children[2]?.textContent);
+      const resetCells = [...dom.window.document.querySelectorAll('#usage > li')].map(li => li.querySelector('.manage-row__actions')?.textContent);
       assert.equal(resetCells.filter(cell => cell === 'Daily').length, 5, 'daily rows share the reset note at the top');
       assert.deepEqual(resetCells.filter(cell => cell === 'Not daily').length, 2);
       assert.ok(dom.window.document.querySelector('#usage'));
-      assert.ok(dom.window.document.querySelector('table.table#usage'));
+      assert.ok(dom.window.document.querySelector('ul.manage-list#usage'));
     } finally { dom.window.close(); }
     // Put captures at 4 of 5 (80%): Today shows a calm notice and a Usage link.
     const source = (await sql<{id:string}>`insert into source(kind,platform,key,scope,owner_workspace_id)
