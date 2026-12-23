@@ -1,5 +1,16 @@
 export type ColorScheme = 'light' | 'dark';
-export type DemoAccountKey = 'anon' | 'reader' | 'fresh' | 'sourced' | 'unverified' | 'partial' | 'running' | 'failed' | 'admin';
+export type DemoAccountKey =
+  | 'anon'
+  | 'reader'
+  | 'fresh'
+  | 'sourced'
+  | 'unverified'
+  | 'partial'
+  | 'stale'
+  | 'running'
+  | 'failed'
+  | 'stopped'
+  | 'admin';
 
 export const DEFAULT_WIDTHS: readonly number[] = [360, 768, 1280];
 export const DEFAULT_SCHEMES: readonly ColorScheme[] = ['light', 'dark'];
@@ -13,10 +24,13 @@ export interface DynamicRoutes {
   whyHref: string;
   feedbackPath: string;
   runningRunProgressPath: string;
+  doneRunProgressPath: string;
+  failedRunProgressPath: string;
   sourceUnsubscribePath: string;
   socialDisconnectPath: string;
   deviceRevokePath: string;
   feedReaderRevokePath: string;
+  setupFirstRunPath: string;
   setupInvitePath: string;
   signupInvitePath: string;
   resetPath: string;
@@ -40,6 +54,8 @@ export interface ScreenshotTarget {
   resolvePath: (routes: DynamicRoutes) => string;
   /** Also capture this target in the JavaScript-off pass. */
   jsOff?: boolean;
+  /** Captured against a fresh empty database before demo seeding (e.g. `/setup`). */
+  preSeed?: boolean;
   /** Optional browser expression evaluated after navigation (JS-on pass only) to open a UI state. */
   prepareJs?: string;
   /** Skip the in-page audit for this state (a page shown with its stylesheet removed breaks the layout rules on purpose). */
@@ -60,6 +76,15 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     account: 'anon',
     label: 'Sign in',
     resolvePath: () => '/login',
+  },
+  {
+    page: 'setup',
+    state: 'first-run',
+    route: '/setup',
+    account: 'anon',
+    label: 'First run — step 1: create workspace & admin account',
+    resolvePath: (r) => r.setupFirstRunPath,
+    preSeed: true,
   },
   {
     page: 'setup',
@@ -120,6 +145,14 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
   },
   {
     page: 'today',
+    state: 'stale',
+    route: '/today',
+    account: 'stale',
+    label: 'Today — stale earlier edition (today not built yet)',
+    resolvePath: () => '/today',
+  },
+  {
+    page: 'today',
     state: 'never-run',
     route: '/today',
     account: 'fresh',
@@ -147,15 +180,32 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     state: 'running',
     route: '/today',
     account: 'running',
-    label: 'Today — run in progress',
+    label: 'Today — run in progress (with earlier edition)',
     resolvePath: () => '/today',
+    jsOff: true,
   },
   {
     page: 'today',
     state: 'failed',
     route: '/today',
     account: 'failed',
-    label: 'Today — failed enrichment step',
+    label: 'Today — failed enrichment step (reader, with earlier edition)',
+    resolvePath: () => '/today',
+  },
+  {
+    page: 'today',
+    state: 'failed-admin',
+    route: '/today',
+    account: 'admin',
+    label: 'Today — failed step (admin)',
+    resolvePath: () => '/today',
+  },
+  {
+    page: 'today',
+    state: 'stopped',
+    route: '/today',
+    account: 'stopped',
+    label: 'Today — stopped (cancelled) run with earlier edition',
     resolvePath: () => '/today',
   },
   {
@@ -171,7 +221,15 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     state: 'sources',
     route: '/start/sources',
     account: 'admin',
-    label: 'First run — step 3: add sources',
+    label: 'First run — step 3: add sources (admin)',
+    resolvePath: () => '/start/sources',
+  },
+  {
+    page: 'first-run',
+    state: 'reader-sources',
+    route: '/start/sources',
+    account: 'fresh',
+    label: 'First run — step 2: add sources (reader)',
     resolvePath: () => '/start/sources',
   },
   {
@@ -179,7 +237,15 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     state: 'schedule',
     route: '/start/schedule',
     account: 'admin',
-    label: 'First run — step 4: set schedule',
+    label: 'First run — step 4: set schedule (admin)',
+    resolvePath: () => '/start/schedule',
+  },
+  {
+    page: 'first-run',
+    state: 'reader-schedule',
+    route: '/start/schedule',
+    account: 'fresh',
+    label: 'First run — step 3: set schedule (reader)',
     resolvePath: () => '/start/schedule',
   },
   {
@@ -187,7 +253,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     state: 'first-edition',
     route: '/start/first-edition',
     account: 'sourced',
-    label: 'First run — final step: make first edition',
+    label: 'First run — final step: make first edition (reader)',
     resolvePath: () => '/start/first-edition',
   },
   {
@@ -195,8 +261,24 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     state: 'running',
     route: '/runs/:id/progress',
     account: 'running',
-    label: 'Run progress (standalone fragment)',
+    label: 'Run progress (running fragment)',
     resolvePath: (r) => r.runningRunProgressPath,
+  },
+  {
+    page: 'run-progress',
+    state: 'done',
+    route: '/runs/:id/progress',
+    account: 'reader',
+    label: 'Run progress (finished ready hero)',
+    resolvePath: (r) => r.doneRunProgressPath,
+  },
+  {
+    page: 'run-progress',
+    state: 'failed',
+    route: '/runs/:id/progress',
+    account: 'failed',
+    label: 'Run progress (finished failed hero)',
+    resolvePath: (r) => r.failedRunProgressPath,
   },
   {
     page: 'editions',
@@ -603,7 +685,6 @@ export const EXCLUDED_ROUTES: Readonly<Record<string, string>> = {
   '/sources/export-opml': 'OPML file download attachment, not an HTML UI page.',
   '/settings/interests/export': 'JSON filter file download attachment, not an HTML UI page.',
   '/settings/export': 'ZIP export download attachment, not an HTML UI page.',
-  '/setup': 'First-run setup is closed (404) once any account exists; /setup/:token covers password setup on a seeded instance.',
   '/sources/add': 'Transient feed-discovery draft page that redirects to /sources without a live external fetch.',
   '/sources/import': 'Transient post-upload OPML import results page that requires a prior POST upload.',
   '/social/:id/lists': 'Queries a live Bluesky or Mastodon API endpoint, which is blocked in the offline harness.',
