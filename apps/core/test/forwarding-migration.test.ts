@@ -1,4 +1,4 @@
-// The 0041 forwarding migration must add its tables to an existing 0039 database with rows, keep every
+// The 0041 forwarding migration must add its tables to an existing 0040 database (signup tables included) with rows, keep every
 // existing row intact, force row-level security on the new tables, and work for a workspace that
 // already has newsletters (an IMAP connection, its source and items).
 import { test } from 'node:test';
@@ -37,7 +37,7 @@ test('0041 migrates a database with rows, adds the forwarding tables with forced
     const config = { ...base.db, database: name };
     ownerPool = createPool(config, config.owner);
     const owner = createKysely(ownerPool);
-    await migrateTo(owner, '0039_mail');
+    await migrateTo(owner, '0040_signup');
     assert.equal((await scratch.query(`select to_regclass('lf.forwarding_address') as t`)).rows[0].t, null, 'not there before');
 
     // Realistic rows from before: two workspaces, a newsletter connection with its source and an item, a mail record.
@@ -57,15 +57,35 @@ test('0041 migrates a database with rows, adds the forwarding tables with forced
     await scratch.query(`insert into lf.item(source_id,source_platform,source_item_id,type,title,content_text,owner_workspace_id)
       values ($1,'email','existing-issue','article','Existing issue','Words',$2)`, [mailSource, workspaces[0]]);
     await scratch.query(`insert into lf.mail_send(workspace_id,user_id,recipient,kind,status) values ($1,$2,'reader@example.test','test','sent')`, [workspaces[0], users[0]]);
+    // And what signup (0040) added: a verified and a self-registered login, a waitlist entry with its token,
+    // a cap-hit counter, a signup request and the admin action that records an invitation.
+    await scratch.query(`insert into lf.login_identity(user_id,email,normalized_email,password_hash,password_changed_at,email_verified_at,self_registered)
+      values ($1,'reader@example.test','reader@example.test','scrypt$17$8$1$00$00',now(),'2025-01-02T03:04:05Z',false)`, [users[0]]);
+    await scratch.query(`insert into lf.login_identity(user_id,email,normalized_email,password_hash,password_changed_at,self_registered)
+      values ($1,'plain@example.test','plain@example.test','scrypt$17$8$1$00$00',now(),true)`, [users[1]]);
+    const waiting = (await scratch.query(`insert into lf.waitlist_entry(email,removal_nonce,removal_token_hash)
+      values ('waiting@example.test',gen_random_uuid(),$1) returning id`, ['a'.repeat(64)])).rows[0].id as string;
+    await scratch.query(`insert into lf.setup_token(waitlist_entry_id,token_hash,purpose,expires_at)
+      values ($1,$2,'waitlist_confirm',now()+interval '7 days')`, [waiting, 'b'.repeat(64)]);
+    await scratch.query(`insert into lf.limit_hit(kind) values ('signup')`);
+    await scratch.query(`insert into lf.signup_request(kind,email) values ('waitlist-join','waiting@example.test')`);
+    await scratch.query(`insert into lf.admin_action(source,action,detail) values ('console','waitlist_invite','{}'::jsonb)`);
     const count = async () => (await scratch!.query(`select
       (select count(*)::int from lf.workspace) as workspaces, (select count(*)::int from lf.app_user) as users,
       (select count(*)::int from lf.source) as sources, (select count(*)::int from lf.item) as items,
-      (select count(*)::int from lf.newsletter_connection) as connections, (select count(*)::int from lf.mail_send) as mail`)).rows[0];
+      (select count(*)::int from lf.newsletter_connection) as connections, (select count(*)::int from lf.mail_send) as mail,
+      (select count(*)::int from lf.login_identity) as logins, (select count(*)::int from lf.waitlist_entry) as waitlist,
+      (select count(*)::int from lf.setup_token) as tokens, (select count(*)::int from lf.limit_hit) as limit_hits,
+      (select count(*)::int from lf.signup_request) as signup_requests, (select count(*)::int from lf.admin_action) as admin_actions`)).rows[0];
     const before = await count();
 
     await migrate(owner);
 
     assert.deepEqual(await count(), before, 'existing rows are untouched');
+    assert.equal((await scratch.query(`select to_regclass('lf.signup_request') as t`)).rows[0].t, 'signup_request', 'the signup tables are still there');
+    const ran = (await scratch.query(`select name from kysely_migration order by name`)).rows.map(r => r.name as string);
+    assert.ok(ran.indexOf('0041_forwarding') > ran.indexOf('0040_signup'), '0041 ran after 0040');
+    assert.equal(ran[ran.length - 1], '0041_forwarding');
     for (const table of ['forwarding_address', 'forwarding_message']) {
       const row: { relrowsecurity: boolean; relforcerowsecurity: boolean } = (await scratch.query(`select relrowsecurity, relforcerowsecurity from pg_class where oid = $1::regclass`, [`lf.${table}`])).rows[0];
       assert.deepEqual([row.relrowsecurity, row.relforcerowsecurity], [true, true], `${table} forces RLS`);
