@@ -20,11 +20,10 @@ export interface FakeSmtpOptions {
   tlsCert?: string | Buffer;
   username?: string;
   password?: string;
+  hangGreeting?: boolean;
 }
 
 type Reply = number | 'drop';
-
-const PORTS = [47813, 47812, 47811];
 
 function decodeQuotedPrintable(body: string): string {
   const withoutSoftBreak = body.replace(/=\r?\n/g, '');
@@ -107,8 +106,10 @@ export class FakeSmtp {
   rcptReplies: Reply[] = [];
   dataReplies: Reply[] = [];
   mailReplies: Reply[] = [];
+  bodyReplies: Reply[] = [];
   private readonly options: FakeSmtpOptions;
   private server: net.Server | tls.Server | undefined;
+  private readonly sockets = new Set<net.Socket>();
   port = 0;
 
   constructor(options: FakeSmtpOptions = {}) { this.options = options; }
@@ -123,34 +124,31 @@ export class FakeSmtp {
     } else {
       this.server = net.createServer(handler);
     }
-    for (const port of PORTS) {
-      try {
-        await new Promise<void>((resolve, reject) => {
-          const onError = (error: Error) => reject(error);
-          this.server!.once('error', onError);
-          this.server!.listen(port, '127.0.0.1', () => {
-            this.server!.off('error', onError);
-            resolve();
-          });
-        });
-        this.port = port;
-        return port;
-      } catch {
-        // Try the next allowed loopback port.
-      }
-    }
-    throw new Error('No fake SMTP port from 47811 to 47813 was available.');
+    await new Promise<void>((resolve, reject) => {
+      const onError = (error: Error) => reject(error);
+      this.server!.once('error', onError);
+      this.server!.listen(0, '127.0.0.1', () => {
+        this.server!.off('error', onError);
+        resolve();
+      });
+    });
+    this.port = (this.server!.address() as net.AddressInfo).port;
+    return this.port;
   }
 
   async close(): Promise<void> {
     if (!this.server) return;
     const server = this.server;
     this.server = undefined;
+    for (const socket of this.sockets) socket.destroy();
+    this.sockets.clear();
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 
   private attach(socket: net.Socket, encrypted: boolean): void {
     this.connections++;
+    this.sockets.add(socket);
+    socket.on('close', () => { this.sockets.delete(socket); });
     const state = {
       socket,
       encrypted,
@@ -176,6 +174,9 @@ export class FakeSmtp {
         authenticated: state.authenticated, encrypted: state.encrypted,
       });
       state.mode = 'command'; state.dataLines = []; state.mailFrom = ''; state.rcptTo = [];
+      const reply = this.bodyReplies.shift();
+      if (reply === 'drop') { state.socket.destroy(); return; }
+      if (reply && reply >= 300) { write(`${reply} Message refused`); return; }
       write(`250 2.0.0 Ok: queued as ${this.messages.length}`);
     };
 
@@ -219,6 +220,8 @@ export class FakeSmtp {
         plainSocket.removeAllListeners();
         const secureContext = tls.createSecureContext({ key: this.options.tlsKey, cert: this.options.tlsCert });
         const secureSocket = new tls.TLSSocket(plainSocket, { isServer: true, secureContext });
+        this.sockets.add(secureSocket);
+        secureSocket.on('close', () => { this.sockets.delete(secureSocket); });
         state.socket = secureSocket;
         state.encrypted = true;
         state.buffer = '';
@@ -276,8 +279,7 @@ export class FakeSmtp {
     };
 
     this.listenOn(state, socket, handleLine);
-    if (encrypted) write('220 fake.example.test ESMTP');
-    else write('220 fake.example.test ESMTP');
+    if (!this.options.hangGreeting) write('220 fake.example.test ESMTP');
   }
 
   private listenOn(state: { socket: net.Socket; buffer: string }, socket: net.Socket, handleLine: (line: string) => void): void {

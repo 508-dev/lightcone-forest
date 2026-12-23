@@ -14,9 +14,11 @@ export async function up(db: Kysely<Database>): Promise<void> {
     id uuid primary key default gen_random_uuid(),
     workspace_id uuid references workspace(id) on delete cascade,
     user_id uuid references app_user(id) on delete cascade,
+    token_id uuid references setup_token(id) on delete set null,
     recipient text not null check (length(recipient) between 3 and 320 and recipient = lower(recipient)),
+    rate_key text generated always as (regexp_replace(recipient, '^([^@+]+)\\+[^@]*@', '\\1@')) stored,
     kind text not null check (kind ~ '^[a-z][a-z0-9_-]{0,39}$'),
-    status text not null default 'queued' check (status in ('queued', 'sent', 'failed')),
+    status text not null default 'queued' check (status in ('queued', 'sending', 'sent', 'failed', 'unknown')),
     attempts integer not null default 0 check (attempts >= 0),
     error_code text check (error_code is null or error_code ~ '^[a-z0-9-]{1,64}$'),
     created_at timestamptz not null default now(),
@@ -24,7 +26,8 @@ export async function up(db: Kysely<Database>): Promise<void> {
     sent_at timestamptz
   )`.execute(db);
   await sql`create index mail_send_created_idx on mail_send (created_at desc)`.execute(db);
-  await sql`create index mail_send_rate_idx on mail_send (recipient, kind, created_at desc)`.execute(db);
+  await sql`create index mail_send_rate_idx on mail_send (rate_key, kind, created_at desc)`.execute(db);
+  await sql`create index mail_send_kind_rate_idx on mail_send (kind, created_at desc)`.execute(db);
   await sql`create index mail_send_user_idx on mail_send (user_id) where user_id is not null`.execute(db);
   await sql`create index mail_send_workspace_idx on mail_send (workspace_id) where workspace_id is not null`.execute(db);
   await sql`revoke all on mail_send from public, lf_app`.execute(db);

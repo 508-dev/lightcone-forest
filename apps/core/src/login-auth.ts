@@ -187,11 +187,21 @@ export async function inviteUser(db: Kysely<Database>, workspace: string, email:
   return issueSetupToken(db, userId, 'setup');
 }
 
-export async function issueSetupToken(db: Kysely<Database>, userId: string, purpose: 'setup' | 'reset'): Promise<string> {
-  const token = randomToken();
-  await sql`update setup_token set used_at=now() where user_id=${userId} and used_at is null`.execute(db);
-  await sql`insert into setup_token(user_id,token_hash,purpose) values (${userId},${hashToken(token)},${purpose})`.execute(db);
-  return token;
+export async function createSetupToken(db: Kysely<Database>, userId: string, purpose: 'setup' | 'reset',
+  options: { revokeOthers?: boolean; token?: string } = {}): Promise<{ id: string; token: string }> {
+  const token = options.token ?? randomToken();
+  const existing = (await sql<{ id: string }>`select id from setup_token where token_hash=${hashToken(token)}`.execute(db)).rows[0];
+  if (existing) return { id: existing.id, token };
+  if (options.revokeOthers !== false) {
+    await sql`update setup_token set used_at=now() where user_id=${userId} and used_at is null`.execute(db);
+  }
+  const row = (await sql<{ id: string }>`insert into setup_token(user_id,token_hash,purpose)
+    values (${userId},${hashToken(token)},${purpose}) returning id`.execute(db)).rows[0]!;
+  return { id: row.id, token };
+}
+export async function issueSetupToken(db: Kysely<Database>, userId: string, purpose: 'setup' | 'reset',
+  options: { revokeOthers?: boolean; token?: string } = {}): Promise<string> {
+  return (await createSetupToken(db, userId, purpose, options)).token;
 }
 export async function resetLink(db: Kysely<Database>, email: string): Promise<string> {
   const row = (await sql<{user_id: string}>`select user_id from login_identity

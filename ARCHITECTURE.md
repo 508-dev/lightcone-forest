@@ -576,11 +576,19 @@ allowed only for a loopback relay with an explicit setting.
 
 Mail is queued as a `mail_send` job and never blocks a request. The job payload holds only the kind
 and ids. Job handlers render plain-text and simple inline-styled HTML parts in code, create any
-one-time-link token at send time and store only its hash, and add a Message-ID on the sender's
-domain, a Date and `Auto-Submitted: auto-generated` (with per-kind headers possible). There are no
-tracking pixels, click tracking or link rewriting. Temporary SMTP failures (4xx, connection errors,
-timeouts) retry with graphile-worker's backoff up to five attempts; 5xx replies stop at once.
-Messages of one kind to one address are limited to five an hour.
+one-time-link token once per send row at send time and store only its hash, and add a Message-ID on
+the sender's domain, a Date and `Auto-Submitted: auto-generated` (with per-kind headers possible).
+There are no tracking pixels, click tracking or link rewriting. Recipients are checked against a
+strict single-mailbox addr-spec before queueing, and nodemailer gets an explicit one-recipient
+envelope.
+
+Before sending, a row is committed as `sending`; a job that finds a row that is not `queued` never
+sends it again. Temporary SMTP failures before DATA (4xx, connection errors, timeouts) retry with
+graphile-worker's backoff up to eight attempts (about 29 minutes); 5xx replies stop at once. A
+failure after DATA with no final reply is recorded as `unknown` and not retried, so duplicate mail
+is avoided. A successful send writes its `sent` record in its own bounded retry and does not throw
+back into the queue. Messages of one kind to one address are limited to five an hour, with a global
+hourly cap per kind (default 100, operator-settable).
 
 `mail_send` records each send as the recipient address, kind, status, attempts, timestamps and a
 sanitised error code, never the subject, body, links or tokens. Only `lf_system` can read it.

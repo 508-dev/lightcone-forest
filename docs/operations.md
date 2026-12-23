@@ -47,7 +47,8 @@ confirm they stay off in the Lettermint project settings — this service never 
 click tracking or link rewriting, and links in mail are plain links to the instance. No provider
 credentials belong in the repository or logs; put `LF_SMTP_*` in the hosted env file (or save them
 as the instance admin under **Settings → Instance → Mail**, where the password is encrypted with
-`LF_SECRETS_KEY`).
+`LF_SECRETS_KEY`). Keep the global per-kind hourly cap (`LF_MAIL_GLOBAL_HOURLY_LIMIT`, default 100)
+in place so one sender cannot burn the provider's reputation through many addresses.
 
 Use a dedicated sending domain or subdomain (for example `mail.example.net`) and add these records
 at the DNS provider. Replace the placeholders with the names and keys your provider shows you:
