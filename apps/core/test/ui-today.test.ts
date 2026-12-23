@@ -148,6 +148,8 @@ test('hosted readers never see model settings, env vars, or self-hosted operator
     assert.doesNotMatch(failedBody, /\/settings\/models/);
     assert.doesNotMatch(failed.words, /model settings|Settings → Models|whoever runs this instance/i);
     assert.match(failed.words, /Couldn’t finish Friday’s edition/);
+    assert.match(failed.words, /Started 21:30 · Finished 21:36/);
+    assert.doesNotMatch(failed.words, /Started Friday 18 December/);
     assert.match(failed.words, /Stories already fetched are kept/);
     assert.match(failed.words, /contact support/i);
 
@@ -166,6 +168,19 @@ test('hosted readers never see model settings, env vars, or self-hosted operator
     const firstEdJobsOff = parse(await hostedJobsOff.browser.get('/start/first-edition')).words;
     assert.match(firstEdJobsOff, /Editions can’t be made right now\. Try again in a moment\./);
     assert.doesNotMatch(firstEdJobsOff, /LF_JOBS|pnpm|whoever runs this instance/);
+
+    // Instance admins still see operator jobs-off copy even when hosted features are enabled (P4).
+    const hostedAdminJobsOff = await signedIn(t, 'Hosted admin jobs off', { enrich: enrichFor(models.url), jobsEnabled: false, jobsOff: 'LF_JOBS' });
+    await sql`update app_user set is_admin=true where id=${hostedAdminJobsOff.session.userId}`.execute(t.systemDb);
+    assert.match(parse(await hostedAdminJobsOff.browser.get('/today')).words, /LF_JOBS=off/);
+
+    // Opening signup alone (billing=false, quotas=false) on a self-hosted instance does NOT make it hosted (P4).
+    await saveFeatures(t.systemDb, {
+      signup: 'open', billing: false, quotas: false, reader_schedules: true, packs: true, shared_prefetch: false, search_indexing: false,
+    }, admin.session.userId);
+    const selfHostedOpenWords = parse(await hostedJobsOff.browser.get('/today')).words;
+    assert.match(selfHostedOpenWords, /Ask whoever runs this instance\./);
+    assert.doesNotMatch(selfHostedOpenWords, /Try again in a moment\./);
   } finally {
     await saveFeatures(t.systemDb, {
       signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: false,
@@ -215,6 +230,8 @@ test('Ready, Partial success, Stale, Failed (with earlier edition), and Unverifi
   assert.match(ready.words, /What was left out \(33\)/);
   assert.match(ready.words, /Past editions/);
   assert.match(ready.words, /Built Friday 18 December at 22:45, in 35 minutes · Times in UTC/);
+  // Kill N16: pin both Started and Finished clocks inside the run log.
+  assert.match(ready.words, /Started Friday 18 December at 22:10 · Finished 22:45/);
   // Build time must be the last element in .today-main and hero heading must not be ISO.
   const dom = new JSDOM(readyHtml);
   try {
@@ -260,24 +277,25 @@ test('Ready, Partial success, Stale, Failed (with earlier edition), and Unverifi
   assert.match(partial.words, /1 feed timed out \(Boreal Observatory Journal\)/);
   assert.doesNotMatch(partialHtml, /today-hero--failed/, 'partial success is a quiet warning, not an alarm');
 
-  // 2b. STALE EDITION STATE (B1): latest edition is 3 days old (2026-12-15 while expectedDay is 2026-12-18).
+  // 2b. STALE EDITION STATE (B1, P2): latest edition is 3 days old (2026-12-15 while expectedDay is 2026-12-18).
   const staleReader = await signedIn(t, 'Stale reader', { enrich: enrichFor(models.url), jobsEnabled: true, now: pinnedNow });
   await sql`insert into edition(workspace_id,kind,period,title,html,trace,created_at,updated_at)
-    values(${staleReader.workspaceId},'daily','2026-12-15','Daily edition — 2026-12-15','<p>x</p>',${JSON.stringify(trace)}::jsonb,'2026-12-15T22:45:00Z','2026-12-15T22:45:00Z')`.execute(t.systemDb);
-  // Schedule off: never say "Ready to read" or "Read today's edition"; Make today's edition is primary.
+    values(${staleReader.workspaceId},'daily','2026-12-15','Daily edition — 2026-12-15','<p>x</p>',${JSON.stringify({ ...trace, leftOutCount: 0 })}::jsonb,'2026-12-15T22:45:00Z','2026-12-15T22:45:00Z')`.execute(t.systemDb);
+  // Schedule off: never say "Ready to read" or "Read today's edition"; badge says "Latest edition" without repeating the date; hide "What was left out (0)".
   const staleManualHtml = await staleReader.browser.get('/today');
   const staleManual = parse(staleManualHtml);
-  assert.match(staleManual.words, /Latest edition · Tuesday 15 December/);
+  assert.match(staleManualHtml, /<span class="badge badge--wait">Latest edition<\/span>/);
   assert.match(staleManual.words, /Tuesday 15 December 2026/);
   assert.match(staleManual.words, /Today’s edition isn’t built yet/);
   assert.match(staleManual.words, /Read the latest edition/);
-  assert.doesNotMatch(staleManual.words, /Ready to read|Read today’s edition/);
+  assert.doesNotMatch(staleManual.words, /Ready to read|Read today’s edition|What was left out \(0\)/);
   assert.deepEqual(staleManual.primaries, ['Make today’s edition']);
   // Schedule on & ahead (06:30 UTC while pinnedNow is 06:00 UTC): names next run time, Read the latest edition is primary.
   await sql`insert into edition_schedule(workspace_id,enabled,local_time,updated_by,updated_at)
     values(${staleReader.workspaceId},true,'06:30',${staleReader.userId},'2026-12-18T00:00:00Z')`.execute(t.systemDb);
   const staleAhead = parse(await staleReader.browser.get('/today'));
   assert.match(staleAhead.words, /Next scheduled run: Saturday 19 December at 06:30/);
+  assert.match(staleAhead.words, /Schedule on · next 06:30/);
   assert.deepEqual(staleAhead.primaries, ['Read the latest edition']);
   assert.match(staleAhead.words, /Make today’s edition/);
   // Schedule on & overdue (05:00 UTC while pinnedNow is 06:00 UTC): says overdue, Make today's edition is primary.
@@ -286,6 +304,21 @@ test('Ready, Partial success, Stale, Failed (with earlier edition), and Unverifi
   assert.match(staleOverdue.words, /Today’s edition is overdue/);
   assert.deepEqual(staleOverdue.primaries, ['Make today’s edition']);
   assert.match(staleOverdue.words, /Read the latest edition/);
+
+  // 2c. P3: Building an older day (2026-12-15 when yesterday is 2026-12-18) shows Ready for that day on /runs/:id/progress and /today?run=:id!
+  const olderRunId = (await sql<{ id: string }>`insert into pipeline_run(workspace_id,user_id,day,requested_steps,status,created_at,started_at,finished_at)
+    values(${staleReader.workspaceId},${staleReader.userId},'2026-12-15',array['hn','build']::text[],'done','2026-12-19T05:50:00Z','2026-12-19T05:50:00Z','2026-12-19T05:58:00Z') returning id`.execute(t.systemDb)).rows[0]!.id;
+  await sql`insert into pipeline_step(run_id,workspace_id,name,position,status,counts,message) values
+    (${olderRunId},${staleReader.workspaceId},'hn',0,'done','{"fetched":10}'::jsonb,'Fetched.'),
+    (${olderRunId},${staleReader.workspaceId},'build',1,'done','{"stories":2}'::jsonb,'Edition built.')`.execute(t.systemDb);
+  const olderProgress = parse(await staleReader.browser.get(`/runs/${olderRunId}/progress`));
+  assert.match(olderProgress.words, /Ready to read/);
+  assert.match(olderProgress.words, /Tuesday 15 December 2026/);
+  assert.deepEqual(olderProgress.primaries, ['Read Tuesday’s edition']);
+  assert.doesNotMatch(olderProgress.words, /Latest edition|Today’s edition isn’t built yet/);
+  const olderTodayRun = parse(await staleReader.browser.get(`/today?run=${olderRunId}`));
+  assert.match(olderTodayRun.words, /Ready to read/);
+  assert.deepEqual(olderTodayRun.primaries, ['Read Tuesday’s edition']);
 
   // 3. FAILED STATE (with an earlier edition still present!):
   // Primary action MUST be "Try again", NEVER "Read today's edition".
@@ -300,6 +333,8 @@ test('Ready, Partial success, Stale, Failed (with earlier edition), and Unverifi
   const failedReader = parse(failedReaderHtml);
   assert.deepEqual(failedReader.primaries, ['Try again'], 'failed state primary action must be Try again, never Read today’s edition');
   assert.match(failedReader.words, /Couldn’t finish Saturday’s edition/);
+  assert.match(failedReader.words, /Started 06:10 · Finished 06:15/, 'N16 & P2: pin Finished clock and omit repeated heading date');
+  assert.doesNotMatch(failedReader.words, /Started Saturday 19 December/);
   assert.match(failedReader.words, /Stories already fetched are kept/);
   assert.match(failedReader.words, /ask whoever runs this instance/i);
   assert.match(failedReader.words, /Earlier edition built Friday 18 December at 22:45, in 35 minutes · Times in UTC/);
@@ -635,11 +670,17 @@ test('editorial date/time helper, phone teaser shortening, and onboarding-compon
   assert.equal(parse(formatEditorialTime(stamp, 'America/Los_Angeles').value).words, 'Friday 18 December at 14:45');
   assert.equal(parse(formatClock(stamp, 'Asia/Tokyo').value).words, '07:45');
 
-  // S1: shortTeaser trims multi-sentence summaries cleanly for phones.
+  // S1 & P1: shortTeaser keeps short first sentences whole and cuts long single sentences at a word boundary (never mid-word).
   const longSummary = 'North Sound electric ferries lead today after cutting winter fuel bills 61% in the first sea trial. Municipal broadband cooperatives also posted record uptime across twelve rural counties, while open-source compiler maintainers outlined a smaller incremental cache format.';
   const trimmed = shortTeaser(longSummary)!;
   assert.equal(trimmed, 'North Sound electric ferries lead today after cutting winter fuel bills 61% in the first sea trial.');
-  assert.ok(trimmed.length <= 195);
+  assert.ok(trimmed.length <= 122);
+  const longSingleSentence = 'North Sound electric ferries lead today after cutting winter fuel bills 61%, with people you follow on Bluesky praising the pier-side battery buffers and people you follow on Mastodon noting shipyard refit costs.';
+  const wordCut = shortTeaser(longSingleSentence)!;
+  assert.ok(wordCut.endsWith('…'));
+  assert.ok(wordCut.length <= 123);
+  assert.doesNotMatch(wordCut, /batter…|pier-s…/, 'never cuts mid-word');
+  assert.equal(wordCut, 'North Sound electric ferries lead today after cutting winter fuel bills 61%, with people you follow on Bluesky praising…');
 
   // M14, M15, N10: onboarding-components accessibility & API contracts for #14 and #20.
   const steps = firstRunSteps({ isAdmin: true, canSchedule: true, modelsReady: true, hasSources: false });
