@@ -70,11 +70,11 @@ export function interestsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         ${data.proposals.length?html`<div class="manage-list">${join(data.proposals.map(p=>html`<article class="manage-proposal">
           <h3>${p.kind==='support'?'More supporting clicks':p.kind==='conflict'?'Conflicting feedback':'New interest'}: ${p.text}</h3>
           <p>${p.direction} · weight ${p.weight} · ${p.support.length} supporting clicks</p><ul class="manage-flags">${join(p.flags.map(f=>html`<li>${f}</li>`))}</ul>
-          <details class="disclosure"><summary>Supporting clicks</summary><ul>${join(p.support.map(click=>html`<li>${click.title}${click.origin==='left_out'?' — from What was left out':''} · ${localTime(click.createdAt,data.zone)}</li>`))}</ul></details>
+          <details class="disclosure"><summary>Supporting clicks</summary>${p.support.length?html`<ul>${join(p.support.map(click=>html`<li>${click.title}${click.origin==='left_out'?' — from What was left out':''} · ${localTime(click.createdAt,data.zone)}</li>`))}</ul>`:html`<div class="notice"><p>No supporting clicks yet.</p><p class="actions"><a class="btn btn--text btn--sm" href="#interest-review">Review clicks</a></p></div>`}</details>
           <form data-swap="#main" method="post" action="/settings/interests/proposals/${p.id}/reject">${hiddenCsrf(session)}<button class="btn btn--text btn--sm">Reject proposal</button></form>
           <details class="disclosure"><summary>Accept with edits</summary>
             <form class="stack" data-swap="#main" method="post" action="/settings/interests/proposals/${p.id}/accept">${hiddenCsrf(session)}${interestFields(p, `proposal-${p.id}`)}<button class="btn btn--sm">Accept interest</button></form>
-          </details></article>`))}</div>`:html`<div class="notice"><p>No proposals to review. Make proposals when you have enough new clicks.</p><p class="actions"><a class="btn btn--text btn--sm" href="#interest-review">Review clicks</a></p></div>`}
+          </details></article>`))}</div>`:html`<div class="notice"><p>No proposals to review yet. Make proposals when you have new clicks, or add an interest by hand.</p><p class="actions"><a class="btn btn--text btn--sm" href="#interest">Add an interest by hand</a></p></div>`}
         ${data.proposals.length?html`<form data-swap="#main" method="post" action="/settings/interests/preview">${hiddenCsrf(session)}
           <div class="field"><label for="preview-day">Recent edition</label><select id="preview-day" name="day" required>${join(data.days.map(d=>html`<option value="${d.period}">${d.period}</option>`))}</select></div>
           <button ${!data.days.length?html`disabled`:html``}>Test before accepting</button></form>`:html``}</section>
