@@ -18,6 +18,10 @@ export interface PageAudit {
   smallTargets: string[];
   headings: string[];
   duplicateIds: string[];
+  /** Form controls with no associated label or accessible name. */
+  unlabeledControls: string[];
+  /** Hints and errors whose id is not referenced by a control's aria-describedby. */
+  untiedDescriptions: string[];
   styleAttributes: number;
   inlineScripts: number;
   failedFonts: string[];
@@ -76,10 +80,23 @@ export function auditExpression(checkTargets: boolean): string {
   }
   const seen = new Set(); const duplicateIds = [];
   for (const el of document.querySelectorAll('[id]')) { if (seen.has(el.id)) duplicateIds.push(el.id); seen.add(el.id); }
+  const unlabeledControls = [];
+  const described = new Set();
+  for (const el of document.querySelectorAll('input, select, textarea')) {
+    if (el.matches('input[type="hidden"], input[type="submit"], input[type="button"], input[type="reset"], input[type="image"]')) continue;
+    const ids = (el.getAttribute('aria-describedby') || '').split(/\\s+/).filter(Boolean);
+    for (const id of ids) described.add(id);
+    const labelled = (el.labels && el.labels.length > 0) || el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby');
+    if (!labelled) unlabeledControls.push(describe(el));
+  }
+  const untiedDescriptions = [];
+  for (const el of document.querySelectorAll('.hint, .field__error')) {
+    if (!el.id || !described.has(el.id)) untiedDescriptions.push(describe(el));
+  }
   await document.fonts.ready;
   const failedFonts = [...document.fonts].filter((f) => f.status === 'error').map((f) => f.family + ' ' + f.style);
   return {
-    width: vw, overflow, smallTargets, headings, duplicateIds,
+    width: vw, overflow, smallTargets, headings, duplicateIds, unlabeledControls, untiedDescriptions,
     styleAttributes: document.querySelectorAll('[style]').length,
     inlineScripts: document.querySelectorAll('script:not([src])').length,
     failedFonts,
@@ -94,6 +111,8 @@ export function auditIssues(audit: PageAudit): string[] {
   for (const item of audit.smallTargets) issues.push(`${audit.width}px small target: ${item}`);
   for (const item of audit.headings) issues.push(`headings: ${item}`);
   for (const id of audit.duplicateIds) issues.push(`duplicate id: ${id}`);
+  for (const item of audit.unlabeledControls) issues.push(`unlabeled control: ${item}`);
+  for (const item of audit.untiedDescriptions) issues.push(`untied hint or error: ${item}`);
   if (audit.styleAttributes) issues.push(`${audit.styleAttributes} style attribute(s)`);
   if (audit.inlineScripts) issues.push(`${audit.inlineScripts} inline script(s)`);
   for (const font of audit.failedFonts) issues.push(`font failed to load: ${font}`);

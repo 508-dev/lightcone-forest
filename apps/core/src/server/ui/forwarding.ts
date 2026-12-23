@@ -76,12 +76,12 @@ export function forwardingBlock(view: ForwardingView, session: Session, zone: st
     ${view.address === null ? html`
     <div class="actions"><form data-swap="#main" method="post" action="/newsletters/forwarding/create">${hiddenCsrf(session)}<button class="btn">Create a forwarding address</button></form></div>` : html`
     <dl class="kv"><div><dt>Your forwarding address</dt><dd><code id="forwarding-address">${view.address}</code></dd></div></dl>
-    <p class="hint">Anyone who has this address can send mail into your workspace, so keep it private. If it leaks, make a new one.</p>
+    <p class="small muted">Anyone who has this address can send mail into your workspace, so keep it private. If it leaks, make a new one.</p>
     <div class="actions">
     <a class="btn btn--text btn--sm" href="/newsletters/forwarding/rotate" data-confirm>Make a new address</a>
     <a class="btn btn--text btn--sm" href="/newsletters/forwarding/disable" data-confirm>Turn off forwarding</a>
     </div>
-    <p class="hint">A new address stops the old one at once, so update your forwarding filter. Turning forwarding off deletes the address and its recent messages.</p>
+    <p class="small muted">A new address stops the old one at once, so update your forwarding filter. Turning forwarding off deletes the address and its recent messages.</p>
     <h4>Recent messages</h4>
     <p>The sender, subject and time of the last messages sent to this address, kept for ${MESSAGE_RETENTION_DAYS} days. Mail services send a confirmation message when you add a forwarding address; it shows here.</p>
     ${messageList(view.messages, zone)}`}
