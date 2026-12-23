@@ -9,7 +9,7 @@ const reader: Session = { id: 'session', userId: 'user', workspaceId: 'workspace
 
 test('the main navigation groups management pages and marks the current destination', () => {
   for (const [path, destination] of [
-    ['/today', '/today'], ['/editions/one', '/editions'], ['/sources', '/sources'],
+    ['/today', '/today'], ['/runs/one', '/today'], ['/start', '/today'], ['/start/sources', '/today'], ['/editions/one', '/editions'], ['/sources', '/sources'],
     ['/social/one/disconnect', '/sources'], ['/devices', '/sources'], ['/settings/delivery', '/settings'],
     ['/sources/social', '/sources'], ['/sources/newsletters', '/sources'], ['/sources/devices', '/sources'], ['/sources/feed-reader', '/sources'],
     ['/newsletters/forwarding/rotate', '/sources'], ['/newsletters/forwarding/disable', '/sources'],
@@ -48,4 +48,13 @@ test('second-level navigation marks one current page and lists destinations in o
   const readerSettings = new JSDOM(`${settingsSubnav(reader, 'edition', { readerSchedules: false, usage: false })}`).window.document;
   assert.deepEqual([...readerSettings.querySelectorAll('nav[aria-label="Settings"] a')].map(a => a.textContent), ['Edition', 'Interests', 'Delivery']);
   assert.equal(subnav('Empty', []).value, '<nav class="subnav manage-subnav" aria-label="Empty"><ul></ul></nav>');
+});
+
+test('the first-run flow and run pages stay under Today for aria-current', () => {
+  for (const path of ['/start', '/start/models', '/start/sources', '/start/schedule', '/start/first-edition', '/runs', '/runs/one', '/runs/one/progress']) {
+    const result = withRequestPath(path, () => page('Test', html``, reader));
+    const nav = result.match(/<nav class="nav"[\s\S]*?<\/nav>/)?.[0] ?? '';
+    assert.match(nav, /href="\/today" aria-current="page"/, path);
+    assert.equal((nav.match(/aria-current="page"/g) ?? []).length, 1, path);
+  }
 });
