@@ -3,6 +3,7 @@ import type { Database } from '../db/types.ts';
 import { DEFAULT_TIME, latestPastSlot } from '../schedule.ts';
 import { quotasFeatureValue } from '../quotas.ts';
 import { resolveMailSettings } from '../mail/settings.ts';
+import { resolveStoredTimezone } from '../edition/window.ts';
 
 export const FEATURE_KEYS = ['signup', 'billing', 'quotas', 'reader_schedules', 'packs', 'shared_prefetch', 'search_indexing', 'edition_mail'] as const;
 export type FeatureKey = typeof FEATURE_KEYS[number];
@@ -140,8 +141,9 @@ export async function saveFeatures(db: Kysely<Database>, input: Features, userId
 /** Called only for newly created workspaces, not when the feature is later enabled. */
 export async function initializeSchedule(db: Kysely<Database>, workspaceId: string, now = new Date()): Promise<void> {
   if ((await features(db)).values.reader_schedules) {
-    const timezone = (await sql<{timezone:string}>`select coalesce((select value #>> '{}' from workspace_setting
+    const stored = (await sql<{timezone:string}>`select coalesce((select value #>> '{}' from workspace_setting
       where workspace_id=${workspaceId} and key='edition.timezone'),'UTC') as timezone`.execute(db)).rows[0]!.timezone;
+    const timezone = resolveStoredTimezone(stored).timezone;
     const last = latestPastSlot(now, DEFAULT_TIME, timezone);
     await sql`insert into edition_schedule(workspace_id,enabled,local_time,last_day) values (${workspaceId},true,${DEFAULT_TIME},${last})`.execute(db);
   }

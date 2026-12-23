@@ -1,6 +1,6 @@
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
-import { validateDay, validTimezone } from '../edition/window.ts';
+import { resolveStoredTimezone, validateDay } from '../edition/window.ts';
 import { canonicalUrl } from '../feeds/canonical.ts';
 import type { Network } from './crypto.ts';
 import type { SocialActor, SocialData, SocialFeed } from './types.ts';
@@ -16,14 +16,14 @@ export interface SocialWindowPost {
 }
 /** First seen within the workspace, deduplicated across feeds and connected accounts. */
 export async function loadSocialWindow(db:Kysely<Database>,workspaceId:string,day:string,tz:string):Promise<SocialWindowPost[]> {
-  validateDay(day);if(!validTimezone(tz))throw new Error('invalid timezone');
+  validateDay(day);const zone=resolveStoredTimezone(tz).timezone;
   const rows=(await sql<{id:string;source_id:string;source_platform:Network;source_item_id:string;url:string|null;
     content_text:string;actor:SocialActor;engagement:Record<string,unknown>;raw:{social:SocialData};first_seen:Date;published_at:Date|null}>`
     with owned as (select i.*,min(i.created_at) over(partition by i.source_platform,i.source_item_id) as first_seen
       from item i join source s on s.id=i.source_id
       where i.owner_workspace_id=${workspaceId} and s.owner_workspace_id=${workspaceId} and s.scope='personal'
         and i.source_platform in ('bluesky','mastodon') and i.raw->'social' is not null)
-    select * from owned where (first_seen at time zone ${tz})::date=${day}::date order by first_seen,updated_at desc,id`.execute(db)).rows;
+    select * from owned where (first_seen at time zone ${zone})::date=${day}::date order by first_seen,updated_at desc,id`.execute(db)).rows;
   if(!rows.length)return [];
   const appearances=(await sql<SocialAppearance>`select a.id,a.item_id as "itemId",a.seen_at::text as "seenAt",
     a.first_seen_at::text as "firstSeenAt",a.reposted_by as "repostedBy",a.position,

@@ -7,6 +7,8 @@ import { statfs } from 'node:fs/promises';
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import { queueDepth, databaseSize, feedHealthCounts } from '../console/queries.ts';
+import { resolveStoredTimezone } from '../edition/window.ts';
+import { addDays, wallClock } from '../local-time.ts';
 
 const counters = { feedPolls: 0, feedFailures: 0 };
 
@@ -52,30 +54,28 @@ async function diskFree(): Promise<{ freeBytes: number; totalBytes: number } | n
  * Suspended sole-member schedules (no active member) are paused, not due. One query.
  */
 export async function editionsDueButNotBuilt(db: Kysely<Database>, now: Date = new Date()): Promise<number> {
-  const row = (await sql<{ n: number }>`
-    select count(*)::int as n
+  const rows = (await sql<{ workspace_id: string; timezone: string; local_time: string }>`
+    select s.workspace_id, coalesce(tz.value #>> '{}', 'UTC') as timezone, s.local_time
     from edition_schedule s
     left join workspace_setting tz on tz.workspace_id = s.workspace_id and tz.key = 'edition.timezone'
-    cross join lateral (
-      select (${now}::timestamptz at time zone coalesce(tz.value #>> '{}', 'UTC')) as local_now
-    ) local
     where s.enabled
       and exists (
         select 1 from membership m join app_user u on u.id = m.user_id
         left join login_identity l on l.user_id = u.id
         where m.workspace_id = s.workspace_id and l.disabled_at is null
       )
-      and not exists (
-        select 1 from edition e
-        where e.workspace_id = s.workspace_id
-          and e.period = to_char(
-            local.local_now::date
-              - case when local.local_now::time >= s.local_time::time then 0 else 1 end
-              - 1,
-            'YYYY-MM-DD')
-      )
-  `.execute(db)).rows[0];
-  return Number(row?.n ?? 0);
+  `.execute(db)).rows;
+  let due = 0;
+  for (const row of rows) {
+    const timezone = resolveStoredTimezone(row.timezone).timezone;
+    const local = wallClock(now, timezone);
+    const [hour, minute] = row.local_time.split(':').map(Number) as [number, number];
+    const expected = addDays(local.date, -1 - (local.minutes >= hour * 60 + minute ? 0 : 1));
+    const built = (await sql<{ ok: boolean }>`select exists(select 1 from edition
+      where workspace_id=${row.workspace_id} and period=${expected}) as ok`.execute(db)).rows[0]?.ok === true;
+    if (!built) due++;
+  }
+  return due;
 }
 
 export async function renderMetrics(db: Kysely<Database>, now: Date = new Date()): Promise<string> {

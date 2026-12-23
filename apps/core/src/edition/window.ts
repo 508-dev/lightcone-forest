@@ -28,12 +28,15 @@ const OLD_ZONE_NAMES: Record<string, string> = {
 };
 export const IANA_TIMEZONES: readonly string[] = [...new Set(['UTC', ...Intl.supportedValuesOf('timeZone').map(zone => OLD_ZONE_NAMES[zone] ?? zone)])].sort();
 const SAFE_ZONE_NAME = /^[A-Z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)+$/;
+// Fixed-offset IANA Etc zones are accepted by Postgres and Intl, though this ICU's
+// supportedValuesOf list omits them. Used by the +HH:MM migration mapping.
+const ETC_FIXED_ZONE = /^Etc\/GMT[+-](?:[0-9]|1[0-4])$/;
 
 /**
  * Return the canonical IANA zone name, or null when the value is not an IANA zone.
- * Only names in the runtime's IANA list (plus UTC) are accepted. A correctly-cased legacy
- * IANA alias maps to its modern canonical name; offsets, lowercase names and POSIX names
- * are rejected.
+ * Only names in the runtime's IANA list (plus UTC and the fixed-offset Etc/GMT±N zones)
+ * are accepted. A correctly-cased legacy IANA alias maps to its modern canonical name;
+ * offsets, lowercase names and POSIX names are rejected.
  */
 export function canonicalTimezone(value: string): string | null {
   if (typeof value !== 'string' || !value || value.length > 100 || CONTROL_CHARS.test(value)) return null;
@@ -42,13 +45,33 @@ export function canonicalTimezone(value: string): string | null {
   if (!SAFE_ZONE_NAME.test(value)) return null;
   try {
     const resolved = new Intl.DateTimeFormat('en', { timeZone: value }).resolvedOptions().timeZone;
+    if (ETC_FIXED_ZONE.test(value) && resolved === value) return value;
     if (!NODE_TIMEZONES.has(resolved)) return null;
     return OLD_ZONE_NAMES[resolved] ?? resolved;
   } catch { return null; }
 }
 
+/** Whether a stored or posted value is a canonical IANA zone name. */
 export function validTimezone(value: string): boolean {
   return canonicalTimezone(value) !== null;
+}
+
+/**
+ * Read-side resolver for a stored `edition.timezone`. Legacy aliases and casing are
+ * canonicalised where Intl resolves them; anything else falls back to UTC and reports
+ * `fellBack` so the caller can record one operator event for the workspace.
+ */
+export function resolveStoredTimezone(value: unknown): { timezone: string; fellBack: boolean } {
+  const strict = typeof value === 'string' ? canonicalTimezone(value.trim()) : null;
+  if (strict) return { timezone: strict, fellBack: false };
+  if (typeof value === 'string' && value.trim() && value.length <= 100 && !CONTROL_CHARS.test(value)) {
+    try {
+      const resolved = new Intl.DateTimeFormat('en', { timeZone: value.trim() }).resolvedOptions().timeZone;
+      const canonical = canonicalTimezone(resolved);
+      if (canonical) return { timezone: canonical, fellBack: false };
+    } catch { /* fall back to UTC below */ }
+  }
+  return { timezone: 'UTC', fellBack: true };
 }
 export function validateDay(day: string): void {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || new Date(`${day}T00:00:00Z`).toISOString().slice(0,10) !== day) throw new Error('invalid day');
@@ -65,9 +88,9 @@ export interface WindowItem {
 export async function loadWindowItems(db: Kysely<Database>, workspaceId: string, day: string, timezone: string,
   opts: { includeHeld?: boolean; quotasOn?: boolean; currentDay?: string } = {}): Promise<WindowItem[]> {
   validateDay(day);
-  if (!validTimezone(timezone)) throw new Error('invalid timezone');
+  const zone = resolveStoredTimezone(timezone).timezone;
   const hideHeld = opts.quotasOn === true && opts.includeHeld !== true;
-  const currentDay = opts.currentDay ?? wallClock(new Date(), timezone).date;
+  const currentDay = opts.currentDay ?? wallClock(new Date(), zone).date;
   return (await sql<WindowItem>`select i.id,i.source_id,i.source_item_id,i.source_platform,i.title,case when i.source_platform='reddit' then coalesce(i.raw->'capture'->>'outboundUrl',i.url) else i.url end as url,i.url as permalink,i.type,
     coalesce((i.engagement->>'score')::int,0) as points,coalesce((i.engagement->>'comments')::int,0) as comments,
     (case when i.source_platform='reddit' then i.created_at else coalesce(i.published_at,i.fetched_at,i.created_at) end) as published_at,
@@ -85,13 +108,13 @@ export async function loadWindowItems(db: Kysely<Database>, workspaceId: string,
       ${hideHeld ? sql`and not exists (select 1 from quota_exclusion q where q.item_id=i.id and q.workspace_id=${workspaceId}
         and ((q.reason in ('newsletters','captures') and q.day=${day}::date)
           or (q.reason='model_tokens' and q.day=${day}::date
-            and (q.created_at at time zone ${timezone})::date=${currentDay}::date)))` : sql``}
+            and (q.created_at at time zone ${zone})::date=${currentDay}::date)))` : sql``}
       and ((s.kind='rss' and sub.id is not null and sub.ended_at is null
         and (s.scope='shared' or s.owner_workspace_id=${workspaceId}))
         or (s.kind='capture' and s.platform='reddit' and s.scope='personal' and s.owner_workspace_id=${workspaceId}
           and i.raw->'capture'->>'kind'='post')
         or (s.platform='email' and s.scope='personal' and s.owner_workspace_id=${workspaceId}
           and (sub.id is null or sub.ended_at is null)))
-      and ((case when i.source_platform='reddit' then i.created_at else coalesce(i.published_at,i.fetched_at,i.created_at) end) at time zone ${timezone})::date=${day}::date
+      and ((case when i.source_platform='reddit' then i.created_at else coalesce(i.published_at,i.fetched_at,i.created_at) end) at time zone ${zone})::date=${day}::date
     order by sub.folder_order,sub.created_at,i.id`.execute(db)).rows;
 }
