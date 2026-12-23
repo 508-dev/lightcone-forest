@@ -144,27 +144,81 @@ interface EditionSummaryMeta {
   leadTitle: string | null;
 }
 
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+const ABBREVIATIONS = new Set([
+  'mr', 'mrs', 'ms', 'dr', 'prof', 'sr', 'jr', 'st', 'vs', 'etc',
+  'eg', 'ie', 'inc', 'ltd', 'co', 'corp', 'no', 'nos', 'vol', 'fig',
+  'approx', 'est', 'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
+]);
+
+/** Scan from `start` for the exclusive end index of the next sentence, avoiding abbreviations, initialisms, and decimals. */
+function nextSentenceEnd(text: string, start: number): number {
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '。' || ch === '！' || ch === '？') return i + 1;
+    if (ch !== '.' && ch !== '!' && ch !== '?') continue;
+    let end = i + 1;
+    while (end < text.length && (text[end] === '.' || text[end] === '!' || text[end] === '?')) end++;
+    while (end < text.length && /["'”’)\]]/.test(text[end]!)) end++;
+    if (end < text.length && !/\s/.test(text[end]!)) {
+      i = end - 1;
+      continue;
+    }
+    if (ch === '.') {
+      const before = text.slice(start, i);
+      if (/\d$/.test(before)) { i = end - 1; continue; }
+      if (/(?:^|[\s([{"'“‘])(?:[A-Z]\.)*[A-Z]$/.test(before)) { i = end - 1; continue; }
+      const word = /([A-Za-z.]+)$/.exec(before)?.[1]?.replace(/\./g, '').toLowerCase() ?? '';
+      if (ABBREVIATIONS.has(word)) { i = end - 1; continue; }
+      if (end < text.length) {
+        const after = text.slice(end).replace(/^[\s"'“‘(\[]+/, '');
+        if (after && !/^\p{Lu}/u.test(after)) { i = end - 1; continue; }
+      }
+    }
+    return end;
+  }
+  return -1;
+}
+
 /**
- * Shorten the opening summary on the server at a sentence or word boundary so it fits
- * cleanly in ~4 lines at 360 px (keeping the primary action above the fold without
- * mid-word CSS clamp cuts). The full summary remains on the edition page itself.
+ * Shorten the opening summary on the server at a sentence, clause, or word boundary so it fits
+ * cleanly in ~4 lines at 360 px (keeping the primary action above the fold without mid-word cuts
+ * or broken surrogate pairs). The output without trailing `…` is always a prefix of the
+ * whitespace-normalized input. The full summary remains on the edition page itself.
  */
 export function shortTeaser(value: string | null, maxChars = 122): string | null {
   if (!value) return null;
   const clean = value.replace(/\s+/g, ' ').trim();
   if (!clean) return null;
-  if (clean.length <= maxChars) return clean;
-  const sentences = clean.match(/[^.!?]+[.!?]+(?:\s|$)/g);
-  if (sentences && sentences.length > 0) {
-    const first = sentences[0]!.trim();
-    if (first.length <= maxChars) {
-      const second = sentences[1]?.trim();
-      if (second && first.length + 1 + second.length <= maxChars) return `${first} ${second}`;
+  const graphemes = [...GRAPHEME_SEGMENTER.segment(clean)].map(s => s.segment);
+  if (graphemes.length <= maxChars) return clean;
+
+  const firstEnd = nextSentenceEnd(clean, 0);
+  if (firstEnd > 0) {
+    const first = clean.slice(0, firstEnd);
+    if ([...GRAPHEME_SEGMENTER.segment(first)].length <= maxChars) {
+      let nextStart = firstEnd;
+      while (nextStart < clean.length && /\s/.test(clean[nextStart]!)) nextStart++;
+      const secondEnd = nextStart < clean.length ? nextSentenceEnd(clean, nextStart) : -1;
+      if (secondEnd > 0) {
+        const two = clean.slice(0, secondEnd);
+        if ([...GRAPHEME_SEGMENTER.segment(two)].length <= maxChars) return two;
+      }
       return first;
     }
   }
-  const slice = clean.slice(0, maxChars);
-  const cut = (/\s/.test(slice) ? slice.replace(/\s+\S*$/, '') : slice).replace(/[,;:\-–—\s]+$/, '');
+
+  const slice = graphemes.slice(0, maxChars).join('');
+  let cut = /\s/.test(slice) ? slice.replace(/\s+\S*$/, '') : slice;
+  // Prefer a natural clause break past 60% of the budget so the teaser doesn't end mid-clause.
+  const minClause = Math.floor(maxChars * 0.6);
+  let clauseAt = -1;
+  for (const match of cut.matchAll(/(?:,\s|;\s|\s[—–]\s)/g)) {
+    if (match.index !== undefined && match.index >= minClause) clauseAt = match.index;
+  }
+  if (clauseAt >= minClause) cut = cut.slice(0, clauseAt);
+  cut = cut.replace(/[\s,;:\-–—&/(\[{'"“‘]+$/, '');
+  if (!cut) cut = slice.trimEnd();
   return `${cut}…`;
 }
 
@@ -221,9 +275,9 @@ function stepMessageFor(step: Step, canConfigureModels: boolean): string {
   if (!raw) return '';
   if (step.status === 'queued' && /^waiting\.?$/i.test(raw)) return '';
   if (!canConfigureModels && /model|llm|settings\s*→\s*models/i.test(raw)) {
-    if (step.name === 'enrich' && step.status === 'failed') return 'Story summarization could not finish. Try again in a moment.';
-    if (step.name === 'signals' && step.status === 'failed') return 'Social signals could not be summarized for this edition.';
-    return raw.replace(/\s*Check\s+(?:Settings\s*→\s*Models|the\s+model\s+settings)\s+and\s+try\s+again\.?/gi, ' Try again in a moment.').trim();
+    if (step.status === 'running' || step.status === 'cancelling') return 'Summarizing stories.';
+    if (step.name === 'signals') return 'Social signals could not be summarized for this edition.';
+    return 'Story summarization could not finish. Try again in a moment.';
   }
   return raw;
 }
@@ -299,7 +353,7 @@ function renderEditionHero(opts: ReadyHeroOptions): Html {
         : html`<span class="badge badge--done">Ready to read</span>`}</div>
       <h2 id="edition-heading">${formattedDay}</h2>
       ${metaParts.length ? html`<p class="today-hero__meta num">${metaParts.join(' · ')}</p>` : html``}
-      ${meta.teaser ? html`<p class="today-hero__teaser">${meta.teaser}</p>` : html``}
+      ${meta.teaser ? html`<p class="today-hero__teaser" dir="auto">${meta.teaser}</p>` : html``}
       ${warningLine ? html`<p class="today-hero__warning">${warningLine}</p>` : html``}
       <div class="actions">
         <a class="btn btn--primary btn--big" href="/editions/${latest.id}">${primaryLabel}</a>
@@ -323,7 +377,7 @@ function renderEditionHero(opts: ReadyHeroOptions): Html {
     <h2 id="edition-heading">${formattedDay}</h2>
     ${metaParts.length ? html`<p class="today-hero__meta num">${metaParts.join(' · ')}</p>` : html``}
     <p class="today-hero__next">${nextLine}</p>
-    ${meta.teaser ? html`<p class="today-hero__teaser">${meta.teaser}</p>` : html``}
+    ${meta.teaser ? html`<p class="today-hero__teaser" dir="auto">${meta.teaser}</p>` : html``}
     <div class="actions">
       ${scheduledAhead
         ? html`<a class="btn btn--primary btn--big" href="/editions/${latest.id}">Read the latest edition</a>
@@ -587,7 +641,7 @@ function earlierEditionBlock(latest: LatestEditionRow): Html {
     <p class="kicker">Earlier edition</p>
     <h2 id="previous-edition-h">${formattedDay}</h2>
     ${parts.length ? html`<p class="today-hero__meta num">${parts.join(' · ')}</p>` : html``}
-    ${meta.teaser ? html`<p class="today-hero__teaser">${meta.teaser}</p>` : html``}
+    ${meta.teaser ? html`<p class="today-hero__teaser" dir="auto">${meta.teaser}</p>` : html``}
     <div class="actions">
       <a class="btn" href="/editions/${latest.id}">Read ${formatDayWeekday(latest.period)}’s edition</a>
       ${meta.leftOutCount === null || meta.leftOutCount > 0 ? html`<a class="btn btn--text" href="/editions/${latest.id}/left-out">What was left out${meta.leftOutCount !== null ? ` (${meta.leftOutCount})` : ''}</a>` : html``}
