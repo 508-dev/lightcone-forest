@@ -18,6 +18,7 @@
   Stored editions keep their markup and are shown in one column; the web page fills in the new
   parts from the stored trace. Atom and JSON titles use the date in words. Imported editions keep
   the new markup. The email renderer is unchanged.
+  Times on the edition pages read like the date, "Friday 18 December 2026, 22:30 UTC", in 24-hour time in your zone.
 - Design system (#12): every page uses one design, "Broadsheet": newsprint and warm-black
   colour schemes, Newsreader served from the app itself, one cached stylesheet, buttons, forms,
   notices, badges, tables and confirmation pages that look and behave the same everywhere, and

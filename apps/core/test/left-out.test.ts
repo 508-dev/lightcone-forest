@@ -86,11 +86,26 @@ test('every reason appears for a constructed day, from the trace, in plain words
   assert.equal(response.headers.get('content-security-policy'), CSP);
   assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
   const body = await response.text();
-  for (const words of ["Didn't fit", 'Grouped with', 'Not ready', 'Lowered by your feedback', 'avoids stories you disliked', 'the article text failed', 'the summary was missing'])
+  for (const words of ['Didn’t fit', 'Grouped with', 'Not ready', 'Lowered by your feedback', 'avoids stories you disliked', 'the article text failed', 'the summary was missing'])
     assert.ok(dom(body, d => d.querySelector('#left-out')!.textContent!.replace(/\s+/g, ' ')).includes(words), words);
   dom(body, document => {
     assert.equal(document.querySelectorAll('script:not([src="/static/app.js"]),style,iframe,object,embed,[style]').length, 0, 'no inline script');
     for (const element of document.querySelectorAll('*')) for (const { name } of element.attributes) assert.ok(!/^on/i.test(name), `${element.tagName} ${name}`);
+    // The tally counts each reason, "Worth a look" holds the two you can act on, with the counterfactual for a lowered story.
+    const tally = Object.fromEntries([...document.querySelectorAll('dl.tally > div')].map(d => [d.querySelector('dt')!.textContent!, Number(d.querySelector('dd')!.textContent)]));
+    assert.equal(tally['lowered by your feedback'], 1);
+    assert.equal(tally['weren’t ready'], 1);
+    assert.equal(tally['grouped with another story'], 1);
+    assert.ok(tally['didn’t fit the word budget']! >= 1);
+    assert.equal(document.querySelector('dl.tally .is-warn dt')!.textContent, 'lowered by your feedback');
+    const worth = document.querySelector('#worth-h')!.closest('section')!;
+    assert.match(worth.querySelector('h2')!.textContent!, /^Worth a look\s+\(2\)$/);
+    assert.deepEqual([...worth.querySelectorAll('li.out .tag')].map(t => t.textContent), ['Lowered by your feedback', 'Not ready']);
+    assert.match(worth.querySelector('li.out--lowered .out__effect')!.textContent!, /^Without it, it would have scored -?\d+\.\d+, at or above the last story shown in its section \(-?\d+\.\d+\)\.$/);
+    assert.equal(worth.querySelectorAll('li.out--not-ready .out__effect').length, 0, 'only a lowered story has a counterfactual');
+    assert.equal(document.querySelectorAll('#rest-h ~ details li.out--lowered, #rest-h ~ details li.out--not-ready').length, 0, 'those two are not repeated below');
+    assert.ok(worth.querySelectorAll('li.out .out__votes a.vote').length >= 4, 'votes in their own column');
+    assert.doesNotMatch(document.querySelector('p.lede')!.textContent!, /\d{4}-\d{2}-\d{2}/);
     const sections = [...document.querySelectorAll('#left-out details > summary')].map(s => s.textContent);
     assert.ok(sections.some(s => /^World \(\d+\)$/.test(s ?? '')), JSON.stringify(sections));
     // Highest score first within the section, and the grouped copy links to its story in the edition.
@@ -188,7 +203,10 @@ test('an edition built before M8, or with no trace, still renders; another works
   assert.match(body, /built before reasons were recorded/);
   assert.doesNotMatch(body, /An &lt;b&gt;old/, 'shown stories are not listed');
   const none = await insert('2026-01-02', {});
-  assert.match(await a.browser.get(`/editions/${none}/left-out`), /no record of what it considered/);
+  const empty = await a.browser.get(`/editions/${none}/left-out`);
+  assert.match(empty, /no record of what it considered/);
+  assert.equal(dom(empty, d => [...d.querySelectorAll('main a')].filter(l => /^Back to the edition$/.test(l.textContent!)).length), 1, 'one way back, not two');
+  assert.equal(dom(body, d => [...d.querySelectorAll('main a')].filter(l => /^Back to the edition$/.test(l.textContent!)).length), 1);
   assert.equal((await b.browser.request(`/editions/${old}/left-out`)).status, 404);
   assert.equal((await b.browser.request('/editions/not-a-uuid/left-out')).status, 404);
 });

@@ -9,6 +9,8 @@ export interface DynamicRoutes {
   /** An edition with no stories, and one stored by the older renderer (seeded by the harness). */
   emptyEditionId: string;
   legacyEditionId: string;
+  /** The `?why=…#why-…` href of the first "Why?" link in the latest edition. */
+  whyHref: string;
   feedbackPath: string;
   runningRunProgressPath: string;
   sourceUnsubscribePath: string;
@@ -42,6 +44,8 @@ export interface ScreenshotTarget {
   prepareJs?: string;
   /** Skip the in-page audit for this state (a page shown with its stylesheet removed breaks the layout rules on purpose). */
   audit?: false;
+  /** A selector that must be inside the first screen once the state is set up (a link that has to scroll to its target). */
+  expectInView?: string;
 }
 
 /**
@@ -183,11 +187,22 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     account: 'reader',
     label: 'Daily edition — a "Why?" link followed to its index entry',
     resolvePath: (r) => `/editions/${r.latestEditionId}`,
+    expectInView: 'details.entry:target',
     prepareJs: `(() => {
       const link = document.querySelector('a.why-link');
       if (link) link.click();
       return true;
     })()`,
+  },
+  {
+    page: 'edition',
+    state: 'why-link',
+    route: '/editions/:id',
+    account: 'reader',
+    label: 'Daily edition — a "Why?" link without scripts: the entry is rendered open',
+    resolvePath: (r) => `/editions/${r.latestEditionId}${r.whyHref}`,
+    expectInView: 'details.entry:target',
+    jsOff: true,
   },
   {
     page: 'edition',

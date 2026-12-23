@@ -55,7 +55,7 @@ export function ledgerOf(story: WhyStory, ctx: WhyContext): LedgerRow[] | null {
   const theme = (num(f.themeSimilarity) ?? 0) * (w.themeSimilarity ?? 0);
   if (Math.abs(theme) >= 0.0005) {
     const m = theme > 0 ? d.themeLike : d.themeLess;
-    const words = theme > 0 ? (m?.interest ? 'Matches your interest' : 'Matches a theme you liked') : (m?.interest ? 'Moves away from your interest' : 'Matches a theme you gave Less like this');
+    const words = theme > 0 ? (m?.interest ? 'Matches your interest' : 'Matches a theme you liked') : (m?.interest ? 'Matches a topic you have turned down' : 'Matches a theme you gave Less like this');
     rows.push({ name: m?.interest ? 'Interest' : 'Themes', text: m?.theme ? `${words} “${m.theme}”` : words, value: signed(theme), raw: theme });
   }
   const social = (num(f.social) ?? 0) * (ctx.socialWeight ?? 0);
@@ -150,11 +150,12 @@ export function whyDisclosure(story: WhyStory, ctx: WhyContext): Html {
 
 /** The "Why?" link on an in-brief story: it goes to that story's entry in the index. */
 export function whyLink(story: WhyStory): Html {
-  return html`<a class="why-link" href="#why-${story.itemId}" aria-label="Why is this here? ${story.title}">Why?</a>`;
+  // `?why=` is for a reader without scripts: the page renders that entry open. With scripts the click opens it in place.
+  return html`<span class="sep"> · </span><a class="why-link" href="?why=${story.itemId}#why-${story.itemId}" aria-label="Why is this here? ${story.title}">Why?</a>`;
 }
 
 /** One entry in the "Why these stories?" index. The targeted entry is highlighted by CSS (:target). */
-export function whyEntry(story: WhyStory, ctx: WhyContext): Html {
-  return html`<details class="entry" id="why-${story.itemId}"><summary><span class="entry__title" dir="auto">${story.title}</span>
+export function whyEntry(story: WhyStory, ctx: WhyContext, open = false): Html {
+  return html`<details class="entry" id="why-${story.itemId}"${open ? raw(' open') : raw('')}><summary><span class="entry__title" dir="auto">${story.title}</span>
     <span class="entry__sec"><span class="sr">Score </span>${three(story.score)}</span></summary>${whyPanel(story, ctx, 3)}</details>`;
 }

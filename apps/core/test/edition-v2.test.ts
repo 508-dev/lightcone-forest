@@ -75,3 +75,23 @@ test('combined HN/feed/mail front page, section order, and signed feedback on ev
  const events=(await sql<{n:string}>`select count(*) as n from preference_event where workspace_id=${a.workspaceId}`.execute(t.systemDb)).rows[0]!;
  assert.equal(Number(events.n),18);
 });
+
+test('sections with folded tails still stay within the word budget',async()=>{
+ const a=await createWorkspaceUser(t.systemDb,'V2 Budget','budget');
+ const feeds=[] as string[];
+ for(let n=0;n<4;n++) feeds.push(await addFeed(t.systemDb,a.workspaceId,`https://budget-${n}.example.test/rss`,{folder:`Folder ${n}`,title:`Feed ${n}`,folderOrder:n}));
+ for(const [n,source] of feeds.entries()){
+  await ingestSource(t.systemDb,source,Array.from({length:9},(_,i)=>({sourcePlatform:'rss',sourceId:`b${n}-${i}`,type:'article',title:`Budget story ${n}-${i}`,
+   url:`https://budget-${n}.example.test/${i}`,published:'2026-12-10T04:00:00.000Z'})));
+ }
+ for(const {id} of (await sql<{id:string}>`select id from item`.execute(t.systemDb)).rows.filter(()=>true))
+  await insertEnrichment(t.systemDb,{itemId:id,kind:'article_summary',inputHash:'h',promptVersion:'v3',model:'mock',status:'done',
+   output:{summary:'A useful summary with enough substance for readers. '.repeat(4),key_points:['One point'],one_line:'A useful gist of the story.'},error:null});
+ await setSetting(t.systemDb,a.workspaceId,'edition.word_budget',900);
+ const built=await buildEditionForWorkspace(t.systemDb,a.workspaceId,'2026-12-10',{waitMs:0,linkSecret:'test',publicBaseUrl:'https://example.test',enrichConfig:readEnrichConfig()});
+ assert.ok(built);
+ const html=(await sql<{html:string}>`select html from edition where id=${built!.editionId}`.execute(t.systemDb)).rows[0]!.html;
+ assert.ok((html.match(/class="more-briefs"/g)??[]).length>=3,'the tails fold');
+ assert.ok(built!.wordCount<=900,`${built!.wordCount} words for a budget of 900`);
+ assert.equal(renderedWords(html),built!.wordCount);
+});

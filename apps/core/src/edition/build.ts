@@ -662,7 +662,7 @@ export async function buildEditionForWorkspace(
   const editionId = opts.dryRun ? null : (await sql<{id:string}>`select id from edition where workspace_id=${workspaceId}
     and kind=${EDITION_KIND} and period=${day}`.execute(db)).rows[0]?.id ?? randomUUID();
   const leftOutHref = editionId ? `${opts.publicBaseUrl.replace(/\/+$/,'')}/editions/${editionId}/left-out` : '';
-  // Reserve the longest tally too: the colophon's words count against the budget.
+  // A full tally, so the colophon never renders longer than reserved (it is not counted against the budget).
   let leftOut: NonNullable<EditionRenderInput['leftOut']> = {count:1,href:leftOutHref,tally:{lowered:1,notReady:1,grouped:1,didntFit:1,held:1}};
   const render = (leads:LeadStory[],sections:EditionSection[],storyCount:number,minutes:number) => renderEdition({
     day,leads,sections,briefs:[],omittedCount:0,models,style:settings.style,showThemeLinks:settings.showThemeLinks,storyCount,minutes,social,leftOut});

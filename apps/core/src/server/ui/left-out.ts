@@ -61,7 +61,7 @@ const KIND: Record<Kind, { tag: string; tone: string; tally: string }> = {
   lowered: { tag: 'Lowered by your feedback', tone: 'warn', tally: 'lowered by your feedback' },
   not_ready: { tag: 'Not ready', tone: 'muted', tally: 'weren’t ready' },
   grouped: { tag: 'Grouped', tone: 'muted', tally: 'grouped with another story' },
-  didnt_fit: { tag: "Didn't fit", tone: 'muted', tally: 'didn’t fit the word budget' },
+  didnt_fit: { tag: 'Didn’t fit', tone: 'muted', tally: 'didn’t fit the word budget' },
   held: { tag: 'Held back', tone: 'muted', tally: 'held back by a daily limit' },
   unknown: { tag: 'Left out', tone: 'muted', tally: 'left out, no reason recorded' },
 };
@@ -146,7 +146,7 @@ export function leftOutRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const entryRow = (e: Entry, heading: boolean) => {
       const kind = KIND[e.kind];
       const title = safeUrl(e) ? html`<a href="${safeUrl(e)}" rel="noopener noreferrer" dir="auto">${e.title}</a>` : html`<span dir="auto">${e.title}</span>`;
-      const titled = html`${title}${e.source ? html` <span class="out__src">· ${e.source}</span>` : html``}`;
+      const titled = html`${title}${e.source ? html`&nbsp;· <span class="out__src">${e.source}</span>` : html``}`;
       return html`<li class="out out--${e.kind.replace('_', '-')}" id="left-${e.itemId}">
         <div class="out__tag"><span class="tag tag--${kind.tone}">${kind.tag}</span>${(heading ? e.place : e.placeShort) ? html`<span class="out__rank">${heading ? e.place : e.placeShort}</span>` : html``}</div>
         <div class="out__body">${heading ? html`<h3 class="out__title">${titled}</h3>` : html`<p class="out__title">${titled}</p>`}${e.gist && e.gist !== e.title ? html`<p class="out__sum" dir="auto">${e.gist}</p>` : html``}
@@ -171,7 +171,7 @@ export function leftOutRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const muteIds = muted.length ? new Map((await scoped(session, db => sql<{ id: string; title: string }>`select distinct on (theme_text) id::text as id, theme_text as title
       from preference_event where workspace_id=${session.workspaceId} and kind='mute_topic' and undone_at is null
       order by theme_text, created_at desc`.execute(db))).rows.map(r => [r.title, r.id])) : new Map<string, string>();
-    const body = html`${notices(flash)}<p class="lede">Everything <a href="/editions/${row.id}">the edition for ${dayInWords(row.period)}</a> considered and didn't show, and why. Like or Less like this teaches the filter what it missed; it counts the same as a vote in the edition.</p>
+    const body = html`${notices(flash)}<p class="lede">Everything <a href="/editions/${row.id}">the edition for ${dayInWords(row.period)}</a> considered and didn’t show, and why. Like or Less like this teaches the filter what it missed; it counts the same as a vote in the edition.</p>
       ${entries.length ? html`<dl class="tally">${join((['lowered', 'not_ready', 'grouped', 'didnt_fit', 'held', 'unknown'] as Kind[]).filter(k => counts.get(k)).map(k =>
         html`<div${k === 'lowered' ? raw(' class="is-warn"') : raw('')}><dt>${KIND[k].tally}</dt><dd>${counts.get(k)}</dd></div>`))}</dl>
       <div id="left-out" data-votes>
@@ -193,7 +193,7 @@ export function leftOutRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       ${muted.length ? html`<section class="section" id="muted-topics-left-out"><h2>Muted social topics (${muted.length})</h2><ul class="rows">${join(muted.map(m => html`<li><span>${m.title}: hidden by your mute “${m.mute}” (closeness ${num(m.similarity)})</span>
         ${muteIds.get(m.mute) ? html`<form class="actions" data-swap="#main" method="post" action="/settings/edition/mutes/${muteIds.get(m.mute)!}/unmute">${hiddenCsrf(session)}
           <input type="hidden" name="back" value="/editions/${row.id}/left-out"><button class="btn btn--sm">Unmute ${m.mute}</button></form>` : html` · unmuted since`}</li>`))}</ul></section>` : html``}
-      <p class="back"><a href="/editions/${row.id}">Back to the edition</a></p>`;
+      ${entries.length || muted.length ? html`<p class="back"><a href="/editions/${row.id}">Back to the edition</a></p>` : html``}`;
     return c.html(page('What was left out', body, session));
   });
 }
