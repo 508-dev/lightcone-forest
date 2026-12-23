@@ -226,7 +226,8 @@ describe('demo seed (#8)', () => {
       );
 
       // 3. HTTP checks: main pages return 200 for demo accounts, including setup link, relative feedback links, and feed URL.
-      const app = createApp({ config, appDb: t.appDb, systemDb: t.systemDb }, {}, { jobsEnabled: true });
+      const demoNow = () => new Date('2026-12-19T06:00:00.000Z');
+      const app = createApp({ config, appDb: t.appDb, systemDb: t.systemDb }, {}, { jobsEnabled: true, now: demoNow });
 
       const reader = new Browser(app, origin);
       await signIn(reader, DEMO_ACCOUNTS.reader.email);
@@ -260,24 +261,29 @@ describe('demo seed (#8)', () => {
       assert.equal((await reader.request(`/feeds/${second.feedToken}/editions.atom`)).status, 200);
       assert.equal((await reader.request(`/feeds/${second.feedToken}/editions.json`)).status, 200);
 
-      for (const [email, needle] of [
-        [DEMO_ACCOUNTS.fresh.email, 'Add your sources'],
-        [DEMO_ACCOUNTS.sourced.email, 'Make your first edition'],
-        [DEMO_ACCOUNTS.unverified.email, 'Verify your email address'],
-        [DEMO_ACCOUNTS.partial.email, 'Ready with warnings'],
-        [DEMO_ACCOUNTS.running.email, 'Building Friday’s edition'],
-        [DEMO_ACCOUNTS.failed.email, 'Couldn’t finish Friday’s edition'],
+      for (const [email, needles] of [
+        [DEMO_ACCOUNTS.fresh.email, ['Add your sources']],
+        [DEMO_ACCOUNTS.sourced.email, ['Make your first edition']],
+        [DEMO_ACCOUNTS.unverified.email, ['Verify your email address']],
+        [DEMO_ACCOUNTS.partial.email, ['Ready with warnings']],
+        [DEMO_ACCOUNTS.stale.email, ['Latest edition · Tuesday 15 December']],
+        [DEMO_ACCOUNTS.running.email, ['Building Friday’s edition', 'Earlier edition']],
+        [DEMO_ACCOUNTS.failed.email, ['Couldn’t finish Friday’s edition', 'Earlier edition']],
+        [DEMO_ACCOUNTS.stopped.email, ['Stopped building Friday’s edition', 'Earlier edition']],
       ] as const) {
         const b = new Browser(app, origin);
         await signIn(b, email);
         const res = await b.request('/today');
         assert.equal(res.status, 200, `expected 200 on /today for ${email}`);
         const body = await res.text();
-        assert.ok(body.includes(needle), `expected "${needle}" on /today for ${email}`);
+        for (const needle of needles) {
+          assert.ok(body.includes(needle), `expected "${needle}" on /today for ${email}`);
+        }
       }
 
       const admin = new Browser(app, origin);
       await signIn(admin, DEMO_ACCOUNTS.admin.email);
+      assert.ok((await admin.get('/today')).includes('Open model settings'), 'admin failed run shows model settings link');
       for (const path of ['/settings/models', '/settings/schedule', '/settings/instance']) {
         const res = await admin.request(path);
         assert.equal(res.status, 200, `expected 200 for admin on ${path}`);
