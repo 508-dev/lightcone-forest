@@ -42,6 +42,7 @@ export const DEMO_MODEL_BASE_URL = 'http://127.0.0.1:47899/v1';
 
 export const DEMO_ACCOUNTS = {
   admin: { email: 'admin@demo.example', workspace: 'Admin Desk', slug: 'admin-desk', role: 'Instance admin (failed run state on Today)' },
+  adminEmpty: { email: 'admin-empty@demo.example', workspace: 'Empty Admin Desk', slug: 'empty-admin-desk', role: 'Instance admin (empty state)' },
   reader: { email: 'reader@demo.example', workspace: 'Morning Desk', slug: 'morning-desk', role: 'Main reader (5 days of editions, full sources & taste)' },
   fresh: { email: 'fresh@demo.example', workspace: 'Blank Slate', slug: 'blank-slate', role: 'Today state: never run (no sources)' },
   running: { email: 'running@demo.example', workspace: 'Live Build', slug: 'live-build', role: 'Today state: run in progress with earlier edition' },
@@ -366,6 +367,16 @@ async function populateDemoData(
     workspaceSlug: DEMO_ACCOUNTS.admin.slug,
     handle: 'admin',
     email: DEMO_ACCOUNTS.admin.email,
+    passwordHash,
+    isAdmin: true,
+    createdAt: baseTs,
+  });
+  await seedAccount(db, {
+    key: 'adminEmpty',
+    workspaceName: DEMO_ACCOUNTS.adminEmpty.workspace,
+    workspaceSlug: DEMO_ACCOUNTS.adminEmpty.slug,
+    handle: 'admin-empty',
+    email: DEMO_ACCOUNTS.adminEmpty.email,
     passwordHash,
     isAdmin: true,
     createdAt: baseTs,
