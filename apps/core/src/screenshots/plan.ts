@@ -550,6 +550,15 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
   },
   {
     page: 'settings-edition',
+    state: 'preview-open',
+    route: '/settings/edition',
+    account: 'reader',
+    label: 'Edition settings — preview open',
+    resolvePath: () => '/settings/edition',
+    prepareJs: `(()=>{const d=[...document.querySelectorAll('details.disclosure')].find(x=>x.querySelector('summary')?.textContent?.includes('Preview an edition')); if(d) d.open=true; return true})()`,
+  },
+  {
+    page: 'settings-edition',
     state: 'empty',
     route: '/settings/edition',
     account: 'fresh',

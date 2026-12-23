@@ -78,6 +78,19 @@ const deliver = (recipients: string[], item: unknown) => post('/api/v1/inbound/m
 const itemCount = async (workspaceId: string) =>
   Number((await sql<{ n: number }>`select count(*)::int as n from item where owner_workspace_id = ${workspaceId}`.execute(t.systemDb)).rows[0]!.n);
 
+test('the forwarding address stays selectable text and only gains a Copy button with scripts', async () => {
+  const a = await signedIn(t, 'Forwarding copy button');
+  await a.browser.post('/newsletters/forwarding/create', {}, a.csrf);
+  const page = await a.browser.get('/sources/newsletters');
+  const address = /<code id="forwarding-address">([^<]+)<\/code>/.exec(page)?.[1];
+  assert.ok(address, 'the address is plain text in a code element');
+  assert.match(page, /<button[^>]*type="button"[^>]*data-copy="#forwarding-address"[^>]*data-copy-announce="Forwarding address copied\."[^>]*aria-label="Copy forwarding address"[^>]*hidden>Copy<\/button>/);
+  const script = readFileSync(new URL('../src/server/ui/app.js', import.meta.url), 'utf8');
+  assert.match(script, /querySelectorAll\('\[data-copy\]'\)\) button\.hidden = false/);
+  assert.match(script, /navigator\.clipboard\.writeText\(text\)/);
+  assert.match(script, /data-copy-announce/);
+});
+
 test('with no inbound domain, or no token, nothing appears and the endpoints do not exist', async () => {
   const r = await signedIn(t, 'Forwarding off');
   for (const [domain, token] of [[undefined, TOKEN], [DOMAIN, undefined], [DOMAIN, 'too-short']] as const) {

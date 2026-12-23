@@ -75,7 +75,7 @@ export function forwardingBlock(view: ForwardingView, session: Session, zone: st
     <p>This needs no mailbox password. You get a private address, and a filter in your own mail forwards newsletters to it. They appear in your next edition like any other newsletter.</p>
     ${view.address === null ? html`
     <div class="actions"><form data-swap="#main" method="post" action="/newsletters/forwarding/create">${hiddenCsrf(session)}<button class="btn">Create a forwarding address</button></form></div>` : html`
-    <dl class="kv"><div><dt>Your forwarding address</dt><dd><code id="forwarding-address">${view.address}</code></dd></div></dl>
+    <dl class="kv"><div><dt>Your forwarding address</dt><dd><code id="forwarding-address">${view.address}</code></dd><button class="btn btn--text btn--sm" type="button" data-copy="#forwarding-address" data-copy-announce="Forwarding address copied." aria-label="Copy forwarding address" hidden>Copy</button></div></dl>
     <p class="small muted">Anyone who has this address can send mail into your workspace, so keep it private. If it leaks, make a new one.</p>
     <div class="actions">
     <a class="btn btn--text btn--sm" href="/newsletters/forwarding/rotate" data-confirm>Make a new address</a>
