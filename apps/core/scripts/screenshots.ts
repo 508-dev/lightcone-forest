@@ -9,7 +9,10 @@ import { readConfig } from '../src/config.ts';
 import { applyLegacyEnv } from '../src/env.ts';
 import { createKysely, createPool } from '../src/db/pool.ts';
 import { createApp } from '../src/server/app.ts';
+import { issueFirstRunToken, SETUP_KEY } from '../src/first-run.ts';
+import { addDays } from '../src/schedule.ts';
 import { generateSecretsKey, secretsAvailable } from '../src/social/crypto.ts';
+import { demoUuid } from '../src/demo/vectors.ts';
 import {
   assertDemoDatabaseSafe,
   assertNotGfDatabase,
@@ -151,6 +154,7 @@ export function extractFeedbackPath(editionHtml: string): string {
 async function discoverDynamicRoutes(
   baseUrl: string,
   cookies: Map<DemoAccountKey, SessionCookie>,
+  today: string,
 ): Promise<DynamicRoutes> {
   const reader = cookies.get('reader');
   const running = cookies.get('running');
@@ -207,10 +211,13 @@ async function discoverDynamicRoutes(
     whyHref,
     feedbackPath,
     runningRunProgressPath,
+    doneRunProgressPath: `/runs/${demoUuid('run', `reader:${today}`)}/progress`,
+    failedRunProgressPath: `/runs/${demoUuid('run', `failed:${today}`)}/progress`,
     sourceUnsubscribePath,
     socialDisconnectPath,
     deviceRevokePath,
     feedReaderRevokePath,
+    setupFirstRunPath: '',
     setupInvitePath: `/setup/${DEMO_SETUP_TOKEN}`,
     signupInvitePath: `/signup?invite=${encodeURIComponent(DEMO_WAITLIST_INVITE_TOKEN)}`,
     resetPath: `/reset/${encodeURIComponent(DEMO_RESET_TOKEN)}`,
@@ -486,6 +493,8 @@ function dedupeProblems(problems: PageProblem[]): PageProblem[] {
 }
 
 async function main(): Promise<void> {
+  // Keep browser Intl/timezone deterministic across developer machines (e.g. /setup data-local-timezone).
+  process.env.TZ = 'UTC';
   applyLegacyEnv();
   const { flags } = parseArgs(process.argv.slice(2));
   if (flags.has('help') || flags.has('h')) {
@@ -520,7 +529,13 @@ async function main(): Promise<void> {
   }
 
   const includeJsOff = !flags.has('no-js-off');
-  const jsOffTargets = includeJsOff ? selectedTargets.filter((t) => t.jsOff) : [];
+  const preSeedTargets = selectedTargets.filter((t) => t.preSeed);
+  const mainTargets = selectedTargets.filter((t) => !t.preSeed);
+  const jsOffTargets = includeJsOff ? mainTargets.filter((t) => t.jsOff) : [];
+  const today = one(flags, 'today') ?? DEMO_DEFAULT_TODAY;
+  // Pin the demo server's clock to 06:00 UTC the morning after `--today` so `--today`
+  // is yesterdayInZone('UTC', now) — making `reader`/`partial` current and `stale` stale.
+  const demoNow = () => new Date(`${addDays(today, 1)}T06:00:00.000Z`);
 
   const runName =
     one(flags, 'run') ??
@@ -566,13 +581,15 @@ async function main(): Promise<void> {
   process.once('SIGINT', onSignal);
   process.once('SIGTERM', onSignal);
 
+  const problems: PageProblem[] = [];
+  let preSeedResults: ScreenshotRecord[] = [];
+
   try {
     if (!explicitBaseUrl) {
       assertNotGfDatabase(process.env.LF_DB_NAME);
       if (!secretsAvailable()) {
         process.env.LF_SECRETS_KEY = generateSecretsKey();
       }
-      const today = one(flags, 'today') ?? DEMO_DEFAULT_TODAY;
 
       let dbConfig = readConfig().db;
       let appDb;
@@ -604,7 +621,8 @@ async function main(): Promise<void> {
           });
         }
       } else {
-        // Isolated throwaway scratch database: seeded cleanly and dropped on exit.
+        // Isolated throwaway scratch database: capture pre-seed targets (such as `/setup`),
+        // then seed cleanly and drop on exit.
         port = await pickLoopbackPort();
         baseUrl = `http://127.0.0.1:${port}`;
         testDb = await setupTestDb();
@@ -612,6 +630,55 @@ async function main(): Promise<void> {
         appDb = testDb.appDb;
         systemDb = testDb.systemDb;
         const cfg = readConfig();
+
+        if (preSeedTargets.length) {
+          const setupToken = await issueFirstRunToken(systemDb);
+          if (!setupToken) throw new Error('Expected first-run setup token on empty scratch DB.');
+          const preConfig = { ...cfg, db: dbConfig, port, publicBaseUrl: baseUrl };
+          const preApp = createApp({ config: preConfig, appDb, systemDb }, {}, { jobsEnabled: true, now: demoNow });
+          await new Promise<void>((resolveListen) => {
+            server = serve({ fetch: preApp.fetch, hostname: '127.0.0.1', port }, () => resolveListen());
+          });
+          const preRoutes: DynamicRoutes = {
+            latestEditionId: '',
+            feedbackPath: '',
+            runningRunProgressPath: '',
+            doneRunProgressPath: '',
+            failedRunProgressPath: '',
+            sourceUnsubscribePath: '',
+            socialDisconnectPath: '',
+            deviceRevokePath: '',
+            feedReaderRevokePath: '',
+            setupFirstRunPath: `/setup?token=${encodeURIComponent(setupToken)}`,
+            setupInvitePath: '',
+            signupInvitePath: '',
+            resetPath: '',
+            adminAccountPath: '',
+          };
+          preSeedResults = await runParallelPasses(
+            abort,
+            schemes.map((scheme) => () =>
+              runCapturePass({
+                baseUrl,
+                outDir,
+                targets: preSeedTargets,
+                routes: preRoutes,
+                cookies: new Map(),
+                widths,
+                scheme,
+                jsEnabled: true,
+                signal: abort.signal,
+                activeBrowsers,
+                problems,
+              }),
+            ),
+          );
+          if ('closeAllConnections' in server!) server!.closeAllConnections();
+          await new Promise<void>((resolveClose) => server!.close(() => resolveClose()));
+          server = undefined;
+          await sql`delete from instance_setting where key = ${SETUP_KEY}`.execute(systemDb);
+        }
+
         await seedDemoDatabase(systemDb, {
           today,
           databaseName: testDb.name,
@@ -635,7 +702,7 @@ async function main(): Promise<void> {
       await seedEdgeEditions(systemDb);
 
       const config = { ...readConfig(), db: dbConfig, port, publicBaseUrl: baseUrl };
-      const app = createApp({ config, appDb, systemDb }, {}, { jobsEnabled: true });
+      const app = createApp({ config, appDb, systemDb }, {}, { jobsEnabled: true, now: demoNow });
       await new Promise<void>((resolveListen) => {
         server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port }, () => resolveListen());
       });
@@ -643,10 +710,10 @@ async function main(): Promise<void> {
 
     // Sign in once per needed demo account over HTTP.
     const neededAccounts = new Set<DemoAccountKey>([
-      ...selectedTargets.map((t) => t.account),
+      ...mainTargets.map((t) => t.account),
       ...jsOffTargets.map((t) => t.account),
     ]);
-    if (selectedTargets.some((t) => t.route === '/f/:token')) neededAccounts.add('reader');
+    if (mainTargets.some((t) => t.route === '/f/:token')) neededAccounts.add('reader');
 
     const cookies = new Map<DemoAccountKey, SessionCookie>();
     const emailByKey: Record<Exclude<DemoAccountKey, 'anon'>, string> = {
@@ -655,8 +722,10 @@ async function main(): Promise<void> {
       sourced: DEMO_ACCOUNTS.sourced.email,
       unverified: DEMO_ACCOUNTS.unverified.email,
       partial: DEMO_ACCOUNTS.partial.email,
+      stale: DEMO_ACCOUNTS.stale.email,
       running: DEMO_ACCOUNTS.running.email,
       failed: DEMO_ACCOUNTS.failed.email,
+      stopped: DEMO_ACCOUNTS.stopped.email,
       admin: DEMO_ACCOUNTS.admin.email,
       unverified: 'unverified@demo.example',
     };
@@ -665,28 +734,29 @@ async function main(): Promise<void> {
       cookies.set(acc, await loginHttp(baseUrl, emailByKey[acc]));
     }
 
-    const routes = await discoverDynamicRoutes(baseUrl, cookies);
+    const routes = await discoverDynamicRoutes(baseUrl, cookies, today);
 
-    const problems: PageProblem[] = [];
     // Run light and dark JS-on passes concurrently with coordinated abort & cleanup.
-    const jsOnResults = await runParallelPasses(
-      abort,
-      schemes.map((scheme) => () =>
-        runCapturePass({
-          baseUrl,
-          outDir,
-          targets: selectedTargets,
-          routes,
-          cookies,
-          widths,
-          scheme,
-          jsEnabled: true,
-          signal: abort.signal,
-          activeBrowsers,
-          problems,
-        }),
-      ),
-    );
+    const jsOnResults = mainTargets.length
+      ? await runParallelPasses(
+          abort,
+          schemes.map((scheme) => () =>
+            runCapturePass({
+              baseUrl,
+              outDir,
+              targets: mainTargets,
+              routes,
+              cookies,
+              widths,
+              scheme,
+              jsEnabled: true,
+              signal: abort.signal,
+              activeBrowsers,
+              problems,
+            }),
+          ),
+        )
+      : [];
 
     // Run JS-off pass concurrently across schemes for the declared JS-off targets.
     const jsOffResults = jsOffTargets.length
@@ -712,7 +782,7 @@ async function main(): Promise<void> {
 
     // Sort shots cleanly in declared target order -> width -> scheme.
     const targetOrder = new Map(selectedTargets.map((t, i) => [`${t.page}:${t.state}`, i]));
-    const shots = [...jsOnResults, ...jsOffResults].sort((a, b) => {
+    const shots = [...preSeedResults, ...jsOnResults, ...jsOffResults].sort((a, b) => {
       const baseA = a.state.replace(/-nojs$/, '');
       const baseB = b.state.replace(/-nojs$/, '');
       const orderDiff = (targetOrder.get(`${a.page}:${baseA}`) ?? 999) - (targetOrder.get(`${b.page}:${baseB}`) ?? 999);

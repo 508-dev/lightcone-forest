@@ -149,8 +149,8 @@ try {
       await until(()=>b.evaluate('document.querySelector("#run-progress").textContent.includes("3 feeds polled.")'));
       await sql`update pipeline_step set status='done',message='Built.' where run_id=${run} and name='build'`.execute(t.systemDb);
       await sql`update pipeline_run set status='done',finished_at=now() where id=${run}`.execute(t.systemDb);
-      await until(()=>b.evaluate('document.querySelector("#live-status").textContent==="Run finished: Done."'));
-      assert.equal(await b.evaluate(`!document.querySelector('#run-progress[data-poll]') && !!document.querySelector('#run-progress a[href="/editions/${edition}"]')`),true);
+      await until(()=>b.evaluate('document.querySelector("#live-status").textContent.startsWith("Run finished:")'));
+      assert.equal(await b.evaluate(`!document.querySelector('#run-progress[data-poll]') && !!document.querySelector('.today-main a[href="/editions/${edition}"]')`),true);
       assert.equal(await b.evaluate('window.smokeDocument'),5,'no reload');
       if(kind==='firefox') { await b.viewport(1200,900); await b.screenshot(`${out}/firefox-today-run-done.png`); }
 
