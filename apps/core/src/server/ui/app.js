@@ -127,9 +127,33 @@ async function poll() {
     const fresh = await fragment(response, `#${node.id}`);
     if (node.isConnected) {
       const focused = node.contains(document.activeElement) ? document.activeElement.id || node.id : '';
+      if (!fresh.hasAttribute('data-poll')) {
+        const badgeText = fresh.querySelector('[data-result] .badge')?.textContent?.trim() ?? '';
+        const finishUrl = node.dataset.pollFinish;
+        if (finishUrl && sameOrigin(finishUrl)) {
+          try {
+            const pageRes = await fetch(finishUrl, {credentials:'same-origin', cache:'no-store'});
+            if (pageRes.ok) {
+              const mainFresh = await fragment(pageRes, '.today-main');
+              const mainOld = document.querySelector('.today-main');
+              if (mainOld) {
+                mainOld.replaceWith(mainFresh);
+                (mainFresh.querySelector('.btn--primary') || mainFresh).focus?.({preventScroll:true});
+                announce(`Run finished: ${badgeText}`);
+                document.dispatchEvent(new Event('ui:updated'));
+                return;
+              }
+            }
+          } catch { /* fall back to swapping the progress fragment itself */ }
+        }
+        node.replaceWith(fresh);
+        if (focused) (document.getElementById(focused) || fresh).focus({preventScroll:true});
+        announce(`Run finished: ${badgeText}`);
+        document.dispatchEvent(new Event('ui:updated'));
+        return;
+      }
       node.replaceWith(fresh);
       if (focused) (document.getElementById(focused) || fresh).focus({preventScroll:true});
-      if (!fresh.hasAttribute('data-poll')) announce(`Run finished: ${fresh.querySelector('[data-result] .badge')?.textContent?.trim() ?? ''}`);
     }
     pollDelay = 2000;
   } catch { pollDelay = Math.min(pollDelay * 2, 30000); }
