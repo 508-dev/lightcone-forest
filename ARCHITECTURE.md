@@ -513,8 +513,8 @@ transaction, and is skipped for a valid invitation. Public reset, resend and wai
 enqueue a `signup_request` job for the address lookup and send, so the HTTP path does the same
 work for known and unknown addresses; signup hashes before its lookup. The `signup_request` job
 payload holds only a request id; its short-lived `signup_request` row holds the normalised email
-address until the job finishes, and housekeeping deletes leftover rows and exhausted/failed
-signup-related jobs within 24 hours (account deletion also removes rows for that address). A per-email mail limit
+address until the job finishes, and housekeeping deletes leftover rows and exhausted, failed
+or stale `signup_request` jobs within 24 hours (account deletion also removes rows for that address). A per-email mail limit
 gives the same answer as an accepted public request, while a client-address limit says plainly
 when to try again. A reset flood delays reset mails but never locks password sign-in. Per-kind
 global mail-cap hits and signup-cap hits are stored as hourly `limit_hit` counters (no addresses)

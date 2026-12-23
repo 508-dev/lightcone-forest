@@ -543,7 +543,7 @@ when it is full, so filling it never blocks a new address. The reset, verificati
 waitlist-join HTTP paths only enqueue a small job for the account lookup and any mail send, so a
 known and an unknown address take the same request work. The job payload holds only a request
 id; a short-lived `signup_request` row holds the address until the job runs or housekeeping
-deletes rows and exhausted/failed signup-related jobs within 24 hours. Per-email mail limits give the same
+deletes rows and exhausted, failed or stale `signup_request` jobs within 24 hours. Per-email mail limits give the same
 answer as an accepted request on the public signup, waitlist and password-reset pages, so they
 never show which addresses have accounts; resend from Today says plainly when the cooldown or
 mail limit applies. A reset flood delays more reset mails but never blocks password sign-in.

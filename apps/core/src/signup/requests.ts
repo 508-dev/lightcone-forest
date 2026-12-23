@@ -13,8 +13,11 @@ export interface SignupRequestPayload { requestId: string }
 
 export const SIGNUP_REQUEST_TASK = 'signup_request';
 export const SIGNUP_REQUEST_RETENTION_HOURS = 24;
-/** Tasks whose payloads or rows are short-lived operational data purged by housekeeping. */
-export const SIGNUP_JOB_TASK_IDENTIFIERS = ['signup_request', 'mail_send'] as const;
+/**
+ * Tasks whose finished or stuck jobs housekeeping purges. Only the signup request: its row holds an
+ * address. Mail jobs carry ids only, and deleting one mid-retry would strand its mail_send row.
+ */
+export const SIGNUP_JOB_TASK_IDENTIFIERS = ['signup_request'] as const;
 
 /**
  * Queue the account lookup and any mail send as a small job, so the public HTTP path does the same
