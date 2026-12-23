@@ -25,9 +25,10 @@ from pathlib import Path
 
 # The message parser is shared with the IMAP bridge: bridges/lfmail.py.
 sys.path.append(str(Path(__file__).resolve().parent.parent))
-from lfmail import email_item, http_url, secret  # noqa: E402
+from lfmail import confirmation_text, email_item, http_url, secret  # noqa: E402
 
 MIB = 1024 * 1024
+CHUNK = 64 * 1024  # One read from the socket. Small, so a burst cannot slip past a check made between reads.
 MIN_TOKEN_CHARS = 32
 LOCAL_RE = re.compile(r'^[A-Za-z0-9._%+\-]{1,64}$')
 DOMAIN_RE = re.compile(r'^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*$')
@@ -46,7 +47,7 @@ class Settings:
     tls_cert_file: str = ''
     tls_key_file: str = ''
     max_message_bytes: int = 10 * MIB
-    max_recipients: int = 5
+    max_inflight_bytes: int = 64 * MIB  # Bytes of messages being received or handled, across every connection.
     max_line_bytes: int = 4096          # one line of message text, without its CRLF
     max_command_bytes: int = 1024       # one command line, without its CRLF
     max_connections: int = 25
@@ -60,8 +61,7 @@ class Settings:
     write_timeout: float = 30.0
     session_timeout: float = 1800.0     # total time allowed for one connection
     core_timeout: float = 15.0
-    positive_cache_seconds: float = 60.0
-    negative_cache_seconds: float = 10.0
+    negative_cache_seconds: float = 10.0  # Only "no" is remembered. "Yes" is asked of the core every time.
     cache_entries: int = 10_000
     # Stop trusting a flood of bytes after the size limit has been passed: close once this many more arrive.
     discard_slack_bytes: int = 4 * MIB
@@ -103,7 +103,7 @@ def settings_from_env(env=None):
         hostname=env.get('LF_INBOUND_HOSTNAME', '').strip().lower(),
         tls_cert_file=cert, tls_key_file=key,
         max_message_bytes=number('LF_INBOUND_MAX_MESSAGE_BYTES', defaults.max_message_bytes),
-        max_recipients=number('LF_INBOUND_MAX_RECIPIENTS', defaults.max_recipients),
+        max_inflight_bytes=number('LF_INBOUND_MAX_INFLIGHT_BYTES', defaults.max_inflight_bytes),
         max_line_bytes=number('LF_INBOUND_MAX_LINE_BYTES', defaults.max_line_bytes, minimum=998),
         max_connections=number('LF_INBOUND_MAX_CONNECTIONS', defaults.max_connections),
         max_connections_per_client=number('LF_INBOUND_MAX_CONNECTIONS_PER_CLIENT', defaults.max_connections_per_client),
@@ -183,41 +183,43 @@ class Core:
             raise CoreUnavailable()
         return reply['active']
 
-    async def deliver(self, recipients, item):
-        reply = await asyncio.to_thread(self._post, '/api/v1/inbound/message', {'recipients': recipients, 'item': item})
+    async def deliver(self, recipients, item, confirmation=''):
+        payload = {'recipients': recipients, 'item': item}
+        if confirmation:
+            payload['confirmationText'] = confirmation
+        reply = await asyncio.to_thread(self._post, '/api/v1/inbound/message', payload)
         delivered = reply.get('delivered') if isinstance(reply, dict) else None
         if not isinstance(delivered, int) or isinstance(delivered, bool) or delivered < 0:
             raise CoreUnavailable()
         return delivered
 
 
-class AddressCache:
-    """Short-lived answers to "is this address active?": 60 s for yes, 10 s for no (the defaults)."""
+class RefusedCache:
+    """Addresses the core recently said no to (10 s by default), so a client guessing addresses costs the
+    core one question per address, not one per guess. A "yes" is never kept: rotating or turning off an
+    address must stop it at the very next RCPT."""
 
-    def __init__(self, positive, negative, entries, clock=time.monotonic):
-        self.positive, self.negative, self.entries, self.clock = positive, negative, entries, clock
+    def __init__(self, seconds, entries, clock=time.monotonic):
+        self.seconds, self.entries, self.clock = seconds, entries, clock
         self.items = {}
 
-    def get(self, address):
-        entry = self.items.get(address)
-        if entry is None:
-            return None
-        if entry[1] <= self.clock():
+    def refused(self, address):
+        expires = self.items.get(address)
+        if expires is None:
+            return False
+        if expires <= self.clock():
             del self.items[address]
-            return None
-        return entry[0]
+            return False
+        return True
 
-    def put(self, address, active):
+    def add(self, address):
         if len(self.items) >= self.entries:
             now = self.clock()
-            for key in [k for k, v in self.items.items() if v[1] <= now]:
+            for key in [k for k, v in self.items.items() if v <= now]:
                 del self.items[key]
             while len(self.items) >= self.entries:
                 del self.items[next(iter(self.items))]
-        self.items[address] = (active, self.clock() + (self.positive if active else self.negative))
-
-    def drop(self, address):
-        self.items.pop(address, None)
+        self.items[address] = self.clock() + self.seconds
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -312,6 +314,7 @@ class Session:
         self.bad_recipients = 0
         self.messages = 0
         self.bytes = 0
+        self.held = 0  # bytes counted against the server's in-flight budget
         self.loop = asyncio.get_running_loop()
         self.deadline = self.loop.time() + self.settings.session_timeout
 
@@ -323,8 +326,20 @@ class Session:
             raise asyncio.TimeoutError()
         return min(timeout, remaining)
 
+    async def read_chunk(self, timeout, deadline=None):
+        """Add the next bytes to the buffer. `deadline` is an absolute loop time that no wait may pass, so a peer
+        that sends a byte just before each idle timeout still runs out of time."""
+        if deadline is not None:
+            timeout = min(timeout, deadline - self.loop.time())
+            if timeout <= 0:
+                raise asyncio.TimeoutError()
+        data = await asyncio.wait_for(self.reader.read(CHUNK), self.budget(timeout))
+        if not data:
+            raise ConnectionLost()
+        self.buffer += data
+
     async def read_line(self, limit, timeout):
-        """The next line without its CRLF. Only CRLF ends a line. Raises LineTooLong for a line over `limit`."""
+        """The next command line without its CRLF. Only CRLF ends a line. Raises LineTooLong for a line over `limit`."""
         too_long = False
         while True:
             end = self.buffer.find(b'\r\n')
@@ -337,12 +352,22 @@ class Session:
             if len(self.buffer) > limit + 1:
                 too_long = True
                 del self.buffer[:-1]  # Keep a possible lone CR so a split CRLF is still found.
-            # A read of this size always empties the stream reader's own buffer, so after a command the only
-            # bytes not yet seen by the parser are in self.buffer. STARTTLS relies on that.
-            data = await asyncio.wait_for(self.reader.read(MIB), self.budget(timeout))
-            if not data:
-                raise ConnectionLost()
-            self.buffer += data
+            await self.read_chunk(timeout)
+
+    # -- the in-flight budget --------------------------------------------------------------------
+
+    def hold(self, size):
+        """Count `size` more bytes against the server's budget. False when there is no room."""
+        if size <= 0:
+            return True
+        if not self.server.reserve(size):
+            return False
+        self.held += size
+        return True
+
+    def release_all(self):
+        self.server.release(self.held)
+        self.held = 0
 
     # -- output ----------------------------------------------------------------------------------
 
@@ -427,13 +452,14 @@ class Session:
             return await self.reply(502, '5.5.1 Command not implemented')
         if self.tls:
             return await self.reply(503, '5.5.1 TLS is already active')
-        if self.buffer:
-            # Bytes sent before the TLS handshake must never be read as commands after it.
+        # Bytes sent before the TLS handshake must never be read as commands after it. A read can leave bytes
+        # behind in the stream reader (it returns at most CHUNK, and more can arrive while this task waits to
+        # run), so look there as well as in our own buffer, and fail closed when the reader cannot be inspected.
+        self.writer.transport.pause_reading()
+        pending = getattr(self.reader, '_buffer', None)
+        if self.buffer or pending is None or len(pending) or self.reader.at_eof():
             await self.reply(554, '5.5.1 Unexpected data before STARTTLS')
             raise Quit('tls-injection')
-        # No await between the last read and this call, so nothing more can reach the stream reader: whatever
-        # the client sends before the handshake stays in the socket and fails it.
-        self.writer.transport.pause_reading()
         await self.reply(220, '2.0.0 Ready to start TLS')
         try:
             await asyncio.wait_for(self.writer.start_tls(self.server.tls.current(), ssl_handshake_timeout=self.settings.tls_timeout),
@@ -484,7 +510,9 @@ class Session:
         address = f'{local.lower()}@{self.settings.domain}'
         if address in self.transaction.recipients:
             return await self.reply(250, '2.1.5 OK')
-        if len(self.transaction.recipients) >= self.settings.max_recipients:
+        if self.transaction.recipients:
+            # One recipient per transaction: the final answer to DATA then speaks for exactly that recipient, and a
+            # sender with other recipients retries them in a new transaction.
             return await self.reply(452, '4.5.3 Too many recipients')
         try:
             active = await self.server.is_active(address)
@@ -519,12 +547,22 @@ class Session:
             return await self.reply(501, '5.5.4 DATA takes no argument')
         if self.transaction is None or not self.transaction.recipients:
             return await self.reply(503, '5.5.1 Need MAIL and RCPT first')
+        if self.server.inflight >= self.settings.max_inflight_bytes:
+            return await self.reply(452, '4.3.1 Insufficient storage, try again later')
         recipients = self.transaction.recipients
         await self.reply(354, 'End data with <CR><LF>.<CR><LF>')
+        try:
+            await self.receive(recipients)
+        finally:
+            self.release_all()
+
+    async def receive(self, recipients):
         problem, message = await self.read_message()
         self.transaction = None
         if problem == 'bare':
             return await self.reply(550, '5.6.0 Bare line feed or carriage return in the message')
+        if problem == 'nul':
+            return await self.reply(554, '5.6.0 NUL bytes are not allowed in the message')
         if problem == 'line':
             return await self.reply(554, '5.6.0 A line in the message is too long')
         if problem == 'size':
@@ -536,50 +574,96 @@ class Session:
         await self.deliver(recipients, message)
 
     async def read_message(self):
-        """Read to the lone dot. Returns (problem, bytes): problem is None or one of bare, line, size."""
+        """Read to the lone dot. Returns (problem, bytes): problem is None or one of bare, nul, line, size.
+
+        The message is gathered in one bytearray (dot-unstuffed, CRLF line ends), never as a list of lines, and is
+        counted against the in-flight budget as it grows. One absolute deadline covers every read. Bytes that are
+        read and dropped (a line over the limit, the rest of a message over the size limit) count too: the
+        connection is closed when they pass the size limit plus the slack."""
         limits = self.settings
-        started = self.loop.time()
-        parts, size, seen = [], 0, 0
+        deadline = self.loop.time() + limits.data_timeout
+        body = bytearray()
         problem = None
+        wire = 0           # every byte of message text read so far, kept or dropped
+        skipping = False   # inside a line already over the limit
         while True:
-            elapsed = self.loop.time() - started
-            if elapsed >= limits.data_timeout:
-                raise asyncio.TimeoutError()
-            try:
-                line = await self.read_line(limits.max_line_bytes, min(limits.data_idle_timeout, limits.data_timeout - elapsed))
-            except LineTooLong:
-                problem = problem or 'line'
-                seen += limits.max_line_bytes
-                line = None
-            if line is not None:
-                if line == b'.':
+            # Take every complete line out of the buffer.
+            buffer, position = self.buffer, 0
+            while True:
+                end = buffer.find(b'\r\n', position)
+                if end == -1:
                     break
-                if b'\n' in line or b'\r' in line:
-                    problem = 'bare'  # Never treat a lone LF or CR as a line end: that is how messages get smuggled.
-                    parts = []
-                if line.startswith(b'.'):
-                    line = line[1:]  # Dot-unstuffing (RFC 5321 section 4.5.2).
-                seen += len(line) + 2
-                if problem is None:
-                    size += len(line) + 2
-                    if size > limits.max_message_bytes:
-                        problem = 'size'
-                        parts = []
-                    else:
-                        parts.append(line)
-            if seen > limits.max_message_bytes + limits.discard_slack_bytes:
+                line_length = end - position
+                if skipping or line_length > limits.max_line_bytes:
+                    problem = problem or 'line'
+                    skipping = False
+                elif line_length == 1 and buffer[position] == 0x2e:   # the lone dot ends the message
+                    del buffer[:end + 2]
+                    wire += line_length + 2
+                    if problem is None and not self.hold_growth(len(body)):
+                        await self.reply(421, '4.3.1 Insufficient storage, closing connection')
+                        raise Quit('overloaded')
+                    return problem, self.finish_body(problem, body)
+                else:
+                    line = buffer[position:end]
+                    if problem is None:
+                        if b'\x00' in line:
+                            problem = 'nul'
+                        elif b'\n' in line or b'\r' in line:
+                            problem = 'bare'  # Never treat a lone LF or CR as a line end: that is how messages get smuggled.
+                    if problem is None:
+                        start = 1 if line[:1] == b'.' else 0  # Dot-unstuffing (RFC 5321 section 4.5.2).
+                        if len(body) + (len(line) - start) + 2 > limits.max_message_bytes:
+                            problem = 'size'
+                        else:
+                            body += memoryview(line)[start:]
+                            body += b'\r\n'
+                if problem is not None and body:
+                    self.release_body(len(body))
+                    body = bytearray()
+                wire += line_length + 2
+                position = end + 2
+            del buffer[:position]
+            # What is left is part of one line, still without its CRLF.
+            if skipping or len(buffer) > limits.max_line_bytes + 1:
+                if not skipping:
+                    problem = problem or 'line'
+                    skipping = True
+                wire += len(buffer) - 1
+                del buffer[:-1]  # Keep a possible lone CR so a split CRLF is still found.
+            if wire > limits.max_message_bytes + limits.discard_slack_bytes:
                 await self.reply(552, '5.3.4 Message too big, closing connection')
                 raise Quit('too-big')
-        return problem, b''.join(part + b'\r\n' for part in parts) if problem is None else b''
+            if problem is None and not self.hold_growth(len(body)):
+                await self.reply(421, '4.3.1 Insufficient storage, closing connection')
+                raise Quit('overloaded')
+            await self.read_chunk(limits.data_idle_timeout, deadline)
+
+    def hold_growth(self, size):
+        """Make the budget cover a body now `size` bytes long."""
+        return self.hold(size - self.held)
+
+    def release_body(self, size):
+        self.server.release(min(size, self.held))
+        self.held = max(0, self.held - size)
+
+    @staticmethod
+    def finish_body(problem, body):
+        return b'' if problem is not None else body
 
     async def deliver(self, recipients, raw):
+        # Parsing and posting hold a few copies of the message, so ask for room for them before starting.
+        if not self.hold(2 * len(raw)):
+            log('message', result='overloaded')
+            return await self.reply(451, '4.3.1 Insufficient storage, try again later')
         try:
             item = await asyncio.to_thread(self.build_item, raw)
+            confirmation = await asyncio.to_thread(confirmation_text, raw)
         except Exception:
             log('message', result='unreadable')
             return await self.reply(554, '5.6.0 The message could not be read')
         try:
-            delivered = await self.server.core.deliver(recipients, item)
+            delivered = await self.server.core.deliver(recipients, item, confirmation)
         except CoreUnavailable:
             log('message', result='core-unavailable')
             return await self.reply(451, '4.3.0 Temporary problem, try again later')
@@ -589,9 +673,10 @@ class Session:
                 return await self.reply(552, '5.3.4 Message too big')
             return await self.reply(554, '5.6.0 The message was refused')
         if delivered == 0:
-            # The address was switched off or rotated since RCPT: the core stored nothing.
+            # The address was switched off or rotated since RCPT: the core stored nothing. The one recipient
+            # of this transaction did not get the message, so the sender must be told.
             for address in recipients:
-                self.server.cache.drop(address)
+                self.server.refused.add(address)
             log('message', result='no-recipient')
             return await self.reply(550, '5.1.1 Mailbox unavailable')
         log('message', result='delivered', recipients=delivered, bytes=len(raw))
@@ -599,11 +684,7 @@ class Session:
 
     @staticmethod
     def build_item(raw):
-        item = email_item(raw, 'forwarding')
-        # Stay inside the core's request limit: the markup only helps split link digests.
-        if len(json.dumps(item, ensure_ascii=False).encode('utf-8')) > 4 * MIB:
-            item.pop('contentHtml', None)
-        return item
+        return email_item(raw, 'forwarding')
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -614,7 +695,8 @@ class Server:
     def __init__(self, settings):
         self.settings = settings
         self.core = Core(settings.core_url, settings.token, settings.core_timeout)
-        self.cache = AddressCache(settings.positive_cache_seconds, settings.negative_cache_seconds, settings.cache_entries)
+        self.refused = RefusedCache(settings.negative_cache_seconds, settings.cache_entries)
+        self.inflight = 0
         self.tls = TlsContext(settings.tls_cert_file, settings.tls_key_file)
         self.active = 0
         self.per_client = {}
@@ -622,12 +704,22 @@ class Server:
         self.listener = None  # set by start()
 
     async def is_active(self, address):
-        cached = self.cache.get(address)
-        if cached is not None:
-            return cached
+        if self.refused.refused(address):
+            return False
         active = await self.core.active(address)
-        self.cache.put(address, active)
+        if not active:
+            self.refused.add(address)
         return active
+
+    def reserve(self, size):
+        """Count `size` more bytes of messages in flight, or say there is no room."""
+        if self.inflight + size > self.settings.max_inflight_bytes:
+            return False
+        self.inflight += size
+        return True
+
+    def release(self, size):
+        self.inflight = max(0, self.inflight - size)
 
     async def handle(self, reader, writer):
         task = asyncio.current_task()
@@ -663,6 +755,7 @@ class Server:
                     del self.per_client[key]
             if session is not None:
                 codes = session.codes
+                session.release_all()
             log('connection', outcome=outcome, tls=bool(session and session.tls), messages=session.messages if session else 0,
                 codes=codes)
             self.tasks.discard(task)

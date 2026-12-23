@@ -97,6 +97,9 @@ export async function disableAddress(db: Kysely<Database>, workspaceId: string):
   });
 }
 
+/** The advisory lock a delivery holds (shared) and a rotation or turning off holds (exclusive). */
+export const addressLockKey = (workspaceId: string) => sql`hashtextextended(${workspaceId}, 23)`;
+
 export interface Recipient {
   addressId: string;
   workspaceId: string;

@@ -12,7 +12,8 @@ import { readConfig } from '../src/config.ts';
 import { hashToken } from '../src/tokens.ts';
 import { withUserScope } from '../src/db/scope.ts';
 import { createPlan, assignPlan } from '../src/quotas.ts';
-import { generateLocalPart, LOCAL_PART_ALPHABET, LOCAL_PART_LENGTH, parseAddress, createAddress, currentAddress } from '../src/forwarding/address.ts';
+import { generateLocalPart, LOCAL_PART_ALPHABET, LOCAL_PART_LENGTH, parseAddress, createAddress, currentAddress, rotateAddress, disableAddress, resolveRecipient } from '../src/forwarding/address.ts';
+import { deliverInbound } from '../src/forwarding/inbound.ts';
 import { looksLikeConfirmation, purgeExpiredForwardingMessages, MESSAGES_KEPT } from '../src/forwarding/messages.ts';
 import { forwardingEnabled, inboundDomain } from '../src/forwarding/config.ts';
 import { HELP_LINKS } from '../src/server/ui/forwarding.ts';
@@ -254,8 +255,9 @@ test('a message lands in the workspace newsletter source and in the next edition
   // The same message again changes nothing (the bridge retries after a 4xx); a later reply to the other address is separate.
   assert.deepEqual(await (await deliver([a.address], message)).json(), { delivered: 1 });
   assert.equal(await itemCount(a.workspaceId), 5, 'the issue and its four entries, once');
-  // Both addresses at once: each workspace gets its own copy.
-  await deliver([a.address, b.address, b.address], issue('both'));
+  // The same message to two addresses is two deliveries (the bridge sends one recipient each): each workspace gets its own copy.
+  await deliver([a.address], issue('both'));
+  await deliver([b.address], issue('both'));
   assert.equal(await itemCount(a.workspaceId), 6);
   assert.equal(await itemCount(b.workspaceId), 1);
   // Unknown and rotated addresses reach no one and store nothing.
@@ -429,4 +431,105 @@ test('Today counts forwarding as connected newsletters', async () => {
   assert.match(await r.browser.get('/today'), /○ <a href="\/sources#newsletters">Email newsletters<\/a>/);
   await r.browser.post('/newsletters/forwarding/create', {}, r.csrf);
   assert.match(await r.browser.get('/today'), /✓ <a href="\/sources#newsletters">Email newsletters<\/a>: Connected\./);
+});
+
+test('a message has one recipient: the core refuses a list, so a 250 never covers a recipient that got nothing', async () => {
+  const a = await reader('Forwarding one A');
+  const b = await reader('Forwarding one B');
+  assert.equal((await deliver([a.address, b.address], issue('two-recipients'))).status, 400);
+  assert.equal(await itemCount(a.workspaceId) + await itemCount(b.workspaceId), 0);
+  assert.equal((await deliver([a.address], issue('one-recipient'))).status, 200);
+});
+
+async function untilPending(promise: Promise<unknown>, ms = 300): Promise<boolean> {
+  const marker = Symbol('pending');
+  return (await Promise.race([promise.then(() => 'settled', () => 'settled'), new Promise(resolve => setTimeout(() => resolve(marker), ms))])) === marker;
+}
+
+test('a rotation that starts while a message is being delivered waits for it, and the old address is dead afterwards', async () => {
+  const a = await reader('Forwarding race A');
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let locked!: () => void;
+  const lockTaken = new Promise<void>(resolve => { locked = resolve; });
+  const delivery = deliverInbound(t, DOMAIN, [a.address], issue('in-flight'), undefined, { afterLock: async () => { locked(); await held; } });
+  await lockTaken;                                     // the delivery holds its lock on the address
+  const rotation = rotateAddress(t.systemDb, a.workspaceId, a.userId);
+  assert.equal(await untilPending(rotation), true, 'the rotation waits for the delivery to finish');
+  release();
+  assert.deepEqual(await delivery, { delivered: 1 }, 'the message that was in flight arrives');
+  const fresh = await rotation;
+  assert.equal(await itemCount(a.workspaceId), 1);
+  assert.equal(await resolveRecipient(t.systemDb, a.address, DOMAIN), null, 'the old address is dead once the rotation has returned');
+  assert.deepEqual(await deliverInbound(t, DOMAIN, [a.address], issue('after-rotation')), { delivered: 0 });
+  assert.equal(await itemCount(a.workspaceId), 1, 'nothing was stored for the old address');
+  assert.deepEqual(await deliverInbound(t, DOMAIN, [`${fresh.localPart}@${DOMAIN}`], issue('to-the-new-one')), { delivered: 1 });
+});
+
+test('a rotation or turning off that finishes first delivers nothing, and stores nothing', async () => {
+  const a = await reader('Forwarding race B');
+  await rotateAddress(t.systemDb, a.workspaceId, a.userId);
+  assert.deepEqual(await deliverInbound(t, DOMAIN, [a.address], issue('too-late')), { delivered: 0 });
+  const current = (await currentAddress(t.systemDb, a.workspaceId))!;
+  assert.equal(await disableAddress(t.systemDb, a.workspaceId), true);
+  assert.deepEqual(await deliverInbound(t, DOMAIN, [`${current.localPart}@${DOMAIN}`], issue('too-late-2')), { delivered: 0 });
+  assert.equal(await itemCount(a.workspaceId), 0);
+  assert.equal((await sql`select 1 from forwarding_message where workspace_id = ${a.workspaceId}`.execute(t.systemDb)).rows.length, 0);
+});
+
+test('concurrent deliveries and rotations never leave an item behind an old address', async () => {
+  const a = await reader('Forwarding race C');
+  let address = a.address;
+  for (let round = 0; round < 6; round++) {
+    const before = await itemCount(a.workspaceId);
+    const old = address;
+    const attempts = [1, 2, 3].map(n => deliverInbound(t, DOMAIN, [old], issue(`round-${round}-${n}`)));
+    const rotation = rotateAddress(t.systemDb, a.workspaceId, a.userId);
+    const delivered = (await Promise.all(attempts)).reduce((sum, r) => sum + r.delivered, 0);
+    address = `${(await rotation).localPart}@${DOMAIN}`;
+    assert.equal(await itemCount(a.workspaceId) - before, delivered, 'every delivery that said 1 stored its item, and the others stored nothing');
+    assert.deepEqual(await deliverInbound(t, DOMAIN, [old], issue(`late-${round}`)), { delivered: 0 });
+  }
+});
+
+test('a message with a NUL character is refused with 422 (and by the ingest schema), never a 500', async () => {
+  const a = await reader('Forwarding NUL');
+  for (const field of ['content', 'title'] as const) {
+    const response = await deliver([a.address], issue(`nul-${field}`, { [field]: 'before\u0000after' }));
+    assert.equal(response.status, 422, field);
+  }
+  assert.equal((await deliver([a.address], issue('nul-actor', { actor: { name: 'A\u0000B', handle: 'editor@example.test' } }))).status, 422);
+  assert.equal(await itemCount(a.workspaceId), 0);
+  assert.equal((await sql`select 1 from forwarding_message where workspace_id = ${a.workspaceId}`.execute(t.systemDb)).rows.length, 0);
+  // The ordinary ingest route refuses it per item too, instead of failing the whole request with a 500.
+  const device = await makeToken(t.systemDb, { workspaceSlug: a.slug, userHandle: a.handle, name: 'NUL device', scopes: ['ingest'] });
+  const response = await app().request('/api/v1/ingest', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${device.token}` },
+    body: JSON.stringify({ source: 'imap', items: [issue('nul-ingest', { content: 'x\u0000y' }), issue('fine-ingest')] }) });
+  assert.ok(response.status < 500, `status ${response.status}`);
+  const result = await response.json() as { rejected: number; accepted: number };
+  assert.equal(result.rejected, 1);
+  assert.equal((await sql`select 1 from item where source_item_id = 'nul-ingest'`.execute(t.systemDb)).rows.length, 0);
+  // A literal backslash-u0000 in text is not a NUL and is accepted.
+  assert.equal((await deliver([a.address], issue('literal', { content: 'the text \\u0000 is just characters' }))).status, 200);
+});
+
+test('a link-only HTML confirmation keeps its destination as plain text for that workspace only', async () => {
+  const a = await reader('Forwarding link A');
+  const b = await reader('Forwarding link B');
+  const htmlOnly = issue('link-confirmation', {
+    title: 'Gmail Forwarding Confirmation - Receive Mail from reader@example.test', actor: { name: 'Gmail Team', handle: 'forwarding-noreply@google.com' },
+    content: 'To confirm click here',
+  });
+  const body = { recipients: [a.address], item: htmlOnly, confirmationText: 'To confirm click here (https://confirm.example.test/c?t=abc123&x=<b>)' };
+  assert.equal((await post('/api/v1/inbound/message', body)).status, 200);
+  const page = await a.browser.get('/sources');
+  assert.match(page, /click here \(https:\/\/confirm\.example\.test\/c\?t=abc123&amp;x=&lt;b&gt;\)/, 'shown escaped, as text');
+  assert.doesNotMatch(page, /<a [^>]*href="https:\/\/confirm\.example\.test/, 'not a link');
+  assert.doesNotMatch(page, /<b>\)/);
+  assert.doesNotMatch(await b.browser.get('/sources'), /confirm\.example\.test|abc123/);
+  // The extra text is kept only for recognised confirmations: a look-alike sender's is dropped.
+  const spoof = { recipients: [a.address], item: issue('link-spoof', { actor: { name: 'X', handle: 'x@example.test' } }), confirmationText: 'secret-lookalike-text' };
+  assert.equal((await post('/api/v1/inbound/message', spoof)).status, 200);
+  assert.equal((await sql`select 1 from forwarding_message where confirmation_text like '%secret-lookalike-text%'`.execute(t.systemDb)).rows.length, 0);
+  assert.equal((await sql`select 1 from item where source_item_id = 'link-confirmation'`.execute(t.systemDb)).rows.length, 0, 'still not a newsletter');
 });
