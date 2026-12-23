@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Design system (#12): every page uses one design, "Broadsheet": newsprint and warm-black
+  colour schemes, Newsreader served from the app itself, one cached stylesheet, buttons, forms,
+  notices, badges, tables and confirmation pages that look and behave the same everywhere, and
+  tables that stack on a phone. Instance admins get `/admin/components` to see every component.
+  The public site uses the same tokens and fonts. The only security-header change is
+  `font-src 'self'`.
 - Newsletter forwarding (#23): a workspace can make a private forwarding address, rotate it (the
   old one stops at the next RCPT) or turn it off, on Sources & feeds → Email newsletters, and send or
   forward newsletters to it instead of connecting a mailbox. The hosted service receives them with its

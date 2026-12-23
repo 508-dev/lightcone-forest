@@ -1,0 +1,150 @@
+/* Lightcone Forest design tokens ("Broadsheet").
+ *
+ * One token file for the app (served with the other files in this folder as
+ * /static/app.css) and the public site (site/tokens.css is a byte-for-byte copy,
+ * checked by apps/core/test/site-tokens.test.ts). Colour tokens are plain hex so
+ * contrast.test.ts can audit them; dark values live in one prefers-color-scheme
+ * block. No build step.
+ *
+ * Fonts: Newsreader (SIL OFL 1.1), self-hosted from fonts/ next to the stylesheet
+ * (/static/fonts/ in the app). Without the files the system serif stack takes over.
+ *
+ * Owner: the design system (#12). Later briefs add tokens only by agreement.
+ */
+
+@font-face {
+  font-family: "Newsreader";
+  src: url("fonts/newsreader-text.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Newsreader";
+  src: url("fonts/newsreader-text-italic.woff2") format("woff2");
+  font-weight: 400 600;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Newsreader Display";
+  src: url("fonts/newsreader-display.woff2") format("woff2");
+  font-weight: 500 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+
+  /* ── Colour: warm newsprint, light ─────────────────────────────── */
+  --desk: #e8dfca;            /* the table the paper lies on (page edge) */
+  --paper: #f8f3e6;           /* the sheet: all reading happens here */
+  --paper-2: #efe7d2;         /* recessed panels, wells, table stripes */
+  --ink: #1d1a15;            /* text, headlines, heavy rules */
+  --ink-2: #413a2f;          /* summaries, quotes */
+  --muted: #655b4c;          /* metadata, labels, captions */
+  --rule: #1d1a15;           /* heavy and double rules */
+  --hairline: #c9bca1;       /* column rules, dividers (decorative) */
+  --control-border: #7a6e5a; /* inputs, buttons, checkboxes (3:1 against paper) */
+
+  --link: #1b5a37;           /* links inside prose */
+  --accent: #1b5a37;         /* brand: forest green. labels, current page */
+  --on-accent: #fbf7ec;      /* text on a solid accent fill */
+  --accent-wash: #dfe9d3;    /* selected / pressed background */
+
+  --ok: #1f6a3a;             /* done */
+  --ok-wash: #dcebd6;
+  --run: #1d4f8a;            /* running */
+  --run-wash: #dce6f3;
+  --warn: #7f5200;           /* partial, not ready, lowered */
+  --warn-wash: #f2e3bb;
+  --err: #a02715;            /* failed, destructive */
+  --err-wash: #f5dcd3;
+
+  --focus: #a84300;          /* focus ring: burnt orange, 3px, offset 3px */
+  --shadow: 0 1px 0 rgb(29 26 21 / .06), 0 14px 40px -18px rgb(70 50 15 / .35);
+
+  /* ── Type ──────────────────────────────────────────────────────── */
+  --font-text: "Newsreader", "Iowan Old Style", "Charter", "Bitstream Charter",
+    "Sitka Text", Cambria, "Noto Serif", "Source Serif Pro", Georgia, serif;
+  --font-display: "Newsreader Display", "Newsreader", "Iowan Old Style", "Charter",
+    "Bitstream Charter", "Sitka Text", Cambria, "Noto Serif", Georgia, serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "SF Mono", "DejaVu Sans Mono",
+    "Liberation Mono", Menlo, Consolas, monospace;
+
+  /* Scale (rem, root = 16px). Body is 18px on phones, 19px from 48em. */
+  --fs-label: 0.8125rem;     /* small-caps labels (renders ~11px caps height) */
+  --fs-meta: 0.9375rem;      /* bylines, counts, dateline */
+  --fs-small: 1rem;          /* brief summaries, quotes in rails */
+  --fs-body: 1.125rem;       /* running text (phones) */
+  --fs-lead-body: 1.1875rem; /* running text (≥ 48em) */
+  --fs-h4: 1.0625rem;
+  --fs-h3: 1.3125rem;
+  --fs-h2: 1.75rem;          /* secondary lead headlines */
+  --fs-h2-splash: clamp(2rem, 1.3rem + 3vw, 3.25rem);
+  --fs-nameplate: clamp(2rem, 0.5rem + 7.6vw, 5.25rem);
+
+  --lh-body: 1.6;
+  --lh-tight: 1.15;          /* headlines */
+  --lh-meta: 1.4;
+  --measure: 33rem;          /* ≈ 66 characters at body size */
+  --tracking-caps: 0.09em;
+
+  /* ── Space: 4px grid, rem ─────────────────────────────────────── */
+  --s-1: 0.25rem;
+  --s-2: 0.5rem;
+  --s-3: 0.75rem;
+  --s-4: 1rem;
+  --s-5: 1.5rem;
+  --s-6: 2rem;
+  --s-7: 3rem;
+  --s-8: 4.5rem;
+  --s-9: 6rem;
+
+  /* ── Layout & shape ───────────────────────────────────────────── */
+  --page: 72rem;             /* the sheet */
+  --gutter: clamp(1rem, 4vw, 2.5rem);
+  --narrow: 28rem;           /* sign-in, confirmations */
+  --radius: 2px;             /* paper has corners; keep them nearly square */
+  --rule-heavy: 3px;
+  --focus-width: 3px;
+  --rule-double: 4px double var(--rule);
+  --target: 2.75rem;         /* 44px: primary touch target */
+  --target-min: 1.75rem;     /* 28px: never below 24px (WCAG 2.5.8) */
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --desk: #0d0c09;
+    --paper: #181612;
+    --paper-2: #211e18;
+    --ink: #f0e8d7;
+    --ink-2: #d4cbb8;
+    --muted: #aba08b;
+    --rule: #f0e8d7;
+    --hairline: #3e382c;
+    --control-border: #8b8370;
+
+    --link: #9fd6ab;
+    --accent: #9fd6ab;
+    --on-accent: #0f2416;
+    --accent-wash: #1e3023;
+
+    --ok: #86d199;
+    --ok-wash: #1b2d20;
+    --run: #98bff0;
+    --run-wash: #1a2738;
+    --warn: #e8b95c;
+    --warn-wash: #33290f;
+    --err: #ff9e8c;
+    --err-wash: #3a1d17;
+
+    --focus: #ffb454;
+    --shadow: 0 1px 0 rgb(0 0 0 / .4), 0 18px 48px -20px rgb(0 0 0 / .8);
+  }
+}
+
+@media (min-width: 48em) {
+  :root { --fs-body: var(--fs-lead-body); }
+}

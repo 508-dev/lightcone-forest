@@ -1036,6 +1036,47 @@ vary between runs are:
 - the `exp` timestamps signed into feedback links (60 days from build time);
 - `setup_token.expires_at` (30 days from seed time).
 
+## Design system
+
+The look is "Broadsheet": warm newsprint and warm black, a forest-green accent, Newsreader
+(SIL OFL 1.1, self-hosted) for everything, small-caps labels and rules instead of boxes.
+Everything lives in `apps/core/src/server/ui/styles/` and is served as one stylesheet,
+`/static/app.css?v=<hash>`, cached for a year while the hash matches. The fonts are in
+`apps/core/src/server/ui/fonts/` and served from `/static/fonts/`. The only CSP change was
+`font-src 'self'`. There is no build step, no inline style and no inline script.
+
+| File | What it holds | Owner |
+|------|---------------|-------|
+| `tokens.css` | colours (light and dark), type, space, sizes, fonts | design system |
+| `base.css` | reset, type, page shell, navigation, spacing between blocks | design system |
+| `components.css` | buttons, forms, notices, badges, tables, disclosure, feedback controls, story layouts, confirmation | design system |
+| `edition.css` | the edition page and "What was left out" | edition (#13) |
+| `today.css` | the Today page and run progress | Today (#14) |
+| `manage.css` | sources, settings, devices, account, console | navigation and settings (#15) |
+
+Pages use components; they do not set colours, sizes or fonts of their own. Use tokens
+(`var(--s-4)`, `var(--paper-2)`), logical properties, and give every table cell a `data-label`
+so the table stacks on a phone. `page()` in `ui/html.ts` is the shell: it renders the one `h1`,
+so a page body starts at `h2`.
+
+Instance admins can open `/admin/components`: every component in every state, with the colour
+tokens and their contrast ratios. Look there before adding a new pattern.
+
+Checks that keep it honest:
+
+- `contrast.test.ts` computes the contrast of every text, control and focus pair in both
+  schemes (WCAG 2.2 AA) from `tokens.css`; add a pair to `contrast-pairs.ts` when you add a token.
+- `design-system.test.ts` covers the stylesheet and font delivery, the CSP, the component page
+  and the navigation.
+- The screenshot harness (below) fails on overflow at 320 and 360 px, targets under 24 px
+  (44 px for a primary action), a missing or second `h1`, a skipped heading level, duplicate ids,
+  `style` attributes, inline scripts, CSP errors and fonts that fail to load.
+- `site-tokens.test.ts` fails if `site/tokens.css` or `site/fonts/` differ from the app's by
+  a single byte. After editing `tokens.css` or the fonts, copy them into `site/`.
+
+`pnpm site:screenshots` captures every page of the static site (`site/`) at 360 and 1280 px,
+light and dark, with the same checks. It serves `site/` on a loopback port and needs no database.
+
 ## Screenshot harness
 
 `pnpm screenshots` captures full-page screenshots of every UI page and state
@@ -1048,7 +1089,9 @@ a core on a spare loopback port (`47811`–`47819`), captures every page at
 widths `360`, `768` and `1280` in `light` and `dark` (switched with Firefox's
 `layout.css.prefers-color-scheme.content-override` preference), runs a
 JavaScript-off pass on the edition, Today and the feedback confirmation page,
-and drops the scratch database afterwards.
+and drops the scratch database afterwards. The operator console and the component page
+are included, and it lists a `PROBLEM` line for each failed check described under
+"Design system".
 
 ```sh
 pnpm screenshots                                           # full run into var/screenshots/<timestamp>/

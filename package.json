@@ -18,6 +18,7 @@
     "demo:social": "node apps/core/scripts/social-demo.ts",
     "demo:ui-run": "node apps/core/scripts/ui-run-demo.ts",
     "screenshots": "node apps/core/scripts/screenshots.ts",
+    "site:screenshots": "node apps/core/scripts/site-screenshots.ts",
     "packs:check": "node apps/core/scripts/packs-check.ts"
   },
   "devDependencies": {
