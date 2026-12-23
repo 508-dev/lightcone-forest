@@ -94,8 +94,17 @@ const opmlFeedListSchema = z.array(z.object({
   personal: z.boolean().optional(),
 })).max(10_000);
 
-const ALLOWED_TAGS = new Set(['h2', 'h3', 'p', 'ul', 'li', 'blockquote', 'a', 'span', 'details', 'summary']);
-const ALLOWED_CLASSES = new Set(['votes', 'vote', 'vote--less', 'vote--mute', 'sep', 'tune', 'tune__note', 'theme', 'pair', 'count', 'discussion__title', 'brief-section']);
+const ALLOWED_TAGS = new Set(['h2', 'h3', 'h4', 'h5', 'p', 'ul', 'li', 'blockquote', 'a', 'span', 'details', 'summary',
+  'article', 'aside', 'section', 'nav', 'footer', 'div', 'dl', 'dt', 'dd']);
+const ALLOWED_CLASSES = new Set(['votes', 'vote', 'vote--less', 'vote--mute', 'sep', 'tune', 'tune__note', 'theme', 'pair', 'count', 'discussion__title', 'brief-section',
+  'also', 'among', 'among__grid', 'brief', 'brief__acts', 'brief__meta', 'brief__src', 'brief__sum', 'briefs', 'briefs-wrap', 'btn', 'byline', 'colophon', 'discussion',
+  'edition__empty', 'edition__stats', 'handle', 'inside', 'is-warn', 'kicker', 'label', 'lead', 'models', 'more', 'more-briefs', 'more-line', 'network', 'num', 'opening',
+  'opening__text', 'posts', 'quote', 'reactions', 'rquote', 'section-title', 'short-leads', 'story', 'story--short', 'story--splash', 'story__foot', 'story__head',
+  'story__main', 'story__points', 'story__rail', 'story__summary', 'story__title', 'tag', 'tag--muted', 'tally', 'topic', 'topic__gist', 'topic__meta', 'tune']);
+// The ids our renderer gives its landmarks and stories, and nothing else.
+const ALLOWED_ID = /^(?:(?:t-)?story-[A-Za-z0-9_-]{1,80}|(?:h-)?brief-[a-z0-9-]{1,80}|front|front-h|in-brief|among|among-h|brief-h|colo-h|inside-h|open-h)$/;
+// The slots a stored edition keeps for the web page to fill from its trace. Inert on their own.
+const LF_COMMENT = /^lf:(?:edition:2|why-index|why:[0-9a-f-]{36}|why-link:[0-9a-f-]{36})$/;
 /** Imported edition HTML is untrusted: keep only the inert tags and attributes our renderer emits. */
 export interface EditionHtmlSanitizer {
   sanitize(input: string): string;
@@ -114,7 +123,9 @@ export function createEditionHtmlSanitizer(): EditionHtmlSanitizer {
           const name = attr.name.toLowerCase();
           const value = attr.value;
           let keep = false;
-          if (tag === 'a' && name === 'href') {
+          if (tag === 'a' && name === 'href' && /^#[A-Za-z0-9_-]{1,100}$/.test(value)) {
+            keep = true;
+          } else if (tag === 'a' && name === 'href') {
             try {
               const parsed = new URL(value);
               if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
@@ -126,19 +137,25 @@ export function createEditionHtmlSanitizer(): EditionHtmlSanitizer {
             keep = value === 'noopener noreferrer';
           } else if (name === 'class') {
             const tokens = value.trim().split(/\s+/).filter(Boolean);
-            if (tokens.length > 0 && tokens.length <= 3 && tokens.every(token => ALLOWED_CLASSES.has(token))) {
+            if (tokens.length > 0 && tokens.length <= 5 && tokens.every(token => ALLOWED_CLASSES.has(token))) {
               element.setAttribute('class', tokens.join(' '));
               keep = true;
             }
-          } else if (tag === 'a' && name === 'aria-label') {
+          } else if (name === 'aria-label') {
             keep = value.length <= 400;
+          } else if (name === 'aria-labelledby') {
+            keep = ALLOWED_ID.test(value);
+          } else if (name === 'dir') {
+            keep = value === 'auto';
           } else if (name === 'id') {
-            keep = /^story-[A-Za-z0-9_-]{1,80}$/.test(value);
+            keep = ALLOWED_ID.test(value);
           }
           if (!keep) element.removeAttribute(attr.name);
         }
         if (tag === 'a' && element.hasAttribute('href')) element.setAttribute('rel', 'noopener noreferrer');
         clean(element);
+      } else if (node.nodeType === 8 && LF_COMMENT.test((node as Comment).data)) {
+        continue;
       } else if (node.nodeType !== 3) {
         node.remove();
       }

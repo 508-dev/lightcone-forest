@@ -62,15 +62,12 @@ async function build(workspace: string, day: string) {
     select html,trace from edition where id=${result.editionId}`.execute(t.systemDb)).rows[0]!;
 }
 const topicTitles = (html: string) => { const dom = new JSDOM(html); try {
-  const heading = [...dom.window.document.querySelectorAll('h2')].find(h => h.textContent === 'Among people you follow');
-  const out: string[] = []; for (let n = heading?.nextElementSibling; n && n.tagName !== 'H2'; n = n.nextElementSibling) if (n.tagName === 'H3') out.push(n.textContent!);
-  return out; } finally { dom.window.close(); } };
+  return [...dom.window.document.querySelectorAll('section#among article.topic h3')].map(h => h.textContent!); } finally { dom.window.close(); } };
 /** The token of a topic control, found by the action it signs and the topic heading it sits under. */
 function topicToken(html: string, title: string, action: FeedbackAction): string {
   const dom = new JSDOM(html); try {
-    const heading = [...dom.window.document.querySelectorAll('h3')].find(h => h.textContent === title)!;
-    let n = heading.nextElementSibling; while (n && !n.classList.contains('votes')) n = n.nextElementSibling;
-    for (const a of n!.querySelectorAll('a')) { const token = new URL(a.href).pathname.slice(3); if (verifyLinkToken(config.linkSecret, token)?.action === action) return token; }
+    const heading = [...dom.window.document.querySelectorAll('article.topic h3')].find(h => h.textContent === title)!;
+    for (const a of heading.closest('article')!.querySelectorAll<HTMLAnchorElement>('.votes a')) { const token = new URL(a.href).pathname.slice(3); if (verifyLinkToken(config.linkSecret, token)?.action === action) return token; }
     throw new Error(`no ${action} link for ${title}`);
   } finally { dom.window.close(); }
 }

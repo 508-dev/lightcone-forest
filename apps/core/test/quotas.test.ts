@@ -513,7 +513,7 @@ test('pipeline step messages mark quota bites and an edition of only held items 
       assert.ok(edition);
       assert.equal(edition.trace.heldBack?.length, 1);
       assert.equal(edition.trace.leftOutCount, 1);
-      assert.match(edition.html, /What was left out \(1\)/);
+      assert.match(edition.html, /Read what was left out \(1\)/);
     } finally { await jobs.stop(); }
   } finally { await models.close(); await quotas(false); }
 });

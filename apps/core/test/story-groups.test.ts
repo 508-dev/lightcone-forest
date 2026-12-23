@@ -147,10 +147,10 @@ test('the "Widely covered" marker and "Also covered by" links render escaped, ea
   const lead = renderLead({ rank: 1, title: 'Robots recalled', url: 'https://robots.example.test/a', domain: 'robots.example.test', points: 5, comments: 0,
     discussionUrl: '', summary: 'S.', keyPoints: [], narrative: '', quotes: [], likeHref: '', lessHref: '', themeLinks: [], archived: false, isHn: false,
     widely: 3, alsoCovered: [{ source: 'Hacker <News>', url: 'https://news.ycombinator.com/item?id=1' }, { source: 'A letter', url: 'javascript:alert(1)' }] }, 'editorial', false);
-  assert.match(lead, /Widely covered · 3 sources · Also covered by: <a rel="noopener noreferrer" href="https:\/\/news.ycombinator.com\/item\?id=1">Hacker &lt;News&gt;<\/a>, A letter</);
+  assert.match(lead, /Widely covered · 3 sources<\/span>[\s\S]*<p class="also">Also covered by <a rel="noopener noreferrer" href="https:\/\/news.ycombinator.com\/item\?id=1">Hacker &lt;News&gt;<\/a>, A letter<\/p>/);
   const brief = renderBrief({ title: 'Robots recalled', url: 'https://robots.example.test/a', domain: 'robots.example.test', points: 0, oneLine: 'Gist.', likeHref: '',
     isHn: false, alsoCovered: [{ source: 'Feed', url: 'https://feed.example.test/a' }] });
-  assert.match(brief, /\(robots.example.test · Also covered by: <a rel="noopener noreferrer" href="https:\/\/feed.example.test\/a">Feed<\/a>\)/);
+  assert.match(brief, /robots.example.test<\/span><span class="sep"> · <\/span><span>Also covered by <a rel="noopener noreferrer" href="https:\/\/feed.example.test\/a">Feed<\/a>/);
   assert.doesNotMatch(brief, /Widely covered/);
 });
 
@@ -228,7 +228,7 @@ test('a newsletter digest entry, a feed story and an HN story about one event re
   // Every other source links to its own item: the HN discussion, the feed's article, the letter's entry.
   const own = { 'Hacker News': `https://news.ycombinator.com/item?id=wc-hn-0`, 'Invented Wire': 'https://wire.example.test/2026/acme-recall',
     'The Invented Letter': 'https://letter.example.test/acme' } as Record<string, string>;
-  const covered = /Also covered by: (.*?)<\/p>/.exec(edition.html.split('Acme Robotics recalls')[1]!)![1]!;
+  const covered = /Also covered by (.*?)<\/p>/.exec(edition.html.split('Acme Robotics recalls')[1]!)![1]!;
   const links = [...covered.matchAll(/href="([^"]+)">([^<]+)</g)].map(m => [m[2]!, m[1]!]);
   assert.equal(links.length, 2);
   for (const [source, href] of links) assert.equal(href, own[source]!, source);

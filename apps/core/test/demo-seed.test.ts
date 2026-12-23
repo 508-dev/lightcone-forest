@@ -163,7 +163,7 @@ describe('demo seed (#8)', () => {
 
       // Widely covered + social reactions + Among people you follow + genuine opening summary (not fallback template).
       assert.match(latestRow.html, /Widely covered · 4 sources/);
-      assert.match(latestRow.html, /Reactions:/);
+      assert.match(latestRow.html, /<h4>Reactions<\/h4>/);
       assert.match(latestRow.html, /Among people you follow/);
       assert.match(latestRow.html, /archived copy/);
       assert.equal(latestRow.trace.social?.summaryCheck?.fallback, false, 'opening summary should pass recheckSummary without fallback');

@@ -106,17 +106,17 @@ test('end to end: enrich, signals and build with fakes put social signals in the
   const edition = await latestEdition(main.workspaceId);
   const html = edition.html;
   // The summary comes first, right after the meta line; the unsupported sentence was dropped.
-  assert.match(html, /<p>\d+ stories · about \d+ minutes?<\/p>\n<p>The volcano forecast drew skeptical reactions from people you follow on Bluesky\. People you follow shared harbor lantern festival photos\.<\/p>/);
+  assert.match(html, /<p class="edition__stats">\d+ stories · about \d+ minutes?<\/p>\n<section class="opening"[^>]*>[\s\S]*<p class="opening__text"[^>]*>The volcano forecast drew skeptical reactions from people you follow on Bluesky\. People you follow shared harbor lantern festival photos\.<\/p>/);
   // The lead's reactions, with a verified quote linked to its post.
-  assert.match(html, /<p>Reactions: People you follow on Bluesky were skeptical of the volcano forecast\. “Honestly the volcano forecast revision” \(<a rel="noopener noreferrer" href="https:\/\/social\.example\.test\/ana\/v1">@ana\.example\.test<\/a>\)<\/p>/);
+  assert.match(html, /<h5>Bluesky<\/h5><p dir="auto">People you follow on Bluesky were skeptical of the volcano forecast\.<\/p><blockquote class="rquote"><p dir="auto">“Honestly the volcano forecast revision”<\/p><footer>— <a rel="noopener noreferrer" href="https:\/\/social\.example\.test\/ana\/v1">@ana\.example\.test<\/a><\/footer>/);
   // Among people you follow: the topic, code-supplied counts, public posts only.
-  assert.match(html, /<h2>Among people you follow<\/h2>\n<h3>Harbor lantern festival<\/h3>/);
-  assert.match(html, /\(5 people you follow · 5 posts · Bluesky, Mastodon\)/);
+  assert.match(html, /<h2 id="among-h" class="section-title"><span>Among people you follow<\/span>[\s\S]*<h3 dir="auto">Harbor lantern festival<\/h3>/);
+  assert.match(html, /5 people you follow · 5 posts · Bluesky, Mastodon/);
   // Three of the four public festival posts, one per person (which three depends on engagement ties).
-  assert.equal([...html.matchAll(/<li><a rel="noopener noreferrer" href="https:\/\/social\.example\.test\/(?:ana|cy|dee|eli)\/h\d"/g)].length, 3);
+  assert.equal([...html.matchAll(/<li><span class="handle"><a rel="noopener noreferrer" href="https:\/\/social\.example\.test\/(?:ana|cy|dee|eli)\/h\d"/g)].length, 3);
   assert.doesNotMatch(html, NON_PUBLIC);
   assert.doesNotMatch(html, /hal\.example\.test|gus\.example\.test|nia\.example\.test/);
-  assert.ok(html.indexOf('Among people you follow') > html.indexOf('Reactions:'));
+  assert.ok(html.indexOf('id="among"') > html.indexOf('<h4>Reactions</h4>'));
 
   // The trace keeps what the digest decided, and still no non-public text.
   assert.ok(edition.trace.social);
@@ -138,8 +138,9 @@ test('end to end: enrich, signals and build with fakes put social signals in the
   const id = (await sql<{ id: string }>`select id from edition where workspace_id=${main.workspaceId}`.execute(t.systemDb)).rows[0]!.id;
   const page = await main.browser.get(`/editions/${id}`);
   assert.match(page, /<h2>Social signals<\/h2>/);
-  assert.match(page, /link 1\.00 · Bluesky @ana\.example\.test: Honestly the volcano/);
-  assert.match(page, /social: 5 people you follow \(weighted 5\.00, \+0\.10\)/);
+  assert.match(page, /link 1\.00<\/span> · Bluesky @ana\.example\.test: Honestly the volcano/);
+  assert.match(page, /discussed by 5 people you follow/);
+  assert.match(page, /<dt>Social<\/dt><dd>[^<]*<\/dd><dd class="val">\+0\.100<\/dd>/);
   assert.match(page, /Mastodon @gus\.example\.test: \(not public; not shown\)/);
   assert.doesNotMatch(page, NON_PUBLIC);
   assert.match(page, /Summary as built/);
@@ -167,29 +168,29 @@ test('the preview makes no model calls, and network toggles apply to an existing
   await main.browser.post('/settings/edition/preview', { ...values, day: DAY }, main.csrf);
   const page = await main.browser.get('/settings/edition');
   assert.match(page, /The volcano forecast drew skeptical reactions/);
-  assert.match(page, /Reactions:/);
+  assert.match(page, /<h4>Reactions<\/h4>/);
   assert.equal(models.requests.length, requests, 'no model or embedding calls');
   await setSetting(t.systemDb, main.workspaceId, 'social.bluesky', false);
   const opts = { dryRun: true, waitMs: 0, linkSecret: '', publicBaseUrl: 'http://127.0.0.1', enrichConfig: enrichFor(models.url) };
   const preview = async () => { const built = await buildEditionForWorkspace(t.systemDb, main.workspaceId, DAY, opts); assert.ok(built?.html); return built.html; };
-  const summaryOf = (html: string) => /<\/p>\n<p>([^<]*)<\/p>\n<h2[^>]*>/.exec(html)?.[1] ?? null;
+  const summaryOf = (html: string) => /<p class="opening__text"[^>]*>([^<]*)<\/p>/.exec(html)?.[1] ?? null;
   const off = await preview();
-  assert.doesNotMatch(off, /Reactions:/);
+  assert.doesNotMatch(off, /<h4>Reactions<\/h4>/);
   assert.doesNotMatch(off, /bsky|ana\.example\.test|cy\.example\.test/);
   // The summary is checked again against the rendered edition: the sentence naming Bluesky goes.
   assert.equal(summaryOf(off), 'People you follow shared harbor lantern festival photos.');
   // The topic shows only what's left on Mastodon.
-  assert.match(off, /\(1 person you follow · 1 post · Mastodon\)/);
+  assert.match(off, /1 person you follow · 1 post · Mastodon/);
   await setSetting(t.systemDb, main.workspaceId, 'social.bluesky', true);
   await setSetting(t.systemDb, main.workspaceId, 'edition.summary', false);
   const noSummary = await preview();
   assert.doesNotMatch(noSummary, /drew skeptical reactions/);
-  assert.match(noSummary, /Reactions:/);
+  assert.match(noSummary, /<h4>Reactions<\/h4>/);
   await setSetting(t.systemDb, main.workspaceId, 'edition.summary', true);
   // The volcano story no longer leads (one lead only): the sentence about it goes, and the trace says why.
   await setSetting(t.systemDb, main.workspaceId, 'edition.max_leads', 1);
   const oneLead = await buildEditionForWorkspace(t.systemDb, main.workspaceId, DAY, opts);
-  assert.deepEqual([...oneLead!.html!.matchAll(/<h2[^>]*>([^<]+)<\/h2>\n<p>news\.example\.test/g)].map(m => m[1]), ['Comet passes close to the moon']);
+  assert.deepEqual([...oneLead!.html!.matchAll(/<h3 class="story__title"[^>]*>([^<]+)<\/h3>/g)].map(m => m[1]), ['Comet passes close to the moon']);
   assert.equal(summaryOf(oneLead!.html!), 'People you follow shared harbor lantern festival photos.');
   const check = (oneLead!.trace as { social: { summaryCheck: { fallback: boolean; sentences: Array<{ ok: boolean; reasons?: string[] }> } } }).social.summaryCheck;
   assert.equal(check.fallback, false);
@@ -211,7 +212,7 @@ test('a failed or skipped signals step still builds an edition, without social s
   assert.equal(await loadSocialDigest(t.systemDb, main.workspaceId, DAY), null);
   const html = (await latestEdition(main.workspaceId)).html;
   assert.match(html, /Volcano forecast revised/);
-  assert.doesNotMatch(html, /Reactions:|Among people you follow|drew skeptical/);
+  assert.doesNotMatch(html, /<h4>Reactions<\/h4>|id="among"|drew skeptical/);
 
   // Skipped: both networks off, or no posts that day. The build goes ahead.
   await setSetting(t.systemDb, main.workspaceId, 'social.bluesky', false);
@@ -225,7 +226,7 @@ test('a failed or skipped signals step still builds an edition, without social s
   assert.equal(empty.status, 'skipped');
   const built = await runSteps(main, ['build'], models.url);
   assert.equal(built.steps.build!.status, 'done');
-  assert.doesNotMatch((await latestEdition(main.workspaceId)).html, /Reactions:/);
+  assert.doesNotMatch((await latestEdition(main.workspaceId)).html, /<h4>Reactions<\/h4>/);
 });
 
 test('workspace B never sees workspace A’s digest or topics', async () => {

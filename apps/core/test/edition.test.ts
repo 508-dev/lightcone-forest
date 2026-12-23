@@ -185,7 +185,7 @@ test('buildEditionForWorkspace renders HTML, scores and records a trace', async 
   assert.ok(edition);
   assert.match(edition!.html!, /A concise summary/);
   assert.match(edition!.html!, /Commenters largely agreed/);
-  assert.match(edition!.html!, /In brief|stories · about/);
+  assert.match(edition!.html!, /1 story · about 1 minute/);
 
   const trace = edition!.trace as {
     weights: Record<string, number>;
