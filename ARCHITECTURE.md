@@ -565,6 +565,29 @@ first.
   `model-bad-vectors` or `model-http-<status>`;
   fetch failures use fixed plain reasons.
 
+### Mail
+
+Outbound email goes through one small module (`apps/core/src/mail/`) over nodemailer's SMTP
+transport only. Settings → Instance sets the SMTP host, port, security, optional username and
+password, from address and name, and optional reply-to; each can be overridden by `LF_SMTP_*`.
+The saved password is encrypted like the other secrets and never shown back. "None" security is
+allowed only for a loopback host, certificates are verified, and a self-signed certificate is
+allowed only for a loopback relay with an explicit setting.
+
+Mail is queued as a `mail_send` job and never blocks a request. The job payload holds only the kind
+and ids. Job handlers render plain-text and simple inline-styled HTML parts in code, create any
+one-time-link token at send time and store only its hash, and add a Message-ID on the sender's
+domain, a Date and `Auto-Submitted: auto-generated` (with per-kind headers possible). There are no
+tracking pixels, click tracking or link rewriting. Temporary SMTP failures (4xx, connection errors,
+timeouts) retry with graphile-worker's backoff up to five attempts; 5xx replies stop at once.
+Messages of one kind to one address are limited to five an hour.
+
+`mail_send` records each send as the recipient address, kind, status, attempts, timestamps and a
+sanitised error code, never the subject, body, links or tokens. Only `lf_system` can read it.
+Account deletion deletes that account's records (by user or recipient address), and housekeeping
+purges rows older than 30 days. Settings → Instance shows recent counts by kind and status, never
+addresses.
+
 ### Logs, metrics and operational records
 
 - **Logs** are for operators: start-up and migrations, warnings, scheduled run outcomes and job
@@ -664,6 +687,8 @@ The schema lives in `apps/core/src/db/migrations/`. At a high level:
   schema.
 - **Metering and quotas:** `llm_usage` (workspace or shared/null, feature, model, tokens, cost),
   `quota_plan` (named limits), `quota_exclusion` (personal items held over a daily limit).
+- **Mail:** `mail_send` (recipient, kind, status, attempts, timestamps, sanitised error code; no
+  content; kept 30 days).
 
 Vector caches are keyed by the embedding model, and query caches by the query template too.
 Changing the embedding model never mixes vectors from two models.
@@ -722,6 +747,8 @@ They also run as a standalone program that pushes through the ingest API with a 
   shared-pair answers are cached in `story_pair_answer_shared`.
 - **Schemas:** zod, shared between the core, the HN bridge and the ingest contract
   (`packages/schema`).
+- **Mail:** nodemailer's SMTP transport only, with no provider plugins, sendmail or stream
+  transports.
 - **Parsing:** fast-xml-parser for feeds and OPML; Mozilla Readability and jsdom for articles.
 - **Models:** any OpenAI-compatible endpoint, one for chat and one for embeddings. The model
   never gets tools and always returns bounded, schema-checked values. Provider quirks are

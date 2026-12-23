@@ -7,6 +7,7 @@ import { localTime } from './time.ts';
 import { ExportImportError, MAX_IMPORT_ZIP_BYTES } from '../../account/import.ts';
 import { UiForbidden } from './system-actions.ts';
 import { LIMIT_KEYS, LIMIT_LABELS } from '../../quotas.ts';
+import { MAIL_ENV, MailSettingsError, type MailField } from '../../mail/settings.ts';
 
 const labels = { signup: 'Signup', billing: 'Billing', quotas: 'Quotas', reader_schedules: 'Reader schedules', packs: 'Starter packs', shared_prefetch: 'Shared sources in the background', search_indexing: 'Search indexing' };
 const outcomeLabels: Record<string, string> = {
@@ -20,7 +21,17 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const view = await ctx.actions.instanceFeatures(session);
     const fetching = await ctx.actions.instanceFetchPolicy(session);
     const prefetch = await ctx.actions.instancePrefetch(session);
+    const mail = await ctx.actions.mailView(session);
     const flash = await ctx.auth.takeFlash(session);
+    const mailErrors = flash.errors ?? {};
+    const mailValues = flash.values ?? {};
+    const mailValue = (field: MailField, current: string) => mailValues[`mail-${field}`] ?? current;
+    const envNote = (field: MailField) => mail.environment.includes(field)
+      ? html`<p>Set by the environment (${MAIL_ENV[field]}).</p>` : html``;
+    const disabledField = (field: MailField) => mail.environment.includes(field) ? html`disabled` : html``;
+    const passwordStatus = mail.password.set
+      ? html`Set (${mail.password.source === 'saved' ? html`saved here` : html`from <code>${MAIL_ENV.password}</code>`}).`
+      : html`Not set.`;
     return c.html(page('Instance', html`${notices(flash)}
       <p><a href="/admin">Operator console</a> · Accounts, plan usage and instance health.</p>
       <p>These settings apply to the whole instance. Signup and billing are reserved for future features.</p>
@@ -66,6 +77,55 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <button>Save background settings</button>
         </form>
       </section>
+      <section id="mail"><h2>Mail</h2>
+        <p>Outbound email for sign-up verification, password resets, notices and emailed editions. Mail is sent only over SMTP; open and click tracking are never added, and links are plain links to this instance.
+          Mail is <strong>${mail.configured ? 'set up' : 'not set up'}</strong>${mail.reason ? html` — ${mail.reason}` : ''}.</p>
+        <form method="post" action="/settings/instance/mail">${hiddenCsrf(session)}
+          <label for="mail-host">SMTP host</label>
+          <input id="mail-host" name="host" maxlength="253" autocomplete="off" spellcheck="false" value="${mailValue('host', mail.host.value)}" ${invalid('mail-host', mailErrors)} ${disabledField('host')}>
+          ${fieldError('mail-host', mailErrors)}${envNote('host')}
+          <label for="mail-port">Port</label>
+          <input id="mail-port" name="port" type="number" min="1" max="65535" value="${mailValue('port', mail.port.value || '587')}" ${invalid('mail-port', mailErrors)} ${disabledField('port')}>
+          ${fieldError('mail-port', mailErrors)}${envNote('port')}
+          <label for="mail-security">Security</label>
+          <select id="mail-security" name="security" ${invalid('mail-security', mailErrors)} ${disabledField('security')}>
+            ${join(([['tls', 'Implicit TLS'], ['starttls', 'STARTTLS required'], ['none', 'None (loopback host only)']] as const).map(([value, label]) => html`<option value="${value}" ${(mailValue('security', mail.security.value || 'starttls') === value) ? html`selected` : html``}>${label}</option>`))}
+          </select>
+          ${fieldError('mail-security', mailErrors)}${envNote('security')}
+          <p>“None” is allowed only for a loopback host. Certificates are verified, and TLS is required for every other host.</p>
+          <label for="mail-username">Username</label>
+          <input id="mail-username" name="username" maxlength="200" autocomplete="off" spellcheck="false" value="${mailValue('username', mail.username.value)}" ${invalid('mail-username', mailErrors)} ${disabledField('username')}>
+          ${fieldError('mail-username', mailErrors)}${envNote('username')}
+          <p id="mail-password-status">Password: ${passwordStatus}${mail.password.unreadable ? html` <strong>The saved password can't be unlocked: LF_SECRETS_KEY changed. Replace it.</strong>` : html``}</p>
+          <label for="mail-password">${mail.password.set ? 'Replace the password' : 'Password'}</label>
+          <input id="mail-password" name="password" type="password" autocomplete="off" spellcheck="false" maxlength="1000" value="" ${invalid('mail-password', mailErrors)} ${disabledField('password')}>
+          ${fieldError('mail-password', mailErrors)}${envNote('password')}
+          <small>Leave blank to keep the current password. A saved password is stored encrypted and never shown again.</small>
+          <label for="mail-from-address">From address</label>
+          <input id="mail-from-address" name="fromAddress" type="email" maxlength="320" autocomplete="off" spellcheck="false" value="${mailValue('fromAddress', mail.fromAddress.value)}" ${invalid('mail-from-address', mailErrors)} ${disabledField('fromAddress')}>
+          ${fieldError('mail-from-address', mailErrors)}${envNote('fromAddress')}
+          <label for="mail-from-name">From name (optional)</label>
+          <input id="mail-from-name" name="fromName" maxlength="100" autocomplete="off" value="${mailValue('fromName', mail.fromName.value)}" ${invalid('mail-from-name', mailErrors)} ${disabledField('fromName')}>
+          ${fieldError('mail-from-name', mailErrors)}${envNote('fromName')}
+          <label for="mail-reply-to">Reply-to (optional)</label>
+          <input id="mail-reply-to" name="replyTo" type="email" maxlength="320" autocomplete="off" spellcheck="false" value="${mailValue('replyTo', mail.replyTo.value)}" ${invalid('mail-reply-to', mailErrors)} ${disabledField('replyTo')}>
+          ${fieldError('mail-reply-to', mailErrors)}${envNote('replyTo')}
+          <label><input id="mail-allowSelfSigned" type="checkbox" name="allowSelfSigned" value="1" ${mailValue('allowSelfSigned', mail.allowSelfSigned.value) === 'true' ? html`checked` : html``} ${disabledField('allowSelfSigned')}> Allow a self-signed certificate (loopback hosts only)</label>
+          ${fieldError('mail-allowSelfSigned', mailErrors)}${envNote('allowSelfSigned')}
+          <button>Save mail settings</button>
+        </form>
+        <form method="post" action="/settings/instance/mail/test">${hiddenCsrf(session)}
+          <button>Test</button>
+          <small>Sends a short test message to your own address.</small>
+        </form>
+      </section>
+      <section id="mail-sends"><h2>Recent mail sends</h2>
+        <p>Counts by kind and status for the last 30 days. No addresses or message content are shown.</p>
+        ${mail.counts.length ? html`<div class="table-wrap"><table><caption>Mail sends in the last 30 days</caption>
+          <thead><tr><th scope="col">Kind</th><th scope="col">Status</th><th scope="col">Count</th></tr></thead>
+          <tbody>${join(mail.counts.map(row => html`<tr><th scope="row">${row.kind}</th><td>${row.status}</td><td>${row.count}</td></tr>`))}</tbody></table></div>`
+          : html`<p>No mail has been sent yet.</p>`}
+      </section>
       <section><h2>Recent changes</h2><ul>${join(view.history.map(change => html`<li>${localTime(change.created_at, 'UTC')} (UTC): ${change.key} ${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}</li>`))}</ul></section>
       ${view.values.quotas ? html`<section id="plans"><h2>Quota plans</h2>
         <p>Read-only. Manage plans and assignments with <code>pnpm lf plans</code>; each workspace counts only, with no reader content here.</p>
@@ -80,6 +140,41 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <label for="export">Export archive (.zip)</label><input type="file" id="export" name="export" accept=".zip,application/zip" required>
           <button>Import export</button></form>
       </section>`, session));
+  });
+  app.post('/settings/instance/mail', async c => {
+    const session = c.get('session');
+    const form = c.get('form');
+    await ctx.actions.mailView(session);
+    const input = {
+      host: formText(form, 'host'),
+      port: formText(form, 'port'),
+      security: formText(form, 'security'),
+      username: formText(form, 'username'),
+      password: formText(form, 'password'),
+      fromAddress: formText(form, 'fromAddress'),
+      fromName: formText(form, 'fromName'),
+      replyTo: formText(form, 'replyTo'),
+      allowSelfSigned: ['1', 'on', 'true'].includes(formText(form, 'allowSelfSigned')),
+    };
+    const submitted: Record<string, string> = Object.fromEntries(
+      Object.entries(input).filter(([key]) => key !== 'password').map(([key, value]) => [`mail-${key}`, String(value)]),
+    );
+    try {
+      await ctx.actions.saveMailSettings(session, input);
+      await ctx.auth.flash(session, { message: 'Mail settings saved.' });
+    } catch (error) {
+      if (!(error instanceof MailSettingsError)) throw error;
+      await ctx.auth.flash(session, { errors: { [`mail-${error.field}`]: error.message }, values: submitted });
+    }
+    return c.redirect('/settings/instance', 303);
+  });
+  app.post('/settings/instance/mail/test', async c => {
+    const session = c.get('session');
+    const result = await ctx.actions.testMail(session);
+    await ctx.auth.flash(session, result.ok
+      ? { message: 'Test message sent.' }
+      : { message: `Test message not sent: ${result.message}` });
+    return c.redirect('/settings/instance', 303);
   });
   app.post('/settings/instance/fetching', async c => {
     const session = c.get('session');

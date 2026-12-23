@@ -32,11 +32,43 @@ waits for `/readyz` before it reports success.
   `--trust-model always` (fine for a key you imported yourself). Keep the private key and
   passphrase offline; without them backups cannot be restored.
 - **Alert delivery.** `lf check` prints one plain line per problem; send its output from a timer
-  wherever you like. Built-in alert delivery by email comes with #18.
+  wherever you like. The outbound mail layer is available under **Settings → Instance → Mail**
+  (and `lf mail test <address>`), but alert delivery by email is not wired to `lf check` yet.
 - **Metrics scraper token.** If Prometheus scrapes from another host, or from any HTTPS deployment,
   set `LF_METRICS=on` and `LF_METRICS_TOKEN`, and send `Authorization: Bearer <token>`.
 - **Stripe keys later.** Billing (#34) is not built yet. Keep any Stripe keys in the same env file
   outside the repository when it arrives.
+
+## Mail and sending domains
+
+The hosted service sends through Lettermint, an EU-only provider, over SMTP with TLS. Lettermint is
+listed as a sub-processor in the privacy policy. Open and click tracking are off by default there;
+confirm they stay off in the Lettermint project settings — this service never adds tracking pixels,
+click tracking or link rewriting, and links in mail are plain links to the instance. No provider
+credentials belong in the repository or logs; put `LF_SMTP_*` in the hosted env file (or save them
+as the instance admin under **Settings → Instance → Mail**, where the password is encrypted with
+`LF_SECRETS_KEY`).
+
+Use a dedicated sending domain or subdomain (for example `mail.example.net`) and add these records
+at the DNS provider. Replace the placeholders with the names and keys your provider shows you:
+
+```dns
+; SPF: the provider's include plus your domain; ~all during rollout, then tighten if you can.
+example.net.                    TXT  "v=spf1 include:mail.example.net ~all"
+
+; DKIM: the selector and public key from the provider's domain settings.
+lf2026._domainkey.example.net.  TXT  "v=DKIM1; k=rsa; p=REPLACE-WITH-PROVIDER-PUBLIC-KEY"
+
+; DMARC: reports to an address you read. Start with p=none or quarantine, then tighten to reject.
+_dmarc.example.net.             TXT  "v=DMARC1; p=quarantine; rua=mailto:dmarc-reports@example.net; adkim=s; aspf=s"
+```
+
+If the provider asks for a custom MAIL FROM or bounce domain, add the CNAME/TXT records it shows
+there too, and verify the sending domain in the provider before sending real mail. Check the
+provider's tracking settings, send a test under **Settings → Instance → Mail** (or
+`lf-entrypoint lf mail test <address>`), and inspect the received source for pixels or rewritten
+links. Mail records live in `mail_send` for 30 days without message content, and account deletion
+removes that account's records.
 
 ## First deploy
 

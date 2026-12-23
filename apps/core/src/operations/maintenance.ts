@@ -7,13 +7,15 @@ import type { Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import { purgeExpiredErrors } from './errors.ts';
 import { deletionLedgerPath, pruneDeletionLedger } from '../account/deletions.ts';
+import { purgeExpiredMailSends } from '../mail/send.ts';
 
-export interface MaintenanceResult { errorsPurged: number; deletionsPruned: number }
+export interface MaintenanceResult { errorsPurged: number; deletionsPruned: number; mailPurged: number }
 
 export async function runMaintenance(db: Kysely<Database>, now: Date = new Date()): Promise<MaintenanceResult> {
   return {
     errorsPurged: await purgeExpiredErrors(db, now),
     deletionsPruned: await pruneDeletionLedger(deletionLedgerPath(), now).catch(() => 0),
+    mailPurged: await purgeExpiredMailSends(db, now),
   };
 }
 
@@ -32,6 +34,7 @@ export function startMaintenance(
       .then(result => {
         if (result.errorsPurged > 0) log(`Maintenance: purged ${result.errorsPurged} expired error records.`);
         if (result.deletionsPruned > 0) log(`Maintenance: pruned ${result.deletionsPruned} old deletion ledger entries.`);
+        if (result.mailPurged > 0) log(`Maintenance: purged ${result.mailPurged} old mail records.`);
       })
       .catch(() => log('Maintenance: housekeeping failed; it will try again later.'));
   };

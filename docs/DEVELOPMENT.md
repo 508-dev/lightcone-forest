@@ -181,6 +181,7 @@ pnpm lf accounts unsuspend <email-or-id> [--note TEXT]
 pnpm lf account delete   <email> [--yes]           # permanently delete an account and its personal data
 pnpm lf account export   <email> [--workspace W] > file.zip  # export a reader's workspace data
 pnpm lf account import   file.zip --email E [--workspace W]  # import into that reader's workspace
+pnpm lf mail test        <address>                 # send a test message with the saved mail settings
 ```
 
 Readers delete their own account under **Settings → Delete account** (`/settings/account/delete`), and

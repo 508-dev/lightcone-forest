@@ -209,6 +209,20 @@ export interface AdminAction {
   created_at: Date;
 }
 
+export interface MailSend {
+  id: string;
+  workspace_id: string | null;
+  user_id: string | null;
+  recipient: string;
+  kind: string;
+  status: 'queued' | 'sent' | 'failed';
+  attempts: number;
+  error_code: string | null;
+  created_at: Date;
+  updated_at: Date;
+  sent_at: Date | null;
+}
+
 export interface Database {
   workspace: Workspace;
   app_user: AppUser;
@@ -229,4 +243,5 @@ export interface Database {
   quota_exclusion: QuotaExclusion;
   admin_action: AdminAction;
   error_event: ErrorEvent;
+  mail_send: MailSend;
 }
