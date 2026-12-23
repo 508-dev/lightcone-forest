@@ -83,9 +83,12 @@ test('0039 migrates a database with rows, adds mail_send with forced RLS, and ke
     assert.equal((await scratch.query(`select count(*)::int as n from lf.mail_send`)).rows[0].n, 0);
 
     const inserted = (await scratch.query(`insert into lf.mail_send(workspace_id,user_id,recipient,kind,status,attempts)
-      values ($1,$2,'reader+tag@example.test','test','sent',1) returning id, rate_key`, [ws, user])).rows[0];
+      values ($1,$2,'reader+tag@example.test','test','sent',1) returning id, rate_key, token_nonce, message_id`, [ws, user])).rows[0];
     assert.ok(inserted.id);
     assert.equal(inserted.rate_key, 'reader@example.test', 'the generated rate key strips +tag and keeps the real address');
+    assert.ok(inserted.token_nonce && inserted.message_id);
+    assert.notEqual(inserted.token_nonce, inserted.message_id, 'token nonce and Message-ID value are separate random values');
+    assert.notEqual(inserted.message_id, inserted.id);
 
     // lf_app cannot read recipients.
     appPool = createPool(config, config.app);

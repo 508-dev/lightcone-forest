@@ -213,7 +213,7 @@ function messageDomain(config: MailConfig, env: NodeJS.ProcessEnv): string {
   try { return new URL(mailPublicBaseUrl(env)).hostname || 'localhost'; } catch { return 'localhost'; }
 }
 
-export function buildMailOptions(config: MailConfig, recipient: string, content: MailMessageContent, env: NodeJS.ProcessEnv = process.env, sendId?: string): SendMailOptions {
+export function buildMailOptions(config: MailConfig, recipient: string, content: MailMessageContent, env: NodeJS.ProcessEnv = process.env, messageIdValue?: string): SendMailOptions {
   const headers: Record<string, string> = {};
   if (content.autoSubmitted !== false) headers['Auto-Submitted'] = 'auto-generated';
   Object.assign(headers, content.headers ?? {});
@@ -225,7 +225,7 @@ export function buildMailOptions(config: MailConfig, recipient: string, content:
     subject: content.subject,
     text: content.text,
     html: content.html,
-    messageId: `<${sendId ?? randomUUID()}@${messageDomain(config, env)}>`,
+    messageId: `<${messageIdValue ?? randomUUID()}@${messageDomain(config, env)}>`,
     date: new Date(),
     headers,
     xMailer: false,
@@ -237,7 +237,7 @@ export function buildMailOptions(config: MailConfig, recipient: string, content:
 interface SendAttempt { ok: boolean; error?: unknown; afterData: boolean }
 
 async function attemptSend(config: MailConfig, recipient: string, content: MailMessageContent, env: NodeJS.ProcessEnv,
-  sendId: string, opts: { timeoutMs?: number } = {}): Promise<SendAttempt> {
+  messageIdValue: string, opts: { timeoutMs?: number } = {}): Promise<SendAttempt> {
   let afterData = false;
   // transactionLog gives us the server replies without printing anything; only 354 (DATA accepted) matters.
   const trackingLogger = {
@@ -254,7 +254,7 @@ async function attemptSend(config: MailConfig, recipient: string, content: MailM
     ? setTimeout(() => { timedOut = true; controller.abort(); }, opts.timeoutMs)
     : undefined;
   try {
-    const mail = buildMailOptions(config, recipient, content, env, sendId);
+    const mail = buildMailOptions(config, recipient, content, env, messageIdValue);
     await transport.sendMail({ ...mail, ...(opts.timeoutMs !== undefined ? { signal: controller.signal } : {}) });
     return { ok: true, afterData };
   } catch (error) {
@@ -325,7 +325,15 @@ export async function runMailJob(db: Kysely<Database>, rawPayload: unknown, opts
   if (row.status !== 'queued') return;
   let resolved;
   try { resolved = await resolveMailSettings(db, env); }
-  catch { throw new Error('mail-settings-error'); }
+  catch {
+    await sql`update mail_send set attempts = greatest(attempts, ${attempt}), error_code = 'mail-settings-error',
+      updated_at = now() where id = ${row.id} and status = 'queued'`.execute(db).catch(() => {});
+    if (attempt >= maxAttempts) {
+      await markMailFailed(db, row.id, attempt, 'mail-settings-error').catch(() => {});
+      return;
+    }
+    throw new Error('mail-settings-error');
+  }
   if (!resolved.config) {
     await markMailFailed(db, row.id, attempt, 'mail-not-configured').catch(() => {});
     return;
@@ -333,7 +341,7 @@ export async function runMailJob(db: Kysely<Database>, rawPayload: unknown, opts
   let rendered: RenderedMail;
   try {
     rendered = await renderMailContent(payload.kind, {
-      db, send: row, payload, publicBaseUrl: opts.publicBaseUrl ?? mailPublicBaseUrl(env),
+      db, send: row, payload, publicBaseUrl: opts.publicBaseUrl ?? mailPublicBaseUrl(env), env,
     });
   } catch (error) {
     if (error instanceof MailRenderError) {
@@ -364,7 +372,7 @@ export async function runMailJob(db: Kysely<Database>, rawPayload: unknown, opts
     throw new Error('mail-state-error');
   }
   if (!claimed) return;
-  const outcome = await attemptSend(resolved.config, row.recipient, rendered.content, env, row.id);
+  const outcome = await attemptSend(resolved.config, row.recipient, rendered.content, env, row.message_id);
   if (outcome.ok) {
     await recordSent(db, row.id, attempt);
     return;
@@ -411,17 +419,19 @@ export async function sendTestMessage(db: Kysely<Database>, input: SendTestInput
     if (account) { userId = account.user_id; workspaceId = workspaceId ?? account.workspace_id; }
   }
   let id: string;
+  let messageIdValue: string;
   try {
-    id = await db.transaction().execute(async trx => {
+    const row = await db.transaction().execute(async trx => {
       await lockMailRate(trx, rateKey, 'test');
       await checkMailRate(trx, rateKey, 'test', resolved.config!.globalHourlyLimit);
-      const row = (await sql<{ id: string }>`
+      return (await sql<{ id: string; message_id: string }>`
         insert into mail_send(workspace_id, user_id, recipient, kind, status, attempts)
         values (${workspaceId}, ${userId}, ${recipient}, 'test', 'sending', 1)
-        returning id
+        returning id, message_id
       `.execute(trx)).rows[0]!;
-      return row.id;
     });
+    id = row.id;
+    messageIdValue = row.message_id;
   } catch (error) {
     if (error instanceof MailRateLimitError) return { ok: false, message: error.message, code: 'rate-limited' };
     throw error;
@@ -433,7 +443,7 @@ export async function sendTestMessage(db: Kysely<Database>, input: SendTestInput
     await markMailFailed(db, id, 1, 'mail-render-failed').catch(() => {});
     return { ok: false, message: plainMailFailure('mail-render-failed'), code: 'mail-render-failed' };
   }
-  const outcome = await attemptSend(resolved.config, recipient, content, env, id, { timeoutMs: opts.timeoutMs ?? MAIL_TEST_TIMEOUT_MS });
+  const outcome = await attemptSend(resolved.config, recipient, content, env, messageIdValue, { timeoutMs: opts.timeoutMs ?? MAIL_TEST_TIMEOUT_MS });
   if (outcome.ok) {
     await recordSent(db, id, 1);
     return { ok: true };
@@ -456,6 +466,19 @@ export async function recentMailCounts(db: Kysely<Database>, days = MAIL_RETENTI
     where created_at >= now() - make_interval(days => ${days}::int)
     group by kind, status order by kind, status
   `.execute(db)).rows;
+}
+
+/** A sending row older than this is treated as an interrupted attempt, never sent again. */
+export const MAIL_SENDING_STALE_MS = 15 * 60_000;
+
+/** Turn interrupted `sending` rows into `unknown` without sending. Returns the number changed. */
+export async function resolveStaleMailSends(db: Kysely<Database>, now: Date = new Date()): Promise<number> {
+  const cutoff = new Date(now.getTime() - MAIL_SENDING_STALE_MS);
+  const result = await sql<{ id: string }>`
+    update mail_send set status = 'unknown', error_code = 'smtp-unknown-delivery', updated_at = now()
+    where status = 'sending' and updated_at < ${cutoff} returning id
+  `.execute(db);
+  return result.rows.length;
 }
 
 /** Delete send records older than 30 days. Returns the number removed. */

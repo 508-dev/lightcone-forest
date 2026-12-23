@@ -260,7 +260,9 @@ export async function resolveMailSettings(db: Kysely<Database>, env: NodeJS.Proc
 
   let globalHourlyLimit = saved.globalHourlyLimit ?? DEFAULT_MAIL_GLOBAL_HOURLY_LIMIT;
   if (hasEnv(env, 'globalHourlyLimit')) {
-    globalHourlyLimit = parseGlobalLimit(env[MAIL_ENV.globalHourlyLimit] ?? '') ?? DEFAULT_MAIL_GLOBAL_HOURLY_LIMIT;
+    const parsed = parseGlobalLimit(env[MAIL_ENV.globalHourlyLimit] ?? '');
+    if (parsed === null) return problem(`LF_MAIL_GLOBAL_HOURLY_LIMIT must be a whole number from 1 to ${MAX_MAIL_GLOBAL_HOURLY_LIMIT}.`);
+    globalHourlyLimit = parsed;
   }
   const username = hasEnv(env, 'username') ? (env[MAIL_ENV.username] ?? '').trim() : saved.username ?? '';
   const password = unlockSavedPassword(saved, env);
