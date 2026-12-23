@@ -409,28 +409,30 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const flash = await ctx.auth.takeFlash(session);
     const entries = await listWaitlistEntries(db);
     const rows = entries.map(entry => html`<tr>
-      <td data-label="Select"><input type="checkbox" form="invite-selected" name="entry[]" value="${entry.id}" aria-label="Select ${entry.email}" ${entry.confirmed_at ? html`` : html`disabled`}></td>
+      <td data-label="Select"><label class="choice choice--plain"><input type="checkbox" form="invite-selected" name="entry[]" value="${entry.id}" aria-label="Select ${entry.email}" ${entry.confirmed_at ? html`` : html`disabled`}></label></td>
       <th scope="row">${entry.email}</th>
       <td data-label="Added">${localTime(entry.created_at, 'UTC')}</td>
       <td data-label="Confirmed">${entry.confirmed_at ? localTime(entry.confirmed_at, 'UTC') : 'Not confirmed'}</td>
       <td data-label="Invited">${entry.invited_at ? localTime(entry.invited_at, 'UTC') : '—'}</td>
       <td data-label="Remove"><form method="post" action="/admin/waitlist/remove">${hiddenCsrf(session)}
         <input type="hidden" name="id" value="${entry.id}">
-        <button>Remove</button></form></td>
+        <button class="btn btn--danger btn--sm" aria-label="Remove ${entry.email}">Remove</button></form></td>
     </tr>`);
     return c.html(page('Waitlist', html`${consoleNav('waitlist')}${notices(flash)}
       <p>Waitlist entries with their email address and dates only. Only confirmed entries can be invited. Unconfirmed entries are deleted after 7 days; confirmed entries are deleted after an invitation is used, after 12 months, or when removed.</p>
-      ${entries.length ? html`<form id="invite-selected" method="post" action="/admin/waitlist/invite">${hiddenCsrf(session)}
-        <button name="mode" value="selected">Invite selected</button>
+      ${entries.length ? html`<section class="section" aria-labelledby="waitlist-heading"><h2 id="waitlist-heading">Entries</h2>
+      <form id="invite-selected" method="post" action="/admin/waitlist/invite">${hiddenCsrf(session)}
+        <div class="actions"><button class="btn btn--primary" name="mode" value="selected">Invite selected</button></div>
       </form>
-      <div class="table-wrap"><table class="waitlist-table"><caption>Waitlist entries</caption>
+      <table class="table console-table"><caption>Waitlist entries</caption>
         <thead><tr><th scope="col">Select</th><th scope="col">Email</th><th scope="col">Added</th><th scope="col">Confirmed</th><th scope="col">Invited</th><th scope="col">Remove</th></tr></thead>
-        <tbody>${join(rows)}</tbody></table></div>
+        <tbody>${join(rows)}</tbody></table></section>
+      <section class="section" aria-labelledby="oldest-heading"><h2 id="oldest-heading">Invite in order</h2>
       <form method="post" action="/admin/waitlist/invite">${hiddenCsrf(session)}
-        <label for="waitlist-oldest">Invite the oldest confirmed entries</label>
-        <input id="waitlist-oldest" name="oldest" type="number" min="1" max="1000" value="10" required>
-        <button name="mode" value="oldest">Invite oldest</button>
-      </form>` : html`<p>The waitlist is empty.</p>`}`, session));
+        <div class="field"><label for="waitlist-oldest">Invite the oldest confirmed entries</label>
+        <input id="waitlist-oldest" name="oldest" type="number" min="1" max="1000" value="10" required></div>
+        <div class="actions"><button class="btn" name="mode" value="oldest">Invite oldest</button></div>
+      </form></section>` : html`<div class="notice"><p>The waitlist is empty.</p></div>`}`, session));
   });
 
   app.post('/admin/waitlist/invite', async c => {
