@@ -1150,7 +1150,8 @@ test('the demo data\'s largest edition stays at or under 90 KB encoded HTML with
       publicBaseUrl: 'http://127.0.0.1:47811',
     });
     const rows = (await sql<{ id: string; period: string; title: string | null; data: EditionRenderInput }>`
-      select id, period, title, data from edition order by period
+      select e.id, e.period, e.title, e.data from edition e join workspace w on w.id = e.workspace_id
+      where w.slug = 'morning-desk' order by e.period
     `.execute(demo.systemDb)).rows;
     assert.equal(rows.length, 5);
     let largest = { bytes: 0, decoded: 0, period: '', dropped: 0, shown: 0, briefs: 0 };

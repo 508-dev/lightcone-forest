@@ -28,7 +28,6 @@ import { renderEdition } from '../src/edition/render.ts';
 import { createAddress } from '../src/forwarding/address.ts';
 import { createEditionMailToken } from '../src/mail/edition-tokens.ts';
 import { hashPassword, normalizeEmail } from '../src/passwords.ts';
-import { demoUuid } from '../src/demo/vectors.ts';
 import { recordMessage } from '../src/forwarding/messages.ts';
 import { setupTestDb, teardownTestDb, type TestDb } from '../test/helpers.ts';
 import {
@@ -641,6 +640,9 @@ async function main(): Promise<void> {
           });
           const preRoutes: DynamicRoutes = {
             latestEditionId: '',
+            emptyEditionId: '',
+            legacyEditionId: '',
+            whyHref: '',
             feedbackPath: '',
             runningRunProgressPath: '',
             doneRunProgressPath: '',
@@ -654,6 +656,8 @@ async function main(): Promise<void> {
             signupInvitePath: '',
             resetPath: '',
             adminAccountPath: '',
+            editionUnsubscribeConfirmPath: '',
+            editionUnsubscribeDonePath: '',
           };
           preSeedResults = await runParallelPasses(
             abort,
@@ -720,7 +724,6 @@ async function main(): Promise<void> {
       failed: DEMO_ACCOUNTS.failed.email,
       stopped: DEMO_ACCOUNTS.stopped.email,
       admin: DEMO_ACCOUNTS.admin.email,
-      unverified: 'unverified@demo.example',
     };
     for (const acc of neededAccounts) {
       if (acc === 'anon') continue;
