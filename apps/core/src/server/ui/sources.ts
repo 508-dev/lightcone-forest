@@ -59,28 +59,41 @@ export function feedHealth(config: FeedConfig, timezone: string): Html {
     ${config.lastError && (failures || config.dead || config.lastError === 'site opted out') ? html`<p>Last error: ${config.lastError}${config.lastErrorAt ? html` (${when(config.lastErrorAt)})` : html``}</p>` : html``}
     ${hostStatus ? html`<p>This host may be blocking the core: ${hostStatus.reason}.${hostStatus.backedOff ? ' The core will wait before checking again.' : ''}</p>` : html``}`;
 }
+function feedNeedsAttention(row: SourceRow): boolean {
+  const c = row.config;
+  return row.kind === 'rss' && !row.ended_at && (!!c.dead || (c.consecutiveErrors ?? 0) > 0 || (!!c.deferredReason && !!c.nextPollAt));
+}
+function attentionReason(config: FeedConfig): string {
+  if (config.dead) return config.lastError?.startsWith('gone') ? 'the server said the feed is gone' : 'too many failures in a row';
+  if (config.deferredReason && config.nextPollAt) return `deferred: ${config.deferredReason}`;
+  const failures = config.consecutiveErrors ?? 0;
+  return `${failures} ${failures === 1 ? 'failure' : 'failures'} in a row${config.lastError ? ` (${config.lastError})` : ''}`;
+}
 function feedRow(row: SourceRow, session: Session, timezone: string, folders: string[], errors?: Record<string,string>): Html {
   const config = row.config;
   const title = row.config.title || (row.platform==='reddit' ? 'Reddit' : row.platform==='email' ? 'Newsletters' : row.platform==='hacker-news' ? 'Hacker News' : row.platform);
   const editable = row.kind==='rss' && row.id;
   const moveId = `folder-${row.id}`;
-  const failing = !!config.dead || (config.consecutiveErrors ?? 0) > 0;
-  const health = config.dead ? html`<span class="badge badge--fail">Dead</span>`
+  const failing = !!config.dead || (config.consecutiveErrors ?? 0) > 0 || (!!config.deferredReason && !!config.nextPollAt);
+  const health = row.ended_at ? html`<span class="badge badge--skip">Unsubscribed</span>`
+    : config.dead ? html`<span class="badge badge--fail">Dead</span>`
     : config.deferredReason && config.nextPollAt ? html`<span class="badge badge--wait">Deferred</span>`
     : failing ? html`<span class="badge badge--fail">Failing</span>`
     : config.lastPollAt ? html`<span class="badge badge--done">Working</span>` : html`<span class="badge badge--wait">Not fetched</span>`;
   const fetchLabel = failing ? 'Try again now' : 'Fetch now';
+  const fetchForm = row.id ? html`<form data-swap="#main" method="post" action="/sources/${row.id}/fetch">${hiddenCsrf(session)}<button class="btn btn--text btn--sm" aria-label="${fetchLabel} ${config.title || 'feed'}">${fetchLabel}</button></form>` : html``;
   const action = editable ? row.ended_at
     ? html`<form data-swap="#main" method="post" action="/sources/${row.id}/resubscribe">${hiddenCsrf(session)}<button class="btn btn--text btn--sm" aria-label="Resubscribe ${config.title || 'feed'}">Resubscribe</button></form>`
-    : html`<form data-swap="#main" method="post" action="/sources/${row.id}/fetch">${hiddenCsrf(session)}<button class="btn btn--text btn--sm" aria-label="${fetchLabel} ${config.title || 'feed'}">${fetchLabel}</button></form>`
+    : failing ? fetchForm : html``
     : html``;
-  return html`<li class="manage-row feed-row${row.ended_at ? ' manage-row--ended' : ''}">
+  const reason = row.kind === 'rss' && !row.ended_at && feedNeedsAttention(row) ? html`<span class="feed-row__reason">${attentionReason(config)}</span>` : html``;
+  return html`<li class="manage-row feed-row${row.ended_at ? ' manage-row--ended' : ''}"${row.id ? html` id="feed-${row.id}"` : html``}>
     <div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${sourceTitle(row)}</span>${row.kind==='rss' ? health : html``}</div>
-    <div class="manage-row__value"><span>${row.scope==='personal'?'Personal':'Shared'}</span><span>${row.items} ${row.platform==='reddit'?'posts captured':'items'} in the last 7 days</span>${row.kind==='rss' ? html`` : html`<span>Read-only source</span>`}</div></div>
+    <div class="manage-row__value"><span>${row.scope==='personal'?'Personal':'Shared'}</span><span>${row.items} ${row.platform==='reddit'?'posts captured':'items'} in the last 7 days</span>${reason}${row.kind==='rss' ? html`` : html`<span>Read-only source</span>`}</div></div>
     <div class="manage-row__actions">${action}</div>
-    <details class="manage-row__more" ${errors?.[moveId]?html`open`:html``}><summary aria-label="Manage ${title}">Details</summary>
+    <details class="manage-row__more" ${errors?.[moveId]?html`open`:html``}><summary aria-label="Details: ${title}">Details</summary>
       ${row.kind==='rss' ? html`<p><code class="mono">${maskFeedUrl(config.url)}</code></p>${feedHealth(config, timezone)}` : html`<p>Read-only source; managed by its bridge.</p>${['reddit','email'].includes(row.platform)?html`<p>Last received: ${localTime(row.last_capture, timezone)}${row.last_device?html` · Device: ${row.last_device}`:html``}</p>`:html``}`}
-      ${editable ? row.ended_at ? html`` : html`<div class="actions"><a class="btn btn--danger btn--sm" aria-label="Unsubscribe ${config.title || 'feed'}" data-confirm href="/sources/${row.id}/unsubscribe">Unsubscribe</a></div>
+      ${editable ? row.ended_at ? html`` : html`${!failing ? fetchForm : html``}<div class="actions"><a class="btn btn--danger btn--sm" aria-label="Unsubscribe ${config.title || 'feed'}" data-confirm href="/sources/${row.id}/unsubscribe">Unsubscribe</a></div>
       <form data-swap="#main" method="post" action="/sources/${row.id}/move">${hiddenCsrf(session)}${folderInput(moveId,row.folder ?? '',folders,errors)}<button class="btn btn--sm">Move feed</button></form>` : html``}</details></li>`;
 }
 
@@ -102,44 +115,50 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const {rows,settings} = await scoped(session, async db => ({rows:await sourceRows(db,session.workspaceId),settings:await loadEditionSettings(db,session.workspaceId)}));
     const folders = folderNames(rows);
     const packs = await ctx.actions.listPacks(session);
+    const attention = rows.filter(feedNeedsAttention);
     const groups = folders.map((folder,index) => html`<section class="section" aria-labelledby="folder-heading-${index}"><h2 id="folder-heading-${index}">${folder || 'Feeds'}</h2>
-      <details class="disclosure" ${flash.errors?.[`rename-${index}`]?html`open`:html``}><summary>Manage folder</summary><form data-swap="#main" method="post" action="/sources/folders/order">${hiddenCsrf(session)}<input type="hidden" name="folder" value="${folder}">
-      <button class="btn btn--sm" name="direction" value="up" ${index===0?html`disabled`:html``} aria-label="Move ${folder || 'Feeds'} up">↑ Up</button>
-      <button class="btn btn--sm" name="direction" value="down" ${index===folders.length-1?html`disabled`:html``} aria-label="Move ${folder || 'Feeds'} down">↓ Down</button></form>
+      <details class="disclosure folder-disclosure" ${flash.errors?.[`rename-${index}`]?html`open`:html``}><summary>Manage folder</summary><form data-swap="#main" method="post" action="/sources/folders/order">${hiddenCsrf(session)}<input type="hidden" name="folder" value="${folder}">
+      <button class="btn btn--text btn--sm" name="direction" value="up" ${index===0?html`disabled`:html``} aria-label="↑ Up: ${folder || 'Feeds'}">↑ Up</button>
+      <button class="btn btn--text btn--sm" name="direction" value="down" ${index===folders.length-1?html`disabled`:html``} aria-label="↓ Down: ${folder || 'Feeds'}">↓ Down</button></form>
       <form data-swap="#main" method="post" action="/sources/folders/rename">${hiddenCsrf(session)}<input type="hidden" name="folder" value="${folder}">
       <input type="hidden" name="errorField" value="rename-${index}"><div class="field"><label for="rename-${index}">Rename folder</label><input id="rename-${index}" name="name" value="${folder}" maxlength="200" ${invalid(`rename-${index}`,flash.errors)}>${fieldError(`rename-${index}`,flash.errors)}</div><button class="btn btn--sm">Rename</button></form></details>
       ${feedTable(rows.filter(r=>r.kind==='rss'&&!r.ended_at&&(r.folder ?? '')===folder).map(r=>feedRow(r,session,settings.timezone,folders,flash.errors)))}</section>`);
     const feedList = (items: SourceRow[]) => feedTable(items.map(r => feedRow(r, session, settings.timezone, folders, flash.errors)));
     const opmlErrors = Object.keys(flash.errors ?? {}).some(key => key === 'url' || key === 'opml');
+    const hnSubscribed = rows.some(r => r.kind === 'hn' && !r.ended_at);
     return c.html(page('Sources & feeds', html`${notices(flash)}${sourcesSubnav('sources')}
       ${!rows.length?html`<div class="notice"><p>No feeds yet. Add a feed to start your edition, or import an OPML file.</p><p class="actions"><a class="btn btn--primary" href="#add-feed">Add a feed</a></p></div>`:html``}
+      ${attention.length?html`<div class="notice notice--warn source-attention" role="status"><h2>${attention.length} ${attention.length===1?'feed needs':'feeds need'} attention</h2><ul>${join(attention.map(r=>html`<li><a href="#feed-${r.id}">${sourceTitle(r)}</a>: ${attentionReason(r.config)}</li>`))}</ul></div>`:html``}
+      <section class="section source-quick-add" id="add-feed" aria-labelledby="add-feed-heading"><h2 id="add-feed-heading">Add a feed</h2>
+      <form class="manage-inline-form" method="post" action="/sources/discover">${hiddenCsrf(session)}
+      <div class="field"><label for="url">Feed or website URL</label><input id="url" name="url" type="url" required maxlength="4096" placeholder="https://example.com/feed" ${invalid('url',flash.errors)}>${fieldError('url',flash.errors)}</div><button class="btn btn--primary">Find feeds</button></form>
+      <p class="source-quick-links"><a href="#starter-packs">Starter packs</a> · <a href="#opml-panel">Import OPML</a></p></section>
       ${join(groups)}
-      ${rows.some(r=>r.kind==='hn'&&!r.ended_at)?html`<section class="section"><h2>Hacker News</h2>${feedList(rows.filter(r=>r.kind==='hn'&&!r.ended_at))}</section>`:html``}
+      ${rows.some(r=>r.kind==='hn'&&!r.ended_at)?html`<section class="section" id="hacker-news"><h2>Hacker News</h2>${feedList(rows.filter(r=>r.kind==='hn'&&!r.ended_at))}</section>`:html``}
       ${rows.some(r=>r.platform==='email'&&!r.ended_at)?html`<section class="section"><h2>Newsletters</h2>${feedList(rows.filter(r=>r.platform==='email'&&!r.ended_at))}</section>`:html``}
       ${rows.some(r=>r.platform==='reddit')?html`<section class="section"><h2>Reddit</h2>${feedList(rows.filter(r=>r.platform==='reddit'))}</section>`:html``}
       ${rows.some(r=>r.kind==='rss'&&r.ended_at)?html`<section class="section"><h2>Unsubscribed</h2>${feedList(rows.filter(r=>r.kind==='rss'&&r.ended_at))}</section>`:html``}
-      <section class="section" id="add-feed" aria-labelledby="add-feed-heading"><h2 id="add-feed-heading">Add a feed</h2><form class="manage-inline-form" method="post" action="/sources/discover">${hiddenCsrf(session)}
-      <div class="field"><label for="url">Feed or website URL</label><input id="url" name="url" type="url" required maxlength="4096" placeholder="https://example.com/feed" ${invalid('url',flash.errors)}>${fieldError('url',flash.errors)}</div><button class="btn${rows.length ? ' btn--primary' : ''}">Find feeds</button></form></section>
-      <section class="section" id="hacker-news" aria-labelledby="hn-subscription"><h2 id="hn-subscription">Hacker News subscription</h2>${rows.some(r=>r.kind==='hn'&&!r.ended_at)?html`<p>Subscribed. Fetch from Today.</p>`:html`
-      <form data-swap="#main" method="post" action="/sources/hn/subscribe">${hiddenCsrf(session)}<button>Subscribe to Hacker News</button></form>`}</section>
-      ${packs.length ? html`<section class="section source-packs" id="starter-packs" aria-labelledby="starter-packs-heading"><h2 id="starter-packs-heading">Starter packs</h2><details class="disclosure" ${flash.message && /starter pack|Tech news|Science|Open source|AI policy|Climate|Cybersecurity|World news/i.test(flash.message) && /feeds (to|from)|Removed|Added/i.test(flash.message) ? html`open` : html``}><summary>Browse starter packs</summary>
-        <p>Add a set of good feeds in one click. Each pack subscribes its public feeds in folders, and shared sources are reused.</p>
-        ${join(packs.map(pack => html`<article class="manage-row__more-item stack"><h3>${pack.name}</h3>
-          <p>${pack.description}</p>
-          <p>${pack.feedCount} ${pack.feedCount===1?'feed':'feeds'} · ${pack.added?'Added':pack.presentCount>0?`Partly added (${pack.presentCount} of ${pack.feedCount} feeds)`:'Not added'}</p>
-          <div class="actions">
-            ${!pack.added ? html`<form method="post" action="/sources/packs/${pack.id}/add">${hiddenCsrf(session)}<button aria-label="${pack.presentCount>0?`Add remaining feeds from ${pack.name}`:`Add ${pack.name}`}">${pack.presentCount>0?'Add remaining':'Add'}</button></form>` : html``}
-            ${pack.hasPackSubscriptions ? html`<form method="post" action="/sources/packs/${pack.id}/remove">${hiddenCsrf(session)}<button aria-label="Remove ${pack.name}">Remove</button></form>` : html``}
-          </div></article>`))}</details></section>` : html``}
-      <details class="disclosure source-opml" id="opml-panel" ${opmlErrors?html`open`:html``}><summary>Import or export OPML</summary>
-        <div class="source-opml__grid">
-        <section id="import-opml" aria-labelledby="import-opml-heading"><h3 id="import-opml-heading">Import OPML</h3><form class="stack" method="post" action="/sources/import" enctype="multipart/form-data">${hiddenCsrf(session)}
-        <div class="field"><label for="opml">OPML file (up to 1 MB)</label><input type="file" id="opml" name="opml" accept=".opml,.xml,text/xml,application/xml" required ${invalid('opml',flash.errors)}>${fieldError('opml',flash.errors)}</div><button>Import</button></form></section>
-        <section id="export-opml" aria-labelledby="export-opml-heading"><h3 id="export-opml-heading">Export OPML</h3><p>Your subscribed feeds, with their folders and titles, for another reader or install. Newsletters, Reddit, Bluesky, Mastodon and Hacker News are not feeds and are not included, nor is any feed whose address holds a password or token.</p>
-        <form class="stack" method="get" action="/sources/export-opml"><label class="choice"><input type="checkbox" name="personal" value="1"><span class="choice__title">Include my personal feeds (their addresses may be private)</span></label>
-        <button>Export OPML</button></form></section>
-        </div>
-      </details>`, session));
+      <section class="section source-add-more" id="add-more" aria-labelledby="add-more-heading"><h2 id="add-more-heading">Add more sources</h2>
+        ${packs.length ? html`<section class="source-packs" id="starter-packs" aria-labelledby="starter-packs-heading"><h3 id="starter-packs-heading">Starter packs</h3><details class="disclosure" ${flash.message && /starter pack|Tech news|Science|Open source|AI policy|Climate|Cybersecurity|World news/i.test(flash.message) && /feeds (to|from)|Removed|Added/i.test(flash.message) ? html`open` : html``}><summary>Browse starter packs</summary>
+          <p>Add a set of good feeds in one click. Each pack subscribes its public feeds in folders, and shared sources are reused.</p>
+          ${join(packs.map(pack => html`<article class="manage-row__more-item stack"><h4>${pack.name}</h4>
+            <p>${pack.description}</p>
+            <p>${pack.feedCount} ${pack.feedCount===1?'feed':'feeds'} · ${pack.added?'Added':pack.presentCount>0?`Partly added (${pack.presentCount} of ${pack.feedCount} feeds)`:'Not added'}</p>
+            <div class="actions">
+              ${!pack.added ? html`<form method="post" action="/sources/packs/${pack.id}/add">${hiddenCsrf(session)}<button aria-label="${pack.presentCount>0?`Add remaining feeds from ${pack.name}`:`Add ${pack.name}`}">${pack.presentCount>0?'Add remaining':'Add'}</button></form>` : html``}
+              ${pack.hasPackSubscriptions ? html`<form method="post" action="/sources/packs/${pack.id}/remove">${hiddenCsrf(session)}<button aria-label="Remove ${pack.name}">Remove</button></form>` : html``}
+            </div></article>`))}</details></section>` : html``}
+        <section class="source-opml" id="opml-panel" aria-labelledby="opml-panel-heading"><h3 id="opml-panel-heading">Import and export OPML</h3>
+          <div class="source-opml__grid">
+          <div id="import-opml" aria-labelledby="import-opml-heading"><h4 id="import-opml-heading">Import OPML</h4><form class="stack" method="post" action="/sources/import" enctype="multipart/form-data">${hiddenCsrf(session)}
+          <div class="field"><label for="opml">OPML file (up to 1 MB)</label><input type="file" id="opml" name="opml" accept=".opml,.xml,text/xml,application/xml" required ${invalid('opml',flash.errors)}>${fieldError('opml',flash.errors)}</div><button class="btn btn--sm">Import OPML</button></form></div>
+          <div id="export-opml" aria-labelledby="export-opml-heading"><h4 id="export-opml-heading">Export OPML</h4><p>Your subscribed feeds, with their folders and titles, for another reader or install. Newsletters, Reddit, Bluesky, Mastodon and Hacker News are not feeds and are not included, nor is any feed whose address holds a password or token.</p>
+          <form class="stack" method="get" action="/sources/export-opml"><label class="choice"><input type="checkbox" name="personal" value="1"><span class="choice__title">Include my personal feeds (their addresses may be private)</span></label>
+          <button class="btn btn--sm">Export OPML</button></form></div>
+          </div>
+        </section>
+        ${!hnSubscribed?html`<div class="source-hn-subscribe" id="hacker-news"><h3>Hacker News</h3><p>Add the Hacker News front page with discussions as a source.</p><form data-swap="#main" method="post" action="/sources/hn/subscribe">${hiddenCsrf(session)}<button class="btn btn--sm">Subscribe to Hacker News</button></form></div>`:html``}
+      </section>`, session));
   });
   app.post('/sources/hn/subscribe',async c=> {
     await ctx.actions.subscribeHn(c.get('session'));
@@ -224,7 +243,9 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
   app.get('/sources/:id/unsubscribe', async c => {
     const session=c.get('session'); const row=await scoped(session,async db=> { const feed=await authorizeFeed(db,session,c.req.param('id')); return (await sourceRows(db,session.workspaceId)).find(r=>r.id===feed.id); });
     const title=row?.config.title || (row ? maskFeedUrl(row.config.url) : 'feed');
-    return c.html(page(`Unsubscribe from ${title}?`,html`<div class="confirm"><p>This stops new items from this feed appearing in your edition. You can resubscribe later.</p><form data-swap="#main" method="post">${hiddenCsrf(session)}<button class="btn btn--danger">Confirm unsubscribe</button></form><a class="btn btn--text" href="/sources">Keep subscription</a></div>`,session,false,'narrow'));
+    return c.html(page('Unsubscribe from this feed?', html`<div class="confirm"><p>This stops new items from this feed appearing in your edition. You can resubscribe later.</p>
+      <dl class="kv"><div><dt>Feed</dt><dd>${title}</dd></div></dl>
+      <form data-swap="#main" method="post">${hiddenCsrf(session)}<button class="btn btn--danger">Confirm unsubscribe</button></form><a class="btn btn--text" href="/sources">Keep subscription</a></div>`, session, false, 'narrow'));
   });
   for (const action of ['move','unsubscribe','resubscribe','fetch'] as const) app.post(`/sources/:id/${action}`, async c => {
     const session=c.get('session'); const id=c.req.param('id'); const form=c.get('form');

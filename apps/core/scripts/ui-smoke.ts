@@ -87,7 +87,7 @@ try {
       assert.equal(await b.evaluate('window.smokeDocument'),1);
       // Theme and topic controls use the same in-place path, including absolute URLs.
       for(const label of ['Repair','Community gardens','Mute']) {
-        const expression=label==='Mute'?`[...document.querySelectorAll('#edition a')].find(a=>a.textContent.startsWith('Mute this topic'))`:label==='Repair'?`[...document.querySelectorAll('#edition a')].find(a=>a.textContent.startsWith('More like theme: Repair'))`:
+        const expression=label==='Mute'?`[...document.querySelectorAll('#edition .votes a')].find(a=>a.getAttribute('aria-label')?.startsWith('Mute this topic'))`:label==='Repair'?`[...document.querySelectorAll('#edition .tune a')].find(a=>a.getAttribute('aria-label')?.startsWith('More like theme Repair'))`:
           `[...document.querySelectorAll('#edition h3')].find(h=>h.textContent==='Community gardens').nextElementSibling.nextElementSibling.querySelector('a')`;
         await b.evaluate(`(()=>{(${expression}).click();return true})()`);
         await until(()=>b.evaluate('document.querySelector("#live-status").textContent==="Saved"'));
@@ -155,20 +155,20 @@ try {
       if(kind==='firefox') { await b.viewport(1200,900); await b.screenshot(`${out}/firefox-today-run-done.png`); }
 
       await b.navigate(base+'/sources');
-      assert.equal(await b.evaluate('[...document.querySelectorAll("article.feed.failing button")].some(x=>x.textContent==="Try again now")'),true);
+      assert.equal(await b.evaluate('[...document.querySelectorAll("li.feed-row")].some(x=>x.querySelector("button")?.textContent==="Try again now")'),true);
       for(const [width,scheme] of (kind==='firefox'?[[1200,'light']]:kind==='firefox-dark'?[[390,'dark']]:[]) as Array<[number,string]>) {
-        await b.viewport(width,900);await b.evaluate(`(()=>{document.querySelector('article.feed.failing').scrollIntoView({block:'center'});return true})()`);
+        await b.viewport(width,900);await b.evaluate(`(()=>{[...document.querySelectorAll('li.feed-row')].find(x=>x.querySelector('button')?.textContent==='Try again now')?.scrollIntoView({block:'center'});return true})()`);
         await b.screenshot(`${out}/${kind}-sources-${width}-${scheme}.png`);
       }
       await b.viewport(1200,900);
       await b.navigate(base+'/settings/edition');await b.evaluate('window.smokeDocument=2');
       await b.evaluate(`(()=>{document.querySelector('[name="edition.word_budget"]').value='2400';return true})()`);
       await b.click('form[action="/settings/edition"] button:not([name])');
-      await until(()=>b.evaluate('!!document.querySelector(".notice")'));
+      await until(()=>b.evaluate('!!document.querySelector(".notice--ok")'));
       assert.equal(await b.evaluate('window.smokeDocument'),2);
-      await b.navigate(base+'/devices');await b.evaluate('window.smokeDocument=3');
+      await b.navigate(base+'/sources/devices');await b.evaluate('window.smokeDocument=3');
       await b.evaluate(`(()=>{document.querySelector('#name').value='Smoke device';return true})()`);
-      await b.click('form[action="/devices"] button');
+      await b.click('form[action="/sources/devices"] button');
       await until(()=>b.evaluate('!!document.querySelector("#device-token")'));
       assert.equal(await b.evaluate('window.smokeDocument'),3);
       await b.click('a[data-confirm]');await until(()=>b.evaluate('!!document.querySelector("dialog[open]")'));
@@ -183,11 +183,11 @@ try {
       // A swapped form never POSTs twice: an unswappable response leads to a GET; only a network error resubmits.
       for(const [mode,label,expected] of [['response','Fallback answered',0],['network','Fallback offline',1]] as const) {
         const name=`${label} ${kind}`;
-        await b.navigate(base+'/feed-reader');await b.evaluate('window.smokeDocument=4');
+        await b.navigate(base+'/settings/delivery');await b.evaluate('window.smokeDocument=4');
         await b.evaluate(`(()=>{window.fetch=${mode==='response'?"async()=>new Response('upstream',{status:502,headers:{'content-type':'text/plain'}})":"async()=>{throw new TypeError('offline')}"};
           document.querySelector('#name').value=${JSON.stringify(name)};return true})()`);
-        await b.click('form[action="/feed-reader"] button');
-        await until(()=>b.evaluate('window.smokeDocument!==4 && document.readyState==="complete" && location.pathname==="/feed-reader"').catch(()=>false));
+        await b.click('form[action="/settings/delivery/feed-reader"] button');
+        await until(()=>b.evaluate('window.smokeDocument!==4 && document.readyState==="complete" && location.pathname.startsWith("/settings/delivery")').catch(()=>false));
         const count=(await sql<{n:number}>`select count(*)::int as n from api_token where workspace_id=${reader.workspaceId} and name=${name}`.execute(t.systemDb)).rows[0]!.n;
         assert.equal(count,expected,`${mode}: ${name}`);
         await sql`update api_token set revoked_at=now() where workspace_id=${reader.workspaceId} and name=${name}`.execute(t.systemDb);

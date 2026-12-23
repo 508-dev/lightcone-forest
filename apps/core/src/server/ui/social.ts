@@ -85,7 +85,10 @@ export function socialRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
   app.get('/social/:id/disconnect',async c=> {
     const session=c.get('session');await ctx.actions.authorizeAccount(session,c.req.param('id'));
     const account=(await ctx.actions.socialList(session)).accounts.find(a=>a.id===c.req.param('id'));
-    return c.html(page(`Disconnect ${account ? `@${account.handle}` : 'account'}?`,html`<div class="confirm"><p>This clears the saved credentials and stops fetching. Fetched posts remain.</p><form data-swap="#main" method="post">${hiddenCsrf(session)}<button class="btn btn--danger">Confirm disconnect</button></form><a class="btn btn--text" href="/sources/social">Keep connected</a></div>`,session,false,'narrow'));
+    const network = account?.network === 'bluesky' ? 'Bluesky' : 'Mastodon';
+    return c.html(page(`Disconnect this ${network} account?`, html`<div class="confirm"><p>This clears the saved credentials and stops fetching. Fetched posts remain.</p>
+      <dl class="kv"><div><dt>${network} account</dt><dd>@${account?.handle ?? 'unknown'}</dd></div></dl>
+      <form data-swap="#main" method="post">${hiddenCsrf(session)}<button class="btn btn--danger">Confirm disconnect</button></form><a class="btn btn--text" href="/sources/social">Keep connected</a></div>`, session, false, 'narrow'));
   });
   app.post('/social/:id/disconnect',async c=> {
     await ctx.actions.socialDisconnect(c.get('session'),c.req.param('id'));

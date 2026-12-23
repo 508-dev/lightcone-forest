@@ -1,8 +1,19 @@
 import type { Hono } from 'hono';
+import { sql } from 'kysely';
+import type { Session } from '../../login-auth.ts';
+import type { UiContext } from './context.ts';
 import { Readable } from 'node:stream';
-import { type UiContext, type UiEnv, formText, hiddenCsrf } from './context.ts';
+import { type UiEnv, formText, hiddenCsrf } from './context.ts';
 import { html, page, notices, invalid, fieldError } from './html.ts';
 import { AddressLimiter, clientAddress, sessionCookie } from './protection.ts';
+
+
+/** The signed-in account's email address and current workspace name. */
+export async function accountProfile(ctx: UiContext, session: Session): Promise<{ email: string; workspace: string }> {
+  return (await sql<{ email: string; workspace: string }>`
+    select l.email, w.name as workspace from login_identity l join workspace w on w.id = ${session.workspaceId}
+    where l.user_id = ${session.userId} limit 1`.execute(ctx.systemDb)).rows[0] ?? { email: '', workspace: '' };
+}
 
 /** Settings → Delete account (#28). One page of its own, with the password and CSRF confirmation. */
 export function accountDataRoutes(app: Hono<UiEnv>, ctx: UiContext, limiter: AddressLimiter): void {
@@ -30,7 +41,9 @@ export function accountDataRoutes(app: Hono<UiEnv>, ctx: UiContext, limiter: Add
         <p><a href="/account">Back to Account</a></p>`, session, false, 'narrow'));
     }
     const errors = flash.errors ?? {};
+    const profile = await accountProfile(ctx, session);
     return c.html(page('Delete your account?', html`${notices(flash)}<div class="confirm">
+      <dl class="kv" id="delete-account-target"><div><dt>Account</dt><dd>${profile.email}</dd></div><div><dt>Workspace</dt><dd>${profile.workspace}</dd></div></dl>
       <h2>What gets deleted</h2>
       <ul>
         <li>Your account and sign-in.</li>

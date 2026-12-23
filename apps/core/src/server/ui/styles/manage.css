@@ -12,7 +12,7 @@
 .manage-index a { display: inline-flex; align-items: center; min-block-size: var(--target); }
 .manage-settings { max-inline-size: 42rem; }
 /* Management row pattern: a label, a value and one quiet action. */
-.manage-list { border-block-start: 1px solid var(--hairline); }
+.manage-list { border-block-start: 1px solid var(--hairline); max-inline-size: 48rem; }
 .manage-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s-1) var(--s-3); align-items: start; padding-block: var(--s-2); border-block-end: 1px solid var(--hairline); }
 .manage-row__main { min-inline-size: 0; display: grid; gap: 0.1rem; }
 .manage-row__title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s-2); min-inline-size: 0; }
@@ -38,7 +38,8 @@
 .manage-inline-form .field { flex: 1 1 18rem; }
 .manage-inline-form .field + button { margin-block-start: 0; }
 .source-opml__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: var(--s-5); }
-.source-opml h3, .source-packs h3 { font-size: var(--fs-h3); margin-block-end: var(--s-2); }
+.source-opml h3, .source-add-more h3 { font-size: var(--fs-h3); margin-block-end: var(--s-2); }
+.source-add-more h4 { font-family: var(--font-text); font-size: 1.0625rem; font-weight: 650; margin-block-end: var(--s-1); }
 .source-packs .manage-row__more-item { padding-block: var(--s-4); border-block-end: 1px solid var(--hairline); }
 .source-packs .manage-row__more-item > * + * { margin-block-start: var(--s-2); }
 
@@ -55,7 +56,7 @@
 
 /* Operator console: secondary navigation and form spacing. */
 .subnav { border-block: 1px solid var(--hairline); margin-block-end: var(--s-5); }
-.subnav ul { display: flex; gap: 0 var(--s-4); overflow-x: auto; }
+.subnav ul { display: flex; gap: 0 var(--s-4); overflow-x: auto; overflow-y: hidden; }
 .subnav li { flex: none; }
 .subnav a { margin-block-end: -1px; display: inline-flex; align-items: center; min-block-size: var(--target); color: var(--ink); text-decoration: none; border-block-end: 3px solid transparent; }
 .subnav a:hover, .subnav a[aria-current="page"] { color: var(--accent); border-block-end-color: var(--accent); }
@@ -74,7 +75,7 @@
 #forwarding-help ol { margin-block-start: var(--s-2); }
 
 /* Page width for management forms and compact list details. */
-.manage-form { max-inline-size: 52rem; }
+.manage-form { max-inline-size: 48rem; }
 .manage-row--head { padding-block: var(--s-1); color: var(--muted); font-size: var(--fs-label); font-variant-caps: all-small-caps; letter-spacing: var(--tracking-caps); }
 .manage-row--head .manage-row__name { font-weight: 600; }
 .schedule-form { max-inline-size: 32rem; }
@@ -94,3 +95,25 @@
   .manage-subnav ul { flex-wrap: wrap; gap: 0 var(--s-3); overflow-x: visible; }
   .manage-subnav a { min-block-size: var(--target-min); }
 }
+
+/* Confirmation pages: a wider reading measure on desktop, short balanced heading and target row. */
+@media (min-width: 48em) {
+  main.page--narrow:has(.confirm) { max-inline-size: 40rem; }
+}
+main.page--narrow:has(.confirm) .page-title { overflow-wrap: break-word; text-wrap: balance; }
+main.page--narrow .confirm { max-inline-size: 100%; }
+.confirm .kv > div { grid-template-columns: minmax(0, 8rem) minmax(0, 1fr); }
+.confirm .kv dd { overflow-wrap: anywhere; }
+.rows__name--danger a { color: var(--err); }
+.account-identity { margin-block-end: var(--s-5); }
+.fieldset > .hint { margin-block-start: var(--s-3); }
+#social.feed_weights > .hint, #social.feed_kind_weights > .hint { margin-block-start: var(--s-3); margin-block-end: var(--s-5); }
+
+.source-quick-add { margin-block-start: var(--s-4); }
+.source-quick-links { margin-block-start: var(--s-2); font-size: var(--fs-meta); color: var(--muted); }
+.source-attention h2 { font-family: var(--font-text); font-size: var(--fs-small); font-weight: 650; color: var(--ink); }
+.source-attention ul { margin-block-start: var(--s-2); }
+.feed-row__reason { color: var(--err); }
+.folder-disclosure > summary { font-size: var(--fs-meta); font-weight: 500; color: var(--muted); padding-block: var(--s-1); min-block-size: var(--target-min); }
+.source-add-more > section + section, .source-add-more > div { margin-block-start: var(--s-6); }
+#social.feed_weights input[type="number"], #social.feed_kind_weights input[type="number"] { max-inline-size: 7rem; }

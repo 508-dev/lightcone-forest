@@ -428,8 +428,9 @@ export function publicSignupRoutes(app: Hono<UiEnv>, ctx: UiContext, scryptLimit
     const info = await waitlistRemovalInfo(db, token);
     if (!info) return c.html(linkUnavailable('Waitlist removal', 'This address is not on the waitlist.'), 400);
     const csrf = anonymousCsrf(c, config, true);
-    return c.html(narrowPage(`Remove ${info.email} from waitlist?`, html`<div class="confirm">
+    return c.html(narrowPage('Remove this address from the waitlist?', html`<div class="confirm">
       <p>This deletes the entry and you will receive no more waitlist messages.</p>
+      <dl class="kv"><div><dt>Email</dt><dd>${info.email}</dd></div></dl>
       <form method="post" action="/waitlist/remove/${encodeURIComponent(token)}">
         <input type="hidden" name="csrf" value="${csrf}">
         <button class="btn btn--danger">Remove this address</button>

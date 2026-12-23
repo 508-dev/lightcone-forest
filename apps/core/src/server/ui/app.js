@@ -175,6 +175,18 @@ const zoneInput = document.querySelector('input[data-local-timezone]');
 if (zoneInput instanceof HTMLInputElement) {
   try { const zone = Intl.DateTimeFormat().resolvedOptions().timeZone; if (zone) zoneInput.value = zone; } catch { /* keep UTC */ }
 }
+
+// A redirected save: focus the notice and announce it after load, not by pre-filling the live region.
+const savedNotice = document.querySelector('.notice--ok[data-announce]');
+if (savedNotice) {
+  const text = savedNotice.getAttribute('data-announce') || savedNotice.textContent?.trim() || '';
+  savedNotice.setAttribute('tabindex', '-1');
+  setTimeout(() => {
+    savedNotice.focus({ preventScroll: true });
+    announce(text);
+  }, 100);
+}
+
 // On a phone the navigation scrolls sideways: bring the current page into view.
 const current = document.querySelector('.nav [aria-current="page"]');
 if (current && current.closest('.nav').scrollWidth > current.closest('.nav').clientWidth) {

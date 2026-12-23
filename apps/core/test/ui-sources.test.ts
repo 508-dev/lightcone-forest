@@ -9,6 +9,7 @@ import { readConfig } from '../src/config.ts';
 import { createSystemActions } from '../src/server/ui/system-actions.ts';
 import { discoverFeeds } from '../src/feeds/discover.ts';
 import type { SsrfDeps } from '../src/enrich/ssrf.ts';
+import { JSDOM } from 'jsdom';
 import { Browser, field } from './ui-helpers.ts';
 
 let t: TestDb; let fetches=0;
@@ -117,7 +118,7 @@ test('Sources & feeds shows each feed\'s health in plain words, with in-place Tr
 
 test('move, rename, order, soft unsubscribe, and resubscribe',async()=>{
   const a=await fixture('UI organize');
-  const id=await a.actions.add(a.session,'https://example.test/organize',{folder:'First',folderOrder:0});
+  const id=await a.actions.add(a.session,'https://example.test/organize',{folder:'First',folderOrder:0,title:'Org feed'});
   await a.actions.add(a.session,'https://example.test/organize-two',{folder:'Second',folderOrder:1});
   const csrf=field(await a.browser.get('/sources'),'csrf');
   await a.browser.post('/sources/folders/order',{folder:'Second',direction:'up'},csrf);
@@ -125,7 +126,12 @@ test('move, rename, order, soft unsubscribe, and resubscribe',async()=>{
   await a.browser.post(`/sources/${id}/move`,{folder:'Second'},csrf);
   await a.browser.post('/sources/folders/rename',{folder:'Second',name:'Renamed'},csrf);
   assert.match(await a.browser.get('/sources'),/>Renamed<\/h2>/);
+  const confirm = await a.browser.get(`/sources/${id}/unsubscribe`);
   assert.equal((await a.browser.request(`/sources/${id}/unsubscribe`)).status,200);
+  assert.match(confirm, /<h1 class="page-title">Unsubscribe from this feed\?<\/h1>/);
+  assert.match(confirm, /<dt>Feed<\/dt><dd>Org feed<\/dd>/);
+  assert.equal((confirm.match(/class="btn btn--danger"/g) ?? []).length, 1);
+  assert.match(confirm, /href="\/sources">Keep subscription<\/a>/);
   await a.browser.post(`/sources/${id}/unsubscribe`,{},csrf);
   assert.equal((await a.browser.post(`/sources/${id}/fetch`,{},csrf)).status,404);
   await a.browser.post(`/sources/${id}/resubscribe`,{},csrf);
@@ -185,4 +191,30 @@ test('Sources leads with the reader\'s feeds, badges health and keeps setup fold
   assert.match(page, /class="badge badge--done">Working<\/span>/);
   assert.match(page, new RegExp(`action="/sources/${id}/fetch">.*aria-label="Fetch now Compact feed">Fetch now<\/button>`));
   assert.match(page, /<details class="disclosure"[^>]*><summary>Browse starter packs<\/summary>/);
+});
+
+test('Sources puts Add a feed first, files OPML under Add more sources, and summarises feeds needing attention', async () => {
+  const a = await fixture('UI review sources');
+  const failing = await a.actions.add(a.session, 'https://example.test/review-broken', { title: 'Broken feed' });
+  const dead = await a.actions.add(a.session, 'https://example.test/review-gone', { title: 'Gone feed' });
+  await sql`update source set config=config||${JSON.stringify({ consecutiveErrors: 2, lastError: 'timed out' })}::jsonb
+    where id=(select source_id from subscription where id=${failing})`.execute(t.systemDb);
+  await sql`update source set config=config||${JSON.stringify({ dead: true, lastError: 'gone (410)', consecutiveErrors: 4 })}::jsonb
+    where id=(select source_id from subscription where id=${dead})`.execute(t.systemDb);
+  const page = await a.browser.get('/sources');
+  const doc = new JSDOM(page).window.document;
+  const addFeed = doc.querySelector('#add-feed')!;
+  assert.match(addFeed.textContent ?? '', /Add a feed/);
+  assert.ok(addFeed.compareDocumentPosition(doc.querySelector('.feed-row')!) & 4, 'Add a feed comes before the feed rows');
+  const attention = doc.querySelector('.source-attention')!;
+  assert.match(attention.textContent ?? '', /2 feeds need attention/);
+  assert.match(attention.textContent ?? '', /Broken feed: 2 failures in a row \(timed out\)/);
+  assert.match(attention.textContent ?? '', /Gone feed: the server said the feed is gone/);
+  const more = doc.querySelector('#add-more')!;
+  assert.match(more.querySelector('h2')?.textContent ?? '', /Add more sources/);
+  assert.ok(more.querySelector('#starter-packs'), 'starter packs live under Add more sources');
+  assert.ok(more.querySelector('#opml-panel'), 'OPML lives under Add more sources');
+  assert.equal(more.querySelector('#starter-packs #opml-panel'), null, 'OPML is not filed inside starter packs');
+  assert.equal(more.querySelector('#opml-panel #starter-packs'), null);
+  assert.match(more.querySelector('#opml-panel')?.textContent ?? '', /Import and export OPML/);
 });
