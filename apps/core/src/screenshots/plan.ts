@@ -69,6 +69,8 @@ export interface ScreenshotTarget {
  * Order here is the order shown on the contact sheet.
  */
 export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
+  { page: 'settings-index', state: 'reader', route: '/settings', account: 'reader', label: 'Settings index — reader', resolvePath: () => '/settings' },
+  { page: 'settings-index', state: 'admin', route: '/settings', account: 'admin', label: 'Settings index — admin', resolvePath: () => '/settings' },
   {
     page: 'login',
     state: 'default',

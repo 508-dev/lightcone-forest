@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Flash, Session } from '../../login-auth.ts';
-import { csrfToken } from './protection.ts';
 import { stylesheetHref } from './assets.ts';
 const searchIndexing = new AsyncLocalStorage<boolean>();
 const requestPath = new AsyncLocalStorage<string>();
@@ -30,22 +29,17 @@ interface NavItem { href: string; label: string; admin?: boolean; match: RegExp 
 /** The destinations and their order. `match` says which paths count as being "in" that destination. */
 const NAV: readonly NavItem[] = [
   { href: '/today', label: 'Today', match: /^\/(today|runs|start)(\/|$)/ },
-  { href: '/editions', label: 'Editions', match: /^\/(editions|feed-reader)(\/|$)/ },
-  { href: '/sources', label: 'Sources & feeds', match: /^\/(sources|social|newsletters)(\/|$)/ },
-  { href: '/settings/edition', label: 'Edition settings', match: /^\/settings\/(edition|interests|my-schedule)(\/|$)/ },
-  { href: '/settings/models', label: 'Models', admin: true, match: /^\/settings\/models(\/|$)/ },
-  { href: '/settings/schedule', label: 'Schedule', admin: true, match: /^\/settings\/schedule(\/|$)/ },
-  { href: '/settings/instance', label: 'Instance', admin: true, match: /^\/settings\/instance(\/|$)/ },
-  { href: '/devices', label: 'Connected devices', match: /^\/devices(\/|$)/ },
-  { href: '/account', label: 'Account', match: /^\/(account|settings\/(export|account|usage))(\/|$)/ },
-  { href: '/settings/billing', label: 'Billing', match: /^\/settings\/billing(\/|$)/ },
+  { href: '/editions', label: 'Editions', match: /^\/editions(\/|$)/ },
+  { href: '/sources', label: 'Sources', match: /^\/(sources|social|newsletters|devices|feed-reader)(\/|$)/ },
+  { href: '/settings', label: 'Settings', match: /^(?:\/admin(?:\/|$)|\/settings(?!\/(account|export|billing)(?:\/|$))(?:\/|$))/ },
+  { href: '/account', label: 'Account', match: /^\/(account|settings\/(export|account|billing))(\/|$)/ },
 ];
 
 function nav(session: Session): Html {
   const path = requestPath.getStore() ?? '';
-  const items = NAV.filter(item => (!item.admin || session.isAdmin) && (item.href !== '/settings/billing' || session.billing === true)).map(item =>
+  const items = NAV.filter(item => !item.admin || session.isAdmin).map(item =>
     html`<li><a href="${item.href}"${item.match.test(path) ? raw(' aria-current="page"') : raw('')}>${item.label}</a></li>`);
-  return html`<nav class="nav" aria-label="Main"><ul>${join(items)}<li><form method="post" action="/logout"><input type="hidden" name="csrf" value="${csrfToken(session)}"><button>Sign out</button></form></li></ul></nav>`;
+  return html`<nav class="nav" aria-label="Main"><ul>${join(items)}</ul></nav>`;
 }
 
 /**
@@ -57,7 +51,13 @@ function nav(session: Session): Html {
 export function page(title: string, body: Html, session?: Session, refresh = false, layout: 'wide' | 'narrow' | 'edition' = 'wide'): string {
   const own = layout === 'edition';
   const robots = searchIndexing.getStore() === true ? '' : '<meta name="robots" content="noindex, nofollow">';
-  return html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark">${raw(robots)}<script type="module" src="/static/app.js"></script><meta name="viewport" content="width=device-width, initial-scale=1">${refresh?html`<noscript><meta http-equiv="refresh" content="5"></noscript>`:html``}<title>${title} · Lightcone Forest</title><link rel="stylesheet" href="${stylesheetHref}"></head><body><a class="skip" href="#main">Skip to content</a><div class="sheet"><header class="top${own ? ' top--bare' : ''}">${own ? html`` : html`<a class="brand" href="/today">${raw(LOGO)}<span>Lightcone Forest</span></a>`}${session ? nav(session) : html``}</header><p id="live-status" class="sr" role="status" aria-live="polite" aria-atomic="true"></p><main id="main" tabindex="-1"${layout === 'narrow' ? raw(' class="page--narrow"') : raw('')}>${own ? html`` : html`<h1 class="page-title">${title}</h1>`}${body}</main><footer class="foot"><p>Your sources. Your edition.</p></footer></div></body></html>`.value;
+  const path = requestPath.getStore() ?? '';
+  const back = path === '/settings/billing' && session
+    ? html`<nav aria-label="Account"><a href="/account">Back to Account</a></nav>`
+    : session && /^\/settings\/(?!account(?:\/|$)|export(?:\/|$)|billing(?:\/|$))[^/]+\/.+/.test(path)
+      ? html`<nav aria-label="Settings"><a href="/settings">All settings</a></nav>`
+      : html``;
+  return html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark">${raw(robots)}<script type="module" src="/static/app.js"></script><meta name="viewport" content="width=device-width, initial-scale=1">${refresh?html`<noscript><meta http-equiv="refresh" content="5"></noscript>`:html``}<title>${title} · Lightcone Forest</title><link rel="stylesheet" href="${stylesheetHref}"></head><body><a class="skip" href="#main">Skip to content</a><div class="sheet"><header class="top${own ? ' top--bare' : ''}">${own ? html`` : html`<a class="brand" href="/today">${raw(LOGO)}<span>Lightcone Forest</span></a>`}${session ? nav(session) : html``}</header><p id="live-status" class="sr" role="status" aria-live="polite" aria-atomic="true"></p><main id="main" tabindex="-1"${layout === 'narrow' ? raw(' class="page--narrow"') : raw('')}>${own ? html`` : html`<h1 class="page-title">${title}</h1>`}${back}${body}</main><footer class="foot"><p>Your sources. Your edition.</p></footer></div></body></html>`.value;
 }
 
 const NOTICE_KINDS = { info: 'info', ok: 'ok', warn: 'warn', err: 'err' } as const;

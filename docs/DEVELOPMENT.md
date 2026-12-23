@@ -212,6 +212,10 @@ changing it under Account, signs out every other session.
 
 ### Using the pages
 
+- The main navigation groups reading under **Today** and **Editions**, sources under **Sources**,
+  and reader and instance preferences under **Settings**. **Account** contains sign out, password,
+  export and deletion. Existing direct page addresses continue to work. Sources links to devices
+  and feed-reader tokens; the Settings index shows administrator options only to administrators.
 - **Sources & feeds:** paste a feed or website URL and choose among the feeds
   the site advertises; pick or type a folder; personal is forced on when the
   address looks like it carries a secret. The feed is fetched once on add.
