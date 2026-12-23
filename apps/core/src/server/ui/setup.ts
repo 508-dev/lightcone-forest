@@ -4,6 +4,8 @@ import type { Config } from '../../config.ts';
 import type { LoginAuth } from '../../login-auth.ts';
 import type { SystemActions } from './system-actions.ts';
 import { html, join, page, notices, invalid, fieldError } from './html.ts';
+import { flowActions, flowHeader } from './onboarding-components.ts';
+import { firstRunSteps } from './start.ts';
 import { type AddressLimiter, anonymousCsrf, clientAddress, CSP, equal, sameOrigin, sessionCookie } from './protection.ts';
 
 const ZONES = [...new Set(['UTC', ...Intl.supportedValuesOf('timeZone')])];
@@ -24,8 +26,16 @@ export function setupPages(auth: LoginAuth, config: Config, limiter: AddressLimi
     const csrf = anonymousCsrf(c, config, true);
     const entry = firstRunErrors.get(csrf); firstRunErrors.delete(csrf);
     const { errors, values } = entry && entry.expires > Date.now() ? entry : { errors: {}, values: {} as Record<string, string> };
+    const adminSteps = firstRunSteps({ isAdmin: true, canSchedule: true, signedIn: false });
     return c.html(page('Set up Lightcone Forest', html`
-      <p class="lede">Create your workspace and the first account. This account is the instance admin: it sets the models and can invite others from the command line.</p>
+      <div class="flow">
+      ${flowHeader({
+        stepNumber: 1,
+        totalSteps: adminSteps.length,
+        steps: adminSteps,
+        currentIndex: 0,
+        lede: 'Create your workspace and the first account. This account is the instance admin: next you’ll connect models, add sources and make your first edition.',
+      })}
       ${notices({ errors })}
       <form class="stack" method="post" action="/setup"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="token" value="${token}">
       <div class="field"><label for="workspace">Workspace name</label>
@@ -36,9 +46,9 @@ export function setupPages(auth: LoginAuth, config: Config, limiter: AddressLimi
       <input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256" ${invalid('password', errors)}>${fieldError('password', errors)}</div>
       <div class="field"><label for="timezone">Time zone</label>
       <input id="timezone" name="timezone" required maxlength="64" list="zones" autocomplete="off" value="${values.timezone ?? 'UTC'}" ${values.timezone ? html`` : html`data-local-timezone`} ${invalid('timezone', errors, 'timezone-help')}>${fieldError('timezone', errors)}
-      <p class="hint" id="timezone-help">Editions follow this time zone's days. Your browser's zone is filled in; you can change it later under Edition settings.</p></div>
+      <p class="hint" id="timezone-help">Editions follow this time zone’s days. Your browser’s zone is filled in; you can change it later under Edition settings.</p></div>
       <datalist id="zones">${join(ZONES.map(zone => html`<option value="${zone}">`))}</datalist>
-      <div class="actions"><button class="btn btn--primary">Create workspace and sign in</button></div></form>`, undefined, false, 'narrow'));
+      ${flowActions({ primaryLabel: 'Create workspace and sign in' })}</form></div>`, undefined, false));
   });
   app.post('/setup', async c => {
     const form = await c.req.parseBody(); const csrf = anonymousCsrf(c, config, false);
@@ -77,14 +87,23 @@ export function setupPages(auth: LoginAuth, config: Config, limiter: AddressLimi
     const csrf = anonymousCsrf(c, config, true);
     const entry = errors.get(csrf); errors.delete(csrf);
     const message = entry && entry.expires > Date.now() ? entry.message : '';
-    return c.html(page('Set your password', html`<p class="lede">Set a password for ${info.email}.</p>
+    const inviteSteps = firstRunSteps({ isAdmin: false, canSchedule: true, signedIn: false });
+    return c.html(page('Set your password', html`
+      <div class="flow">
+      ${flowHeader({
+        stepNumber: 1,
+        totalSteps: inviteSteps.length,
+        steps: inviteSteps,
+        currentIndex: 0,
+        lede: html`Set a password for ${info.email}. Next you’ll pick your sources and make your first edition.`,
+      })}
       ${notices(message ? {errors: {password: message}} : {})}
       <form class="stack" method="post"><input type="hidden" name="csrf" value="${csrf}">
       <div class="field"><label for="password">Password (12–256 characters)</label>
       <input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256" aria-invalid="${Boolean(message)}" aria-describedby="password-help${message ? ' password-error' : ''}">
       <p class="hint" id="password-help">Use a long, memorable password. All kinds of characters are welcome.</p>
       ${message ? html`<p id="password-error" class="field__error">${message}</p>` : html``}</div>
-      <div class="actions"><button class="btn btn--primary">Set password and sign in</button></div></form>`, undefined, false, 'narrow'));
+      ${flowActions({ primaryLabel: 'Set password and sign in' })}</form></div>`, undefined, false));
   });
   app.post('/setup/:token', async c => {
     const form = await c.req.parseBody(); const csrf = anonymousCsrf(c, config, false);
