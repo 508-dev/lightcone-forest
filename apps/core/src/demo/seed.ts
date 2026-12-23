@@ -46,6 +46,9 @@ export const DEMO_ACCOUNTS = {
   fresh: { email: 'fresh@demo.example', workspace: 'Blank Slate', slug: 'blank-slate', role: 'Today state: never run (no sources)' },
   running: { email: 'running@demo.example', workspace: 'Live Build', slug: 'live-build', role: 'Today state: run in progress' },
   failed: { email: 'failed@demo.example', workspace: 'Broken Step', slug: 'broken-step', role: 'Today state: failed step' },
+  sourced: { email: 'sourced@demo.example', workspace: 'Ready to Build', slug: 'ready-to-build', role: 'Today state: never run (with sources)' },
+  unverified: { email: 'unverified@demo.example', workspace: 'New Reader', slug: 'new-reader', role: 'Today state: unverified email' },
+  partial: { email: 'partial@demo.example', workspace: 'Coastal Desk', slug: 'coastal-desk', role: 'Today state: partial success (ready with warning)' },
   invited: { email: 'invited@demo.example', workspace: 'Invited Reader', slug: 'invited-reader', role: 'Pending invite (valid one-time setup link)' },
 } as const;
 
@@ -247,6 +250,7 @@ async function seedAccount(
     email: string;
     passwordHash: string | null;
     isAdmin: boolean;
+    emailVerified?: boolean;
     createdAt: string;
   },
 ): Promise<{ workspaceId: string; userId: string }> {
@@ -269,7 +273,7 @@ async function seedAccount(
     insert into login_identity (user_id, email, normalized_email, password_hash, password_changed_at, email_verified_at, created_at, updated_at)
     values (
       ${userId}, ${spec.email}, ${normalizeEmail(spec.email)}, ${spec.passwordHash},
-      ${spec.passwordHash ? spec.createdAt : null}::timestamptz, ${spec.createdAt}::timestamptz, ${spec.createdAt}::timestamptz, ${spec.createdAt}::timestamptz
+      ${spec.passwordHash ? spec.createdAt : null}::timestamptz, ${spec.emailVerified === false ? null : spec.createdAt}::timestamptz, ${spec.createdAt}::timestamptz, ${spec.createdAt}::timestamptz
     )
   `.execute(db);
   return { workspaceId, userId };
@@ -404,6 +408,37 @@ async function populateDemoData(
     isAdmin: false,
     createdAt: baseTs,
   });
+  const sourcedAcc = await seedAccount(db, {
+    key: 'sourced',
+    workspaceName: DEMO_ACCOUNTS.sourced.workspace,
+    workspaceSlug: DEMO_ACCOUNTS.sourced.slug,
+    handle: 'sourced',
+    email: DEMO_ACCOUNTS.sourced.email,
+    passwordHash,
+    isAdmin: false,
+    createdAt: baseTs,
+  });
+  await seedAccount(db, {
+    key: 'unverified',
+    workspaceName: DEMO_ACCOUNTS.unverified.workspace,
+    workspaceSlug: DEMO_ACCOUNTS.unverified.slug,
+    handle: 'unverified',
+    email: DEMO_ACCOUNTS.unverified.email,
+    passwordHash,
+    isAdmin: false,
+    emailVerified: false,
+    createdAt: baseTs,
+  });
+  const partialAcc = await seedAccount(db, {
+    key: 'partial',
+    workspaceName: DEMO_ACCOUNTS.partial.workspace,
+    workspaceSlug: DEMO_ACCOUNTS.partial.slug,
+    handle: 'partial',
+    email: DEMO_ACCOUNTS.partial.email,
+    passwordHash,
+    isAdmin: false,
+    createdAt: baseTs,
+  });
   const invitedAcc = await seedAccount(db, {
     key: 'invited',
     workspaceName: DEMO_ACCOUNTS.invited.workspace,
@@ -487,7 +522,13 @@ async function populateDemoData(
     insert into source (id, kind, platform, key, scope, owner_workspace_id, config, created_at, updated_at)
     values (${hnSourceId}, 'hn', 'hacker-news', 'hn:front', 'shared', null, ${JSON.stringify({ title: 'Hacker News' })}::jsonb, ${baseTs}::timestamptz, ${latestTs}::timestamptz)
   `.execute(db);
-  for (const [wsKey, wsId] of [['reader', readerAcc.workspaceId], ['running', runningAcc.workspaceId], ['failed', failedAcc.workspaceId]] as const) {
+  for (const [wsKey, wsId] of [
+    ['reader', readerAcc.workspaceId],
+    ['running', runningAcc.workspaceId],
+    ['failed', failedAcc.workspaceId],
+    ['sourced', sourcedAcc.workspaceId],
+    ['partial', partialAcc.workspaceId],
+  ] as const) {
     await sql`
       insert into subscription (id, workspace_id, source_id, folder, folder_order, created_at)
       values (${demoUuid('sub', `${wsKey}:hn`)}, ${wsId}, ${hnSourceId}, null, -1, ${baseTs}::timestamptz)
@@ -542,14 +583,24 @@ async function populateDemoData(
       )
     `.execute(db);
   }
-  // Give running and failed workspaces one feed subscription too so Getting Started looks realistic.
+  // Give running, failed, sourced, and partial workspaces feed subscriptions too.
   const firstFeedId = sourceIds.get('feed:harbor-ledger')!;
-  for (const [wsKey, wsId] of [['running', runningAcc.workspaceId], ['failed', failedAcc.workspaceId]] as const) {
+  const secondFeedId = sourceIds.get('feed:kernel-loom')!;
+  for (const [wsKey, wsId] of [
+    ['running', runningAcc.workspaceId],
+    ['failed', failedAcc.workspaceId],
+    ['sourced', sourcedAcc.workspaceId],
+    ['partial', partialAcc.workspaceId],
+  ] as const) {
     await sql`
       insert into subscription (id, workspace_id, source_id, folder, folder_order, created_at)
       values (${demoUuid('sub', `${wsKey}:feed`)}, ${wsId}, ${firstFeedId}, 'Cities', 0, ${baseTs}::timestamptz)
     `.execute(db);
   }
+  await sql`
+    insert into subscription (id, workspace_id, source_id, folder, folder_order, created_at)
+    values (${demoUuid('sub', 'sourced:feed-2')}, ${sourcedAcc.workspaceId}, ${secondFeedId}, 'Systems', 1, ${baseTs}::timestamptz)
+  `.execute(db);
 
   // Personal Newsletter source & mailbox connection (no real credentials).
   const nlSourceId = demoUuid('source', 'reader:newsletters');
@@ -1390,7 +1441,7 @@ async function populateDemoData(
   `.execute(db);
   const doneSteps: Array<[string, number, string, Record<string, number>]> = [
     ['hn', 0, 'Fetched Hacker News front page.', { fetched: 18, stored: 18 }],
-    ['feeds', 1, '9 feeds polled; 1 feed timed out (Boreal Observatory Journal).', { fetched: 36, new: 36, failed: 1 }],
+    ['feeds', 1, '10 feeds polled.', { fetched: 36, new: 36 }],
     ['social', 2, '5 enabled feeds fetched across Bluesky and Mastodon.', { posts: 25, stored: 25 }],
     ['newsletters', 3, '6 messages imported (1 link digest split into 5 entries).', { fetched: 6, stored: 10 }],
     ['enrich', 4, 'Enriched stories; 3 paywalled articles skipped.', { enriched: 71, total: 74, failed: 3 }],
@@ -1401,6 +1452,38 @@ async function populateDemoData(
     await sql`
       insert into pipeline_step (run_id, workspace_id, name, position, status, counts, message, started_at, finished_at)
       values (${doneRunId}, ${readerAcc.workspaceId}, ${name}, ${position}, 'done', ${JSON.stringify(counts)}::jsonb, ${message}, ${isoAt(today, 22, 10 + position * 4)}::timestamptz, ${isoAt(today, 22, 14 + position * 4)}::timestamptz)
+    `.execute(db);
+  }
+
+  // Partial success state (partial@demo.example): finished edition + 1 timed-out feed warning.
+  const latestReaderEditionId = editions.at(-1)!.editionId;
+  await sql`
+    insert into edition (id, workspace_id, kind, period, title, html, trace, created_at, updated_at)
+    select ${demoUuid('edition', `partial:${today}`)}, ${partialAcc.workspaceId}, kind, period, title, html, trace, created_at, updated_at
+    from edition where id = ${latestReaderEditionId}
+  `.execute(db);
+  const partialRunId = demoUuid('run', `partial:${today}`);
+  await sql`
+    insert into pipeline_run (id, workspace_id, user_id, day, requested_steps, status, created_at, started_at, finished_at)
+    values (
+      ${partialRunId}, ${partialAcc.workspaceId}, ${partialAcc.userId}, ${today},
+      array['hn','feeds','social','newsletters','enrich','signals','build']::text[],
+      'done', ${isoAt(today, 22, 10)}::timestamptz, ${isoAt(today, 22, 10)}::timestamptz, ${isoAt(today, 22, 45)}::timestamptz
+    )
+  `.execute(db);
+  const partialSteps: Array<[string, number, string, Record<string, number>]> = [
+    ['hn', 0, 'Fetched Hacker News front page.', { fetched: 18, stored: 18 }],
+    ['feeds', 1, '9 feeds polled; 1 feed timed out (Boreal Observatory Journal).', { fetched: 36, new: 36, failed: 1 }],
+    ['social', 2, '5 enabled feeds fetched across Bluesky and Mastodon.', { posts: 25, stored: 25 }],
+    ['newsletters', 3, '6 messages imported (1 link digest split into 5 entries).', { fetched: 6, stored: 10 }],
+    ['enrich', 4, 'Enriched stories; 3 paywalled articles skipped.', { enriched: 71, total: 74, failed: 3 }],
+    ['signals', 5, 'Matched 12 posts to stories and grouped 4 social topics.', { posts: 25, matched: 12, topics: 4 }],
+    ['build', 6, 'Edition built.', { stories: editions.at(-1)!.storyCount }],
+  ];
+  for (const [name, position, message, counts] of partialSteps) {
+    await sql`
+      insert into pipeline_step (run_id, workspace_id, name, position, status, counts, message, started_at, finished_at)
+      values (${partialRunId}, ${partialAcc.workspaceId}, ${name}, ${position}, 'done', ${JSON.stringify(counts)}::jsonb, ${message}, ${isoAt(today, 22, 10 + position * 4)}::timestamptz, ${isoAt(today, 22, 14 + position * 4)}::timestamptz)
     `.execute(db);
   }
 

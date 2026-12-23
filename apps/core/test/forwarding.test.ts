@@ -432,9 +432,12 @@ test('the account export includes forwarded newsletters and leaves the address o
 
 test('Today counts forwarding as connected newsletters', async () => {
   const r = await signedIn(t, 'Forwarding today');
-  assert.match(await r.browser.get('/today'), /○<\/span> <a href="\/sources#newsletters">Email newsletters<\/a>/);
+  assert.match(await r.browser.get('/today'), /Add your sources/);
   await r.browser.post('/newsletters/forwarding/create', {}, r.csrf);
-  assert.match(await r.browser.get('/today'), /✓<\/span> <a href="\/sources#newsletters">Email newsletters<\/a>: Connected\./);
+  const after = await r.browser.get('/today');
+  assert.match(after, /Make your first edition/);
+  assert.match(after, /newsletters connected/);
+  assert.match(await r.browser.get('/start/sources'), /Email newsletters[\s\S]*?Connected/);
 });
 
 test('a message has one recipient: the core refuses a list, so a 250 never covers a recipient that got nothing', async () => {
