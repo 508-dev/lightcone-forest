@@ -6,8 +6,6 @@
 .source-packs > article { padding-block: var(--s-5); border-block-end: 1px solid var(--hairline); }
 #social > form, #newsletters > form { margin-block-start: var(--s-5); }
 
-/* Edition settings: reset is a quiet, left-aligned utility. */
-.settings-field > .btn--text { justify-self: start; margin-inline-start: calc(var(--s-2) * -1); }
 
 /* Interest editor: keep labels above their controls; each interest and proposal is its own block. */
 .interest-field > label { display: grid; gap: var(--s-1); }
@@ -17,8 +15,9 @@
 
 /* Operator console: secondary navigation and form spacing. */
 .subnav { border-block: 1px solid var(--hairline); margin-block-end: var(--s-5); }
-.subnav ul { display: flex; flex-wrap: wrap; gap: 0 var(--s-4); }
-.subnav a { display: inline-flex; align-items: center; min-block-size: var(--target); color: var(--ink); text-decoration: none; border-block-end: 3px solid transparent; }
+.subnav ul { display: flex; gap: 0 var(--s-4); overflow-x: auto; }
+.subnav li { flex: none; }
+.subnav a { margin-block-end: -1px; display: inline-flex; align-items: center; min-block-size: var(--target); color: var(--ink); text-decoration: none; border-block-end: 3px solid transparent; }
 .subnav a:hover, .subnav a[aria-current="page"] { color: var(--accent); border-block-end-color: var(--accent); }
 #suspend form, #plan form { margin-block-start: var(--s-4); }
 #suspend .field + button, #plan .field + button, form[action="/admin/accounts"] .field + button { margin-block-start: var(--s-4); }

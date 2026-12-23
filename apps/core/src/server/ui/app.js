@@ -85,7 +85,11 @@ document.addEventListener('click', async event => {
       dialog.setAttribute('aria-labelledby',heading.id);
       const cancelForm = document.createElement('form'); cancelForm.method='dialog';
       const cancel = document.createElement('button'); cancel.textContent='Cancel'; cancel.autofocus=true;
-      cancelForm.append(cancel); dialog.append(cancelForm, ...content.childNodes);
+      cancelForm.append(cancel);
+      // The page's own "keep it" link becomes the Cancel button, in the same place. Otherwise Cancel goes first.
+      const way = content.querySelector('.confirm > a.btn--text');
+      if (way) { cancel.className='btn btn--text'; cancel.textContent=way.textContent; way.replaceWith(cancelForm); dialog.append(...content.childNodes); }
+      else dialog.append(cancelForm, ...content.childNodes);
       dialog.addEventListener('close',()=>dialog.remove(),{once:true});
       document.body.append(dialog); dialog.showModal();
     } catch { location.assign(link.href); }

@@ -35,7 +35,7 @@ export function setupPages(auth: LoginAuth, config: Config, limiter: AddressLimi
       <div class="field"><label for="password">Password (12–256 characters)</label>
       <input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256" ${invalid('password', errors)}>${fieldError('password', errors)}</div>
       <div class="field"><label for="timezone">Time zone</label>
-      <input id="timezone" name="timezone" required maxlength="64" list="zones" autocomplete="off" value="${values.timezone ?? 'UTC'}" ${values.timezone ? html`` : html`data-local-timezone`} aria-describedby="timezone-help" ${invalid('timezone', errors)}>${fieldError('timezone', errors)}
+      <input id="timezone" name="timezone" required maxlength="64" list="zones" autocomplete="off" value="${values.timezone ?? 'UTC'}" ${values.timezone ? html`` : html`data-local-timezone`} ${invalid('timezone', errors, 'timezone-help')}>${fieldError('timezone', errors)}
       <p class="hint" id="timezone-help">Editions follow this time zone's days. Your browser's zone is filled in; you can change it later under Edition settings.</p></div>
       <datalist id="zones">${join(ZONES.map(zone => html`<option value="${zone}">`))}</datalist>
       <div class="actions"><button class="btn btn--primary">Create workspace and sign in</button></div></form>`, undefined, false, 'narrow'));

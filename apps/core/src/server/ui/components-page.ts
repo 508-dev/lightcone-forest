@@ -21,7 +21,7 @@ const SWATCHES: ReadonlyArray<readonly [string, string]> = [
 const group = (id: string, title: string, intro: string, body: Html): Html =>
   html`<section class="section" id="${id}" aria-labelledby="${id}-h"><h2 id="${id}-h">${title}</h2><p class="lede spec__intro">${intro}</p>${body}</section>`;
 const spec = (name: string, note: string, body: Html): Html =>
-  html`<div class="spec"><h3 class="spec__name">${name}</h3><p class="hint spec__note">${note}</p><div class="spec__body">${body}</div></div>`;
+  html`<div class="spec"><h3 class="spec__name">${name}</h3><p class="hint">${note}</p><div class="spec__body">${body}</div></div>`;
 
 function swatches(): Html {
   return html`<ul class="swatches">${join(SWATCHES.map(([token, use]) =>

@@ -67,8 +67,10 @@ export function notices(flash: Flash): Html {
   return html`${flash.message ? callout('ok', html`<p>${flash.message}</p>`, 'status') : html``}
     ${errors.length ? html`<section class="notice notice--err" role="alert" aria-labelledby="error-heading"><h2 id="error-heading">Please check the form</h2><ul>${join(errors.map(([field, message]) => html`<li><a href="#${field}">${message}</a></li>`))}</ul></section>` : html``}`;
 }
-export function invalid(id: string, errors: Record<string, string> = {}): Html {
-  return errors[id] ? html`aria-invalid="true" aria-describedby="${id}-error"` : html``;
+/** aria-invalid and aria-describedby for a control. Pass the hint's id so one attribute lists the error and the hint. */
+export function invalid(id: string, errors: Record<string, string> = {}, hintId?: string): Html {
+  if (errors[id]) return html`aria-invalid="true" aria-describedby="${id}-error${hintId ? ` ${hintId}` : ''}"`;
+  return hintId ? html`aria-describedby="${hintId}"` : html``;
 }
 export function fieldError(id: string, errors: Record<string, string> = {}): Html {
   return errors[id] ? html`<p class="field__error" id="${id}-error">${errors[id]}</p>` : html``;

@@ -60,13 +60,14 @@
   font-family: var(--font-text); font-size: 1.0625rem; font-weight: 700; font-variant-caps: all-small-caps; letter-spacing: 0.14em;
   color: var(--accent); padding-block-end: var(--s-2); border-block-end: 1px solid var(--rule); margin-block: var(--s-6) var(--s-2);
 }
-.brief-section ~ p { padding-block: var(--s-3); border-block-end: 1px solid var(--hairline); font-size: var(--fs-small); line-height: 1.5; color: var(--ink-2); }
-.brief-section ~ p > a:first-child { color: var(--ink); font-weight: 650; }
+.brief-section ~ p:has(.votes) { padding-block: var(--s-3); border-block-end: 1px solid var(--hairline); font-size: var(--fs-small); line-height: 1.5; color: var(--ink-2); }
+.brief-section ~ p:has(.votes) > a:first-child { color: var(--ink); font-weight: 650; }
 .edition p > .votes { display: inline-flex; margin-inline-start: var(--s-2); vertical-align: middle; }
+@media (max-width: 40em) { .edition p > .votes { display: flex; margin-inline-start: calc(var(--s-3) * -1); margin-block-start: var(--s-2); } }
 .edition > p:last-child { color: var(--muted); font-size: var(--fs-meta); margin-block-start: var(--s-5); }
 
 /* ── "Why these stories?": a disclosure of the build's own notes, for now as before ── */
-.trace { margin-block-start: var(--s-7); border-block-start: 3px solid var(--rule); font-size: var(--fs-small); }
+.trace { max-inline-size: 38rem; margin-block-start: var(--s-7); border-block-start: 3px solid var(--rule); font-size: var(--fs-small); }
 .trace > summary { display: flex; align-items: center; min-block-size: var(--target); font-weight: 650; font-size: var(--fs-body); }
 .trace h2 { font-family: var(--font-text); font-size: var(--fs-label); font-weight: 700; font-variant-caps: all-small-caps; letter-spacing: 0.14em; color: var(--accent); margin-block: var(--s-5) var(--s-2); }
 .trace h3 { font-size: var(--fs-h4); margin-block: var(--s-4) var(--s-1); }

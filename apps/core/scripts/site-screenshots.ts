@@ -52,6 +52,8 @@ for (const scheme of ['light', 'dark'] as const) {
       where = page;
       await ff.setViewport(context, WIDTHS[0]!, 900, 1);
       await ff.navigate(context, `http://127.0.0.1:${port}/${page}`);
+      // Lazy images are only fetched near the viewport; a full-page capture needs them all.
+      await ff.value(context, `(async () => { for (const img of document.querySelectorAll('img[loading=lazy]')) { img.loading = 'eager'; await img.decode().catch(() => {}); } })()`);
       for (const width of AUDIT_WIDTHS) {
         await ff.setViewport(context, width, 900, 1);
         const audit = await ff.value<PageAudit>(context, auditExpression(width === TARGET_CHECK_WIDTH));
