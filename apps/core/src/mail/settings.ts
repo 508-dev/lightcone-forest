@@ -12,7 +12,7 @@ import { decryptSecret, encryptSecret, secretsAvailable, type SecretContext } fr
 export const MAIL_SECURITY_VALUES = ['tls', 'starttls', 'none'] as const;
 export type MailSecurity = typeof MAIL_SECURITY_VALUES[number];
 
-export const MAIL_FIELDS = ['host', 'port', 'security', 'username', 'password', 'fromAddress', 'fromName', 'replyTo', 'allowSelfSigned', 'globalHourlyLimit', 'editionHourlyLimit'] as const;
+export const MAIL_FIELDS = ['host', 'port', 'security', 'username', 'password', 'fromAddress', 'fromName', 'replyTo', 'allowSelfSigned', 'globalHourlyLimit', 'editionHourlyLimit', 'editionMaxAgeHours'] as const;
 export type MailField = typeof MAIL_FIELDS[number];
 export type MailValueSource = 'saved' | 'environment' | 'unset';
 
@@ -28,12 +28,15 @@ export const MAIL_ENV: Record<MailField, string> = {
   allowSelfSigned: 'LF_SMTP_ALLOW_SELF_SIGNED',
   globalHourlyLimit: 'LF_MAIL_GLOBAL_HOURLY_LIMIT',
   editionHourlyLimit: 'LF_MAIL_EDITION_HOURLY_LIMIT',
+  editionMaxAgeHours: 'LF_MAIL_EDITION_MAX_AGE_HOURS',
 };
 
 export const DEFAULT_MAIL_PORT = 587;
 export const DEFAULT_MAIL_SECURITY: MailSecurity = 'starttls';
 export const DEFAULT_MAIL_GLOBAL_HOURLY_LIMIT = 100;
 export const DEFAULT_MAIL_EDITION_HOURLY_LIMIT = 1000;
+export const DEFAULT_EDITION_MAIL_MAX_AGE_HOURS = 12;
+export const MAX_EDITION_MAIL_MAX_AGE_HOURS = 168;
 export const MAX_MAIL_GLOBAL_HOURLY_LIMIT = 1_000_000;
 export const MAIL_NOT_CONFIGURED = 'Mail is not set up. Set it up under Settings → Instance.';
 
@@ -49,6 +52,7 @@ export interface MailConfig {
   allowSelfSigned: boolean;
   globalHourlyLimit: number;
   editionHourlyLimit: number;
+  editionMaxAgeHours: number;
 }
 
 export interface MailInput {
@@ -64,6 +68,7 @@ export interface MailInput {
   allowSelfSigned?: unknown;
   globalHourlyLimit?: unknown;
   editionHourlyLimit?: unknown;
+  editionMaxAgeHours?: unknown;
 }
 
 interface SavedSmtp {
@@ -78,6 +83,7 @@ interface SavedSmtp {
   allowSelfSigned?: boolean;
   globalHourlyLimit?: number;
   editionHourlyLimit?: number;
+  editionMaxAgeHours?: number;
 }
 
 interface SmtpFieldView { value: string; source: MailValueSource }
@@ -94,6 +100,7 @@ export interface MailSettingsView {
   allowSelfSigned: SmtpFieldView;
   globalHourlyLimit: SmtpFieldView;
   editionHourlyLimit: SmtpFieldView;
+  editionMaxAgeHours: SmtpFieldView;
   environment: MailField[];
   configured: boolean;
   problem: string | null;
@@ -186,6 +193,13 @@ function parseGlobalLimit(raw: string): number | null {
   return Number.isSafeInteger(value) && value >= 1 && value <= MAX_MAIL_GLOBAL_HOURLY_LIMIT ? value : null;
 }
 
+function parseEditionMaxAge(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const value = Number(trimmed);
+  return Number.isSafeInteger(value) && value >= 1 && value <= MAX_EDITION_MAIL_MAX_AGE_HOURS ? value : null;
+}
+
 function cleanAddress(raw: string, field: 'fromAddress' | 'replyTo', required: boolean): string {
   const value = raw.trim();
   if (!value) {
@@ -276,6 +290,12 @@ export async function resolveMailSettings(db: Kysely<Database>, env: NodeJS.Proc
     if (parsed === null) return problem(`LF_MAIL_EDITION_HOURLY_LIMIT must be a whole number from 1 to ${MAX_MAIL_GLOBAL_HOURLY_LIMIT}.`);
     editionHourlyLimit = parsed;
   }
+  let editionMaxAgeHours = saved.editionMaxAgeHours ?? DEFAULT_EDITION_MAIL_MAX_AGE_HOURS;
+  if (hasEnv(env, 'editionMaxAgeHours')) {
+    const parsed = parseEditionMaxAge(env[MAIL_ENV.editionMaxAgeHours] ?? '');
+    if (parsed === null) return problem(`LF_MAIL_EDITION_MAX_AGE_HOURS must be a whole number from 1 to ${MAX_EDITION_MAIL_MAX_AGE_HOURS}.`);
+    editionMaxAgeHours = parsed;
+  }
   const username = hasEnv(env, 'username') ? (env[MAIL_ENV.username] ?? '').trim() : saved.username ?? '';
   const password = unlockSavedPassword(saved, env);
   const fromAddress = hasEnv(env, 'fromAddress') ? (env[MAIL_ENV.fromAddress] ?? '').trim() : saved.fromAddress ?? '';
@@ -296,7 +316,7 @@ export async function resolveMailSettings(db: Kysely<Database>, env: NodeJS.Proc
   if (!configured) {
     return { view: viewFrom(saved, env, environment, password, false, null), config: null, problem: null };
   }
-  const config: MailConfig = { host, port, security, username, password: password.value, fromAddress, fromName, replyTo, allowSelfSigned, globalHourlyLimit, editionHourlyLimit };
+  const config: MailConfig = { host, port, security, username, password: password.value, fromAddress, fromName, replyTo, allowSelfSigned, globalHourlyLimit, editionHourlyLimit, editionMaxAgeHours };
   return { view: viewFrom(saved, env, environment, password, true, null), config, problem: null };
 }
 
@@ -318,6 +338,7 @@ function viewFrom(saved: SavedSmtp, env: NodeJS.ProcessEnv, environment: MailFie
     allowSelfSigned: fieldView(saved.allowSelfSigned === undefined ? undefined : saved.allowSelfSigned ? 'true' : 'false', envField('allowSelfSigned')),
     globalHourlyLimit: fieldView(saved.globalHourlyLimit?.toString(), envField('globalHourlyLimit')),
     editionHourlyLimit: fieldView(saved.editionHourlyLimit?.toString(), envField('editionHourlyLimit')),
+    editionMaxAgeHours: fieldView(saved.editionMaxAgeHours?.toString(), envField('editionMaxAgeHours')),
     environment,
     configured,
     problem,
@@ -363,6 +384,13 @@ export async function saveMailSettings(db: Kysely<Database>, input: MailInput, a
     const parsed = parseGlobalLimit(raw);
     if (parsed === null) throw new MailSettingsError('editionHourlyLimit', `Enter a whole number from 1 to ${MAX_MAIL_GLOBAL_HOURLY_LIMIT}.`);
     setField('editionHourlyLimit', parsed, saved.editionHourlyLimit);
+  }
+  if (!hasEnv(env, 'editionMaxAgeHours')) {
+    const raw = input.editionMaxAgeHours === undefined || text(input.editionMaxAgeHours).trim() === ''
+      ? String(saved.editionMaxAgeHours ?? DEFAULT_EDITION_MAIL_MAX_AGE_HOURS) : text(input.editionMaxAgeHours);
+    const parsed = parseEditionMaxAge(raw);
+    if (parsed === null) throw new MailSettingsError('editionMaxAgeHours', `Enter a whole number from 1 to ${MAX_EDITION_MAIL_MAX_AGE_HOURS}.`);
+    setField('editionMaxAgeHours', parsed, saved.editionMaxAgeHours);
   }
   let security = saved.security ?? DEFAULT_MAIL_SECURITY;
   if (!hasEnv(env, 'security')) {

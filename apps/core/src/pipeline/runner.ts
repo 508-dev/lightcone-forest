@@ -5,6 +5,7 @@ import type { EnrichConfig } from '../enrich/config.ts';
 import { resolveEnrichConfig } from '../models/settings.ts';
 import { runReembedJob } from '../models/reembed.ts';
 import { runMailJob } from '../mail/send.ts';
+import { runDeferredEditionMail } from '../mail/edition.ts';
 import { runSignupRequestJob } from '../signup/requests.ts';
 import { run, Logger as WorkerLogger, type TaskList } from 'graphile-worker';
 import type { Pool } from 'pg';
@@ -139,6 +140,7 @@ export async function startJobs(pool: Pool, db: Kysely<Database>, handlers: Hand
       interest_proposals:async payload=>runProposalJob(db,await resolveEnrichConfig(db,enrich),payload,()=>shutdown.signal.throwIfAborted()),
       reembed:async payload=>runReembedJob(db,await resolveEnrichConfig(db,enrich),payload,()=>shutdown.signal.throwIfAborted()),
       mail_send:async (payload,helpers)=>runMailJob(db,payload,{attempt:helpers.job.attempts,maxAttempts:helpers.job.max_attempts}),
+      edition_mail_deferred:async payload=>runDeferredEditionMail(db,payload),
       signup_request:async payload=>runSignupRequestJob(db,payload),
       shared_prefetch:async ()=>{
         try {

@@ -349,7 +349,9 @@ reader's feedback. Votes there count like votes in the edition and are tagged wi
 
 - **Votes:** Like and Less like this, per story, per theme and per social topic, and **Mute this
   topic** for social topics.
-- **Feedback links are signed** (HMAC-SHA256 under `LF_LINK_SECRET`) and expire after 60 days.
+- **Feedback links are signed** (HMAC-SHA256 under `LF_LINK_SECRET`) and expire after 60 days. New
+  links use a compact binary payload (workspace, user, action, target, day, expiry) plus the HMAC,
+  base64url-encoded, about 118 characters; the older base64url JSON tokens are still accepted.
 - **GET never writes.** Opening a link only shows a confirmation button; the vote is a POST. Mail
   and chat link scanners that prefetch links can't vote.
 - In the web UI, votes record in place with Undo. The same links opened from a feed reader, an
@@ -654,7 +656,7 @@ the sender's domain, a Date and `Auto-Submitted: auto-generated` (with per-kind 
 There are no tracking pixels, click tracking or link rewriting. Recipients are checked against a
 strict single-mailbox addr-spec before queueing, and nodemailer gets an explicit one-recipient
 envelope. The text of a message passes through the outbound mail provider, which is a
-sub-processor (listed for #32 in the privacy policy).
+sub-processor (listed in the privacy policy).
 
 Before sending, a row is committed as `sending`; a job that finds a row that is not `queued` never
 sends it again. Temporary SMTP failures before DATA (4xx, connection errors, timeouts) retry with
@@ -678,22 +680,30 @@ account exists and removed with it. The account needs a verified address, mail c
 instance feature `edition_mail` on (default on whenever mail is configured). A scheduled build that
 produces a non-empty edition queues one `edition` send per opted-in account when it completes;
 manual builds and empty editions are not sent. Edition mail has its own hourly cap across all
-addresses (default 1000, operator-settable) besides the per-address limit. A permanent 5xx rejection
-for an address turns edition mail off for that account and Settings → Edition settings shows why,
-with a way to turn it back on; temporary failures retry as other mail. `mail_send.edition_id` records
-which edition a send was for, with a unique index on (account, edition) so a retried build or a
-re-run job cannot send twice; these records and the recipient address are kept 30 days and deleted
-with the account. Each message has inline-styled HTML (Broadsheet look, system serif stack, no web
-fonts or images) and plain text rendered from `edition.data`, with a web-edition link, signed
-feedback links (GET shows confirmation, POST votes) and a footer with unsubscribe and setting links.
-The HTML is kept under 100 KB on the demo data's largest edition by trimming In brief first and
-saying how many more items are on the web. Edition mail carries `List-Id`, `List-Unsubscribe` (an
-HTTPS URL) and `List-Unsubscribe-Post: List-Unsubscribe=One-Click`; the mail provider must DKIM-sign
-those two unsubscribe headers for one-click unsubscribe at Gmail and Yahoo. The unsubscribe URL uses
-a token signed under a labelled subkey of `LF_LINK_SECRET` for (account, `edition-mail`), valid while
-the account exists; POST turns the setting off without sign-in and GET only shows a button. There
-are no pixels, images, remote CSS/fonts, redirects, link rewriting or per-recipient third-party URL
-parameters, and nothing is logged about opens or clicks.
+addresses (default 1000, operator-settable) besides the per-address limit; readers over the cap are
+deferred to later hourly windows until sent or until the edition is older than the retry window
+(default 12 hours, settable), when the skipped send is recorded as failed with error code
+`edition-mail-expired` and an error event. Only a permanent 5xx answer to `RCPT TO` turns edition
+mail off for that account (Settings → Edition settings then shows why, with a way to turn it back
+on); authentication failures, MAIL FROM refusals and DATA rejections fail the send, record an
+operator-visible error event and leave the setting on. Temporary failures retry as other mail.
+`mail_send.edition_id` records which edition a send was for, cascades with its edition, and has a
+unique index on (account, edition) so a retried build or a re-run job cannot send twice; these
+records and the recipient address are kept 30 days and deleted with the account. Each message has
+inline-styled HTML (Broadsheet look, system serif stack, no web fonts or images) and plain text
+rendered from `edition.data` (kept as long as its edition row), with a formatted dateline, a
+web-edition link, feedback links re-signed for the recipient's own account (GET shows confirmation,
+POST votes), and a footer with unsubscribe and setting links. Theme votes are left out of mail with
+a pointer to the web edition. The encoded HTML part on the wire (quoted-printable or base64) is kept
+at or under 90 KB on the demo data's largest edition; larger editions trim In brief per section and
+say how many more items are on the web, never cutting a lead below its headline and summary.
+Edition mail carries `List-Id`, `List-Unsubscribe` (an HTTPS URL) and
+`List-Unsubscribe-Post: List-Unsubscribe=One-Click`; the mail provider must DKIM-sign those two
+unsubscribe headers for one-click unsubscribe at Gmail and Yahoo. The unsubscribe URL uses a token
+signed under a labelled subkey of `LF_LINK_SECRET` for (account, `edition-mail`), valid while the
+account exists; POST turns the setting off without sign-in and GET only shows a button without
+printing the address. There are no pixels, images, remote CSS/fonts, redirects, link rewriting or
+per-recipient third-party URL parameters, and nothing is logged about opens or clicks.
 
 `mail_send` records each send as the recipient address, kind, status, attempts, timestamps and a
 sanitised error code, never the subject, body, links or tokens. Only `lf_system` can read it.
@@ -834,7 +844,8 @@ The schema lives in `apps/core/src/db/migrations/`. At a high level:
 - **Derived data:** `enrichment` (item, kind, input hash, model, prompt version, output),
   `theme_embedding`, `workspace_theme_embedding`, `story_pair_answer`, `story_pair_answer_shared`
   (pairs of shared items), `social_digest`, `edition_topic`.
-- **Editions:** `edition` (workspace, day, HTML, trace, structured data for email).
+- **Editions:** `edition` (workspace, day, HTML, trace, structured data for email; the data lives
+  as long as the edition row and goes with the workspace).
 - **The reader's taste:** `preference_event` (votes, with origin and undo), `interest`,
   `interest_proposal`, `text_mute`.
 - **Settings:** `workspace_setting`, `setting_change` (history), `instance_setting` (models and

@@ -97,7 +97,7 @@ test('every reason appears for a constructed day, from the trace, in plain words
     const grouped = document.querySelector(`#left-${ids.get('copy') ?? ''}, #left-${ids.get('s0') ?? ''}`)!;
     assert.match(grouped.querySelector('strong + a')!.getAttribute('href')!, new RegExp(`^(/editions/${editionId}#story-|#left-)`));
     const votes = [...document.querySelectorAll('#left-out[data-votes] a.vote')].map(a => a.getAttribute('href')!);
-    assert.ok(votes.length >= 4 && votes.every(h => /^\/f\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(h)), 'relative vote links, minted now');
+    assert.ok(votes.length >= 4 && votes.every(h => /^\/f\/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?$/.test(h)), 'relative vote links, minted now');
   });
 });
 
@@ -162,7 +162,7 @@ test('votes from the page record in place, undo, and carry their origin; scoring
   assert.ok((await events())[0]!.undone_at);
   // Edition votes keep their own origin.
   const edition = (await sql<{ html: string }>`select html from edition where id=${editionId}`.execute(t.systemDb)).rows[0]!.html;
-  const editionVote = /href="[^"]*\/f\/([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"[^>]*>Like</.exec(edition)![1]!;
+  const editionVote = /href="[^"]*\/f\/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?)"[^>]*>Like</.exec(edition)![1]!;
   assert.equal(verifyLinkToken(readConfig().linkSecret, editionVote)!.origin, undefined);
   await reader.browser.request(`/f/${editionVote}`, { method: 'POST', headers: { accept: 'application/json' }, body: new URLSearchParams() });
   assert.deepEqual((await sql<{ origin: string }>`select origin from preference_event where workspace_id=${reader.workspaceId} and undone_at is null`.execute(t.systemDb)).rows

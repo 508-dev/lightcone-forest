@@ -152,7 +152,7 @@ test('the web reader makes feedback links relative; the stored HTML and the feed
   await sql`update edition set html = html || ${`<p><a href="${foreign}">x</a> <a href="${base}/f/abc.def/more">y</a> <a href="${base}/f/abc.def?x=1">z</a></p>`}
     where id = ${id}`.execute(t.systemDb);
   const stored = (await sql<{html: string}>`select html from edition where id=${id}`.execute(t.systemDb)).rows[0]!.html;
-  const absolute = [...stored.matchAll(/href="([^"]*\/f\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"/g)].map(m => m[1]!).filter(h => h.startsWith(`${base}/f/`));
+  const absolute = [...stored.matchAll(/href="([^"]*\/f\/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?)"/g)].map(m => m[1]!).filter(h => h.startsWith(`${base}/f/`));
   assert.ok(absolute.length >= 2, 'the stored edition has absolute vote links');
   const body = await a.browser.get(`/editions/${id}`);
   dom(body, document => {

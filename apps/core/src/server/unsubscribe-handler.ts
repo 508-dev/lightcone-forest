@@ -35,7 +35,7 @@ export async function editionUnsubscribeHandler(
   const account = await editionMailAccount(ctx.systemDb, userId);
   if (!account) return invalid();
   if (method === 'get') {
-    return page('Turn off editions by email', `<p>Turn off editions by email for ${escapeHtml(account.email)}?</p>` +
+    return page('Turn off editions by email', '<p>Turn off editions by email for this account?</p>' +
       `<form method="post" action="/unsubscribe/edition/${escapeHtml(token)}"><button type="submit">Turn off edition emails</button></form>` +
       '<p>You can turn them back on later under Settings → Edition settings.</p>');
   }

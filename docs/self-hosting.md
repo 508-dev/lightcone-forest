@@ -247,6 +247,7 @@ page:
 | `LF_SMTP_ALLOW_SELF_SIGNED` | `1` allows a self-signed certificate from a loopback relay only |
 | `LF_MAIL_GLOBAL_HOURLY_LIMIT` | Most messages of one kind across all addresses per hour (default 100) |
 | `LF_MAIL_EDITION_HOURLY_LIMIT` | Most edition emails across all addresses per hour (default 1000; edition mail has its own cap) |
+| `LF_MAIL_EDITION_MAX_AGE_HOURS` | How long deferred edition mail keeps retrying after the edition was built (default 12) |
 
 Use **Test** on that page to send a short message to the instance admin's own address; it waits at
 most 15 seconds and reports "Test message sent." or what failed in plain words. The same test is
@@ -266,7 +267,7 @@ into `unknown` without sending. The same kind of message to
 one address is limited to five an hour, and each kind has a global hourly cap across all addresses
 (default 100, set under Settings → Instance or with `LF_MAIL_GLOBAL_HOURLY_LIMIT`). Edition mail has
 its own hourly cap (default 1000, `LF_MAIL_EDITION_HOURLY_LIMIT`), sized for the whole user base
-sending once a day. Failed or successful sends are recorded for 30 days as the recipient, kind,
+sending once a day; readers over the cap are deferred to later hourly windows, not dropped. Failed or successful sends are recorded for 30 days as the recipient, kind,
 status, attempts, time, sanitised error code and, for edition mail, the edition id only — never the
 subject, body, links or tokens. Tokens for one-time links are
 created at send time from a private random nonce on the send row and a subkey derived from
@@ -358,28 +359,40 @@ nothing in them are not sent. Each opted-in account gets at most one message per
 retried build or a re-run mail job does not send a second copy. The message is the `edition` mail
 kind; it uses the same job, retries and at-most-once send as other mail. The per-address limit
 still applies, and edition mail has its own hourly cap across all addresses (default 1000, set under
-**Settings → Instance → Mail** or `LF_MAIL_EDITION_HOURLY_LIMIT`). A permanent 5xx rejection for an
-address turns edition mail off for that account and **Edition settings** then shows why, with a
-button to turn it back on. Temporary failures retry as other mail does.
+**Settings → Instance → Mail** or `LF_MAIL_EDITION_HOURLY_LIMIT`). Readers over the hourly cap are
+deferred to later hourly windows with a scheduled job until they are sent; deferred sends give up
+once the edition is older than the retry window (default 12 hours, set under **Settings → Instance**
+or `LF_MAIL_EDITION_MAX_AGE_HOURS`), and the skipped send is recorded as a failed send with error
+code `edition-mail-expired` and an error event. Only a permanent 5xx answer to `RCPT TO` is about
+the reader's address: it turns edition mail off for that account and **Edition settings** then shows
+why, with a button to turn it back on. Authentication failures, sender (MAIL FROM) refusals and DATA
+rejections fail that send and record an operator-visible error event, leaving the reader's setting
+on. Temporary failures retry as other mail does.
 
 What the message contains:
 
 - the lead stories in full: summary (or key points in bullet style), discussion, verified quotes,
-  reactions, theme links and feedback links;
+  reactions and feedback links;
 - "Among people you follow" when the edition has it;
-- "In brief": each section's headline, one line and source, plus a note with a link when items were
-  left for the web;
+- "In brief": each section's headline, one line and source, with Like and Less like this on every
+  shown item, plus a per-section note and link when items were left for the web;
 - a link to the full edition on the web at the top and bottom;
-- for every story, signed **Like**, **Less like this** and **Why is this here?** links. They use the
-  existing signed feedback URLs; opening one shows the confirmation page and the vote is recorded
-  only on its POST;
-- a footer saying why the reader got the message, with links to unsubscribe and to the setting.
+- for every story, signed **Like**, **Less like this** and **Why is this here?** links, re-signed
+  for the recipient's own account in a shared workspace; opening one shows the confirmation page
+  and the vote is recorded only on its POST;
+- a footer saying why the reader got the message, with links to unsubscribe, to the setting, and to
+  the web edition to tune themes (theme votes are not included in mail).
 
-Both parts are real: an inline-styled HTML part in the Broadsheet look (system serif stack, paper,
-ink and forest-green colours, hairline rules and letter-spaced section labels) and a plain-text part
-that reads on its own with bare URLs and each story's feedback links. There are no web fonts and no
-images. The HTML part stays under 100 KB on the largest demo edition; if a larger edition would go
-over, In brief is shortened first and the message says how many more items are on the web.
+The subject, `<title>` and heading use a formatted dateline (for example "Sunday 20 December 2026")
+rather than the stored ISO date. Feedback links use a compact binary token (about 118 characters),
+and the `/f/` route still accepts the older tokens for 60 days. Both parts are real: an
+inline-styled HTML part in the Broadsheet look (system serif stack, paper, ink and forest-green
+colours, hairline rules and letter-spaced section labels, larger tap targets for feedback links)
+and a plain-text part that reads on its own with bare URLs and each story's feedback links. There
+are no web fonts and no images. The HTML budget is measured as the encoded part on the wire (quoted-
+printable or base64) and kept at or under 90 KB on the largest demo edition. Larger editions are
+trimmed per In brief section with "n more items on the web"; leads are never cut below their
+headline and summary.
 
 There is no tracking of any kind: no pixels or images, no remote CSS or fonts, no redirects or link
 rewriting through the core, and no per-recipient parameters added to third-party URLs. The
@@ -398,9 +411,10 @@ JavaScript.
 What is stored and for how long: the opt-in flag and any permanent-rejection error code are on the
 account's `login_identity` row and live while the account exists; account deletion removes them.
 Which editions were sent, to which address and when is in `mail_send` (`kind = 'edition'` and the
-edition id), kept 30 days like other send records and deleted with the account. The edition's text
-passes through the outbound mail provider, which is a sub-processor listed for #32 in the privacy
-policy.
+edition id), kept 30 days like other send records and deleted with the account; deleting an edition
+deletes its send records. The structured edition copy (`edition.data`) that mail renders from is
+kept as long as its edition row and goes with the edition or workspace. The edition's text passes
+through the outbound mail provider, which is a sub-processor listed in the privacy policy.
 
 ## Deleting and exporting an account
 
@@ -661,7 +675,8 @@ limits are:
 | Verification resends per account | 60-second cooldown | Stored on `login_identity.last_verification_mail_at` |
 | Global signups per hour, all addresses | 100 | **Settings → Instance** or `LF_SIGNUP_GLOBAL_HOURLY_LIMIT`; 0 pauses signups |
 | Messages of one kind per hour, all addresses | 100 | Mail settings under **Settings → Instance** or `LF_MAIL_GLOBAL_HOURLY_LIMIT` |
-| Edition emails per hour, all addresses | 1000 | Mail settings under **Settings → Instance** or `LF_MAIL_EDITION_HOURLY_LIMIT` |
+| Edition emails per hour, all addresses | 1000 | Mail settings under **Settings → Instance** or `LF_MAIL_EDITION_HOURLY_LIMIT`; over-cap readers are deferred |
+| Edition mail retry window | 12 hours | Mail settings under **Settings → Instance** or `LF_MAIL_EDITION_MAX_AGE_HOURS`; after this deferred sends are recorded as skipped |
 
 A client-address limit answers with a plain page saying to try again later and when. IPv6 clients
 are keyed by their /64 prefix. The in-memory map drops expired entries and then the oldest entry

@@ -415,7 +415,7 @@ test('the password is stored encrypted, never shown back, cleared explicitly, an
   assert.deepEqual(resolved.config, {
     host: 'mail.example.test', port: 2525, security: 'tls', username: 'env-user', password: 'env-password-marker',
     fromAddress: 'override@example.test', fromName: 'Override', replyTo: 'reply@example.test', allowSelfSigned: false,
-    globalHourlyLimit: 7, editionHourlyLimit: 1000,
+    globalHourlyLimit: 7, editionHourlyLimit: 1000, editionMaxAgeHours: 12,
   });
   assert.equal(resolved.view.environment.length, 9);
   assert.ok(resolved.view.environment.includes('host'));

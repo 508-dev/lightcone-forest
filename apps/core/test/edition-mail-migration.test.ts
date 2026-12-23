@@ -106,6 +106,24 @@ test('0042 migrates a database with rows and enforces one edition send per accou
       await assert.rejects(app.query(`select edition_id from lf.mail_send`), /permission denied/);
       await app.query('rollback');
     } finally { app.release(); }
+
+    // Deleting an edition that has send rows cascades those rows; other mail records stay.
+    await scratch.query(`delete from lf.edition where id=$1`, [edition]);
+    assert.equal((await scratch.query(`select count(*)::int as n from lf.mail_send where edition_id=$1`, [edition])).rows[0].n, 0);
+    assert.equal((await scratch.query(`select count(*)::int as n from lf.mail_send where id=$1`, [oldMail])).rows[0].n, 1);
+
+    // Deleting a whole workspace that still has edition send rows also cascades them.
+    const ws2 = (await scratch.query(`insert into lf.workspace(name,slug) values ('Cascade workspace','cascade-ws') returning id`)).rows[0].id as string;
+    const user2 = (await scratch.query(`insert into lf.app_user(workspace_id,handle,is_admin) values ($1,'reader2',false) returning id`, [ws2])).rows[0].id as string;
+    await scratch.query(`insert into lf.membership(workspace_id,user_id,role) values ($1,$2,'owner')`, [ws2, user2]);
+    await scratch.query(`insert into lf.login_identity(user_id,email,normalized_email,email_verified_at) values ($1,'second@example.test','second@example.test',now())`, [user2]);
+    const edition2 = (await scratch.query(`insert into lf.edition(workspace_id,kind,period,title,html,trace,data)
+      values ($1,'daily','2025-01-02','Second edition','<p>Second</p>','{}'::jsonb,'{"day":"2025-01-02"}'::jsonb) returning id`, [ws2])).rows[0].id as string;
+    await scratch.query(`insert into lf.mail_send(workspace_id,user_id,edition_id,recipient,kind,status,attempts)
+      values ($1,$2,$3,'second@example.test','edition','sent',1)`, [ws2, user2, edition2]);
+    await scratch.query(`delete from lf.workspace where id=$1`, [ws2]);
+    assert.equal((await scratch.query(`select count(*)::int as n from lf.mail_send where workspace_id=$1`, [ws2])).rows[0].n, 0);
+    assert.equal((await scratch.query(`select count(*)::int as n from lf.edition where id=$1`, [edition2])).rows[0].n, 0);
   } finally {
     if (appPool) await appPool.end().catch(() => {});
     if (scratch) await scratch.end().catch(() => {});

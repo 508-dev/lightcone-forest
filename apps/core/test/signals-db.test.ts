@@ -148,7 +148,7 @@ test('end to end: enrich, signals and build with fakes put social signals in the
 test('topic feedback stores the topic and its centroid, and undo works', async () => {
   const html = (await latestEdition(main.workspaceId)).html;
   const config = readConfig();
-  const tokens = [...html.matchAll(/\/f\/([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/g)].map(m => m[1]!);
+  const tokens = [...html.matchAll(/\/f\/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?)/g)].map(m => m[1]!);
   const like = tokens.find(token => verifyLinkToken(config.linkSecret, token)?.action === 'like_topic')!;
   assert.ok(like);
   assert.match(await (await main.app.request(`/f/${like}`)).text(), /More like &quot;Harbor lantern festival&quot;\?/);

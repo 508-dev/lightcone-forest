@@ -298,6 +298,7 @@ export async function renderMailContent(kind: MailKind, context: MailRenderConte
       const rendered = renderEditionEmail({
         editionId: row.id, day: row.period, title: row.title, data,
         editionUrl, unsubscribeUrl, settingsUrl,
+        feedbackBaseUrl: context.publicBaseUrl, linkSecret: linkSecretFromEnv(context.env), recipientUserId: userId,
       });
       let domain = context.senderDomain;
       if (!domain) {
