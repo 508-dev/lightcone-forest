@@ -219,13 +219,15 @@ changing it under Account, signs out every other session.
   and reader and instance preferences under **Settings**. **Account** contains sign out, password,
   export and deletion. Under **Sources**, the second-level navigation opens feeds (`/sources`),
   social accounts (`/sources/social`), email newsletters and forwarding
-  (`/sources/newsletters`), connected devices (`/sources/devices`) and feed-reader links
-  (`/sources/feed-reader`). The old `/social`, `/newsletters`, `/devices` and `/feed-reader`
-  addresses redirect to those pages, so the extension, old bookmarks and links in past editions
-  continue to work. Under **Settings**, the index at `/settings` and the second-level navigation
-  list edition settings, interests, my schedule, usage when quotas are on, and the administrator
-  pages Models, Schedule, Instance and the operator console. Readers never see model settings,
-  hosted or self-hosted.
+  (`/sources/newsletters`) and connected devices (`/sources/devices`). The old `/social`,
+  `/newsletters` and `/devices` addresses redirect to those pages, so the extension, old
+  bookmarks and links in past editions continue to work. Under **Settings**, the index at
+  `/settings` and the second-level navigation list Edition (`/settings/edition`), Interests
+  (`/settings/interests`), **Delivery** (`/settings/delivery`: My schedule, editions by email
+  and feed reader links), Usage when quotas are on, and the administrator pages Models,
+  Schedule, Instance and the operator console. The old `/settings/my-schedule`,
+  `/sources/feed-reader` and `/feed-reader` addresses redirect into Delivery. Readers never see
+  model settings, hosted or self-hosted.
 - **Sources & feeds:** paste a feed or website URL and choose among the feeds
   the site advertises; pick or type a folder; personal is forced on when the
   address looks like it carries a secret. The feed is fetched once on add.
@@ -249,14 +251,16 @@ changing it under Account, signs out every other session.
 - **Social and newsletters:** under **Sources**, `Social` lists the connected
   Bluesky and Mastodon accounts and their feeds as compact rows, with connection
   forms folded under "Connect an account". `Newsletters` holds the forwarding
-  address and its recent messages, and the mailbox connection under "Change
-  mailbox connection". Both pages show their own saved notices and errors.
-- **Connected devices and feed reader:** under **Sources**, `Devices` lists your
-  API tokens (name, scopes, created, last used, revoked). "Add a device" creates
-  an ingest-only token for the browser extension and shows it once; only its
-  hash is stored. "Revoke" asks for confirmation, then the token stops working
-  (nothing is deleted). `Feed reader` creates and revokes Atom and JSON Feed
-  links the same way.
+  address and its recent messages, and the mailbox connection under "Connect a
+  mailbox". Both pages show their own saved notices and errors.
+- **Connected devices:** under **Sources**, `Devices` lists your API tokens
+  (name, scopes, created, last used, revoked). "Add a device" creates an
+  ingest-only token for the browser extension and shows it once; only its hash
+  is stored. "Revoke" asks for confirmation, then the token stops working
+  (nothing is deleted).
+- **Delivery:** under **Settings**, `Delivery` holds My schedule when reader
+  schedules are on, the editions-by-email setting, and feed reader links. Feed
+  reader links create and revoke Atom and JSON Feed links; each is shown once.
 - **Forms:** every field has a visible label. Help text and inline errors are
   tied to their field with `aria-describedby`, a form with errors starts with a
   summary that links to each field, and a successful save says so in the page's

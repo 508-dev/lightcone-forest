@@ -141,7 +141,6 @@ export function editionContent(stored:string,feedbackBase:string,stories:WhyStor
   out=out.replace(WHY_INDEX_MARKER,index.length?'<li><a href="#why"><span>Why these stories?</span></a></li>':'');
   return {html:out,modern,index};
 }
-interface FeedToken {id:string;name:string;created_at:Date;last_used_at:Date|null;revoked_at:Date|null}
 export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
   leftOutRoutes(app,ctx);
   const scoped=<T>(s:Session,fn:Parameters<typeof withUserScope<T>>[3])=>withUserScope(ctx.appDb,s.userId,s.workspaceId,fn);
@@ -149,7 +148,7 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
     const session=c.get('session'); const zone=await workspaceZone(ctx,session);
     const rows=(await scoped(session,db=>sql<EditionRow>`select id,kind,period,title,updated_at,trace from edition
       where workspace_id=${session.workspaceId} order by period desc,updated_at desc`.execute(db))).rows;
-    return c.html(page('Editions',html`<p><a href="/sources/feed-reader">Read in a feed reader</a></p>
+    return c.html(page('Editions',html`<p><a href="/settings/delivery#feed-reader">Read in a feed reader</a></p>
       ${rows.length?html`<ul class="rows">${join(rows.map(row=>html`<li><a class="rows__name" href="/editions/${row.id}">${editionName(row.kind,row.period,row.title)}</a><span class="rows__facts">
         <span>Built <time datetime="${new Date(row.updated_at).toISOString()}">${momentInWords(row.updated_at,zone)}</time></span> <span class="num">${plural(editionStories(row.trace).filter(s=>s.decision==='lead').length,'lead','leads')}</span></span></li>`))}</ul>`:
         html`<div class="notice"><p>No editions yet.</p><p class="actions"><a class="btn btn--primary" href="/today">Make one on Today</a></p></div>`}`,session));
@@ -179,56 +178,5 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
         ${join(indexGroups(content.index).map(([name,list])=>html`<details class="why-group"${openWhy&&list.some(story=>story.itemId===openWhy)?raw(' open'):raw('')}><summary><span dir="auto">${name}</span> <span class="muted">(${list.length})</span></summary>${join(list.map(story=>whyEntry(story,why,story.itemId===openWhy)))}</details>`))}</section>`:html``}
       ${notes.value?html`<details class="trace"><summary>How this edition was built</summary>${notes}</details>`:html``}
       <p class="edition-links">${content.modern?html``:html`<a href="/editions/${row.id}/left-out">What was left out</a> `}<a href="/editions">All editions</a></p>`,session,false,'edition'));
-  });
-  const tokens=(s:Session)=>scoped(s,async db=>(await sql<FeedToken>`select id,name,created_at,last_used_at,revoked_at from api_token
-    where workspace_id=${s.workspaceId} and user_id=${s.userId} and scopes=array['feed']::text[] order by created_at desc`.execute(db)).rows);
-  const render=async(s:Session,token?:string,error?:string)=> {
-    const zone=await workspaceZone(ctx,s);
-    const list=await tokens(s);
-    const rows=list.map(t=>html`<li class="manage-row${t.revoked_at?' manage-row--ended':''}">
-      <div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${t.name}</span>${t.revoked_at?html`<span class="badge badge--skip">Revoked</span>`:html`<span class="badge badge--done">Active</span>`}</div>
-      <div class="manage-row__value"><span>Created ${localTime(t.created_at,zone)}</span><span>${t.last_used_at?html`Last read ${localTime(t.last_used_at,zone)}`:html`Not read yet`}</span>${t.revoked_at?html`<span>Revoked</span>`:html``}</div></div>
-      <div class="manage-row__actions">${t.revoked_at?html``:html`<a class="btn btn--danger btn--sm" aria-label="Revoke ${t.name}" data-confirm href="/feed-reader/${t.id}/revoke">Revoke</a>`}</div>
-    </li>`);
-    return page('Read in a feed reader',html`${sourcesSubnav('feed-reader')}
-    <p>Create a reader link to read this workspace’s editions in your feed reader. Each link works like a password, so keep it private.</p>
-    ${token?html`<section class="section" aria-labelledby="copy-links"><h2 id="copy-links">Copy your links now</h2><p>These links are shown only once.</p>
-      <p>Atom: <a id="atom-url" href="${new URL(`/feeds/${token}/editions.atom`,ctx.config.publicBaseUrl).href}"><code class="mono">${new URL(`/feeds/${token}/editions.atom`,ctx.config.publicBaseUrl).href}</code></a></p>
-      <p>JSON: <a id="json-url" href="${new URL(`/feeds/${token}/editions.json`,ctx.config.publicBaseUrl).href}"><code class="mono">${new URL(`/feeds/${token}/editions.json`,ctx.config.publicBaseUrl).href}</code></a></p>
-      <p><a href="/sources/feed-reader">Done</a></p></section>`:html``}
-    ${notices(error?{errors:{name:error}}:{})}
-    <section class="section" aria-labelledby="readers-heading"><h2 id="readers-heading">Readers</h2>
-      ${list.length?html`<ul class="manage-list">${join(rows)}</ul>`:html`<div class="notice"><p>No feed reader links yet. Create one to read editions in your feed reader.</p><p class="actions"><a class="btn btn--text btn--sm" href="#new-reader">Create reader links</a></p></div>`}
-    </section>
-    <section class="section" id="new-reader" aria-labelledby="new-reader-heading"><h2 id="new-reader-heading">Create reader links</h2>
-    <form class="stack" data-swap="#main" method="post" action="/sources/feed-reader">${hiddenCsrf(s)}<div class="field"><label for="name">Reader name</label><input id="name" name="name" required maxlength="100" ${error?html`aria-invalid="true" aria-describedby="name-error"`:html``}>${error?html`<p class="field__error" id="name-error">${error}</p>`:html``}</div><div class="actions"><button class="btn btn--primary">Create reader links</button></div></form></section>`,s); };
-  app.get('/feed-reader', c => c.redirect('/sources/feed-reader', 303));
-  app.get('/sources/feed-reader', async c => c.html(await render(c.get('session'))));
-  app.post('/sources/feed-reader', async c => {
-    const session=c.get('session'),name=formText(c.get('form'),'name').trim();
-    if(!name||name.length>100)return c.html(await render(session,undefined,'Enter a reader name of 1–100 characters.'),400);
-    return c.html(await render(session,await ctx.actions.createFeedToken(session,name)));
-  });
-  app.post('/feed-reader',async c=> {
-    const session=c.get('session'),name=formText(c.get('form'),'name').trim();
-    if(!name||name.length>100)return c.html(await render(session,undefined,'Enter a reader name of 1–100 characters.'),400);
-    // One-time secret, like device pairing: never stored in a flash or redirect URL.
-    return c.html(await render(session,await ctx.actions.createFeedToken(session,name)));
-  });
-  app.get('/feed-reader/:id/revoke',async c=> {
-    const session=c.get('session');
-    const token=(await tokens(session)).find(t=>t.id===c.req.param('id'));
-    if(!token)throw new UiNotFound();
-    return c.html(page(`Revoke ${token.name}?`,html`<div class="confirm"><p>Its feed links will stop working.</p>
-      <form data-swap="#main" method="post">${hiddenCsrf(session)}<button class="btn btn--danger">Confirm revoke</button></form>
-      <a class="btn btn--text" href="/sources/feed-reader">Keep reader</a></div>`,session,false,'narrow'));
-  });
-  app.post('/feed-reader/:id/revoke',async c=> {
-    const session=c.get('session');
-    const result=await scoped(session,db=>sql`update api_token set revoked_at=coalesce(revoked_at,now()),updated_at=now()
-      where id::text=${c.req.param('id')} and workspace_id=${session.workspaceId} and user_id=${session.userId}
-      and scopes=array['feed']::text[] returning id`.execute(db));
-    if(!result.rows.length)throw new UiNotFound();
-    return c.redirect('/sources/feed-reader',303);
   });
 }
