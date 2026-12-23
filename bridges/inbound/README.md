@@ -1,0 +1,71 @@
+# Inbound SMTP bridge
+
+Receives newsletters that readers forward to their private address, and hands them to the core.
+Python 3.11+, standard library only (`asyncio` streams and `ssl`). It is a separate process from the
+core and holds no mailbox, no database access and no per-workspace token.
+
+Full documentation is in [docs/self-hosting.md](../../docs/self-hosting.md#newsletter-forwarding)
+(self-hosting) and [docs/operations.md](../../docs/operations.md#inbound-mail-newsletter-forwarding)
+(the hosted service).
+
+## What it does
+
+- Listens for SMTP, offers STARTTLS when a certificate and key are set, and offers no AUTH, VRFY or
+  EXPN. It never relays.
+- At RCPT time it asks the core whether the address is active. Only addresses on `LF_INBOUND_DOMAIN`
+  that the core says are active are accepted; everything else gets `550`. Answers are cached for 60
+  seconds when yes and 10 seconds when no.
+- It parses each accepted message with the same code as the IMAP bridge (`bridges/lfmail.py`), so a
+  forwarded newsletter and an IMAP-fetched one become the same ingest payload, and posts it with its
+  recipients to the core. The core finds the workspace; the bridge never knows it.
+- It answers `4xx` when the core is unreachable or unwell, so the sending server retries, and `5xx`
+  for permanent problems.
+- It fetches nothing from a message: no links, no images.
+- It logs one JSON line per connection with reply codes only: no addresses, subjects, content or
+  client addresses.
+
+## Settings (environment)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LF_INBOUND_DOMAIN` | required | The domain addresses live on, for example `in.example.net`. |
+| `LF_INBOUND_TOKEN` or `LF_INBOUND_TOKEN_FILE` | required | The instance inbound token (32+ characters). A file must not be world-readable. Never passed on the command line. |
+| `LF_INBOUND_CORE_URL` | `http://127.0.0.1:47801` | Where the core is. |
+| `LF_INBOUND_BIND` | `127.0.0.1` | Address to listen on. |
+| `LF_INBOUND_PORT` | `2525` | Port to listen on (the hosted compose file publishes 25 to it). |
+| `LF_INBOUND_HOSTNAME` | the domain | Name used in the greeting. |
+| `LF_INBOUND_TLS_CERT_FILE`, `LF_INBOUND_TLS_KEY_FILE` | off | Enable STARTTLS. Both or neither. Re-read when the files change. |
+| `LF_INBOUND_MAX_MESSAGE_BYTES` | 10485760 | Largest message. Advertised with `SIZE`. |
+| `LF_INBOUND_MAX_RECIPIENTS` | 5 | Recipients per message (`452` after that). |
+| `LF_INBOUND_MAX_LINE_BYTES` | 4096 | Longest line of message text. |
+| `LF_INBOUND_MAX_CONNECTIONS` | 25 | Connections at once. |
+| `LF_INBOUND_MAX_CONNECTIONS_PER_CLIENT` | 3 | Connections at once from one client address (an IPv6 /64 counts as one). |
+| `LF_INBOUND_COMMAND_TIMEOUT_SECONDS` | 60 | Idle time between commands. |
+| `LF_INBOUND_DATA_TIMEOUT_SECONDS` | 300 | Total time for one message. |
+
+Other limits are fixed: 1024 bytes per command line, 60 seconds of silence while a message is
+sent, 30 seconds for the TLS handshake, 30 minutes per connection, 10 unknown recipients or 20
+refused commands per connection.
+
+## Run it
+
+```sh
+export LF_INBOUND_DOMAIN=in.example.net
+export LF_INBOUND_TOKEN_FILE=/path/to/token     # the same value as the core's LF_INBOUND_TOKEN
+python3 bridges/inbound/bridge.py
+```
+
+The core needs `LF_INBOUND_DOMAIN` and `LF_INBOUND_TOKEN` too; without them it shows no forwarding
+addresses and answers nothing on the inbound endpoints.
+
+## Tests
+
+```sh
+python3 -B -m unittest discover -s bridges/inbound/test
+```
+
+They start the server on loopback port 0 against a fake core. STARTTLS tests make a throwaway
+certificate with the `openssl` command and skip when it is missing. The core's end-to-end test
+(`apps/core/test/forwarding-e2e.test.ts`) runs this bridge as a real process against a test core.
+
+Licence: [AGPL-3.0-or-later](../../LICENSE), like the rest of Lightcone Forest.
