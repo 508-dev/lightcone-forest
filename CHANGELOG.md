@@ -15,7 +15,8 @@
   `LF_INBOUND_DOMAIN` and `LF_INBOUND_TOKEN` are set; the hosted stack gets the bridge only through the
   optional `compose.inbound.yaml` (unprivileged user, no access to Caddy's storage, certificate copied
   by `sync-mx-cert.sh`). Needs an MX record, a certificate and port 25 (see the operations guide).
-  The ingest schema now refuses text containing a NUL character per item (it used to fail the whole
+  MIME messages with more than 200 parts, nesting deeper than 8 or header blocks over 500 lines are refused
+  (`554`) before they are parsed, and only two messages are parsed at a time. The ingest schema now refuses text containing a NUL character per item (it used to fail the whole
   request with a 500).
 - **IMAP newsletters, deliberate changes** (the IMAP bridge and the new one share one parser,
   `bridges/lfmail.py`, with one size policy): a subject over 4096 characters and text over 1,000,000

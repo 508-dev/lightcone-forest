@@ -321,8 +321,10 @@ What it accepts and keeps:
 - It accepts mail only for addresses the core says are active, and answers `550` to everything else
   while the sender is still talking. It never relays and offers no login, `VRFY` or `EXPN`.
 - Limits: 10 MB a message, one recipient per SMTP transaction (a sender with several retries the rest
-  in new transactions), 25 connections at once and 3 per client address, 64 MB of messages in flight at
-  once, with a timeout on every step and one absolute deadline for each message. Most can be changed
+  in new transactions), 25 connections at once and 3 per client address, 32 MB of messages in flight at
+  once and two messages parsed at a time, with a timeout on every step, one absolute deadline for each
+  message, and a refusal (`554`) of a message with more than 200 MIME parts, nesting deeper than 8 or
+  over 500 header lines before it is even parsed. Most can be changed
   with `LF_INBOUND_*` settings. A plus-tagged address is refused, not treated as an alias.
 - A forwarded newsletter becomes the same item an IMAP one does: summarized from its own text, no
   link or image fetched, and the HTML read only to split link digests and never stored.
