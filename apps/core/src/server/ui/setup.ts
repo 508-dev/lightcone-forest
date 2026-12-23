@@ -7,9 +7,9 @@ import { html, join, page, notices, invalid, fieldError } from './html.ts';
 import { type AddressLimiter, anonymousCsrf, clientAddress, CSP, equal, sameOrigin, sessionCookie } from './protection.ts';
 
 const ZONES = [...new Set(['UTC', ...Intl.supportedValuesOf('timeZone')])];
-const notFound = () => page('Not found', html`<p>This page is not available.</p>`);
+const notFound = () => page('Not found', html`<p>This page is not available.</p>`, undefined, false, 'narrow');
 const unavailable = () => page('Setup link unavailable', html`<p>This setup link is wrong, expired or already used.</p>
-  <p>Restart the core to print a new one in its log. A new link is printed at each start until the first account exists.</p>`);
+  <p>Restart the core to print a new one in its log. A new link is printed at each start until the first account exists.</p>`, undefined, false, 'narrow');
 
 export function setupPages(auth: LoginAuth, config: Config, limiter: AddressLimiter, actions: SystemActions): Hono {
   const app = new Hono();
@@ -25,20 +25,20 @@ export function setupPages(auth: LoginAuth, config: Config, limiter: AddressLimi
     const entry = firstRunErrors.get(csrf); firstRunErrors.delete(csrf);
     const { errors, values } = entry && entry.expires > Date.now() ? entry : { errors: {}, values: {} as Record<string, string> };
     return c.html(page('Set up Lightcone Forest', html`
-      <p>Create your workspace and the first account. This account is the instance admin: it sets the models and can invite others from the command line.</p>
+      <p class="lede">Create your workspace and the first account. This account is the instance admin: it sets the models and can invite others from the command line.</p>
       ${notices({ errors })}
-      <form method="post" action="/setup"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="token" value="${token}">
-      <label for="workspace">Workspace name</label>
-      <input id="workspace" name="workspace" required maxlength="100" autocomplete="organization" value="${values.workspace ?? ''}" ${invalid('workspace', errors)}>${fieldError('workspace', errors)}
-      <label for="email">Email</label>
-      <input id="email" name="email" type="email" required maxlength="320" autocomplete="username" value="${values.email ?? ''}" ${invalid('email', errors)}>${fieldError('email', errors)}
-      <label for="password">Password (12–256 characters)</label>
-      <input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256" ${invalid('password', errors)}>${fieldError('password', errors)}
-      <label for="timezone">Time zone</label>
+      <form class="stack" method="post" action="/setup"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="token" value="${token}">
+      <div class="field"><label for="workspace">Workspace name</label>
+      <input id="workspace" name="workspace" required maxlength="100" autocomplete="organization" value="${values.workspace ?? ''}" ${invalid('workspace', errors)}>${fieldError('workspace', errors)}</div>
+      <div class="field"><label for="email">Email</label>
+      <input id="email" name="email" type="email" required maxlength="320" autocomplete="username" value="${values.email ?? ''}" ${invalid('email', errors)}>${fieldError('email', errors)}</div>
+      <div class="field"><label for="password">Password (12–256 characters)</label>
+      <input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256" ${invalid('password', errors)}>${fieldError('password', errors)}</div>
+      <div class="field"><label for="timezone">Time zone</label>
       <input id="timezone" name="timezone" required maxlength="64" list="zones" autocomplete="off" value="${values.timezone ?? 'UTC'}" ${values.timezone ? html`` : html`data-local-timezone`} aria-describedby="timezone-help" ${invalid('timezone', errors)}>${fieldError('timezone', errors)}
-      <p id="timezone-help">Editions follow this time zone's days. Your browser's zone is filled in; you can change it later under Edition settings.</p>
+      <p class="hint" id="timezone-help">Editions follow this time zone's days. Your browser's zone is filled in; you can change it later under Edition settings.</p></div>
       <datalist id="zones">${join(ZONES.map(zone => html`<option value="${zone}">`))}</datalist>
-      <button>Create workspace and sign in</button></form>`));
+      <div class="actions"><button class="btn btn--primary">Create workspace and sign in</button></div></form>`, undefined, false, 'narrow'));
   });
   app.post('/setup', async c => {
     const form = await c.req.parseBody(); const csrf = anonymousCsrf(c, config, false);
@@ -77,14 +77,14 @@ export function setupPages(auth: LoginAuth, config: Config, limiter: AddressLimi
     const csrf = anonymousCsrf(c, config, true);
     const entry = errors.get(csrf); errors.delete(csrf);
     const message = entry && entry.expires > Date.now() ? entry.message : '';
-    return c.html(page('Set your password', html`<p>Set a password for ${info.email}.</p>
+    return c.html(page('Set your password', html`<p class="lede">Set a password for ${info.email}.</p>
       ${notices(message ? {errors: {password: message}} : {})}
-      <form method="post"><input type="hidden" name="csrf" value="${csrf}">
-      <label for="password">Password (12–256 characters)</label>
+      <form class="stack" method="post"><input type="hidden" name="csrf" value="${csrf}">
+      <div class="field"><label for="password">Password (12–256 characters)</label>
       <input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256" aria-invalid="${Boolean(message)}" aria-describedby="password-help${message ? ' password-error' : ''}">
-      <p id="password-help">Use a long, memorable password. All kinds of characters are welcome.</p>
-      ${message ? html`<p id="password-error" class="field-error">${message}</p>` : html``}
-      <button>Set password and sign in</button></form>`));
+      <p class="hint" id="password-help">Use a long, memorable password. All kinds of characters are welcome.</p>
+      ${message ? html`<p id="password-error" class="field__error">${message}</p>` : html``}</div>
+      <div class="actions"><button class="btn btn--primary">Set password and sign in</button></div></form>`, undefined, false, 'narrow'));
   });
   app.post('/setup/:token', async c => {
     const form = await c.req.parseBody(); const csrf = anonymousCsrf(c, config, false);

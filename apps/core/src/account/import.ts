@@ -94,8 +94,8 @@ const opmlFeedListSchema = z.array(z.object({
   personal: z.boolean().optional(),
 })).max(10_000);
 
-const ALLOWED_TAGS = new Set(['h2', 'h3', 'p', 'ul', 'li', 'blockquote', 'a', 'span']);
-const ALLOWED_CLASSES = new Set(['votes', 'vote', 'sep']);
+const ALLOWED_TAGS = new Set(['h2', 'h3', 'p', 'ul', 'li', 'blockquote', 'a', 'span', 'details', 'summary']);
+const ALLOWED_CLASSES = new Set(['votes', 'vote', 'vote--less', 'vote--mute', 'sep', 'tune', 'tune__note', 'theme', 'pair', 'count', 'discussion__title', 'brief-section']);
 /** Imported edition HTML is untrusted: keep only the inert tags and attributes our renderer emits. */
 export interface EditionHtmlSanitizer {
   sanitize(input: string): string;
@@ -130,6 +130,8 @@ export function createEditionHtmlSanitizer(): EditionHtmlSanitizer {
               element.setAttribute('class', tokens.join(' '));
               keep = true;
             }
+          } else if (tag === 'a' && name === 'aria-label') {
+            keep = value.length <= 400;
           } else if (name === 'id') {
             keep = /^story-[A-Za-z0-9_-]{1,80}$/.test(value);
           }

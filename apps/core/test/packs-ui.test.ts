@@ -19,7 +19,7 @@ test('starter packs appear on Sources, add and remove without JavaScript, and To
   assert.match(today, /Choose a starter pack/);
 
   let sources = await a.browser.get('/sources');
-  assert.match(sources, /<section id="starter-packs"><h2>Starter packs<\/h2>/);
+  assert.match(sources, /<section class="section source-packs" id="starter-packs"[^>]*><h2[^>]*>Starter packs<\/h2>/);
   for (const name of ['Tech news', 'Science', 'Open source', 'AI policy', 'Climate']) {
     assert.match(sources, new RegExp(`<h3>${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</h3>`));
   }

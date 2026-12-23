@@ -102,9 +102,9 @@ test('Sources & feeds shows each feed\'s health in plain words, with in-place Tr
   assert.match(text,/Failing: 3 failures in a row\. Next retry .*2026.*/);
   assert.match(text,/Last success: .*Nov 30, 2026/);
   assert.match(text,/Last error: timed out \(/);
-  assert.match(article,new RegExp(`action="/sources/${id}/fetch">.*<button>Try again now</button>`));
-  assert.match(article,new RegExp(`<a data-confirm href="/sources/${id}/unsubscribe">Unsubscribe</a>`));
-  assert.match(page,/<article class="feed failing"><h3>Health feed/);
+  assert.match(article,new RegExp(`action="/sources/${id}/fetch">.*<button class="btn btn--sm" aria-label="Try again now [^"]*">Try again now</button>`));
+  assert.match(article,new RegExp(`<a class="btn btn--danger btn--sm" aria-label="Unsubscribe [^"]*" data-confirm href="/sources/${id}/unsubscribe">Unsubscribe</a>`));
+  assert.match(article,/<strong>Failing<\/strong>: 3 failures in a row/);
   await sql`update source set config=config||'{"dead":true,"lastError":"gone (410)","consecutiveErrors":4}'::jsonb where config->>'url'='https://example.test/health'`.execute(t.systemDb);
   const dead=(await a.browser.get('/sources')).replace(/<[^>]+>/g,'').replace(/\s+/g,' ');
   assert.match(dead,/Dead: no longer fetched automatically after the server said the feed is gone\. Try again now to check it\./);
@@ -121,10 +121,10 @@ test('move, rename, order, soft unsubscribe, and resubscribe',async()=>{
   await a.actions.add(a.session,'https://example.test/organize-two',{folder:'Second',folderOrder:1});
   const csrf=field(await a.browser.get('/sources'),'csrf');
   await a.browser.post('/sources/folders/order',{folder:'Second',direction:'up'},csrf);
-  let html=await a.browser.get('/sources');assert.ok(html.indexOf('<h2>Second</h2>')<html.indexOf('<h2>First</h2>'));
+  let html=await a.browser.get('/sources');assert.ok(html.indexOf('>Second</h2>')<html.indexOf('>First</h2>'));
   await a.browser.post(`/sources/${id}/move`,{folder:'Second'},csrf);
   await a.browser.post('/sources/folders/rename',{folder:'Second',name:'Renamed'},csrf);
-  assert.match(await a.browser.get('/sources'),/<h2>Renamed<\/h2>/);
+  assert.match(await a.browser.get('/sources'),/>Renamed<\/h2>/);
   assert.equal((await a.browser.request(`/sources/${id}/unsubscribe`)).status,200);
   await a.browser.post(`/sources/${id}/unsubscribe`,{},csrf);
   assert.equal((await a.browser.post(`/sources/${id}/fetch`,{},csrf)).status,404);

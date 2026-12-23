@@ -82,7 +82,7 @@ test('workspace isolation, the Sources page button and the download',async()=>{
   // Even through the system role, a workspace's export reads only its own subscriptions and personal sources.
   const {xml}=await withSystem(t.systemDb,db=>exportOpml(db,b.workspaceId,{includePersonal:true}));assert.doesNotMatch(xml,/Personal but plain|Tech daily/);
   const page=await a.browser.get('/sources');assert.match(page,/action="\/sources\/export-opml"/);assert.match(page,/Export OPML/);
-  assert.match(page,/<input type="checkbox" name="personal" value="1"> Include my personal feeds/,'off by default');
+  assert.match(page,/<input type="checkbox" name="personal" value="1"><span class="choice__title">Include my personal feeds/,'off by default');
   const response=await a.browser.request('/sources/export-opml');
   assert.equal(response.status,200);assert.match(response.headers.get('content-type')??'',/^text\/x-opml/);
   assert.match(response.headers.get('content-disposition')??'',/^attachment; filename="lightcone-forest-feeds-\d{4}-\d{2}-\d{2}\.opml"$/);

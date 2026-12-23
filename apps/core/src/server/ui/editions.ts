@@ -137,9 +137,9 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
     const rows=(await scoped(session,db=>sql<EditionRow>`select id,period,title,updated_at,trace from edition
       where workspace_id=${session.workspaceId} order by period desc,updated_at desc`.execute(db))).rows;
     return c.html(page('Editions',html`<p><a href="/feed-reader">Read in a feed reader</a></p>
-      ${rows.length?html`<ul>${join(rows.map(row=>html`<li><a href="/editions/${row.id}">${row.title}</a> · ${row.period}
-        · Built ${localTime(row.updated_at,zone)} · ${editionStories(row.trace).filter(s=>s.decision==='lead').length} leads</li>`))}</ul>`:
-        html`<p>No editions yet. <a href="/today">Make one on Today.</a></p>`}`,session));
+      ${rows.length?html`<ul class="rows">${join(rows.map(row=>html`<li><a class="rows__name" href="/editions/${row.id}">${row.title}</a><span class="rows__facts"><span>${row.period}</span>
+        <span>Built ${localTime(row.updated_at,zone)}</span> <span class="num">${editionStories(row.trace).filter(s=>s.decision==='lead').length} leads</span></span></li>`))}</ul>`:
+        html`<div class="notice"><p>No editions yet.</p><p class="actions"><a class="btn btn--primary" href="/today">Make one on Today</a></p></div>`}`,session));
   });
   app.get('/editions/:id',async c=> {
     const session=c.get('session');
@@ -160,21 +160,21 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
         <pre>${JSON.stringify({features:story.features,articleText:story.articleText,articleSummary:story.articleSummary,
           discussionSummary:story.discussionSummary,embedding:story.embedding},null,2)}</pre>
         </details>`))}</section>${groupingSection(editionGrouping(row.trace))}${editionHasSocial(row.trace)?socialSection(editionSocial(row.trace)):html``}</details>
-      <p><a href="/editions/${row.id}/left-out">What was left out</a> · <a href="/editions">All editions</a></p>`,session));
+      <p class="edition-links"><a href="/editions/${row.id}/left-out">What was left out</a> <a href="/editions">All editions</a></p>`,session));
   });
   const tokens=(s:Session)=>scoped(s,async db=>(await sql<FeedToken>`select id,name,created_at,last_used_at,revoked_at from api_token
     where workspace_id=${s.workspaceId} and user_id=${s.userId} and scopes=array['feed']::text[] order by created_at desc`.execute(db)).rows);
   const render=async(s:Session,token?:string,error?:string)=> { const zone=await workspaceZone(ctx,s); return page('Read in a feed reader',html`
     <p>Add either link to your feed reader. Each link gives access to this workspace’s editions.</p>
-    ${token?html`<section><h2>Copy your links now</h2><p>These links are shown only once.</p>
-      <p>Atom: <a id="atom-url" href="${new URL(`/feeds/${token}/editions.atom`,ctx.config.publicBaseUrl).href}">${new URL(`/feeds/${token}/editions.atom`,ctx.config.publicBaseUrl).href}</a></p>
-      <p>JSON: <a id="json-url" href="${new URL(`/feeds/${token}/editions.json`,ctx.config.publicBaseUrl).href}">${new URL(`/feeds/${token}/editions.json`,ctx.config.publicBaseUrl).href}</a></p>
+    ${token?html`<section class="section" aria-labelledby="copy-links"><h2 id="copy-links">Copy your links now</h2><p>These links are shown only once.</p>
+      <p>Atom: <a id="atom-url" href="${new URL(`/feeds/${token}/editions.atom`,ctx.config.publicBaseUrl).href}"><code class="mono">${new URL(`/feeds/${token}/editions.atom`,ctx.config.publicBaseUrl).href}</code></a></p>
+      <p>JSON: <a id="json-url" href="${new URL(`/feeds/${token}/editions.json`,ctx.config.publicBaseUrl).href}"><code class="mono">${new URL(`/feeds/${token}/editions.json`,ctx.config.publicBaseUrl).href}</code></a></p>
       <a href="/feed-reader">Done</a></section>`:html``}
     ${notices(error?{errors:{name:error}}:{})}
-    <form data-swap="#main" method="post" action="/feed-reader">${hiddenCsrf(s)}<label for="name">Reader name</label><input id="name" name="name" required maxlength="100"><button>Create reader links</button></form>
-    <ul>${join((await tokens(s)).map(t=>html`<li>${t.name} · Created ${localTime(t.created_at,zone)}
-      · ${t.last_used_at?html`Last read ${localTime(t.last_used_at,zone)}`:'Not read yet'} · ${t.revoked_at?'Revoked':html`
-      <a data-confirm href="/feed-reader/${t.id}/revoke">Revoke ${t.name}</a>`}</li>`))}</ul>`,s); };
+    <form class="stack" data-swap="#main" method="post" action="/feed-reader">${hiddenCsrf(s)}<div class="field"><label for="name">Reader name</label><input id="name" name="name" required maxlength="100" ${error?html`aria-invalid="true" aria-describedby="name-error"`:html``}>${error?html`<p class="field__error" id="name-error">${error}</p>`:html``}</div><div class="actions"><button class="btn btn--primary">Create reader links</button></div></form>
+    <section class="section" aria-labelledby="readers-heading"><h2 id="readers-heading">Readers</h2><ul class="rows">${join((await tokens(s)).map(t=>html`<li><span class="rows__name">${t.name}</span><span class="rows__facts"><span>Created ${localTime(t.created_at,zone)}</span>
+      <span>${t.last_used_at?html`Last read ${localTime(t.last_used_at,zone)}`:'Not read yet'}</span>${t.revoked_at?html`<span>Revoked</span>`:html``}</span>${t.revoked_at?html``:html`<span class="actions">
+      <a class="btn btn--danger btn--sm" data-confirm href="/feed-reader/${t.id}/revoke">Revoke ${t.name}</a></span>`}</li>`))}</ul></section>`,s); };
   app.get('/feed-reader',async c=>c.html(await render(c.get('session'))));
   app.post('/feed-reader',async c=> {
     const session=c.get('session'),name=formText(c.get('form'),'name').trim();
@@ -186,9 +186,9 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
     const session=c.get('session');
     const token=(await tokens(session)).find(t=>t.id===c.req.param('id'));
     if(!token)throw new UiNotFound();
-    return c.html(page('Revoke reader?',html`<p>Revoke ${token.name}? Its feed links will stop working.</p>
-      <form data-swap="#main" method="post">${hiddenCsrf(session)}<button>Confirm revoke</button></form>
-      <a href="/feed-reader">Keep reader</a>`,session));
+    return c.html(page(`Revoke ${token.name}?`,html`<div class="confirm"><p>Its feed links will stop working.</p>
+      <form data-swap="#main" method="post">${hiddenCsrf(session)}<button class="btn btn--danger">Confirm revoke</button></form>
+      <a class="btn btn--text" href="/feed-reader">Keep reader</a></div>`,session,false,'narrow'));
   });
   app.post('/feed-reader/:id/revoke',async c=> {
     const session=c.get('session');

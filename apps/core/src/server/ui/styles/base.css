@@ -199,6 +199,12 @@ pre code { font-size: 1em; }
 .page-title { padding-block: var(--s-6) var(--s-5); font-size: var(--fs-h2-splash); line-height: 1.08; font-weight: 700; letter-spacing: -0.015em; }
 .page--narrow { max-inline-size: var(--narrow); }
 .lede { font-size: 1.1875rem; color: var(--ink-2); max-inline-size: 40rem; }
+/* Default flow in a page: blocks that follow each other are a line apart, and a heading sits further from
+ * what is above it. Zero-ish specificity: any component rule that sets a margin wins. */
+main :where(p, ul, ol, dl, pre, form, fieldset, details, table, .notice, .choices, .actions, .field)
+  + :where(p, ul, ol, dl, pre, form, fieldset, details, table, .notice, .choices, .actions, .field) { margin-block-start: var(--s-4); }
+main :where(p, ul, ol, dl, pre, form, fieldset, details, table, .notice, .choices, .actions, .field)
+  + :where(h2, h3, h4) { margin-block-start: var(--s-6); }
 .stack > * + * { margin-block-start: var(--s-4); }
 .stack-lg > * + * { margin-block-start: var(--s-6); }
 .rule-double { border: 0; border-block-start: var(--rule-double); }
@@ -211,6 +217,7 @@ pre code { font-size: 1em; }
   border-block-start: 3px solid var(--rule); padding-block-start: var(--s-2);
   margin-block-end: var(--s-4);
 }
+.page-title + .section { margin-block-start: 0; }
 .section > h3 { font-size: var(--fs-h3); margin-block: var(--s-5) var(--s-2); }
 
 /* ── Motion: nothing moves unless the reader allows it ─────────────────── */

@@ -6,19 +6,19 @@ import { html, page, invalid, fieldError, type Html } from './html.ts';
 import { formText, hiddenCsrf, type UiEnv, type UiContext } from './context.ts';
 import { AddressLimiter, clientAddress } from './protection.ts';
 export function newsletterSection(settings:MailSettings|null,session:Session,secrets:boolean,python:boolean,errors?:Record<string,string>,forwarding?:Html) {
-  return html`<section id="newsletters"><h2>Email newsletters</h2>
+  return html`<section class="section" id="newsletters" aria-labelledby="newsletters-heading"><h2 id="newsletters-heading">Email newsletters</h2>
     ${forwarding??html``}
     ${forwarding?html`<h3>Or connect a mailbox</h3>`:html``}
     <p>${settings?'Connected. Fetch newsletters from Today.':'Connect a mailbox or a folder for your newsletters.'} Nothing is fetched until you ask.</p>
     ${!python?html`<p>Python 3 is not available. Install Python 3 to fetch newsletters.</p>`:html``}
     ${!secrets?html`<p>Set LF_SECRETS_KEY to connect newsletters.</p>`:html`
-    <form data-swap="#main" method="post" action="/newsletters">${hiddenCsrf(session)}<fieldset><legend>Mailbox connection</legend>
-    <label for="imap-host">IMAP host</label><input id="imap-host" name="host" required maxlength="253" value="${settings?.host??''}" ${invalid('imap-host',errors)}>${fieldError('imap-host',errors)}
-    <label for="imap-port">Port</label><select id="imap-port" name="port"><option value="993">993 — TLS</option><option value="143" ${settings?.port===143?html`selected`:html``}>143 — STARTTLS</option></select>
-    <label for="imap-user">User</label><input id="imap-user" name="user" required maxlength="320" autocomplete="off" value="${settings?.user??''}">
-    <label for="imap-password">Password (enter to save)</label><input type="password" id="imap-password" name="password" required maxlength="4096" autocomplete="new-password">
-    <label for="imap-folder">Folder</label><input id="imap-folder" name="folder" required maxlength="200" value="${settings?.folder??'INBOX'}">
-    <label for="imap-seen"><input id="imap-seen" type="checkbox" name="markSeen" value="1" ${settings?.markSeen!==false?html`checked`:html``}> Mark imported mail as read</label>
+    <form data-swap="#main" method="post" action="/newsletters">${hiddenCsrf(session)}<fieldset class="stack"><legend>Mailbox connection</legend>
+    <div class="field"><label for="imap-host">IMAP host</label><input id="imap-host" name="host" required maxlength="253" value="${settings?.host??''}" ${invalid('imap-host',errors)}>${fieldError('imap-host',errors)}</div>
+    <div class="field"><label for="imap-port">Port</label><select id="imap-port" name="port"><option value="993">993 — TLS</option><option value="143" ${settings?.port===143?html`selected`:html``}>143 — STARTTLS</option></select></div>
+    <div class="field"><label for="imap-user">User</label><input id="imap-user" name="user" required maxlength="320" autocomplete="off" value="${settings?.user??''}"></div>
+    <div class="field"><label for="imap-password">Password (enter to save)</label><input type="password" id="imap-password" name="password" required maxlength="4096" autocomplete="new-password"></div>
+    <div class="field"><label for="imap-folder">Folder</label><input id="imap-folder" name="folder" required maxlength="200" value="${settings?.folder??'INBOX'}"></div>
+    <label class="choice" for="imap-seen"><input id="imap-seen" type="checkbox" name="markSeen" value="1" ${settings?.markSeen!==false?html`checked`:html``}><span class="choice__title">Mark imported mail as read</span></label>
     <button>Save newsletter connection</button></fieldset></form>
     ${settings&&python?html`<form data-swap="#main" method="post" action="/newsletters/test">${hiddenCsrf(session)}<p>Test connection logs in and counts messages. It does not fetch or mark mail.</p><button>Test connection</button></form>`:html``}`}</section>`;
 }

@@ -21,7 +21,8 @@ import { scheduleRoutes } from './schedule.ts';
 import { instanceRoutes } from './instance.ts';
 import { usageRoutes } from './usage.ts';
 import { consoleRoutes } from './console.ts';
-import { html, page, notices, invalid, fieldError, withRequestPath } from './html.ts';
+import { componentsRoutes } from './components-page.ts';
+import { html, page, notices, callout, invalid, fieldError, withRequestPath } from './html.ts';
 import { fonts, IMMUTABLE_CACHE, stylesheet, stylesheetEtag, stylesheetVersion } from './assets.ts';
 import { setupPages } from './setup.ts';
 import { publicSignupRoutes } from './signup.ts';
@@ -83,15 +84,15 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
       : availability.mode === 'waitlist' && availability.mailConfigured
       ? html`<p>New here? <a href="/waitlist">Join the waitlist</a>.</p>` : html``;
     return c.html(page('Sign in', html`
-      ${fresh ? html`<p class="notice" role="status">No account exists yet. Open the one-time setup link printed in the core's log (it starts with <code>/setup?token=</code>).</p>` : html``}
+      ${fresh ? callout('info', html`<p>No account exists yet. Open the one-time setup link printed in the core's log (it starts with <code>/setup?token=</code>).</p>`, 'status') : html``}
       ${notices(failed ? {errors: {email: failed, password: failed}} : {})}
-      <form method="post" action="/login"><input type="hidden" name="csrf" value="${csrf}">
+      <form class="stack" method="post" action="/login"><input type="hidden" name="csrf" value="${csrf}">
       <input type="hidden" name="next" value="${safeNext(c.req.query('next'))}">
-      <label for="email">Email</label><input type="email" id="email" name="email" autocomplete="username" required maxlength="320" ${invalid('email', failed ? {email: failed} : {})}>${fieldError('email', failed ? {email: failed} : {})}
-      <label for="password">Password</label><input type="password" id="password" name="password" autocomplete="current-password" required maxlength="256" ${invalid('password', failed ? {password: failed} : {})}>${fieldError('password', failed ? {password: failed} : {})}
-      <button>Sign in</button></form>
-      ${mail.config ? html`<p><a href="/forgot-password">Forgot your password?</a></p>` : html`<p>Need a setup or reset link? Ask your administrator.</p>`}
-      ${signupLink}`));
+      <div class="field"><label for="email">Email</label><input type="email" id="email" name="email" autocomplete="username" required maxlength="320" ${invalid('email', failed ? {email: failed} : {})}>${fieldError('email', failed ? {email: failed} : {})}</div>
+      <div class="field"><label for="password">Password</label><input type="password" id="password" name="password" autocomplete="current-password" required maxlength="256" ${invalid('password', failed ? {password: failed} : {})}>${fieldError('password', failed ? {password: failed} : {})}</div>
+      <div class="actions"><button class="btn btn--primary">Sign in</button></div></form>
+      ${mail.config ? html`<p class="hint"><a href="/forgot-password">Forgot your password?</a></p>` : html`<p class="hint">Need a setup or reset link? Ask your administrator.</p>`}
+      ${signupLink}`, undefined, false, 'narrow'));
   });
   app.post('/login', async c => {
     const form = await c.req.parseBody(); const csrf = anonymousCsrf(c, config, false);
@@ -147,12 +148,13 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
     return c.html(page('Account', html`
       ${notices(flash)}
       <form method="post">${hiddenCsrf(session)}<fieldset><legend>Change password</legend>
-      <label for="current">Current password</label><input id="current" name="current" type="password" autocomplete="current-password" required maxlength="256">
-      <label for="password">New password (12–256 characters)</label><input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256" ${invalid('password',flash.errors)}>${fieldError('password',flash.errors)}</fieldset>
-      <button>Change password</button></form>
-      <section><h2>Your data</h2>
-        <p><a href="/settings/export">Export your data</a> — download a zip of your workspace's data.</p>
-        <p><a href="/settings/account/delete">Delete account</a> — permanently delete your account and personal data.</p>
+      <div class="field"><label for="current">Current password</label><input id="current" name="current" type="password" autocomplete="current-password" required maxlength="256"></div>
+      <div class="field"><label for="password">New password (12–256 characters)</label><input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256" ${invalid('password',flash.errors)}>${fieldError('password',flash.errors)}</div></fieldset>
+      <div class="actions"><button class="btn btn--primary">Change password</button></div></form>
+      <section class="section"><h2>Your data</h2>
+        <ul class="rows">
+        <li><span class="rows__name"><a href="/settings/export">Export your data</a></span><span class="rows__facts"><span>Download a zip of your workspace's data.</span></span></li>
+        <li><span class="rows__name"><a href="/settings/account/delete">Delete account</a></span><span class="rows__facts"><span>Permanently delete your account and personal data.</span></span></li></ul>
       </section>`, session));
   });
   app.post('/account', async c => {
@@ -172,6 +174,7 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
   instanceRoutes(app,ctx);
   usageRoutes(app,ctx);
   consoleRoutes(app,ctx);
+  componentsRoutes(app,ctx);
   interestsRoutes(app,ctx);
   devicesRoutes(app,ctx);
   socialRoutes(app,ctx);

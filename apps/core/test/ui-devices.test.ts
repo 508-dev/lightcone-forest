@@ -27,7 +27,7 @@ test('devices create ingest-only hashed tokens, show once, confirm and revoke', 
   const csrf = field(await a.browser.get('/devices'), 'csrf');
   const response = await a.browser.post('/devices', {name:'Firefox <desktop>', scopes:'admin', user_id:b.userId, workspace_id:b.workspaceId}, csrf);
   assert.equal(response.status, 200); assert.equal(response.headers.get('cache-control'), 'no-store');
-  const body = await response.text(); const token = /<code id="device-token">(lf_[\w-]+)<\/code>/.exec(body)?.[1];
+  const body = await response.text(); const token = /<code class="mono" id="device-token">(lf_[\w-]+)<\/code>/.exec(body)?.[1];
   assert.ok(token); assert.match(body, /Firefox &lt;desktop&gt;/);
   const rows = (await sql<{id:string;token_hash:string;scopes:string[];user_id:string;workspace_id:string}>`select * from api_token where user_id=${a.userId}`.execute(t.systemDb)).rows;
   assert.equal(rows.length, 1); const row = rows[0]!;

@@ -53,9 +53,12 @@ function listPath(q: Pick<ListQuery, 'search' | 'sort' | 'dir'> & { page?: numbe
 }
 
 function consoleNav(active: 'overview' | 'accounts' | 'waitlist'): Html {
-  return html`<nav aria-label="Operator console">${active === 'overview' ? html`<strong>Overview</strong>` : html`<a href="/admin">Overview</a>`}
-    ${active === 'accounts' ? html`<strong>Accounts</strong>` : html`<a href="/admin/accounts">Accounts</a>`}
-    ${active === 'waitlist' ? html`<strong>Waitlist</strong>` : html`<a href="/admin/waitlist">Waitlist</a>`}</nav>`;
+  return html`<nav class="subnav" aria-label="Operator console"><ul>
+    <li><a href="/admin" ${active === 'overview' ? html`aria-current="page"` : html``}>Overview</a></li>
+    <li><a href="/admin/accounts" ${active === 'accounts' ? html`aria-current="page"` : html``}>Accounts</a></li>
+    <li><a href="/admin/waitlist" ${active === 'waitlist' ? html`aria-current="page"` : html``}>Waitlist</a></li>
+    <li><a href="/admin/components">Components</a></li>
+  </ul></nav>`;
 }
 
 function formatBytes(value: number | null): string {
@@ -120,70 +123,70 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       const who = row.actor_email ?? (row.source === 'cli' ? 'Operator (CLI)' : 'Former account');
       const account = row.action.startsWith('waitlist_') ? 'Waitlist'
         : row.target_email ?? (row.action === 'export' ? 'All accounts' : 'Deleted account');
-      return html`<tr><td>${localTime(row.created_at, 'UTC')}</td><td>${who}</td><td>${what}${details}</td><td>${account}</td><td>${row.note ?? ''}</td></tr>`;
+      return html`<tr><td data-label="When">${localTime(row.created_at, 'UTC')}</td><td data-label="Who">${who}</td><td data-label="What">${what}${details}</td><td data-label="Account">${account}</td><td data-label="Note">${row.note ?? ''}</td></tr>`;
     });
     return c.html(page('Operator console', html`${consoleNav('overview')}${notices(flash)}
       <p>One place for accounts, plan usage and instance health. It shows counts, dates, statuses and account emails only,
         never what readers read. Times are UTC. <a href="/admin/accounts">Manage accounts</a>.</p>
-      <section id="health-queue"><h2>Queue</h2>
-        ${queue.rows.length ? html`<div class="table-wrap"><table><caption>Waiting jobs by task</caption>
+      <section class="section" id="health-queue" aria-labelledby="health-queue-heading"><h2 id="health-queue-heading">Queue</h2>
+        ${queue.rows.length ? html`<table class="table console-table"><caption>Waiting jobs by task</caption>
           <thead><tr><th scope="col">Task</th><th scope="col">Waiting</th><th scope="col">Oldest waiting</th></tr></thead>
-          <tbody>${join(queue.rows.map(row => html`<tr><th scope="row">${row.task}</th><td>${row.waiting}</td><td>${localTime(row.oldest_at, 'UTC')}</td></tr>`))}</tbody>
-        </table></div>` : html`<p>No waiting jobs.</p>`}
+          <tbody>${join(queue.rows.map(row => html`<tr><th scope="row">${row.task}</th><td class="num" data-label="Waiting">${row.waiting}</td><td data-label="Oldest waiting">${localTime(row.oldest_at, 'UTC')}</td></tr>`))}</tbody>
+        </table>` : html`<p>No waiting jobs.</p>`}
         <p>Oldest waiting job: ${queue.oldest ? html`${queue.oldest.task}, waiting since ${localTime(queue.oldest.at, 'UTC')}` : html`none`}.</p>
       </section>
-      <section id="health-runs"><h2>Runs in the last 24 hours</h2>
-        ${runs.length ? html`<div class="table-wrap"><table><caption>Pipeline runs by status</caption>
+      <section class="section" id="health-runs" aria-labelledby="health-runs-heading"><h2 id="health-runs-heading">Runs in the last 24 hours</h2>
+        ${runs.length ? html`<table class="table console-table"><caption>Pipeline runs by status</caption>
           <thead><tr><th scope="col">Status</th><th scope="col">Runs</th></tr></thead>
-          <tbody>${join(runs.map(row => html`<tr><th scope="row">${row.status}</th><td>${row.count}</td></tr>`))}</tbody>
-        </table></div>` : html`<p>No runs in the last 24 hours.</p>`}
+          <tbody>${join(runs.map(row => html`<tr><th scope="row">${row.status}</th><td class="num" data-label="Runs">${row.count}</td></tr>`))}</tbody>
+        </table>` : html`<p>No runs in the last 24 hours.</p>`}
       </section>
-      <section id="health-feeds"><h2>Feeds</h2>
+      <section class="section" id="health-feeds" aria-labelledby="health-feeds-heading"><h2 id="health-feeds-heading">Feeds</h2>
         <p>${feeds.failing} failing, ${feeds.paused} paused.</p>
         <p>Shared feed hosts (personal feed URLs and hosts are never shown). A host is named only when at least 3 workspaces
           follow a source on it, or when it was reached through Hacker News; other hosts are counted only:</p>
         ${namedHosts.length ? html`<ul>${join(namedHosts.map(host => html`<li>${host.host}</li>`))}</ul>` : hostRows.length ? html`<p>No named shared feed hosts.</p>` : html`<p>No shared feed hosts.</p>`}
         ${otherHostCount ? html`<p>${otherHostCount} other host${otherHostCount === 1 ? '' : 's'}.</p>` : html``}
       </section>
-      <section id="health-models"><h2>Model errors in the last 24 hours</h2>
-        ${errors.length ? html`<div class="table-wrap"><table><caption>Model errors by code</caption>
+      <section class="section" id="health-models" aria-labelledby="health-models-heading"><h2 id="health-models-heading">Model errors in the last 24 hours</h2>
+        ${errors.length ? html`<table class="table console-table"><caption>Model errors by code</caption>
           <thead><tr><th scope="col">Code</th><th scope="col">Errors</th></tr></thead>
-          <tbody>${join(errors.map(row => html`<tr><th scope="row">${row.code}</th><td>${row.count}</td></tr>`))}</tbody>
-        </table></div>` : html`<p>No model errors in the last 24 hours.</p>`}
+          <tbody>${join(errors.map(row => html`<tr><th scope="row">${row.code}</th><td class="num" data-label="Errors">${row.count}</td></tr>`))}</tbody>
+        </table>` : html`<p>No model errors in the last 24 hours.</p>`}
       </section>
-      <section id="health-blocked"><h2>Blocked hosts</h2>
+      <section class="section" id="health-blocked" aria-labelledby="health-blocked-heading"><h2 id="health-blocked-heading">Blocked hosts</h2>
         <p>Blocked hosts are remembered only by this core process; the list can be empty with the job runner off or before any
           request is made. A host is named only when shared-source evidence (never a personal source) crosses the threshold and
           at least 3 workspaces follow a source on the host, or it was reached through Hacker News; other shared hosts are
           counted only, and hosts known only from personal sources are neither named nor counted.</p>
-        ${namedBlocked.length ? html`<div class="table-wrap"><table><caption>Hosts currently blocked or refused</caption>
+        ${namedBlocked.length ? html`<table class="table console-table"><caption>Hosts currently blocked or refused</caption>
           <thead><tr><th scope="col">Host</th><th scope="col">Reason</th><th scope="col">Until</th></tr></thead>
-          <tbody>${join(namedBlocked.map(host => html`<tr><th scope="row">${host.host}</th><td>${host.reason}</td><td>${localTime(new Date(host.until), 'UTC')}</td></tr>`))}</tbody>
-        </table></div>` : blocked.length ? html`<p>No named blocked hosts.</p>` : html`<p>No hosts are currently blocked.</p>`}
+          <tbody>${join(namedBlocked.map(host => html`<tr><th scope="row">${host.host}</th><td data-label="Reason">${host.reason}</td><td data-label="Until">${localTime(new Date(host.until), 'UTC')}</td></tr>`))}</tbody>
+        </table>` : blocked.length ? html`<p>No named blocked hosts.</p>` : html`<p>No hosts are currently blocked.</p>`}
         ${otherBlockedCount ? html`<p>${otherBlockedCount} other host${otherBlockedCount === 1 ? '' : 's'}.</p>` : html``}
       </section>
-      <section id="health-limits"><h2>Signup and global mail caps in the last 24 hours</h2>
+      <section class="section" id="health-limits" aria-labelledby="health-limits-heading"><h2 id="health-limits-heading">Signup and global mail caps in the last 24 hours</h2>
         <p>Counts of requests refused by the global signup cap and by each mail kind's global hourly cap. No addresses are stored.</p>
-        ${limitHits.length ? html`<div class="table-wrap"><table><caption>Cap hits in the last 24 hours</caption>
+        ${limitHits.length ? html`<table class="table console-table"><caption>Cap hits in the last 24 hours</caption>
           <thead><tr><th scope="col">Cap</th><th scope="col">Hits</th><th scope="col">Last hit</th></tr></thead>
           <tbody>${join(limitHits.map(row => html`<tr><th scope="row">${row.kind === 'signup-cap' ? 'Signup cap' : row.kind.startsWith('mail-cap:') ? `Global mail cap: ${row.kind.slice('mail-cap:'.length)}` : row.kind}</th><td>${row.count}</td><td>${localTime(row.last_at, 'UTC')}</td></tr>`))}</tbody>
-        </table></div>` : html`<p>No signup or global mail caps were hit in the last 24 hours.</p>`}
+        </table>` : html`<p>No signup or global mail caps were hit in the last 24 hours.</p>`}
       </section>
-      <section id="health-storage"><h2>Storage</h2>
+      <section class="section" id="health-storage" aria-labelledby="health-storage-heading"><h2 id="health-storage-heading">Storage</h2>
         <p>Disk free: ${formatBytes(disk.freeBytes)}${disk.totalBytes !== null ? html` of ${formatBytes(disk.totalBytes)}` : html``}. Database size: ${formatBytes(dbBytes)}.</p>
       </section>
-      <section id="health-errors"><h2>Recorded errors in the last 24 hours</h2>
+      <section class="section" id="health-errors" aria-labelledby="health-errors-heading"><h2 id="health-errors-heading">Recorded errors in the last 24 hours</h2>
         <p>Unexpected errors with a time, a place, a sanitised code and stack frames only; no message text or reader data is stored. Kept for 14 days.</p>
-        ${errorGroups.length ? html`<div class="table-wrap"><table><caption>Recorded errors by code</caption>
+        ${errorGroups.length ? html`<table class="table console-table"><caption>Recorded errors by code</caption>
           <thead><tr><th scope="col">Code</th><th scope="col">Count</th><th scope="col">Last</th></tr></thead>
-          <tbody>${join(errorGroups.map(row => html`<tr><th scope="row">${row.code}</th><td>${row.count}</td><td>${localTime(row.last_at, 'UTC')}</td></tr>`))}</tbody>
-        </table></div>` : html`<p>No recorded errors in the last 24 hours.</p>`}
+          <tbody>${join(errorGroups.map(row => html`<tr><th scope="row">${row.code}</th><td class="num" data-label="Count">${row.count}</td><td data-label="Last">${localTime(row.last_at, 'UTC')}</td></tr>`))}</tbody>
+        </table>` : html`<p>No recorded errors in the last 24 hours.</p>`}
       </section>
-      <section id="action-log"><h2>Action log</h2>
+      <section class="section" id="action-log" aria-labelledby="action-log-heading"><h2 id="action-log-heading">Action log</h2>
         <p>The 50 most recent operator actions.</p>
-        ${actions.length ? html`<div class="table-wrap"><table><caption>Operator actions</caption>
+        ${actions.length ? html`<table class="table console-table"><caption>Operator actions</caption>
           <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">What</th><th scope="col">Account</th><th scope="col">Note</th></tr></thead>
-          <tbody>${join(actionRows)}</tbody></table></div>` : html`<p>No operator actions yet.</p>`}
+          <tbody>${join(actionRows)}</tbody></table>` : html`<p>No operator actions yet.</p>`}
       </section>`, session));
   });
 
@@ -196,32 +199,32 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const totalPages = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
     const rows = result.rows.map(row => html`<tr>
       <th scope="row"><a href="/admin/accounts/${row.id}">${row.email}</a></th>
-      <td>${localTime(row.created_at, 'UTC')}</td>
-      <td>${localTime(row.verified_at, 'UTC')}</td>
-      <td>${row.plan}</td>
-      <td>${row.billing_status ?? 'Not available yet'}</td>
-      <td>${localTime(row.last_edition_at, 'UTC')}</td>
-      <td>${row.workspaces}</td>
-      <td>${row.suspended_at ? html`Suspended ${localTime(row.suspended_at, 'UTC')}` : html`Active`}</td>
-      <td>${localTime(row.last_sign_in_at, 'UTC')}</td>
+      <td data-label="Created">${localTime(row.created_at, 'UTC')}</td>
+      <td data-label="Verified">${localTime(row.verified_at, 'UTC')}</td>
+      <td data-label="Plan">${row.plan}</td>
+      <td data-label="Billing status">${row.billing_status ?? 'Not available yet'}</td>
+      <td data-label="Last edition">${localTime(row.last_edition_at, 'UTC')}</td>
+      <td class="num" data-label="Workspaces">${row.workspaces}</td>
+      <td data-label="Status">${row.suspended_at ? html`Suspended ${localTime(row.suspended_at, 'UTC')}` : html`Active`}</td>
+      <td data-label="Last sign-in">${localTime(row.last_sign_in_at, 'UTC')}</td>
     </tr>`);
     return c.html(page('Accounts', html`${consoleNav('accounts')}${notices(flash)}
-      ${q.pageError ? html`<p class="errors" role="alert">${q.pageError}</p>` : html``}
+      ${q.pageError ? html`<div class="notice notice--err" role="alert"><p>${q.pageError}</p></div>` : html``}
       <p>One row per account. Times are UTC.</p>
       <form method="get" action="/admin/accounts">
-        <label for="q">Search by email</label><input id="q" name="q" type="search" value="${q.search}" maxlength="320">
-        <label for="sort">Sort by</label><select id="sort" name="sort">${join(ACCOUNT_SORTS.map(sort => html`<option value="${sort}" ${sort === q.sort ? html`selected` : html``}>${SORT_LABELS[sort]}</option>`))}</select>
-        <label for="dir">Direction</label><select id="dir" name="dir">
+        <div class="field"><label for="q">Search by email</label><input id="q" name="q" type="search" value="${q.search}" maxlength="320"></div>
+        <div class="field"><label for="sort">Sort by</label><select id="sort" name="sort">${join(ACCOUNT_SORTS.map(sort => html`<option value="${sort}" ${sort === q.sort ? html`selected` : html``}>${SORT_LABELS[sort]}</option>`))}</select></div>
+        <div class="field"><label for="dir">Direction</label><select id="dir" name="dir">
           <option value="asc" ${q.dir === 'asc' ? html`selected` : html``}>Ascending</option>
-          <option value="desc" ${q.dir === 'desc' ? html`selected` : html``}>Descending</option></select>
-        <button>Search</button>
+          <option value="desc" ${q.dir === 'desc' ? html`selected` : html``}>Descending</option></select></div>
+        <button class="btn btn--primary">Search</button>
       </form>
       <form method="post" action="/admin/accounts.csv">${hiddenCsrf(session)}
         ${q.search ? html`<input type="hidden" name="q" value="${q.search}">` : html``}
         <input type="hidden" name="sort" value="${q.sort}"><input type="hidden" name="dir" value="${q.dir}">
-        <button>Export CSV</button>
+        <button class="btn btn--text">Export CSV</button>
       </form>
-      ${result.rows.length ? html`<div class="table-wrap"><table><caption>Accounts</caption>
+      ${result.rows.length ? html`<table class="table console-table"><caption>Accounts</caption>
         <thead><tr>
           <th scope="col">${sortHeader(q, 'email', 'Email')}</th>
           <th scope="col">${sortHeader(q, 'created', 'Created')}</th>
@@ -232,11 +235,11 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <th scope="col">${sortHeader(q, 'workspaces', 'Workspaces')}</th>
           <th scope="col">${sortHeader(q, 'suspended', 'Status')}</th>
           <th scope="col">${sortHeader(q, 'last_sign_in', 'Last sign-in')}</th>
-        </tr></thead><tbody>${join(rows)}</tbody></table></div>`
+        </tr></thead><tbody>${join(rows)}</tbody></table>`
         : html`<p>No accounts match that search.</p>`}
       <p>Page ${q.page} of ${totalPages} · ${result.total} account${result.total === 1 ? '' : 's'}.
-        ${q.page > 1 ? html`<a href="${listPath({ ...q, page: q.page - 1 })}">Previous page</a>` : html``}
-        ${q.page < totalPages ? html`<a href="${listPath({ ...q, page: q.page + 1 })}">Next page</a>` : html``}</p>`, session));
+        ${q.page > 1 ? html`<a class="btn btn--text" href="${listPath({ ...q, page: q.page - 1 })}">Previous page</a>` : html``}
+        ${q.page < totalPages ? html`<a class="btn btn--text" href="${listPath({ ...q, page: q.page + 1 })}">Next page</a>` : html``}</p>`, session));
   });
 
   app.post('/admin/accounts.csv', async c => {
@@ -274,59 +277,59 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       const used = entry.limit === null
         ? `${entry.used} used ${entry.daily ? 'today' : 'now'} · No limit on this plan`
         : `${entry.used} of ${entry.limit} used ${entry.daily ? 'today' : 'now'}`;
-      return html`<tr><th scope="row">${entry.label}</th><td>${used}</td><td>${entry.daily ? 'Daily' : 'Not daily'}</td></tr>`;
+      return html`<tr><th scope="row">${entry.label}</th><td data-label="Used">${used}</td><td data-label="Resets">${entry.daily ? 'Daily' : 'Not daily'}</td></tr>`;
     });
     const runRows = view.runs.map(run => html`<tr>
-      <td>${localTime(run.created_at, 'UTC')}</td><td>${run.status}</td><td>${run.steps.length ? run.steps.join(', ') : '—'}</td>
+      <td data-label="Date">${localTime(run.created_at, 'UTC')}</td><td data-label="Status">${run.status}</td><td data-label="Steps">${run.steps.length ? run.steps.join(', ') : '—'}</td>
     </tr>`);
     return c.html(page(`Account ${account.email}`, html`${consoleNav('accounts')}${notices(flash)}
       <p><a href="/admin/accounts">Back to accounts</a></p>
-      <section id="account-facts"><h2>Account</h2>
-        <dl>
-          <dt>Email</dt><dd>${account.email}</dd>
-          <dt>Created</dt><dd>${localTime(account.created_at, 'UTC')}</dd>
-          <dt>Verified</dt><dd>${account.verified_at ? localTime(account.verified_at, 'UTC') : 'Not verified'}</dd>
-          <dt>Plan</dt><dd>${account.plan}</dd>
-          <dt>Billing status</dt><dd>${account.billing_status ?? 'Not available yet'}</dd>
-          <dt>Last edition</dt><dd>${localTime(account.last_edition_at, 'UTC')}</dd>
-          <dt>Workspaces</dt><dd>${account.workspaces}</dd>
-          <dt>Status</dt><dd>${account.suspended_at ? html`Suspended since ${localTime(account.suspended_at, 'UTC')}` : html`Active`}</dd>
-          <dt>Last sign-in</dt><dd>${localTime(account.last_sign_in_at, 'UTC')}</dd>
+      <section class="section" id="account-facts" aria-labelledby="account-facts-heading"><h2 id="account-facts-heading">Account</h2>
+          <dl class="kv">
+          <div><dt>Email</dt><dd>${account.email}</dd></div>
+          <div><dt>Created</dt><dd>${localTime(account.created_at, 'UTC')}</dd></div>
+          <div><dt>Verified</dt><dd>${account.verified_at ? localTime(account.verified_at, 'UTC') : 'Not verified'}</dd></div>
+          <div><dt>Plan</dt><dd>${account.plan}</dd></div>
+          <div><dt>Billing status</dt><dd>${account.billing_status ?? 'Not available yet'}</dd></div>
+          <div><dt>Last edition</dt><dd>${localTime(account.last_edition_at, 'UTC')}</dd></div>
+          <div><dt>Workspaces</dt><dd>${account.workspaces}</dd></div>
+          <div><dt>Status</dt><dd>${account.suspended_at ? html`Suspended since ${localTime(account.suspended_at, 'UTC')}` : html`Active`}</dd></div>
+          <div><dt>Last sign-in</dt><dd>${localTime(account.last_sign_in_at, 'UTC')}</dd></div>
         </dl>
       </section>
-      <section id="suspend"><h2>${account.suspended_at ? 'Unsuspend' : 'Suspend'}</h2>
+      <section class="section" id="suspend" aria-labelledby="suspend-heading"><h2 id="suspend-heading">${account.suspended_at ? 'Unsuspend' : 'Suspend'}</h2>
         ${account.suspended_at ? html`<p>This account is suspended. Sign-in, API tokens and ingest are refused, and scheduled runs for
           workspaces where it is the only member are paused. Nothing was deleted; unsuspending restores access.</p>
           <form method="post" action="/admin/accounts/${account.id}/unsuspend">${hiddenCsrf(session)}
-            <label for="unsuspend-note">Note (optional)</label><input id="unsuspend-note" name="note" maxlength="1000">
-            <small>Cleared if this account is deleted.</small>
+             <div class="field"><label for="unsuspend-note">Note (optional)</label><input id="unsuspend-note" name="note" maxlength="1000" aria-describedby="unsuspend-note-hint">
+             <p class="hint" id="unsuspend-note-hint">Cleared if this account is deleted.</p></div>
             <button>Unsuspend account</button></form>`
           : html`<p>Suspending signs the account out everywhere, refuses sign-in, its API tokens and ingest, pauses scheduled
           runs and cancels queued or running runs for workspaces where it is the only member. Nothing is deleted. Shared
           workspaces keep working for their other members, and the last active instance admin cannot be suspended.</p>
           <form method="post" action="/admin/accounts/${account.id}/suspend">${hiddenCsrf(session)}
-            <label for="suspend-note">Note (optional)</label><input id="suspend-note" name="note" maxlength="1000">
-            <small>Cleared if this account is deleted.</small>
-            <button>Suspend account</button></form>`}
+             <div class="field"><label for="suspend-note">Note (optional)</label><input id="suspend-note" name="note" maxlength="1000" aria-describedby="suspend-note-hint">
+             <p class="hint" id="suspend-note-hint">Cleared if this account is deleted.</p></div>
+             <button class="btn btn--danger">Suspend account</button></form>`}
       </section>
-      <section id="plan"><h2>Plan</h2>
+      <section class="section" id="plan" aria-labelledby="plan-heading"><h2 id="plan-heading">Plan</h2>
         <form method="post" action="/admin/accounts/${account.id}/plan">${hiddenCsrf(session)}
-          <label for="plan-name">Plan for this account's home workspace</label>
-          <select id="plan-name" name="plan">${join(plans.map(plan => html`<option value="${plan.name}" ${plan.name === account.plan ? html`selected` : html``}>${plan.name}</option>`))}</select>
-          <button>Assign plan</button>
+          <div class="field"><label for="plan-name">Plan for this account's home workspace</label>
+          <select id="plan-name" name="plan">${join(plans.map(plan => html`<option value="${plan.name}" ${plan.name === account.plan ? html`selected` : html``}>${plan.name}</option>`))}</select></div>
+          <button class="btn btn--primary">Assign plan</button>
         </form>
       </section>
-      <section id="usage"><h2>Usage</h2>
+      <section class="section" id="usage" aria-labelledby="usage-heading"><h2 id="usage-heading">Usage</h2>
         <p>Plan <strong>${view.usage.plan}</strong>. Today is ${view.usage.day} in ${view.usage.timezone}.
           Daily limits reset ${localTime(view.usage.dayEnd, view.usage.timezone)}.</p>
-        <div class="table-wrap"><table id="usage"><caption>Plan limits and usage</caption>
+        <table class="table console-table"><caption>Plan limits and usage</caption>
           <thead><tr><th scope="col">Limit</th><th scope="col">Used</th><th scope="col">Resets</th></tr></thead>
-          <tbody>${join(usageRows)}</tbody></table></div>
+          <tbody>${join(usageRows)}</tbody></table>
       </section>
-      <section id="runs"><h2>Recent runs</h2>
-        ${runRows.length ? html`<div class="table-wrap"><table><caption>Recent pipeline runs (status, date and step names only)</caption>
+      <section class="section" id="runs" aria-labelledby="runs-heading"><h2 id="runs-heading">Recent runs</h2>
+        ${runRows.length ? html`<table class="table console-table"><caption>Recent pipeline runs (status, date and step names only)</caption>
           <thead><tr><th scope="col">Date</th><th scope="col">Status</th><th scope="col">Steps</th></tr></thead>
-          <tbody>${join(runRows)}</tbody></table></div>` : html`<p>No runs yet.</p>`}
+          <tbody>${join(runRows)}</tbody></table>` : html`<p>No runs yet.</p>`}
       </section>`, session));
   });
 

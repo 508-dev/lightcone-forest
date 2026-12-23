@@ -42,29 +42,29 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         const overridden = view.environment.includes(key);
         const value = key === 'signup' ? view.values[key] : view.values[key] ? 'on' : 'off';
         const options = key === 'signup' ? ['closed', 'waitlist', 'open'] : ['off', 'on'];
-        return html`<label for="${key}">${labels[key]}</label><select id="${key}" name="${key}" ${overridden ? html`disabled` : html``}>
+        return html`<div class="field"><label for="${key}">${labels[key]}</label><select id="${key}" name="${key}" ${overridden ? html`disabled` : html``}>
           ${join(options.map(option => html`<option value="${option}" ${value === option ? html`selected` : html``}>${option}</option>`))}</select>
-          ${key === 'signup' && !signupSettings.mailConfigured ? html`<p id="signup-mail-note">Mail is not set up, so signup and the waitlist can't be opened. Set up mail below first.</p>` : html``}
-          ${overridden ? html`<p>Set by the environment (${FEATURE_ENV[key]}).</p>` : html``}`;
+          ${key === 'signup' && !signupSettings.mailConfigured ? html`<p class="hint" id="signup-mail-note">Mail is not set up, so signup and the waitlist can't be opened. Set up mail below first.</p>` : html``}
+          ${overridden ? html`<p class="hint">Set by the environment (${FEATURE_ENV[key]}).</p>` : html``}</div>`;
       }))}
-      <label for="signup-global-limit">Signups allowed per hour (all addresses)</label>
-      <input id="signup-global-limit" name="signupGlobalHourlyLimit" type="number" min="0" max="${MAX_SIGNUP_GLOBAL_HOURLY_LIMIT}" value="${signupSettings.globalLimit.value}" ${signupSettings.globalLimit.environment ? html`disabled` : html``}>
-      <p>${signupSettings.globalLimit.environment ? html`Set by the environment (${SIGNUP_GLOBAL_LIMIT_ENV}).` : html`A brake for a signup flood; 0 pauses new signups. Self-serve accounts only.`}</p>
-      <p>Terms and privacy links for the signup page are set from the environment (${TERMS_ENV}, ${PRIVACY_ENV}); leave both unset to hide the checkbox.</p>
-      <button>Save</button></form>
+      <div class="field"><label for="signup-global-limit">Signups allowed per hour (all addresses)</label>
+      <input id="signup-global-limit" name="signupGlobalHourlyLimit" type="number" min="0" max="${MAX_SIGNUP_GLOBAL_HOURLY_LIMIT}" value="${signupSettings.globalLimit.value}" aria-describedby="signup-global-limit-hint" ${signupSettings.globalLimit.environment ? html`disabled` : html``}>
+      <p class="hint" id="signup-global-limit-hint">${signupSettings.globalLimit.environment ? html`Set by the environment (${SIGNUP_GLOBAL_LIMIT_ENV}).` : html`A brake for a signup flood; 0 pauses new signups. Self-serve accounts only.`}</p></div>
+      <p class="hint">Terms and privacy links for the signup page are set from the environment (${TERMS_ENV}, ${PRIVACY_ENV}); leave both unset to hide the checkbox.</p>
+      <div class="actions"><button class="btn btn--primary">Save</button></div></form>
       <p>Search indexing is off by default: the core serves a deny-all <code>/robots.txt</code>, sends <code>X-Robots-Tag: noindex, nofollow</code> on every response and adds a robots meta tag to pages. Turn it on only if you want search engines to index this instance.</p>
-      <section><h2>Fetching</h2>
+      <section class="section"><h2>Fetching</h2>
         <form method="post" action="/settings/instance/fetching">${hiddenCsrf(session)}
-          <label for="fetch-info">Information URL for site owners</label>
+          <div class="field"><label for="fetch-info">Information URL for site owners</label>
           <input id="fetch-info" name="infoUrl" type="url" maxlength="512" value="${fetching.infoUrl}" ${fetching.environment ? html`disabled` : html`required`}>
-          ${fetching.environment ? html`<p>Set by LF_FETCH_INFO_URL.</p>` : html``}
-          <label for="fetch-opt-out">Hosts that opted out (one per line)</label>
+          ${fetching.environment ? html`<p>Set by LF_FETCH_INFO_URL.</p>` : html``}</div>
+          <div class="field"><label for="fetch-opt-out">Hosts that opted out (one per line)</label>
           <textarea id="fetch-opt-out" name="optOut" rows="6">${fetching.optOut.join('\n')}</textarea>
-          <p>Each entry includes its subdomains. Guarded feed, article, social and manual requests skip those hosts.</p>
+          <p class="hint">Each entry includes its subdomains. Guarded feed, article, social and manual requests skip those hosts.</p></div>
           <button>Save fetching settings</button>
         </form>
       </section>
-      <section id="shared-prefetch"><h2>Shared sources in the background</h2>
+      <section class="section" id="shared-prefetch"><h2>Shared sources in the background</h2>
         <p>When on, a background job polls shared feeds on their own schedule and enriches shared items as they arrive, using model slots and request budgets below. Personal sources and items are never handled here.</p>
         <p><strong>${prefetch.enabled ? 'On' : 'Off'}</strong>${prefetch.enabled ? '' : ' (turn it on under the feature setting above)'}</p>
         <ul>
@@ -73,57 +73,57 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <li>Recent model requests (last minute): chat ${prefetch.rate.chat} (budget ${prefetch.values.chatRpm}/min), embedding ${prefetch.rate.embedding} (budget ${prefetch.values.embeddingRpm}/min)</li>
         </ul>
         <form method="post" action="/settings/instance/prefetch">${hiddenCsrf(session)}
-          <label for="prefetch-share">Share of model slots (percent)</label>
+          <div class="field"><label for="prefetch-share">Share of model slots (percent)</label>
           <input id="prefetch-share" name="modelSharePercent" type="number" min="0" max="${PREFETCH_LIMITS.modelSharePercent}" value="${prefetch.values.modelSharePercent}" ${invalid('prefetch-share', flash.errors)} ${prefetch.environment.includes('modelSharePercent') ? html`disabled` : html`required`}>
-          ${fieldError('prefetch-share', flash.errors)}${prefetch.environment.includes('modelSharePercent') ? html`<p>Set by ${PREFETCH_ENV.modelSharePercent}.</p>` : html``}
-          <label for="prefetch-chat-rpm">Chat requests per minute</label>
+          ${fieldError('prefetch-share', flash.errors)}${prefetch.environment.includes('modelSharePercent') ? html`<p>Set by ${PREFETCH_ENV.modelSharePercent}.</p>` : html``}</div>
+          <div class="field"><label for="prefetch-chat-rpm">Chat requests per minute</label>
           <input id="prefetch-chat-rpm" name="chatRpm" type="number" min="0" max="${PREFETCH_LIMITS.chatRpm}" value="${prefetch.values.chatRpm}" ${invalid('prefetch-chat-rpm', flash.errors)} ${prefetch.environment.includes('chatRpm') ? html`disabled` : html`required`}>
-          ${fieldError('prefetch-chat-rpm', flash.errors)}${prefetch.environment.includes('chatRpm') ? html`<p>Set by ${PREFETCH_ENV.chatRpm}.</p>` : html``}
-          <label for="prefetch-embedding-rpm">Embedding requests per minute</label>
+          ${fieldError('prefetch-chat-rpm', flash.errors)}${prefetch.environment.includes('chatRpm') ? html`<p>Set by ${PREFETCH_ENV.chatRpm}.</p>` : html``}</div>
+          <div class="field"><label for="prefetch-embedding-rpm">Embedding requests per minute</label>
           <input id="prefetch-embedding-rpm" name="embeddingRpm" type="number" min="0" max="${PREFETCH_LIMITS.embeddingRpm}" value="${prefetch.values.embeddingRpm}" ${invalid('prefetch-embedding-rpm', flash.errors)} ${prefetch.environment.includes('embeddingRpm') ? html`disabled` : html`required`}>
-          ${fieldError('prefetch-embedding-rpm', flash.errors)}${prefetch.environment.includes('embeddingRpm') ? html`<p>Set by ${PREFETCH_ENV.embeddingRpm}.</p>` : html``}
+          ${fieldError('prefetch-embedding-rpm', flash.errors)}${prefetch.environment.includes('embeddingRpm') ? html`<p>Set by ${PREFETCH_ENV.embeddingRpm}.</p>` : html``}</div>
           <button>Save background settings</button>
         </form>
       </section>
-      <section id="mail"><h2>Mail</h2>
+      <section class="section" id="mail"><h2>Mail</h2>
         <p>Outbound email for sign-up verification, password resets, notices and emailed editions. Mail is sent only over SMTP; open and click tracking are never added, and links are plain links to this instance.
           Mail is <strong>${mail.configured ? 'set up' : 'not set up'}</strong>${mail.reason ? html` — ${mail.reason}` : ''}.</p>
         <form method="post" action="/settings/instance/mail">${hiddenCsrf(session)}
-          <label for="mail-host">SMTP host</label>
+          <div class="field"><label for="mail-host">SMTP host</label>
           <input id="mail-host" name="host" maxlength="253" autocomplete="off" spellcheck="false" value="${mailValue('host', mail.host.value)}" ${invalid('mail-host', mailErrors)} ${disabledField('host')}>
-          ${fieldError('mail-host', mailErrors)}${envNote('host')}
-          <label for="mail-port">Port</label>
+          ${fieldError('mail-host', mailErrors)}${envNote('host')}</div>
+          <div class="field"><label for="mail-port">Port</label>
           <input id="mail-port" name="port" type="number" min="1" max="65535" value="${mailValue('port', mail.port.value || '587')}" ${invalid('mail-port', mailErrors)} ${disabledField('port')}>
-          ${fieldError('mail-port', mailErrors)}${envNote('port')}
-          <label for="mail-security">Security</label>
+          ${fieldError('mail-port', mailErrors)}${envNote('port')}</div>
+          <div class="field"><label for="mail-security">Security</label>
           <select id="mail-security" name="security" ${invalid('mail-security', mailErrors)} ${disabledField('security')}>
             ${join(([['tls', 'Implicit TLS'], ['starttls', 'STARTTLS required'], ['none', 'None (loopback host only)']] as const).map(([value, label]) => html`<option value="${value}" ${(mailValue('security', mail.security.value || 'starttls') === value) ? html`selected` : html``}>${label}</option>`))}
           </select>
           ${fieldError('mail-security', mailErrors)}${envNote('security')}
-          <p>“None” is allowed only for a loopback host. Certificates are verified, and TLS is required for every other host.</p>
-          <label for="mail-username">Username</label>
+          <p class="hint">“None” is allowed only for a loopback host. Certificates are verified, and TLS is required for every other host.</p></div>
+          <div class="field"><label for="mail-username">Username</label>
           <input id="mail-username" name="username" maxlength="200" autocomplete="off" spellcheck="false" value="${mailValue('username', mail.username.value)}" ${invalid('mail-username', mailErrors)} ${disabledField('username')}>
-          ${fieldError('mail-username', mailErrors)}${envNote('username')}
+          ${fieldError('mail-username', mailErrors)}${envNote('username')}</div>
           <p id="mail-password-status">Password: ${passwordStatus}${mail.password.unreadable ? html` <strong>The saved password can't be unlocked: LF_SECRETS_KEY changed. Replace it.</strong>` : html``}</p>
-          <label for="mail-password">${mail.password.set ? 'Replace the password' : 'Password'}</label>
+          <div class="field"><label for="mail-password">${mail.password.set ? 'Replace the password' : 'Password'}</label>
           <input id="mail-password" name="password" type="password" autocomplete="off" spellcheck="false" maxlength="1000" value="" ${invalid('mail-password', mailErrors)} ${disabledField('password')}>
           ${fieldError('mail-password', mailErrors)}${envNote('password')}
-          <small>Leave blank to keep the current password. A saved password is stored encrypted and never shown again.</small>
-          ${mail.password.source === 'saved' ? html`<label><input type="checkbox" name="clearPassword" value="1"> Remove the saved password</label>` : html``}
-          <label for="mail-from-address">From address</label>
+          <p class="hint">Leave blank to keep the current password. A saved password is stored encrypted and never shown again.</p></div>
+          ${mail.password.source === 'saved' ? html`<label class="choice"><input type="checkbox" name="clearPassword" value="1"><span class="choice__title">Remove the saved password</span></label>` : html``}
+          <div class="field"><label for="mail-from-address">From address</label>
           <input id="mail-from-address" name="fromAddress" type="email" maxlength="320" autocomplete="off" spellcheck="false" value="${mailValue('fromAddress', mail.fromAddress.value)}" ${invalid('mail-from-address', mailErrors)} ${disabledField('fromAddress')}>
-          ${fieldError('mail-from-address', mailErrors)}${envNote('fromAddress')}
-          <label for="mail-from-name">From name (optional)</label>
+          ${fieldError('mail-from-address', mailErrors)}${envNote('fromAddress')}</div>
+          <div class="field"><label for="mail-from-name">From name (optional)</label>
           <input id="mail-from-name" name="fromName" maxlength="100" autocomplete="off" value="${mailValue('fromName', mail.fromName.value)}" ${invalid('mail-from-name', mailErrors)} ${disabledField('fromName')}>
-          ${fieldError('mail-from-name', mailErrors)}${envNote('fromName')}
-          <label for="mail-reply-to">Reply-to (optional)</label>
+          ${fieldError('mail-from-name', mailErrors)}${envNote('fromName')}</div>
+          <div class="field"><label for="mail-reply-to">Reply-to (optional)</label>
           <input id="mail-reply-to" name="replyTo" type="email" maxlength="320" autocomplete="off" spellcheck="false" value="${mailValue('replyTo', mail.replyTo.value)}" ${invalid('mail-reply-to', mailErrors)} ${disabledField('replyTo')}>
-          ${fieldError('mail-reply-to', mailErrors)}${envNote('replyTo')}
-          <label for="mail-globalHourlyLimit">Hourly message cap per kind (all addresses)</label>
+          ${fieldError('mail-reply-to', mailErrors)}${envNote('replyTo')}</div>
+          <div class="field"><label for="mail-globalHourlyLimit">Hourly message cap per kind (all addresses)</label>
           <input id="mail-globalHourlyLimit" name="globalHourlyLimit" type="number" min="1" max="1000000" value="${mailValue('globalHourlyLimit', mail.globalHourlyLimit.value || '100')}" ${invalid('mail-globalHourlyLimit', mailErrors)} ${disabledField('globalHourlyLimit')}>
           ${fieldError('mail-globalHourlyLimit', mailErrors)}${envNote('globalHourlyLimit')}
-          <small>At most five messages of one kind to one address are allowed per hour regardless; this caps all addresses together for one kind.</small>
-          <label><input id="mail-allowSelfSigned" type="checkbox" name="allowSelfSigned" value="1" ${mailValue('allowSelfSigned', mail.allowSelfSigned.value) === 'true' ? html`checked` : html``} ${disabledField('allowSelfSigned')}> Allow a self-signed certificate (loopback hosts only)</label>
+          <p class="hint">At most five messages of one kind to one address are allowed per hour regardless; this caps all addresses together for one kind.</p></div>
+          <label class="choice"><input id="mail-allowSelfSigned" type="checkbox" name="allowSelfSigned" value="1" ${mailValue('allowSelfSigned', mail.allowSelfSigned.value) === 'true' ? html`checked` : html``} ${disabledField('allowSelfSigned')}><span class="choice__title">Allow a self-signed certificate (loopback hosts only)</span></label>
           ${fieldError('mail-allowSelfSigned', mailErrors)}${envNote('allowSelfSigned')}
           <button>Save mail settings</button>
         </form>
@@ -132,26 +132,26 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <small>Sends a short test message to your own address.</small>
         </form>
       </section>
-      <section id="mail-sends"><h2>Recent mail sends</h2>
+      <section class="section" id="mail-sends"><h2>Recent mail sends</h2>
         <p>Counts by kind and status for the last 30 days. No addresses or message content are shown.</p>
         <p><strong>queued</strong> is waiting to send; <strong>sending</strong> has started or was interrupted; <strong>sent</strong> was accepted by the mail server; <strong>failed</strong> was refused; <strong>unknown</strong> means the server did not confirm whether the message arrived, so it may or may not have been delivered and is not retried.</p>
-        ${mail.counts.length ? html`<div class="table-wrap"><table><caption>Mail sends in the last 30 days</caption>
+        ${mail.counts.length ? html`<table class="table"><caption>Mail sends in the last 30 days</caption>
           <thead><tr><th scope="col">Kind</th><th scope="col">Status</th><th scope="col">Count</th></tr></thead>
-          <tbody>${join(mail.counts.map(row => html`<tr><th scope="row">${row.kind}</th><td>${row.status}</td><td>${row.count}</td></tr>`))}</tbody></table></div>`
+          <tbody>${join(mail.counts.map(row => html`<tr><th scope="row">${row.kind}</th><td data-label="Status">${row.status}</td><td class="num" data-label="Count">${row.count}</td></tr>`))}</tbody></table>`
           : html`<p>No mail has been sent yet.</p>`}
       </section>
-      <section><h2>Recent changes</h2><ul>${join(view.history.map(change => html`<li>${localTime(change.created_at, 'UTC')} (UTC): ${change.key} ${change.key === 'mail.smtp.username' ? html`changed` : html`${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}`}</li>`))}</ul></section>
-      ${view.values.quotas ? html`<section id="plans"><h2>Quota plans</h2>
+      <section class="section"><h2>Recent changes</h2><ul>${join(view.history.map(change => html`<li>${localTime(change.created_at, 'UTC')} (UTC): ${change.key} ${change.key === 'mail.smtp.username' ? html`changed` : html`${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}`}</li>`))}</ul></section>
+      ${view.values.quotas ? html`<section class="section" id="plans"><h2>Quota plans</h2>
         <p>Read-only. Manage plans and assignments with <code>pnpm lf plans</code>; each workspace counts only, with no reader content here.</p>
-        <div class="table-wrap"><table><caption>Plans and workspaces using them</caption>
+        <table class="table"><caption>Plans and workspaces using them</caption>
         <thead><tr><th scope="col">Plan</th><th scope="col">Workspaces</th>${join(LIMIT_KEYS.map(key => html`<th scope="col">${LIMIT_LABELS[key]}</th>`))}</tr></thead>
-        <tbody>${join(view.plans.map(plan => html`<tr><th scope="row">${plan.name}</th><td>${plan.workspaces}</td>
-          ${join(LIMIT_KEYS.map(key => html`<td>${plan.limits[key] ?? 'Unlimited'}</td>`))}</tr>`))}</tbody></table></div></section>` : html``}
-      <section id="import"><h2>Import an export</h2>
+        <tbody>${join(view.plans.map(plan => html`<tr><th scope="row">${plan.name}</th><td class="num" data-label="Workspaces">${plan.workspaces}</td>
+          ${join(LIMIT_KEYS.map(key => html`<td class="num" data-label="${LIMIT_LABELS[key]}">${plan.limits[key] ?? 'Unlimited'}</td>`))}</tr>`))}</tbody></table></section>` : html``}
+      <section class="section" id="import"><h2>Import an export</h2>
         <p>Restore a Lightcone Forest export (version 1 zip) into your own workspace: filter file, subscriptions, votes and editions.
           Credentials, passwords and other workspaces are never imported. Files must be at most ${Math.floor(MAX_IMPORT_ZIP_BYTES / (1024 * 1024))} MB.</p>
         <form method="post" action="/settings/instance/import" enctype="multipart/form-data">${hiddenCsrf(session)}
-          <label for="export">Export archive (.zip)</label><input type="file" id="export" name="export" accept=".zip,application/zip" required>
+          <div class="field"><label for="export">Export archive (.zip)</label><input type="file" id="export" name="export" accept=".zip,application/zip" required></div>
           <button>Import export</button></form>
       </section>`, session));
   });

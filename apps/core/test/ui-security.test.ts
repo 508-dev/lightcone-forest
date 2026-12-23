@@ -242,7 +242,7 @@ function assertSafePage(path: string, response: Response, body: string, origin: 
         const value = element.getAttribute(attribute); if (value === null) continue;
         const target = new URL(value, origin + path);
         // Feed titles link to the feed's site; nothing else may leave the origin.
-        const siteLink = element.tagName === 'A' && element.closest('article.feed h3') && element.getAttribute('rel') === 'noreferrer';
+        const siteLink = element.tagName === 'A' && element.closest('table.table td[data-label="Source"]') && element.getAttribute('rel') === 'noreferrer';
         if (!siteLink) assert.equal(target.origin, origin, `${path}: ${element.tagName} ${attribute}=${value}`);
       }
     }
