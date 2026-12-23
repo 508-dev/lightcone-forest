@@ -35,6 +35,37 @@ const NAV: readonly NavItem[] = [
   { href: '/account', label: 'Account', match: /^\/(account|settings\/(export|account))(\/|$)/ },
 ];
 
+/** A second-level index of the pages inside one top-level destination. */
+export interface SubnavItem { href: string; label: string; current?: boolean }
+export function subnav(label: string, items: readonly SubnavItem[]): Html {
+  return html`<nav class="subnav" aria-label="${label}"><ul>${join(items.map(item =>
+    html`<li><a href="${item.href}"${item.current ? raw(' aria-current="page"') : raw('')}>${item.label}</a></li>`))}</ul></nav>`;
+}
+export function sourcesSubnav(current: 'sources' | 'social' | 'newsletters' | 'devices' | 'feed-reader'): Html {
+  return subnav('Sources', [
+    { href: '/sources', label: 'Feeds', current: current === 'sources' },
+    { href: '/sources/social', label: 'Social', current: current === 'social' },
+    { href: '/sources/newsletters', label: 'Newsletters', current: current === 'newsletters' },
+    { href: '/sources/devices', label: 'Devices', current: current === 'devices' },
+    { href: '/sources/feed-reader', label: 'Feed reader', current: current === 'feed-reader' },
+  ]);
+}
+export function settingsSubnav(session: Session, current: 'settings' | 'edition' | 'interests' | 'my-schedule' | 'usage' | 'models' | 'schedule' | 'instance', options: { readerSchedules?: boolean; usage?: boolean } = {}): Html {
+  const items: SubnavItem[] = [
+    { href: '/settings/edition', label: 'Edition', current: current === 'edition' },
+    { href: '/settings/interests', label: 'Interests', current: current === 'interests' },
+  ];
+  if (options.readerSchedules) items.push({ href: '/settings/my-schedule', label: 'My schedule', current: current === 'my-schedule' });
+  if (options.usage) items.push({ href: '/settings/usage', label: 'Usage', current: current === 'usage' });
+  if (session.isAdmin) items.push(
+    { href: '/settings/models', label: 'Models', current: current === 'models' },
+    { href: '/settings/schedule', label: 'Schedule', current: current === 'schedule' },
+    { href: '/settings/instance', label: 'Instance', current: current === 'instance' },
+    { href: '/admin', label: 'Console', current: false },
+  );
+  return subnav('Settings', items);
+}
+
 function nav(session: Session): Html {
   const path = requestPath.getStore() ?? '';
   const items = NAV.filter(item => !item.admin || session.isAdmin).map(item =>
@@ -52,8 +83,8 @@ export function page(title: string, body: Html, session?: Session, refresh = fal
   const own = layout === 'edition';
   const robots = searchIndexing.getStore() === true ? '' : '<meta name="robots" content="noindex, nofollow">';
   const path = requestPath.getStore() ?? '';
-  const back = session && /^\/settings\/(?!account(?:\/|$)|export(?:\/|$))/.test(path) ? html`<nav aria-label="Settings"><a href="/settings">All settings</a></nav>`
-    : session && /^(?:\/sources\/devices|\/devices|\/feed-reader)(\/|$)/.test(path) ? html`<nav aria-label="Sources"><a href="/sources">All sources</a></nav>` : html``;
+  const back = session && /^\/settings\/(?!account(?:\/|$)|export(?:\/|$))[^/]+\/.+/.test(path) ? html`<nav aria-label="Settings"><a href="/settings">All settings</a></nav>`
+    : session && /^(?:\/sources)?\/(?:devices|feed-reader)\/[^/]+\/revoke/.test(path) ? html`<nav aria-label="Sources"><a href="/sources">All sources</a></nav>` : html``;
   return html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark">${raw(robots)}<script type="module" src="/static/app.js"></script><meta name="viewport" content="width=device-width, initial-scale=1">${refresh?html`<noscript><meta http-equiv="refresh" content="5"></noscript>`:html``}<title>${title} · Lightcone Forest</title><link rel="stylesheet" href="${stylesheetHref}"></head><body><a class="skip" href="#main">Skip to content</a><div class="sheet"><header class="top${own ? ' top--bare' : ''}">${own ? html`` : html`<a class="brand" href="/today">${raw(LOGO)}<span>Lightcone Forest</span></a>`}${session ? nav(session) : html``}</header><p id="live-status" class="sr" role="status" aria-live="polite" aria-atomic="true"></p><main id="main" tabindex="-1"${layout === 'narrow' ? raw(' class="page--narrow"') : raw('')}>${own ? html`` : html`<h1 class="page-title">${title}</h1>`}${back}${body}</main><footer class="foot"><p>Your sources. Your edition.</p></footer></div></body></html>`.value;
 }
 

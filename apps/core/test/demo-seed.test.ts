@@ -241,8 +241,10 @@ describe('demo seed (#8)', () => {
         '/settings/edition',
         '/settings/interests',
         '/settings/my-schedule',
-        '/devices',
-        '/feed-reader',
+        '/sources/social',
+        '/sources/newsletters',
+        '/sources/devices',
+        '/sources/feed-reader',
         '/account',
       ]) {
         const res = await reader.request(path);
