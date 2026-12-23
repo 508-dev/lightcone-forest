@@ -26,6 +26,7 @@ import { BillingRunError } from '../../billing/state.ts';
 import { formatBillingDate } from '../../billing/settings.ts';
 import { flowProgress, stepIndex } from './onboarding-components.ts';
 import { firstRunSteps } from './first-run-steps.ts';
+import { hostedOnboardingSteps } from './hosted-onboarding-steps.ts';
 
 const labels: Record<StepName, string> = {
   hn: 'Fetch Hacker News',
@@ -399,10 +400,12 @@ interface FailedHeroOptions {
   hosted: boolean;
   disabled: Html;
   id?: string;
+  retryAction?: string;
 }
 
 function renderFailedHero(opts: FailedHeroOptions): Html {
   const { session, run, steps, zone, isAdmin, hosted, disabled, id } = opts;
+  const retryAction = opts.retryAction ?? '/runs';
   const failedStep = steps.find(s => s.status === 'failed');
   const failedPos = failedStep ? steps.indexOf(failedStep) + 1 : 0;
   const failedWeekday = formatDayWeekday(run.day);
@@ -424,7 +427,7 @@ function renderFailedHero(opts: FailedHeroOptions): Html {
     <p class="today-hero__teaser">${reason}</p>
     <p class="today-hero__safe">${safeParts.join(' ')}</p>
     <div class="actions">
-      <form data-swap="#main" method="post" action="/runs">
+      <form data-swap="#main" method="post" action="${retryAction}">
         ${hiddenCsrf(session)}
         <input type="hidden" name="day" value="${run.day}">
         <button class="btn btn--primary btn--big" ${disabled}>Try again</button>
@@ -438,8 +441,9 @@ function renderFailedHero(opts: FailedHeroOptions): Html {
   </section>`;
 }
 
-function renderStoppedHero(opts: { session: Session; run: Run; steps: Step[]; zone: string; isAdmin: boolean; disabled: Html; id?: string }): Html {
+function renderStoppedHero(opts: { session: Session; run: Run; steps: Step[]; zone: string; isAdmin: boolean; disabled: Html; id?: string; retryAction?: string }): Html {
   const { session, run, steps, zone, isAdmin, disabled, id } = opts;
+  const retryAction = opts.retryAction ?? '/runs';
   const weekday = formatDayWeekday(run.day);
   const longDay = formatDayLong(run.day);
   const times = formatRunTimes(run, zone, run.day);
@@ -449,7 +453,7 @@ function renderStoppedHero(opts: { session: Session; run: Run; steps: Step[]; zo
     <p class="today-hero__meta">${longDay}</p>
     <p class="today-hero__safe">You stopped this build before it finished. Stories already fetched are kept.</p>
     <div class="actions">
-      <form data-swap="#main" method="post" action="/runs">
+      <form data-swap="#main" method="post" action="${retryAction}">
         ${hiddenCsrf(session)}
         <input type="hidden" name="day" value="${run.day}">
         <button class="btn btn--primary btn--big" ${disabled}>Try again</button>
@@ -462,6 +466,43 @@ function renderStoppedHero(opts: { session: Session; run: Run; steps: Step[]; zo
   </section>`;
 }
 
+/** Calm state when a finished build found no stories for the day (e.g. one or two quiet sources). */
+export function renderEmptyBuildHero(opts: {
+  run: Run;
+  steps: Step[];
+  zone: string;
+  isAdmin: boolean;
+  sourceCount?: number;
+  addPackHref?: string;
+  hasPacks?: boolean;
+  id?: string;
+}): Html {
+  const { run, steps, zone, isAdmin, id } = opts;
+  const weekday = formatDayWeekday(run.day);
+  const longDay = formatDayLong(run.day);
+  const times = formatRunTimes(run, zone, run.day);
+  const count = opts.sourceCount ?? 0;
+  const sourcePhrase = count === 1 ? 'your source' : count > 1 ? `your ${count} sources` : 'your sources';
+  const hasPacks = opts.hasPacks !== false;
+  const ctaHref = opts.addPackHref ?? (hasPacks ? '/sources#starter-packs' : '/sources');
+  const ctaLabel = hasPacks ? 'Add a starter pack' : 'Add more sources';
+  return html`<section class="today-hero today-hero--empty"${id ? html` id="${id}" tabindex="-1"` : html``} aria-labelledby="empty-build-heading">
+    <div class="today-hero__status" data-result><span class="badge badge--wait">No stories yet</span></div>
+    <h2 id="empty-build-heading">No stories from ${sourcePhrase} for ${weekday}</h2>
+    <p class="today-hero__meta">${longDay}</p>
+    <p class="today-hero__teaser">The build finished, but ${sourcePhrase} didn’t publish any ready stories for ${longDay}. ${hasPacks ? 'Add a starter pack to bring in active feeds right away.' : 'Add a few active feeds under Sources and try again.'}</p>
+    <div class="actions">
+      <a class="btn btn--primary btn--big" href="${ctaHref}">${ctaLabel}</a>
+      <a class="btn btn--text" href="/sources">Review your sources</a>
+    </div>
+    <details class="disclosure">
+      <summary>Build log</summary>
+      ${times.value ? html`<p class="run-log__meta">${times}</p>` : html``}
+      ${stepListHtml(steps, isAdmin, true)}
+    </details>
+  </section>`;
+}
+
 export interface RunSectionOptions {
   canConfigureModels?: boolean;
   hosted?: boolean;
@@ -470,6 +511,11 @@ export interface RunSectionOptions {
   schedule?: Awaited<ReturnType<UiContext['actions']['scheduleFor']>>;
   disabled?: Html;
   pollFinishUrl?: string;
+  landOnEdition?: boolean;
+  retryAction?: string;
+  sourceCount?: number;
+  addPackHref?: string;
+  hasPacks?: boolean;
   compactLog?: boolean;
 }
 
@@ -508,7 +554,7 @@ export function runSection(
       : calendarDayInZone(run.started_at, zone) === run.day
       ? html` · Started ${formatClock(run.started_at, zone)}`
       : html` · Started ${formatEditorialTime(run.started_at, zone)}`;
-    return html`<section class="today-hero today-hero--running" id="run-progress" tabindex="-1" aria-labelledby="run-heading" data-poll="/runs/${run.id}/progress"${opts.pollFinishUrl ? html` data-poll-finish="${opts.pollFinishUrl}"` : html``}>
+    return html`<section class="today-hero today-hero--running" id="run-progress" tabindex="-1" aria-labelledby="run-heading" data-poll="/runs/${run.id}/progress"${opts.pollFinishUrl ? html` data-poll-finish="${opts.pollFinishUrl}"` : html``}${opts.landOnEdition ? html` data-poll-land="edition"` : html``}>
       <div class="today-hero__status" data-result><span class="badge badge--run">${statusLabel}</span></div>
       <h2 id="run-heading">Building ${dayWeekday}’s edition</h2>
       <p class="today-hero__meta">${dayLong}${startedText}</p>
@@ -524,10 +570,10 @@ export function runSection(
   // Standalone finished fragment (/runs/:id/progress or JS fallback): render the full finished hero with primary CTA.
   if (!opts.compactLog) {
     if (run.status === 'failed') {
-      return renderFailedHero({ session, run, steps, zone, isAdmin: canConfigureModels, hosted, disabled, id: 'run-progress' });
+      return renderFailedHero({ session, run, steps, zone, isAdmin: canConfigureModels, hosted, disabled, id: 'run-progress', retryAction: opts.retryAction });
     }
     if (run.status === 'cancelled') {
-      return renderStoppedHero({ session, run, steps, zone, isAdmin: canConfigureModels, disabled, id: 'run-progress' });
+      return renderStoppedHero({ session, run, steps, zone, isAdmin: canConfigureModels, disabled, id: 'run-progress', retryAction: opts.retryAction });
     }
     if (run.status === 'done' && edition) {
       return renderEditionHero({
@@ -539,6 +585,18 @@ export function runSection(
         schedule: opts.schedule ?? null,
         zone,
         disabled,
+        id: 'run-progress',
+      });
+    }
+    if (run.status === 'done' && !edition && run.requested_steps.includes('build')) {
+      return renderEmptyBuildHero({
+        run,
+        steps,
+        zone,
+        isAdmin: canConfigureModels,
+        sourceCount: opts.sourceCount,
+        addPackHref: opts.addPackHref,
+        hasPacks: opts.hasPacks,
         id: 'run-progress',
       });
     }
@@ -721,9 +779,10 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       };
     });
 
-    const [isAdmin, hosted, social, mailbox, forwarded, health, models, notice, schedule, usage, packs, readerSchedules, billing] = await Promise.all([
+    const [isAdmin, hosted, quotasOn, social, mailbox, forwarded, health, models, notice, schedule, usage, packs, readerSchedules, billing] = await Promise.all([
       ctx.actions.isAdmin(session),
       ctx.actions.isHosted(session),
+      ctx.actions.quotasOn(session),
       ctx.actions.socialList(session),
       ctx.actions.mailboxInfo(session),
       ctx.actions.hasForwarding(session),
@@ -769,6 +828,7 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const hasNewsletters = Boolean(mailbox) || forwarded;
     const hasSources = data.sources.length > 0 || hasSocial || hasNewsletters;
     const packsPointer = rssCount === 0 && packs.length > 0;
+    const hostedReader = !isAdmin && quotasOn;
 
     // A failed or stopped run leads the page when it is the most recent event (or explicitly requested via ?run=).
     const failedLeads = !active && data.run?.status === 'failed'
@@ -819,6 +879,18 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       });
       secondary = html`${makeAnotherDisclosure({ session, zone, day, now, disabled, schedule, enabled, isAdmin, readerSchedules, hasUsage: Boolean(usage) })}
         ${data.run ? buildLogDisclosure(session, data.run, data.steps, data.runEdition, zone, isAdmin) : html``}`;
+    } else if (hasSources && data.run?.status === 'done' && data.run.requested_steps.includes('build') && !data.runEdition) {
+      // STATE: EMPTY BUILD (finished run found no stories for the day)
+      const sourceCount = rssCount + (hasHn ? 1 : 0) + (hasNewsletters ? 1 : 0) + (hasSocial ? 1 : 0);
+      hero = renderEmptyBuildHero({
+        run: data.run,
+        steps: data.steps,
+        zone,
+        isAdmin,
+        sourceCount,
+        hasPacks: packs.length > 0,
+      });
+      secondary = html`${makeAnotherDisclosure({ session, zone, day, now, disabled, schedule, enabled, isAdmin, readerSchedules, hasUsage: Boolean(usage), summaryTitle: 'Make another edition' })}`;
     } else if (hasSources) {
       // STATE: NEVER RUN (WITH SOURCES)
       const sourceBits: string[] = [];
@@ -837,33 +909,38 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           ${needsModels
             ? html`<a class="btn btn--primary btn--big" href="/settings/models">Open model settings</a>
                 <a class="btn" href="/start/sources">Adjust sources</a>`
+            : hostedReader
+            ? html`<a class="btn btn--primary btn--big" href="/start">Make your first edition</a>
+                <a class="btn" href="/start/sources">Adjust sources</a>`
             : html`<form data-swap="#main" method="post" action="/runs">
                 ${hiddenCsrf(session)}
                 <input type="hidden" name="day" value="${yesterday}">
                 <button class="btn btn--primary btn--big" ${disabled}>Make your first edition</button>
               </form>
               <a class="btn" href="/start/sources">Adjust sources</a>`}
-          ${isAdmin || readerSchedules ? html`<a class="btn btn--text" href="/start/schedule">Set schedule</a>` : html``}
+          ${isAdmin || readerSchedules ? html`<a class="btn btn--text" href="${hostedReader ? '/start/timezone' : '/start/schedule'}">Set schedule</a>` : html``}
         </div>
         ${packsPointer ? html`<p class="small muted" id="starter-packs-empty">No feeds yet. <a href="/sources#starter-packs">Choose a starter pack</a> to add a set of feeds in one click.</p>` : html``}
       </section>`;
       secondary = html`${makeAnotherDisclosure({ session, zone, day, now, disabled, schedule, enabled, isAdmin, readerSchedules, hasUsage: Boolean(usage), summaryTitle: 'Make another edition' })}
         ${data.run ? buildLogDisclosure(session, data.run, data.steps, data.runEdition, zone, isAdmin) : html``}`;
     } else {
-      // STATE: NEVER RUN (WITHOUT SOURCES) — guided first run leads the page
-      const steps = firstRunSteps({
-        isAdmin,
-        canSchedule: readerSchedules,
-        modelsReady,
-        hasSources: false,
-        scheduleSet: Boolean(schedule?.enabled),
-        hasEdition: false,
-      });
+      // STATE: NEVER RUN (WITHOUT SOURCES) — guided onboarding leads the page
+      const steps = hostedReader
+        ? hostedOnboardingSteps({ hasSources: false, timezoneSet: false, extrasDone: false, hasEdition: false })
+        : firstRunSteps({
+            isAdmin,
+            canSchedule: readerSchedules,
+            modelsReady,
+            hasSources: false,
+            scheduleSet: Boolean(schedule?.enabled),
+            hasEdition: false,
+          });
       const currentStepId = isAdmin && !modelsReady ? 'models' : 'sources';
       const idx = stepIndex(steps, currentStepId);
       hero = html`<section class="today-hero today-hero--onboarding" aria-labelledby="first-run-h">
         <p class="kicker">Step ${idx + 1} of ${steps.length}</p>
-        ${flowProgress(steps, idx, 'First-run progress')}
+        ${flowProgress(steps, idx, hostedReader ? 'Onboarding progress' : 'First-run progress')}
         <h2 id="first-run-h">${currentStepId === 'models' ? 'Finish setting up your instance' : 'Choose what goes into your edition'}</h2>
         <p class="today-hero__teaser">${currentStepId === 'models'
           ? 'Connect your language and embedding models, pick a few sources, and build your first daily edition.'
