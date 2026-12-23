@@ -3,7 +3,7 @@ import { FEATURE_ENV, FEATURE_KEYS, type Features } from '../../instance/feature
 import { PREFETCH_ENV, PREFETCH_LIMITS, validatePrefetchSettings, type PrefetchSettings } from '../../prefetch/settings.ts';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
 import { fieldError, html, invalid, join, notices, page, settingsSubnav } from './html.ts';
-import { localTime } from './time.ts';
+import { localTimeShort } from './time.ts';
 import { ExportImportError, MAX_IMPORT_ZIP_BYTES } from '../../account/import.ts';
 import { UiForbidden } from './system-actions.ts';
 import { LIMIT_KEYS, LIMIT_LABELS } from '../../quotas.ts';
@@ -78,7 +78,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <p>When on, a background job polls shared feeds on their own schedule and enriches shared items as they arrive, using model slots and request budgets below. Personal sources and items are never handled here.</p>
         <p><strong>${prefetch.enabled ? 'On' : 'Off'}</strong>${prefetch.enabled ? '' : ' (turn it on under the feature setting above)'}</p>
         <ul>
-          <li>Last ran: ${localTime(prefetch.state?.lastRunAt ?? null, 'UTC')}${prefetch.state ? ` — ${outcomeLabels[prefetch.state.lastOutcome] ?? prefetch.state.lastOutcome}` : ''}</li>
+          <li>Last ran: ${localTimeShort(prefetch.state?.lastRunAt ?? null, 'UTC')}${prefetch.state ? ` — ${outcomeLabels[prefetch.state.lastOutcome] ?? prefetch.state.lastOutcome}` : ''}</li>
           <li>Shared items waiting: ${prefetch.waiting}</li>
           <li>Recent model requests (last minute): chat ${prefetch.rate.chat} (budget ${prefetch.values.chatRpm}/min), embedding ${prefetch.rate.embedding} (budget ${prefetch.values.embeddingRpm}/min)</li>
         </ul>
@@ -182,7 +182,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <tbody>${join(mail.counts.map(row => html`<tr><th scope="row">${row.kind}</th><td data-label="Status">${row.status}</td><td class="num" data-label="Count">${row.count}</td></tr>`))}</tbody></table>`
           : html`<div class="notice"><p>No mail has been sent yet. Set up mail below, then test it.</p><p class="actions"><a class="btn btn--text btn--sm" href="#mail">Set up mail</a></p></div>`}
       </section>
-      <section class="section"><h2>Recent changes</h2>${view.history.length ? html`<ul class="manage-list">${join(view.history.map(change => html`<li class="manage-row"><div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${change.key}</span></div><div class="manage-row__value"><span>${localTime(change.created_at, 'UTC')}</span><span>${change.key === 'mail.smtp.username' ? html`changed` : html`${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}`}</span></div></div></li>`))}</ul>` : html`<div class="notice"><p>No instance settings have changed yet.</p><p class="actions"><a class="btn btn--text btn--sm" href="#instance-settings">Change a setting</a></p></div>`}</section>
+      <section class="section"><h2>Recent changes</h2>${view.history.length ? html`<ul class="manage-list">${join(view.history.map(change => html`<li class="manage-row"><div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${change.key}</span></div><div class="manage-row__value"><span>${localTimeShort(change.created_at, 'UTC')}</span><span>${change.key === 'mail.smtp.username' ? html`changed` : html`${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}`}</span></div></div></li>`))}</ul>` : html`<div class="notice"><p>No instance settings have changed yet.</p><p class="actions"><a class="btn btn--text btn--sm" href="#instance-settings">Change a setting</a></p></div>`}</section>
       ${view.values.quotas ? html`<section class="section" id="plans"><h2>Quota plans</h2>
         <p>Read-only. Manage plans and assignments with <code>pnpm lf plans</code>; each workspace counts only, with no reader content here.</p>
         ${view.plans.length ? html`<table class="table"><caption>Plans and workspaces using them</caption>

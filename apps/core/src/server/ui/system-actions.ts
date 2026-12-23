@@ -32,6 +32,7 @@ import { pollSource } from '../../feeds/poll.ts';
 import { discoverFeeds } from '../../feeds/discover.ts';
 import type { SsrfDeps } from '../../enrich/ssrf.ts';
 import { buildEditionForWorkspace } from '../../edition/build.ts';
+import { momentInWords } from '../../edition/day.ts';
 import { describeModels, dismissNotice, ModelSettingsError, modelNotice, resetEndpoint, resolveEnrichConfig, saveEndpoint, validBaseUrl, type Endpoint, type EndpointInput } from '../../models/settings.ts';
 import { priceHistory, usageTotals } from '../../models/usage.ts';
 import { checkChat, checkEmbedding } from '../../models/check.ts';
@@ -662,7 +663,7 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       const result = await pollSource(systemDb,{id:claim.id,config:{...claim.config,nextPollAt:undefined,dead:false}},deps);
       if (result.deferred) {
         await sql`update source set ui_last_fetch_at=null where id=${claim.id}`.execute(systemDb);
-        return `Fetch deferred: ${result.deferred.reason}. Next try ${result.deferred.until}.`;
+        return `Fetch deferred: ${result.deferred.reason}. Next try ${momentInWords(result.deferred.until, 'UTC')}.`;
       }
       return result.error ? `The fetch failed: ${result.error}. Check the address or try again later.` :
         `Fetch complete: ${result.accepted} new items, ${result.updated} updated.`;

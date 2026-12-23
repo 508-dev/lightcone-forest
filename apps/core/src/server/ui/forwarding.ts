@@ -2,9 +2,9 @@ import type { Context, Hono } from 'hono';
 import type { Session } from '../../login-auth.ts';
 import type { RecentMessage } from '../../forwarding/messages.ts';
 import { MESSAGE_RETENTION_DAYS } from '../../forwarding/messages.ts';
-import { html, join, page, type Html } from './html.ts';
+import { escape, html, join, page, raw, type Html } from './html.ts';
 import { hiddenCsrf, type UiEnv, type UiContext } from './context.ts';
-import { localTime } from './time.ts';
+import { localTimeShort } from './time.ts';
 
 export interface ForwardingView {
   /** The full address, or null before one is made. */
@@ -62,7 +62,7 @@ function messageList(messages: RecentMessage[], zone: string): Html {
   return html`<ul class="manage-list forwarding-messages">
     ${join(messages.map(m => html`<li class="manage-row"><div class="manage-row__main">
       <div class="manage-row__title"><span class="manage-row__name">${m.subject || '(no subject)'}</span></div>
-      <div class="manage-row__value"><span>From ${m.sender || 'Unknown'}</span><span>Received ${localTime(m.receivedAt, zone)}</span></div>
+      <div class="manage-row__value"><span>From ${m.sender || 'Unknown'}</span><span>Received ${localTimeShort(m.receivedAt, zone)}</span></div>
     </div></li>`))}</ul>
     ${join(messages.filter(m => m.confirmationText).map(m => html`<details class="disclosure" open><summary>Forwarding confirmation: ${m.subject || '(no subject)'}</summary>
       <p>This message came from ${m.sender || 'an unknown sender'}. Find the code or link in it and use it in your mail service. Nothing in it is opened for you; copy any link yourself if you trust it.</p>
@@ -70,12 +70,12 @@ function messageList(messages: RecentMessage[], zone: string): Html {
 }
 
 /** The forwarding block of the Newsletters page. Shown only when the instance has an inbound domain. */
-export function forwardingBlock(view: ForwardingView, session: Session, zone: string): Html {
-  return html`<div id="forwarding"><h3>Forward newsletters to a private address</h3>
+export function forwardingBlock(view: ForwardingView, session: Session, zone: string, notice?: Html): Html {
+  return html`<div id="forwarding"><h3>Forward newsletters to a private address</h3>${notice ?? html``}
     <p>This needs no mailbox password. You get a private address, and a filter in your own mail forwards newsletters to it. They appear in your next edition like any other newsletter.</p>
     ${view.address === null ? html`
     <div class="actions"><form data-swap="#main" method="post" action="/newsletters/forwarding/create">${hiddenCsrf(session)}<button class="btn btn--primary">Create a forwarding address</button></form></div>` : html`
-    <dl class="kv"><div><dt>Your forwarding address</dt><dd><code id="forwarding-address">${view.address}</code> <button class="btn btn--text btn--sm" type="button" data-copy="#forwarding-address" data-copy-announce="Forwarding address copied." aria-label="Copy forwarding address" hidden>Copy</button></dd></div></dl>
+    <dl class="kv"><div><dt>Your forwarding address</dt><dd><code id="forwarding-address">${raw(escape(view.address).replace(/([@.+])/g, '$1<wbr>'))}</code> <button class="btn btn--text btn--sm" type="button" data-copy="#forwarding-address" data-copy-announce="Forwarding address copied." aria-label="Copy forwarding address" hidden>Copy</button></dd></div></dl>
     <p class="small muted">Anyone who has this address can send mail into your workspace, so keep it private. If it leaks, make a new one.</p>
     <div class="actions">
     <a class="btn btn--text btn--sm" href="/newsletters/forwarding/rotate" data-confirm>Make a new address</a>
@@ -89,11 +89,11 @@ export function forwardingBlock(view: ForwardingView, session: Session, zone: st
 }
 
 export function forwardingRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
+  const off = 'Forwarding is not set up on this instance.';
   const back = async (c: Context<UiEnv>, message: string) => {
-    await ctx.auth.flash(c.get('session'), { message });
+    await ctx.auth.flash(c.get('session'), { message, ...(message === off ? {} : { section: 'forwarding' }) });
     return c.redirect('/sources/newsletters#forwarding', 303);
   };
-  const off = 'Forwarding is not set up on this instance.';
   // The two actions that cannot be taken back ask first, on a page of their own (a dialog when scripts run).
   const confirmPage = (c: Context<UiEnv>, view: ForwardingView, title: string, consequence: Html, action: string, danger: string, keep: string) =>
     c.html(page(title, html`<div class="confirm">

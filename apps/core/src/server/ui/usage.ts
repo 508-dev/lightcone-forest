@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import { localTime } from './time.ts';
+import { dayInWords } from '../../edition/day.ts';
 import type { UiContext, UiEnv } from './context.ts';
 import { html, join, notices, page, settingsSubnav } from './html.ts';
 import { UiNotFound } from './system-actions.ts';
@@ -21,7 +22,7 @@ export function usageRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     });
     const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
     return c.html(page('Usage', html`${settingsSubnav(session, 'usage', { readerSchedules, usage: true })}${notices(flash)}
-      <p>Your workspace is on the <strong>${view.plan}</strong> plan. Today is ${view.day} in ${view.timezone}.
+      <p>Your workspace is on the <strong>${view.plan}</strong> plan. Today is ${dayInWords(view.day)} in ${view.timezone}.
         Daily limits reset ${localTime(view.dayEnd, view.timezone)}.</p>
       <h2 class="section-title">Plan limits and usage</h2>
       ${rows.length ? html`<ul class="manage-list" id="usage">${join(rows)}</ul>` : html`<div class="notice"><p>No plan limits to show yet. Limits appear once a plan is assigned.</p><p class="actions"><a class="btn btn--text btn--sm" href="/today">Go to Today</a></p></div>`}

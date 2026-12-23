@@ -1,4 +1,4 @@
-import { localTime } from './time.ts';
+import { localTimeShort } from './time.ts';
 import type { Hono } from 'hono';
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../../db/types.ts';
@@ -46,7 +46,7 @@ function sourceTitle(row: SourceRow): Html {
 }
 /** A feed's health in plain words: last success, failures in a row, the last error and the next retry. */
 export function feedHealth(config: FeedConfig, timezone: string): Html {
-  const when = (value?: string) => localTime(value ?? null, timezone);
+  const when = (value?: string) => localTimeShort(value ?? null, timezone);
   const failures = config.consecutiveErrors ?? 0;
   const success = config.lastSuccessAt ? when(config.lastSuccessAt) : html`not recorded yet`;
   let hostStatus: ReturnType<typeof hostRefusal> = null;
@@ -92,7 +92,7 @@ function feedRow(row: SourceRow, session: Session, timezone: string, folders: st
     <div class="manage-row__value"><span>${row.scope==='personal'?'Personal':'Shared'}</span><span>${row.items} ${row.platform==='reddit'?'posts captured':'items'} in the last 7 days</span>${reason}${row.kind==='rss' ? html`` : html`<span>Read-only source</span>`}</div></div>
     <div class="manage-row__actions">${action}</div>
     <details class="manage-row__more" ${errors?.[moveId]?html`open`:html``}><summary aria-label="Details: ${title}">Details</summary>
-      ${row.kind==='rss' ? html`<p><code class="mono">${maskFeedUrl(config.url)}</code></p>${feedHealth(config, timezone)}` : html`<p>Read-only source; managed by its bridge.</p>${['reddit','email'].includes(row.platform)?html`<p>Last received: ${localTime(row.last_capture, timezone)}${row.last_device?html` · Device: ${row.last_device}`:html``}</p>`:html``}`}
+      ${row.kind==='rss' ? html`<p><code class="mono">${maskFeedUrl(config.url)}</code></p>${feedHealth(config, timezone)}` : html`<p>Read-only source; managed by its bridge.</p>${['reddit','email'].includes(row.platform)?html`<p>Last received: ${localTimeShort(row.last_capture, timezone)}${row.last_device?html` · Device: ${row.last_device}`:html``}</p>`:html``}`}
       ${editable ? row.ended_at ? html`` : html`${!failing ? fetchForm : html``}<div class="actions"><a class="btn btn--danger btn--sm" aria-label="Unsubscribe ${config.title || 'feed'}" data-confirm href="/sources/${row.id}/unsubscribe">Unsubscribe</a></div>
       <form data-swap="#main" method="post" action="/sources/${row.id}/move">${hiddenCsrf(session)}${folderInput(moveId,row.folder ?? '',folders,errors)}<button class="btn btn--sm">Move feed</button></form>` : html``}</details></li>`;
 }
@@ -139,7 +139,7 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       ${rows.some(r=>r.platform==='reddit')?html`<section class="section"><h2>Reddit</h2>${feedList(rows.filter(r=>r.platform==='reddit'))}</section>`:html``}
       ${rows.some(r=>r.kind==='rss'&&r.ended_at)?html`<section class="section"><h2>Unsubscribed</h2>${feedList(rows.filter(r=>r.kind==='rss'&&r.ended_at))}</section>`:html``}
       <section class="section source-add-more" id="add-more" aria-labelledby="add-more-heading"><h2 id="add-more-heading">Add more sources</h2>
-        ${packs.length ? html`<section class="source-packs" id="starter-packs" aria-labelledby="starter-packs-heading"><h3 id="starter-packs-heading">Starter packs</h3><details class="disclosure" ${flash.message && /starter pack|Tech news|Science|Open source|AI policy|Climate|Cybersecurity|World news/i.test(flash.message) && /feeds (to|from)|Removed|Added/i.test(flash.message) ? html`open` : html``}><summary>Browse starter packs</summary>
+        ${packs.length ? html`<section class="source-packs" id="starter-packs" aria-labelledby="starter-packs-heading"><h3 id="starter-packs-heading">Starter packs</h3>${notices(flash, 'starter-packs')}<details class="disclosure" ${flash.message && /starter pack|Tech news|Science|Open source|AI policy|Climate|Cybersecurity|World news/i.test(flash.message) && /feeds (to|from)|Removed|Added/i.test(flash.message) ? html`open` : html``}><summary>Browse starter packs</summary>
           <p>Add a set of good feeds in one click. Each pack subscribes its public feeds in folders, and shared sources are reused.</p>
           ${join(packs.map(pack => html`<article class="manage-row__more-item stack"><h4>${pack.name}</h4>
             <p>${pack.description}</p>
@@ -310,13 +310,13 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
   app.post('/sources/packs/:id/add', async c => {
     const session = c.get('session');
     const result = await ctx.actions.addPack(session, c.req.param('id'));
-    await ctx.auth.flash(session, { message: packAddMessage(result.packName, result) });
+    await ctx.auth.flash(session, { message: packAddMessage(result.packName, result), section: 'starter-packs' });
     return c.redirect('/sources#starter-packs', 303);
   });
   app.post('/sources/packs/:id/remove', async c => {
     const session = c.get('session');
     const result = await ctx.actions.removePack(session, c.req.param('id'));
-    await ctx.auth.flash(session, { message: packRemoveMessage(result.packName, result) });
+    await ctx.auth.flash(session, { message: packRemoveMessage(result.packName, result), section: 'starter-packs' });
     return c.redirect('/sources#starter-packs', 303);
   });
 }

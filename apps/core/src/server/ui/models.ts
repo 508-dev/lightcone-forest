@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
 import { html, join, page, notices, invalid, fieldError, settingsSubnav, type Html } from './html.ts';
-import { localTime } from './time.ts';
+import { localTime, localTimeShort } from './time.ts';
 import { envNames, ModelSettingsError, PRESETS, type Endpoint, type FieldView, type ValueSource } from '../../models/settings.ts';
 import { REEMBED_DAYS } from '../../models/reembed.ts';
 import { labels } from './settings.ts';
@@ -43,7 +43,7 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       const templateValue = template ? values['embedding-query_template'] ?? template.queryTemplate.value : '';
       const templateMode = values['embedding-template_mode'] ?? (templateValue ? 'template' : 'none');
       return html`<form class="manage-form" method="post" action="/settings/models" id="${endpoint}">${hiddenCsrf(session)}
-        <input type="hidden" name="endpoint" value="${endpoint}">
+        <input type="hidden" name="endpoint" value="${endpoint}">${notices(flash, endpoint)}
         <fieldset><legend>${ENDPOINT_LABEL[endpoint]}</legend>
         <p>${endpoint === 'chat'
           ? 'Writes the summaries and answers yes/no questions. Any server with an OpenAI-compatible chat completions API.'
@@ -108,7 +108,7 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <p>These settings apply to the whole server, for every workspace. Environment variables are the defaults; values saved here
         override them. <code>docs/models.md</code> in the repository covers hosted and local set-ups.</p>
       ${view.notice ? html`<section class="notice" aria-labelledby="model-notice"><h2 id="model-notice">The embedding model changed</h2>
-        <p>On ${localTime(new Date(view.notice.at), tz)} (UTC), from <code>${view.notice.from}</code> to <code>${view.notice.to}</code>.
+        <p>On ${localTime(new Date(view.notice.at), tz)}, from <code>${view.notice.from}</code> to <code>${view.notice.to}</code>.
           ${view.notice.reset.length ? html`Similarity thresholds that had been changed went back to their defaults in ${view.notice.reset.length} workspace${view.notice.reset.length === 1 ? '' : 's'}: ${join([...new Set(view.notice.reset.flatMap((r) => r.keys))].map((k, i) => html`${i ? ', ' : ''}${labels[k] ?? k}`))}.` : html`No threshold had been changed, so none was reset.`}</p>
         <form method="post" action="/settings/models/dismiss">${hiddenCsrf(session)}<button class="btn btn--text btn--sm">Dismiss</button></form></section>` : html``}
       ${endpointForm('chat')}
@@ -125,9 +125,9 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           }))}</tbody></table>` : html`<div class="notice"><p>No model calls in the last ${days} days. Choose a model and make an edition to see calls here.</p><p class="actions"><a class="btn btn--text btn--sm" href="#chat">Set up a model</a></p></div>`}`;
         }))}
       </section>
-      <section class="section"><h2>Recent price changes</h2>${view.priceHistory.length ? html`<ul class="manage-list">${join(view.priceHistory.map(change => html`<li class="manage-row"><div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${change.key}</span></div><div class="manage-row__value"><span>${localTime(new Date(change.created_at), tz)}</span><span>${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}</span></div></div></li>`))}</ul>` : html`<div class="notice"><p>No price changes yet. Set a price for a model to record its cost per million tokens.</p><p class="actions"><a class="btn btn--text btn--sm" href="#chat">Set a price</a></p></div>`}</section>
+      <section class="section"><h2>Recent price changes</h2>${view.priceHistory.length ? html`<ul class="manage-list">${join(view.priceHistory.map(change => html`<li class="manage-row"><div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${change.key}</span></div><div class="manage-row__value"><span>${localTimeShort(new Date(change.created_at), tz)}</span><span>${JSON.stringify(change.old_value)} → ${JSON.stringify(change.new_value)}</span></div></div></li>`))}</ul>` : html`<div class="notice"><p>No price changes yet. Set a price for a model to record its cost per million tokens.</p><p class="actions"><a class="btn btn--text btn--sm" href="#chat">Set a price</a></p></div>`}</section>
       <section class="section" aria-labelledby="reembed" id="reembed-section" tabindex="-1" ${active ? html`data-poll="/settings/models"` : html``}>
-        <h2 id="reembed">Re-embed recent items</h2>
+        <h2 id="reembed">Re-embed recent items</h2>${notices(flash, 'reembed')}
         <p>Vectors from different embedding models are never compared. After a model change, stories and posts embedded with the old
           model lack the meaning signals (preferences, grouping, social matching) until they are re-embedded. This job re-embeds the last
           ${REEMBED_DAYS} days, plus your likes, interests and mutes, with the current model. It runs only when you start it.</p>
@@ -163,18 +163,18 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const back = c.redirect(`/settings/models#${endpoint}`, 303);
     if (action === 'test') {
       const result = await ctx.actions.checkModel(session, endpoint, { baseUrl, model, apiKey });
-      await ctx.auth.flash(session, result.ok ? { message: `${ENDPOINT_LABEL[endpoint]}: ${result.message}`, values }
-        : { message: `${ENDPOINT_LABEL[endpoint]}: ${result.message}`, errors: { [`${endpoint}-${result.kind === 'model' ? 'model' : result.kind === 'unauthorized' ? 'api_key' : 'base_url'}`]: result.message }, values });
+      await ctx.auth.flash(session, result.ok ? { message: `${ENDPOINT_LABEL[endpoint]}: ${result.message}`, values, section: endpoint }
+        : { message: `${ENDPOINT_LABEL[endpoint]}: ${result.message}`, errors: { [`${endpoint}-${result.kind === 'model' ? 'model' : result.kind === 'unauthorized' ? 'api_key' : 'base_url'}`]: result.message }, values, section: endpoint });
       return back;
     }
     if (action === 'reset') {
       const result = await ctx.actions.resetModels(session, endpoint);
-      await ctx.auth.flash(session, { message: `${ENDPOINT_LABEL[endpoint]}: the environment's values apply again.${changedText(result.embeddingModelChanged)}` });
+      await ctx.auth.flash(session, { message: `${ENDPOINT_LABEL[endpoint]}: the environment's values apply again.${changedText(result.embeddingModelChanged)}`, section: endpoint });
       return back;
     }
     try {
       const result = await ctx.actions.saveModels(session, endpoint, { baseUrl, model, apiKey, clearKey: formText(form, 'clear_key') === '1', queryTemplate: template, inputPrice, outputPrice, confirmPrices: formText(form, 'confirm_prices') === '1' });
-      await ctx.auth.flash(session, { message: `${ENDPOINT_LABEL[endpoint]} saved.${changedText(result.embeddingModelChanged)}` });
+      await ctx.auth.flash(session, { message: `${ENDPOINT_LABEL[endpoint]} saved.${changedText(result.embeddingModelChanged)}`, section: endpoint });
     } catch (error) {
       if (!(error instanceof ModelSettingsError)) throw error;
       const field = error.field === 'baseUrl' ? 'base_url' : error.field === 'apiKey' ? 'api_key' : error.field === 'queryTemplate' ? 'query_template' : error.field === 'input_price' || error.field === 'output_price' ? error.field : 'model';
@@ -187,10 +187,10 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const session = c.get('session');
     try {
       await ctx.actions.reembed(session);
-      await ctx.auth.flash(session, { message: 'Re-embedding started. This page shows its progress.' });
+      await ctx.auth.flash(session, { message: 'Re-embedding started. This page shows its progress.', section: 'reembed' });
     } catch (error) {
-      if (error instanceof Error && error.message === 'No embedding model') await ctx.auth.flash(session, { message: 'Set an embedding model first.' });
-      else if (error instanceof Error && error.message === 'Jobs unavailable') await ctx.auth.flash(session, { message: 'Jobs are off on this server, so nothing can run. See Today.' });
+      if (error instanceof Error && error.message === 'No embedding model') await ctx.auth.flash(session, { message: 'Set an embedding model first.', section: 'reembed' });
+      else if (error instanceof Error && error.message === 'Jobs unavailable') await ctx.auth.flash(session, { message: 'Jobs are off on this server, so nothing can run. See Today.', section: 'reembed' });
       else throw error;
     }
     return c.redirect('/settings/models#reembed', 303);
