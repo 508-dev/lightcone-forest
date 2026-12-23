@@ -157,3 +157,13 @@ if (current && current.closest('.nav').scrollWidth > current.closest('.nav').cli
   const nav = current.closest('.nav');
   nav.scrollLeft = current.offsetLeft - (nav.clientWidth - current.offsetWidth) / 2;
 }
+
+// A link to a story or to a "Why?" entry may land inside a closed disclosure ("5 more in Science"). Open it and its parents.
+function openTargetEntry() {
+  const el = location.hash.length > 1 ? document.getElementById(decodeURIComponent(location.hash.slice(1))) : null;
+  if (!el) return;
+  if (el.matches('details.entry')) el.open = true;
+  for (let parent = el.parentElement?.closest('details'); parent; parent = parent.parentElement?.closest('details')) parent.open = true;
+}
+addEventListener('hashchange', openTargetEntry);
+openTargetEntry();

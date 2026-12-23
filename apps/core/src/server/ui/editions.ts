@@ -1,10 +1,13 @@
 import { localTime, workspaceZone } from './time.ts';
+import { dayInWords, shortDayInWords, editionName } from '../../edition/day.ts';
+import { EDITION_MARKUP, WHY_INDEX_MARKER } from '../../edition/render.ts';
+import { whyDisclosure, whyEntry, whyLink, type WhyContext, type WhyStory } from './edition-why.ts';
 import type { Hono } from 'hono';
 import { sql } from 'kysely';
 import type { Session } from '../../login-auth.ts';
 import { withUserScope } from '../../db/scope.ts';
 import { type UiEnv, type UiContext, formText, hiddenCsrf } from './context.ts';
-import { html, join, raw, page, notices } from './html.ts';
+import { html, join, raw, page, notices, LOGO } from './html.ts';
 import { UiNotFound } from './system-actions.ts';
 import { leftOutRoutes } from './left-out.ts';
 interface StoryTrace {
@@ -32,7 +35,7 @@ interface GroupTrace {key:string;sources:number;members:GroupMember[]}
 interface GroupingTrace {settings?:Record<string,number>;widelyCovered?:number;errors?:string[];
   stats?:{items:number;atoms:number;vectors:number;centred:boolean;groups:number;grouped:number;ms:number;pairs:Record<string,number>};
   questions?:Array<{a:string;b:string;titleA?:string;titleB?:string;similarity:number;answer:boolean|null;cached:boolean}>}
-interface EditionRow {id:string;period:string;title:string;html:string;updated_at:Date;trace:unknown}
+interface EditionRow {id:string;kind:string;period:string;title:string;html:string;updated_at:Date;trace:unknown}
 const objectOf=(value:unknown):Record<string,unknown>|null=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:null;
 const editionStories=(trace:unknown):StoryTrace[]=>{
   const stories=objectOf(trace)?.stories;
@@ -46,33 +49,6 @@ const editionHasSocial=(trace:unknown):boolean=>{const row=objectOf(trace);retur
 const editionGrouping=(trace:unknown):GroupingTrace|undefined=>objectOf(objectOf(trace)?.grouping) as unknown as GroupingTrace|undefined;
 const NETWORK:Record<string,string>={bluesky:'Bluesky',mastodon:'Mastodon'};
 const postLabel=(p:{network?:string;handle?:string;text?:string|null})=>`${NETWORK[p.network??'']??p.network??''} @${p.handle??'?'}: ${p.text==null?'(not public; not shown)':p.text.replace(/\s+/g,' ').slice(0,200)}`;
-function storySocial(social:StorySocial|null|undefined) {
-  if(!social)return html``;
-  const networks=Array.isArray(social.networks)?social.networks.filter(n=>typeof n==='string'):[];
-  const reactions=Array.isArray(social.reactions)?social.reactions.filter(r=>objectOf(r)!==null):[];
-  const matches=Array.isArray(social.matches)?social.matches.filter(m=>objectOf(m)!==null):[];
-  return html`<p>Social: ${social.authors} people you follow on ${networks.map(n=>NETWORK[n]??n).join(' and ')} · attention ${Number(social.attention).toFixed(2)}</p>
-    ${reactions.length?html`<ul>${join(reactions.map(r=>html`<li>${NETWORK[r.network]??r.network}: ${r.stance}${r.gist?` — ${r.gist}`:''}</li>`))}</ul>`:html``}
-    <details><summary>Matched posts (${matches.length})</summary><ul>${join(matches.map(m=>html`<li>${m.method}${m.score!=null?` ${Number(m.score).toFixed(2)}`:''} · ${postLabel(m)}</li>`))}</ul>
-    ${social.reactionTrace?html`<pre>${JSON.stringify(social.reactionTrace,null,2)}</pre>`:html``}</details>`;
-}
-/** How a member joined its group, in plain words. */
-function joinedBy(m:GroupMember):string {
-  const sim=m.similarity!=null?` (closeness ${Number(m.similarity).toFixed(2)})`:'';
-  switch(m.tier){
-    case null:return 'the first of the group';
-    case 'link':return 'the same link';
-    case 'title':return `nearly the same title (${Math.round(Number(m.titleOverlap)*100)}% of the words)`;
-    case 'meaning':return `the same story by meaning${sim}`;
-    case 'judged':return `a close match the model confirmed as the same story${sim}${m.cached?', answer reused':''}`;
-    default:return m.tier;
-  }
-}
-function storyGroup(group:GroupTrace|null|undefined) {
-  const members=Array.isArray(group?.members)?group.members.filter(m=>objectOf(m)!==null):[];
-  if(!members.length)return html``;
-  return html`<p>One story from ${group!.sources} sources, shown once:</p><ul>${join(members.map(m=>html`<li>${m.url&&/^https?:\/\//.test(m.url)?html`<a href="${m.url}">${m.title||'(untitled)'}</a>`:m.title||'(untitled)'} · ${m.source} · ${joinedBy(m)}</li>`))}</ul>`;
-}
 function groupingSection(g:GroupingTrace|undefined) {
   const stats=objectOf(g?.stats) as unknown as GroupingTrace['stats']|null;
   if(!g||!stats)return html``;
@@ -128,39 +104,77 @@ export function localFeedbackHref(attrs:string,feedbackBase:string):string {
     return /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?$/.test(token)?`${prefix}/f/${token}"`:whole;
   });
 }
+/** The pieces of the trace that say how scores are put together. */
+function whyContextOf(trace:unknown):WhyContext {
+  const row=objectOf(trace)??{};
+  return {weights:objectOf(row.weights) as WhyContext['weights']??undefined,coverageWeight:typeof row.coverageWeight==='number'?row.coverageWeight:undefined,
+    socialWeight:typeof row.socialWeight==='number'?row.socialWeight:undefined,sectionWeights:objectOf(row.sectionWeights) as Record<string,number>??undefined};
+}
+/** The index entries grouped by section, in the edition's order, each group closed: forty-odd rows would be a page of their own. */
+const indexGroups=(stories:WhyStory[]):Array<[string,WhyStory[]]>=>{
+  const groups=new Map<string,WhyStory[]>();
+  for(const story of stories)groups.set(story.section??'Stories',[...(groups.get(story.section??'Stories')??[]),story]);
+  return [...groups];
+};
+const sectionOrderOf=(trace:unknown):string[]=>{const order=objectOf(trace)?.sectionOrder;return Array.isArray(order)?order.filter((n):n is string=>typeof n==='string'):[];};
+const LEGACY_DAY=/^\s*<h2>(?:Hacker News — )?\d{4}-\d{2}-\d{2}<\/h2>\s*/;
+/**
+ * The stored edition, ready for the page. Stored editions carry absolute feedback links; they are made relative.
+ * An edition from the current renderer has web-only slots (HTML comments) that are filled from the trace:
+ * each lead's "Why is this here?", the "Why?" link on each brief, and the index entry in the contents.
+ * One from the older renderer has no slots: it loses its repeated day heading, and every story shown gets an index entry instead.
+ */
+export function editionContent(stored:string,feedbackBase:string,stories:WhyStory[],why:WhyContext,sectionOrder:string[]=[]):{html:string;modern:boolean;index:WhyStory[]} {
+  // Only our escaped, CSS-free edition renderer writes this HTML. Also cover editions built before v5.1.
+  let out=stored.replace(/<a\b([^>]*?)>/g,(_tag,attrs:string)=>`<a${localFeedbackHref(attrs.replace(/\srel="[^"]*"/g,''),feedbackBase)} rel="noopener noreferrer">`);
+  const modern=out.startsWith(EDITION_MARKUP);
+  const byId=new Map(stories.map(story=>[story.itemId,story]));
+  const withWhy=new Set<string>();
+  if(modern){
+    out=out.replace(/<!--lf:why:([0-9a-f-]{36})-->/g,(_m,id:string)=>{const story=byId.get(id);if(!story)return '';withWhy.add(id);return whyDisclosure(story,why).value;});
+    out=out.replace(/<!--lf:why-link:([0-9a-f-]{36})-->/g,(_m,id:string)=>{const story=byId.get(id);return story&&story.decision==='brief'?whyLink(story).value:'';});
+  } else out=out.replace(LEGACY_DAY,'');
+  const place=(story:WhyStory)=>{const at=sectionOrder.indexOf(story.section??'');return at<0?sectionOrder.length:at;};
+  const index=stories.filter(story=>(story.decision==='brief'||story.decision==='lead')&&!withWhy.has(story.itemId)).sort((a,b)=>place(a)-place(b));
+  out=out.replace(WHY_INDEX_MARKER,index.length?'<li><a href="#why"><span>Why these stories?</span></a></li>':'');
+  return {html:out,modern,index};
+}
 interface FeedToken {id:string;name:string;created_at:Date;last_used_at:Date|null;revoked_at:Date|null}
 export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
   leftOutRoutes(app,ctx);
   const scoped=<T>(s:Session,fn:Parameters<typeof withUserScope<T>>[3])=>withUserScope(ctx.appDb,s.userId,s.workspaceId,fn);
   app.get('/editions',async c=> {
     const session=c.get('session'); const zone=await workspaceZone(ctx,session);
-    const rows=(await scoped(session,db=>sql<EditionRow>`select id,period,title,updated_at,trace from edition
+    const rows=(await scoped(session,db=>sql<EditionRow>`select id,kind,period,title,updated_at,trace from edition
       where workspace_id=${session.workspaceId} order by period desc,updated_at desc`.execute(db))).rows;
     return c.html(page('Editions',html`<p><a href="/feed-reader">Read in a feed reader</a></p>
-      ${rows.length?html`<ul class="rows">${join(rows.map(row=>html`<li><a class="rows__name" href="/editions/${row.id}">${row.title}</a><span class="rows__facts"><span>${row.period}</span>
+      ${rows.length?html`<ul class="rows">${join(rows.map(row=>html`<li><a class="rows__name" href="/editions/${row.id}">${editionName(row.kind,row.period,row.title)}</a><span class="rows__facts">
         <span>Built ${localTime(row.updated_at,zone)}</span> <span class="num">${editionStories(row.trace).filter(s=>s.decision==='lead').length} leads</span></span></li>`))}</ul>`:
         html`<div class="notice"><p>No editions yet.</p><p class="actions"><a class="btn btn--primary" href="/today">Make one on Today</a></p></div>`}`,session));
   });
   app.get('/editions/:id',async c=> {
-    const session=c.get('session');
+    const session=c.get('session'); const zone=await workspaceZone(ctx,session);
     const row=(await scoped(session,db=>sql<EditionRow>`select * from edition where id::text=${c.req.param('id')}
       and workspace_id=${session.workspaceId}`.execute(db))).rows[0];
     if(!row)throw new UiNotFound();
-    // Only our escaped, CSS-free edition renderer writes this HTML. Also cover editions built before v5.1.
-    const feedbackBase=new URL(ctx.config.publicBaseUrl).href.replace(/\/+$/,'')+'/f/';
-    const content=(row.html??'').replace(/<a\b([^>]*?)>/g,(_tag,attrs:string)=>
-      `<a${localFeedbackHref(attrs.replace(/\srel="[^"]*"/g,''),feedbackBase)} rel="noopener noreferrer">`);
-    return c.html(page(row.title,html`<article class="edition" id="edition">${raw(content)}</article>
-      <details class="trace"><summary>Why these stories?</summary><section>${join(editionStories(row.trace).map(story=>html`
-        <details><summary>Why is this here? ${story.title}</summary>
-        <p>${story.decision} · ${story.section??''} · Score ${Number(story.score).toFixed(3)} · ${story.coverage??1} sources</p>
-        <ul>${join((Array.isArray(story.reasons)?story.reasons:[]).map(reason=>html`<li>${reason}</li>`))}</ul>
-        ${story.group?storyGroup(story.group):Array.isArray(story.alsoIn)&&story.alsoIn.length?html`<p>Also in: ${story.alsoIn.join(', ')}</p>`:html``}
-        ${storySocial(story.social)}
-        <pre>${JSON.stringify({features:story.features,articleText:story.articleText,articleSummary:story.articleSummary,
-          discussionSummary:story.discussionSummary,embedding:story.embedding},null,2)}</pre>
-        </details>`))}</section>${groupingSection(editionGrouping(row.trace))}${editionHasSocial(row.trace)?socialSection(editionSocial(row.trace)):html``}</details>
-      <p class="edition-links"><a href="/editions/${row.id}/left-out">What was left out</a> <a href="/editions">All editions</a></p>`,session));
+    const previous=(await scoped(session,db=>sql<{id:string;period:string}>`select id,period from edition where workspace_id=${session.workspaceId}
+      and kind=${row.kind} and period<${row.period} order by period desc limit 1`.execute(db))).rows[0];
+    const stories=editionStories(row.trace) as unknown as WhyStory[];
+    const why=whyContextOf(row.trace);
+    const content=editionContent(row.html??'',new URL(ctx.config.publicBaseUrl).href.replace(/\/+$/,'')+'/f/',stories,why,sectionOrderOf(row.trace));
+    const name=editionName(row.kind,row.period,row.title);
+    const notes=html`${groupingSection(editionGrouping(row.trace))}${editionHasSocial(row.trace)?socialSection(editionSocial(row.trace)):html``}`;
+    const built=new Intl.DateTimeFormat('en',{timeZone:zone,hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(new Date(row.updated_at));
+    const masthead=html`<div class="masthead"><div class="nameplate"><a class="nameplate__title" href="/today">${raw(LOGO)}<span>Lightcone Forest</span></a></div>
+      <div class="dateline"><p class="dateline__prev">${previous?html`<a href="/editions/${previous.id}"><span aria-hidden="true">←</span>&nbsp;${shortDayInWords(previous.period)}</a>`:html``}</p>
+      <h1><span class="sr">${row.kind==='daily'?'Daily edition':name}, </span>${dayInWords(row.period)}</h1>
+      <p class="dateline__stats">Built <time datetime="${new Date(row.updated_at).toISOString()}">${built}</time></p></div></div>`;
+    return c.html(page(name,html`${masthead}<article class="edition${content.modern?'':' edition--legacy'}" id="edition">${raw(content.html)}</article>
+      ${content.index.length?html`<section id="why" class="why-index" aria-labelledby="why-h"><h2 id="why-h" class="section-title"><span>Why these stories?</span>
+        <span class="label">${content.modern?'One entry for each story in brief. Lead stories carry theirs.':'One entry for each story shown.'}</span></h2>
+        ${join(indexGroups(content.index).map(([name,list])=>html`<details class="why-group"><summary><span dir="auto">${name}</span> <span class="muted">(${list.length})</span></summary>${join(list.map(story=>whyEntry(story,why)))}</details>`))}</section>`:html``}
+      ${notes.value?html`<details class="trace"><summary>How this edition was built</summary>${notes}</details>`:html``}
+      <p class="edition-links">${content.modern?html``:html`<a href="/editions/${row.id}/left-out">What was left out</a> `}<a href="/editions">All editions</a></p>`,session,false,'edition'));
   });
   const tokens=(s:Session)=>scoped(s,async db=>(await sql<FeedToken>`select id,name,created_at,last_used_at,revoked_at from api_token
     where workspace_id=${s.workspaceId} and user_id=${s.userId} and scopes=array['feed']::text[] order by created_at desc`.execute(db)).rows);

@@ -1,73 +1,306 @@
-/* edition.css: the edition and "What was left out". Owner: #13 (edition structure, "Why is this here?",
- * "What was left out"). Built on the tokens, base and components; adds no tokens of its own.
+/* edition.css: the edition, "Why is this here?" and "What was left out". Owner: #13.
+ * Built on the tokens, base and components; adds no tokens of its own. The story layouts, feedback
+ * controls, tally and ledger it uses are components (components.css); this file composes them into
+ * the page: masthead, opening, leads, in brief, colophon, the "Why these stories?" index and the
+ * left-out ledger.
  *
- * For now this restyles the stored edition HTML as it is: plain h2/h3/p/blockquote with .votes links, the
- * same markup feed readers get. #13 replaces it with the story layouts in components.css.
+ * Markup contract (src/edition/render.ts): h2 sections, h3 stories, h4 Discussion and Reactions. Every
+ * glyph and rule below is CSS; the markup is plain, so a feed reader or a browser with no stylesheet
+ * reads it as a document. Editions stored by the older renderer carry `.edition--legacy`; the last
+ * block of the first part styles them.
  */
 
-/* ── The edition: one reading column ───────────────────────────────────── */
-.edition { max-inline-size: 38rem; padding-block-end: var(--s-5); overflow-wrap: anywhere; }
-.edition p { max-inline-size: none; }
-
-/* The day, then the count line under it. */
-.edition > h2:first-child {
-  font-family: var(--font-text); font-size: 1.0625rem; font-weight: 600; font-variant-caps: all-small-caps;
-  letter-spacing: 0.1em; text-align: center; padding-block: var(--s-2);
-  border-block: 4px double var(--rule); margin-block-end: var(--s-2);
+/* ── Masthead: nameplate and dateline ─────────────────────────────────── */
+.top--bare { justify-content: center; border-block-end: 0; }
+.top--bare .nav { margin-inline: 0; }
+.masthead { padding-block-end: var(--s-2); }
+.nameplate { display: flex; justify-content: center; padding-block: var(--s-5) var(--s-3); border-block-start: 1px solid var(--rule); }
+.nameplate__title {
+  font-family: var(--font-display); font-weight: 700; font-size: var(--fs-nameplate);
+  line-height: 1; letter-spacing: -0.025em; color: var(--ink); white-space: nowrap;
+  text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 0.18em;
+  font-feature-settings: "kern", "liga";
 }
-.edition > h2:first-child + p { text-align: center; color: var(--muted); font-size: var(--fs-meta); }
+.nameplate__title:hover { color: var(--ink); text-decoration: none; }
+.nameplate__title svg { inline-size: 0.62em; block-size: 0.62em; color: var(--accent); flex: none; }
+@media (max-width: 40em) { .top--bare { justify-content: stretch; } .top--bare .nav { inline-size: 100%; } }
 
-/* A headline links to its story; a section label has no link. */
-.edition > h2:has(> a) {
-  margin-block-start: var(--s-7); padding-block-start: var(--s-5); border-block-start: 1px solid var(--hairline);
-  font-size: var(--fs-h2); font-weight: 650; line-height: var(--lh-tight);
+.dateline {
+  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 0 var(--s-5);
+  border-block-start: 4px double var(--rule); border-block-end: 1px solid var(--rule);
+  padding-block: var(--s-1); font-size: var(--fs-meta);
 }
-.edition > h2 > a { color: var(--ink); text-decoration: none; }
-.edition > h2 > a:hover { color: var(--accent); text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 0.12em; }
-.edition > h2:not(:first-child, :has(> a)) {
-  font-family: var(--font-text); font-size: var(--fs-label); font-weight: 700; font-variant-caps: all-small-caps; letter-spacing: 0.14em;
-  border-block-start: 3px solid var(--rule); padding-block-start: var(--s-2); margin-block: var(--s-8) var(--s-4);
+.dateline h1 {
+  font-family: var(--font-text); font-weight: 600; font-size: 1.0625rem;
+  font-variant-caps: all-small-caps; letter-spacing: 0.1em; text-align: center; padding-block: var(--s-2);
 }
-/* The line under a headline: source, points, comments, coverage. */
-.edition > h2:has(> a) + p { color: var(--muted); font-size: var(--fs-meta); line-height: var(--lh-meta); margin-block: var(--s-2) var(--s-4); }
-.edition > h2:has(> a) + p a { color: var(--ink-2); }
-.edition > h2:has(> a) + p + p { font-size: var(--fs-body); }
-
-.edition ul { display: grid; gap: var(--s-2); padding-inline-start: 1.25em; list-style: disc; margin-block: var(--s-3); }
-.edition p + p, .edition p + ul, .edition ul + p { margin-block-start: var(--s-3); }
-
-.discussion__title {
-  font-family: var(--font-text); font-size: var(--fs-label); font-weight: 700; font-variant-caps: all-small-caps; letter-spacing: 0.14em;
-  color: var(--accent); margin-block: var(--s-5) var(--s-2);
+.dateline__prev, .dateline__stats { color: var(--muted); }
+.dateline__prev a { display: inline-flex; align-items: center; min-block-size: var(--target-min); color: var(--ink-2); text-decoration: none; }
+.dateline__prev a:hover { color: var(--accent); text-decoration: underline; }
+.dateline__stats { text-align: end; }
+@media (max-width: 40em) {
+  .dateline { grid-template-columns: auto auto; justify-content: space-between; }
+  .dateline h1 { grid-column: 1 / -1; grid-row: 1; padding-block-end: 0; }
+  .dateline__prev a { min-block-size: var(--target); }
+  .dateline__stats { align-self: center; }
 }
-.edition > h3:not(.discussion__title, .brief-section) { font-size: var(--fs-h3); margin-block: var(--s-5) var(--s-2); }
-.edition > p { color: var(--ink-2); }
+.edition__stats { color: var(--muted); font-size: var(--fs-meta); text-align: center; margin-block-start: var(--s-3); max-inline-size: none; font-variant-numeric: lining-nums; }
+.edition__empty { margin-block: var(--s-7); padding: var(--s-5); text-align: center; color: var(--ink-2); background: var(--paper-2); border-radius: var(--radius); max-inline-size: none; }
 
-.edition blockquote {
-  margin-block-start: var(--s-4); padding-inline-start: var(--s-4); border-inline-start: 3px solid var(--accent);
-  font-style: italic; line-height: 1.5; color: var(--ink);
+/* ── Opening summary and the "In this edition" box ────────────────────── */
+.opening { display: grid; gap: var(--s-5) var(--s-6); padding-block: var(--s-5) var(--s-5); }
+.opening:empty { display: none; }
+@media (min-width: 56em) {
+  .opening { grid-template-columns: minmax(0, 1fr) 17rem; padding-block: var(--s-6); }
+  .opening:not(:has(.opening__text)) { grid-template-columns: minmax(0, 24rem); justify-content: center; }
+  .inside { border-inline-start: 1px solid var(--hairline); padding-inline-start: var(--s-5); }
+  .opening:not(:has(.opening__text)) .inside { border-inline-start: 0; padding-inline-start: 0; }
 }
-.edition blockquote a { font-style: normal; color: var(--ink-2); }
-.edition blockquote + p { margin-block-start: var(--s-4); }
-
-/* Feedback: a quiet row under each story. */
-.edition > .votes { display: flex; margin-block-start: var(--s-3); margin-inline-start: calc(var(--s-3) * -1); }
-.edition > .tune { margin-block-start: var(--s-1); }
-.edition > .tune summary { margin-inline-start: 0; }
-
-/* In brief: compact entries, the controls on the end of the line. */
-.brief-section {
-  font-family: var(--font-text); font-size: 1.0625rem; font-weight: 700; font-variant-caps: all-small-caps; letter-spacing: 0.14em;
-  color: var(--accent); padding-block-end: var(--s-2); border-block-end: 1px solid var(--rule); margin-block: var(--s-6) var(--s-2);
+.opening__text { font-size: 1.3125rem; line-height: 1.55; color: var(--ink); max-inline-size: 42rem; }
+.opening > div > .label { display: block; margin-block-end: var(--s-2); }
+.inside h2 { margin-block-end: var(--s-2); }
+nav.inside ul { display: grid; gap: 0; list-style: none; padding: 0; }
+.inside li a {
+  display: flex; justify-content: space-between; align-items: center; gap: var(--s-3);
+  min-block-size: var(--target-min); padding-block: var(--s-1);
+  color: var(--ink); text-decoration: none; border-block-end: 1px dotted var(--hairline);
 }
-.brief-section ~ p:has(.votes) { padding-block: var(--s-3); border-block-end: 1px solid var(--hairline); font-size: var(--fs-small); line-height: 1.5; color: var(--ink-2); }
-.brief-section ~ p:has(.votes) > a:first-child { color: var(--ink); font-weight: 650; }
-.edition p > .votes { display: inline-flex; margin-inline-start: var(--s-2); vertical-align: middle; }
-@media (max-width: 40em) { .edition p > .votes { display: flex; margin-inline-start: calc(var(--s-3) * -1); margin-block-start: var(--s-2); } }
-.edition > p:last-child { color: var(--muted); font-size: var(--fs-meta); margin-block-start: var(--s-5); }
+.inside li a:hover { color: var(--accent); }
+.inside .num { color: var(--muted); font-size: var(--fs-meta); }
+.inside li:has(> ul) > a { border-block-end: 0; }
+nav.inside ul ul { display: flex; list-style: none; flex-wrap: wrap; gap: 0 var(--s-3); padding-block: 0 var(--s-2); border-block-end: 1px dotted var(--hairline); }
+.inside ul ul li a { border: 0; font-size: var(--fs-meta); color: var(--ink-2); gap: var(--s-1); }
+.inside ul ul li a:hover { color: var(--accent); text-decoration: underline; }
+@media (max-width: 55.99em) {
+  .inside > ul { grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); column-gap: var(--s-5); }
+  .inside > ul > li:has(> ul) { grid-column: 1 / -1; }
+}
 
-/* ── "Why these stories?": a disclosure of the build's own notes, for now as before ── */
-.trace { max-inline-size: 38rem; margin-block-start: var(--s-7); border-block-start: 3px solid var(--rule); font-size: var(--fs-small); }
+/* ── A story: what the component leaves to the page ───────────────────── */
+.edition .story { padding-block: var(--s-6); }
+.edition .story:last-child { border-block-end: 0; }
+.story__title { text-wrap: balance; }
+.kicker .tag { font-size: 0.75rem; }
+.byline .sep { color: var(--hairline); }
+.byline .sep, .posts .sep, .tune .sep { white-space: pre; }
+.byline > * + *::before { content: none; }
+.byline .sep + .sep { display: none; }
+@media (max-width: 40em) { .byline .sep { display: none; } .byline { gap: 0 var(--s-3); } }
+.also { color: var(--muted); font-size: var(--fs-meta); font-style: italic; margin-block-start: var(--s-1); }
+.also a { color: var(--ink-2); }
+.story__summary { font-size: var(--fs-body); }
+.story__main > p, .story__main > ul { max-inline-size: var(--measure); }
+.story__points { display: grid; gap: var(--s-2); list-style: disc; padding-inline-start: 1.25em; }
+
+.discussion { margin-block-start: var(--s-5); }
+.discussion h4, .reactions h4 {
+  font-family: var(--font-text); font-size: var(--fs-label); font-weight: 700;
+  font-variant-caps: all-small-caps; letter-spacing: 0.14em; color: var(--accent); margin-block-end: var(--s-2);
+}
+.discussion > p { color: var(--ink-2); max-inline-size: var(--measure); }
+.quote p { font-size: var(--fs-body); }
+
+/* Reactions by network: the rail beside a lead from 56em, below it in reading order. */
+.reactions h4 { margin-block-end: var(--s-3); }
+.network + .network { margin-block-start: var(--s-5); padding-block-start: var(--s-4); border-block-start: 1px dotted var(--hairline); }
+.network h5 { font-family: var(--font-text); font-size: var(--fs-h4); font-weight: 650; }
+.network > p { color: var(--ink-2); font-size: var(--fs-small); line-height: 1.5; margin-block-start: var(--s-1); }
+.rquote { margin-block-start: var(--s-3); }
+.rquote p { font-size: var(--fs-small); line-height: 1.5; font-style: italic; color: var(--ink); }
+.rquote footer { font-size: var(--fs-meta); color: var(--muted); overflow-wrap: anywhere; }
+.rquote footer a { color: var(--link); }
+
+/* Folded extras: the first quote shows; the others are one line away. */
+.more { margin-block-start: var(--s-1); }
+.more > summary { display: inline-flex; align-items: center; min-block-size: var(--target-min); font-size: var(--fs-meta); font-weight: 500; color: var(--ink-2); }
+.more > summary:hover { color: var(--accent); }
+.more > .quote, .more > .rquote { margin-block-start: var(--s-2); }
+@media (max-width: 40em), (pointer: coarse) { .more > summary { min-block-size: var(--target); } }
+
+@media (min-width: 56em) {
+  .lead--solo { grid-template-columns: 1fr; }
+}
+
+/* Short leads: a headline and a summary, in a row with column rules from 56em. */
+.short-leads { display: grid; gap: 0; }
+.short-leads .story { padding-block: var(--s-5); }
+.short-leads .story__title { font-size: 1.5rem; }
+@media (min-width: 56em) {
+  .short-leads { grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); }
+  .short-leads .story { padding-inline: var(--s-5); border-block-end: 0; display: flex; flex-direction: column; }
+  .short-leads .story:first-child { padding-inline-start: 0; }
+  .short-leads .story:last-child { padding-inline-end: 0; }
+  .short-leads .story + .story { border-inline-start: 1px solid var(--hairline); }
+  .short-leads .story__foot { margin-block-start: auto; }
+  .short-leads .story__main { margin-block-end: var(--s-4); }
+}
+
+/* ── The story foot: two quiet controls, then the disclosures ─────────── */
+.story__foot { gap: 0 var(--s-3); }
+.story__foot > * { margin-block: 0; }
+.story__foot > .votes { margin-inline-start: calc(var(--s-3) * -1); }
+.story__foot .votes .vote { min-block-size: var(--target-min); }
+@media (max-width: 40em), (pointer: coarse) { .story__foot .vote, .story__foot summary { min-block-size: var(--target); } }
+.story__foot > details { display: block; }
+.story__foot summary { display: inline-flex; align-items: center; min-block-size: var(--target-min); font-size: var(--fs-meta); color: var(--ink-2); font-weight: 500; }
+.story__foot summary:hover { color: var(--accent); }
+.story__foot summary .count { color: var(--muted); margin-inline-start: 0.35em; }
+.tune ul { max-inline-size: 34rem; }
+.tune .pair { margin-inline-end: calc(var(--s-3) * -1); }
+.tune .sep { display: none; }
+
+/* ── "Why is this here?": a margin note, plain reasons first ──────────── */
+.why__panel {
+  margin-block: var(--s-2) var(--s-3); padding: var(--s-5);
+  background: var(--paper-2); border-block-start: 3px solid var(--rule); border-radius: 0 0 var(--radius) var(--radius);
+  display: grid; gap: var(--s-5) var(--s-6);
+}
+@media (min-width: 56em) { .why__panel { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); } .why__lede, .why__raw { grid-column: 1 / -1; } }
+.why__panel h3, .why__panel h4, .why__panel h5 {
+  font-family: var(--font-text); font-size: var(--fs-label); font-weight: 700; font-variant-caps: all-small-caps;
+  letter-spacing: 0.14em; color: var(--accent); margin-block-end: var(--s-2);
+}
+.why__panel > div > div + div { margin-block-start: var(--s-5); }
+.why__lede { font-size: 1.125rem; line-height: 1.45; color: var(--ink); max-inline-size: 46rem; }
+.why__panel .ledger__total { grid-template-columns: 6.5rem minmax(0, 1fr) auto; }
+@media (max-width: 30em) { .why__panel .ledger__total { grid-template-columns: 1fr auto; } }
+.group-list li, .stance-list li { padding-block: var(--s-1); font-size: var(--fs-small); line-height: 1.45; }
+.group-list .src { color: var(--muted); }
+.stance { font-weight: 600; }
+.why__fine { font-size: var(--fs-meta); color: var(--muted); }
+.why__panel details > summary { display: inline-flex; align-items: center; min-block-size: var(--target-min); color: var(--ink-2); font-size: var(--fs-meta); }
+.why__panel details ul { padding-block: var(--s-2); }
+.why__panel details li { padding-block: var(--s-1); font-size: var(--fs-meta); line-height: 1.45; color: var(--ink-2); overflow-wrap: anywhere; }
+.match { font-variant-numeric: tabular-nums; color: var(--muted); }
+pre.raw { margin: var(--s-2) 0 0; padding: var(--s-3); background: var(--paper); font-size: 0.8125rem; overflow-x: auto; white-space: pre; overflow-wrap: normal; }
+
+/* The "Why?" link on an in-brief story goes to its entry in the index; the entry is highlighted. */
+.why-index { margin-block-start: var(--s-7); }
+.why-index details.entry { border-block-end: 1px solid var(--hairline); scroll-margin-block-start: var(--s-6); }
+.why-group > summary { display: flex; align-items: center; gap: var(--s-2); min-block-size: var(--target); font-weight: 650; border-block-end: 1px solid var(--hairline); }
+.why-group > summary .muted { font-weight: 400; font-size: var(--fs-meta); }
+.why-group[open] > summary { border-block-end-color: var(--rule); }
+.why-index details.entry > summary { display: flex; gap: var(--s-3); align-items: center; padding-block: 0; min-block-size: var(--target); font-size: var(--fs-small); color: var(--ink); }
+.why-index .entry__title { flex: 1 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.why-index details.entry[open] .entry__title { white-space: normal; }
+.why-index details.entry > summary::before { flex: none; }
+.why-index details.entry:target { background: var(--accent-wash); outline: 2px solid var(--accent); outline-offset: -2px; }
+.why-index .entry__sec { flex: none; color: var(--muted); font-size: var(--fs-meta); white-space: nowrap; font-variant-numeric: lining-nums tabular-nums; }
+.why-index .why__panel { margin-block-start: 0; }
+
+/* ── Among people you follow ──────────────────────────────────────────── */
+.among { padding-block: var(--s-6) var(--s-2); }
+.among__grid { display: grid; gap: var(--s-6); }
+@media (min-width: 56em) {
+  .among__grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; }
+  .topic { padding-inline: var(--s-5); display: flex; flex-direction: column; }
+  .topic:first-child { padding-inline-start: 0; }
+  .topic:last-child { padding-inline-end: 0; }
+  .topic + .topic { border-inline-start: 1px solid var(--hairline); }
+  .topic .story__foot { margin-block-start: auto; }
+}
+.topic h3 { font-size: var(--fs-h3); font-weight: 650; margin-block-end: var(--s-2); }
+.topic__gist { color: var(--ink-2); font-size: var(--fs-small); line-height: 1.55; }
+.topic__meta { color: var(--muted); font-size: var(--fs-meta); margin-block: var(--s-1) var(--s-3); font-variant-numeric: lining-nums; }
+.topic ul.posts { display: grid; gap: var(--s-3); }
+.posts li { font-size: var(--fs-small); line-height: 1.5; }
+.posts .handle { display: block; font-size: var(--fs-meta); overflow-wrap: anywhere; }
+.posts .handle a { display: inline-flex; align-items: center; min-block-size: var(--target-min); }
+.posts .sep { display: none; }
+.topic .story__foot { margin-block-start: var(--s-4); }
+
+/* ── In brief ────────────────────────────────────────────────────────── */
+.briefs-wrap { padding-block: var(--s-6) var(--s-2); }
+.brief-section + .brief-section { margin-block-start: var(--s-6); }
+.brief-section > h3 {
+  display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: var(--s-1) var(--s-4);
+  font-family: var(--font-text); font-size: 1.0625rem; font-weight: 700; font-variant-caps: all-small-caps;
+  letter-spacing: 0.14em; color: var(--accent);
+  padding-block-end: var(--s-2); border-block-end: 1px solid var(--rule); margin-block-end: var(--s-2);
+}
+.brief-section > h3 .label { letter-spacing: 0.06em; font-weight: 400; font-size: var(--fs-meta); }
+.briefs { display: block; }
+.brief { break-inside: avoid; }
+@media (min-width: 56em) {
+  /* Two columns with a rule between, filled row by row so the top stories sit side by side. */
+  .briefs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .brief:nth-child(odd) { padding-inline-end: var(--s-6); }
+  .brief:nth-child(even) { padding-inline-start: var(--s-6); border-inline-start: 1px solid var(--hairline); }
+}
+.brief__src { overflow-wrap: anywhere; }
+.brief__src .sep { color: var(--hairline); white-space: pre; }
+@media (max-width: 40em) { .brief__src .sep { display: none; } .brief__src > * + *::before { content: ""; } .brief__src { display: flex; flex-wrap: wrap; gap: 0 var(--s-3); } }
+.brief__acts { margin-inline-end: calc(var(--s-3) * -1); }
+.brief__acts .vote, .brief__acts .why-link { color: var(--muted); font-size: var(--fs-meta); }
+.brief__acts .vote:hover, .brief__acts .why-link:hover { color: var(--ink); }
+.brief__acts .votes { display: inline-flex; }
+.why-link {
+  display: inline-flex; align-items: center; min-block-size: var(--target-min); padding: 0 var(--s-3);
+  text-decoration: none; border-radius: var(--radius); border: 1px solid transparent;
+}
+.why-link:hover { background: var(--paper-2); border-color: var(--control-border); text-decoration: none; }
+@media (max-width: 40em), (pointer: coarse) { .brief__acts .vote, .why-link { min-block-size: 2.5rem; } }
+/* The tail of a long section folds behind one line. */
+.more-briefs { margin-block-start: var(--s-1); }
+.more-briefs > summary { display: flex; align-items: center; min-block-size: var(--target); font-size: var(--fs-meta); font-weight: 600; color: var(--ink-2); border-block-end: 1px solid var(--hairline); }
+.more-briefs > summary:hover { color: var(--accent); }
+.more-briefs[open] > summary { border-block-end: 0; }
+/* A wide page has room for the folded stories: show them, and drop the line that opens them. */
+@media (min-width: 56em) {
+  @supports selector(::details-content) {
+    .more-briefs::details-content { content-visibility: visible; }
+    .more-briefs > summary { display: none; }
+    .more-briefs { margin-block-start: 0; }
+  }
+}
+.more-line { margin-block-start: var(--s-3); color: var(--muted); font-size: var(--fs-meta); }
+.more-line a { color: var(--ink-2); display: inline-flex; align-items: center; min-block-size: var(--target-min); }
+
+/* ── Colophon: how this edition was made ──────────────────────────────── */
+.colophon { margin-block-start: var(--s-7); border-block-start: 4px double var(--rule); padding-block: var(--s-6) 0; display: grid; gap: var(--s-6); }
+@media (min-width: 56em) { .colophon { grid-template-columns: 1fr 1fr; gap: var(--s-7); } }
+.colophon h2 { font-size: var(--fs-h3); margin-block-end: var(--s-3); }
+.colophon p { color: var(--ink-2); font-size: var(--fs-small); max-inline-size: 34rem; }
+.colophon .tally { margin-block: var(--s-5); }
+.colophon .models, .models { color: var(--muted); font-size: var(--fs-meta); margin-block-start: var(--s-4); }
+
+/* ── What was left out ───────────────────────────────────────────────── */
+.left-out__section + .left-out__section { border-block-start: 0; }
+main > .tally { margin-block: var(--s-4) var(--s-7); }
+.lo-group > h2 { font-size: var(--fs-h3); display: flex; align-items: baseline; gap: var(--s-3); flex-wrap: wrap; margin-block-end: var(--s-1); }
+.lo-group > h2 .muted { font-family: var(--font-text); font-size: var(--fs-meta); font-weight: 400; }
+.lo-group > .lo-note { color: var(--muted); font-size: var(--fs-small); max-inline-size: 40rem; margin-block-end: var(--s-4); }
+.lo-group + .lo-group { margin-block-start: var(--s-7); }
+.out-list { border-block-start: 3px solid var(--rule); }
+.out { display: grid; gap: var(--s-1) var(--s-5); padding-block: var(--s-4); border-block-end: 1px solid var(--hairline); }
+@media (min-width: 56em) { .out { grid-template-columns: 12.5rem minmax(0, 1fr) auto; align-items: start; } }
+.out__tag { display: grid; gap: var(--s-1); align-content: start; justify-items: start; }
+.out__rank { color: var(--muted); font-size: var(--fs-meta); line-height: 1.3; font-variant-numeric: lining-nums tabular-nums; }
+.out__title { font-family: var(--font-text); font-size: 1.1875rem; font-weight: 650; line-height: 1.3; letter-spacing: 0; }
+.out__title a { color: var(--ink); text-decoration: none; }
+.out__title a:hover { color: var(--accent); text-decoration: underline; }
+.out__src { white-space: nowrap; font-weight: 400; color: var(--muted); font-size: var(--fs-meta); margin-inline-start: var(--s-1); }
+.out__sum { color: var(--ink-2); font-size: var(--fs-small); line-height: 1.5; max-inline-size: var(--measure); margin-block-start: var(--s-1); }
+.out__why { color: var(--ink); font-size: var(--fs-small); line-height: 1.5; max-inline-size: var(--measure); margin-block-start: var(--s-2); }
+.out__effect { color: var(--ink-2); font-size: var(--fs-small); line-height: 1.5; max-inline-size: var(--measure); margin-block-start: var(--s-1); font-weight: 600; }
+.out__votes { margin-inline-start: calc(var(--s-3) * -1); }
+@media (min-width: 56em) {
+  .out__votes { margin-inline-start: 0; }
+  .out__votes .votes { flex-direction: column; align-items: stretch; }
+  .out__votes .vote { justify-content: flex-start; }
+}
+.out--lowered { border-inline-start: 5px solid var(--warn); padding-inline-start: var(--s-4); background: linear-gradient(90deg, var(--warn-wash), transparent 60%); }
+.out--not-ready { border-inline-start: 5px solid var(--hairline); padding-inline-start: var(--s-4); }
+.out--grouped, .out--didnt-fit, .out--held, .out--unknown { padding-block: var(--s-3); }
+.out--grouped .out__sum, .out--didnt-fit .out__sum, .out--held .out__sum, .out--unknown .out__sum { display: none; }
+@media (min-width: 56em) { .out--grouped .out__sum, .out--didnt-fit .out__sum, .out--held .out__sum, .out--unknown .out__sum { display: block; } }
+.left-out__section .out-list { border-block-start: 0; }
+.back { margin-block-start: var(--s-7); }
+#muted-topics-left-out { margin-block-start: var(--s-8); }
+
+/* ── The page's edge links, and the build notes ───────────────────────── */
+.edition-links { margin-block-start: var(--s-5); display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-4); }
+.trace { margin-block-start: var(--s-7); border-block-start: 3px solid var(--rule); font-size: var(--fs-small); }
 .trace > summary { display: flex; align-items: center; min-block-size: var(--target); font-weight: 650; font-size: var(--fs-body); }
 .trace h2 { font-family: var(--font-text); font-size: var(--fs-label); font-weight: 700; font-variant-caps: all-small-caps; letter-spacing: 0.14em; color: var(--accent); margin-block: var(--s-5) var(--s-2); }
 .trace h3 { font-size: var(--fs-h4); margin-block: var(--s-4) var(--s-1); }
@@ -78,17 +311,47 @@
 .trace ul { display: grid; gap: var(--s-1); padding-inline-start: 1.25em; list-style: disc; margin-block: var(--s-2); }
 .trace p { margin-block: var(--s-2); color: var(--ink-2); }
 .trace pre { font-size: 0.8125rem; max-block-size: 24rem; overflow: auto; }
-.edition-links { margin-block-start: var(--s-5); display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-4); }
 
-/* ── What was left out ─────────────────────────────────────────────────── */
-.left-out__section + .left-out__section { border-block-start: 0; }
-.out-list { border-block-start: 3px solid var(--rule); }
-.out { display: grid; gap: var(--s-1); padding-block: var(--s-4); border-block-end: 1px solid var(--hairline); }
-.out__title { font-size: 1.1875rem; font-weight: 650; line-height: 1.3; }
-.out__title a { color: var(--ink); text-decoration: none; }
-.out__title a:hover { color: var(--accent); text-decoration: underline; }
-.out__src { font-weight: 400; color: var(--muted); font-size: var(--fs-meta); }
-.out__sum { color: var(--ink-2); font-size: var(--fs-small); line-height: 1.5; max-inline-size: var(--measure); }
-.out__why { color: var(--ink); font-size: var(--fs-small); line-height: 1.5; max-inline-size: var(--measure); }
-.out .votes { margin-inline-start: calc(var(--s-3) * -1); }
-.back { margin-block-start: var(--s-7); }
+/* ── Editions stored by the older renderer: one plain column ──────────────
+ * Flat h2/h3/p markup with .votes links. It has no story wrappers, so it is a single reading column. */
+.edition--legacy { max-inline-size: 38rem; padding-block-end: var(--s-5); overflow-wrap: anywhere; }
+.edition--legacy p { max-inline-size: none; }
+.edition--legacy > p:first-child { color: var(--muted); font-size: var(--fs-meta); margin-block-start: var(--s-4); }
+.edition--legacy > h2:has(> a) {
+  margin-block-start: var(--s-7); padding-block-start: var(--s-5); border-block-start: 1px solid var(--hairline);
+  font-size: var(--fs-h2); font-weight: 650; line-height: var(--lh-tight);
+}
+.edition--legacy > h2 > a { color: var(--ink); text-decoration: none; }
+.edition--legacy > h2 > a:hover { color: var(--accent); text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 0.12em; }
+.edition--legacy > h2:not(:has(> a)) {
+  font-family: var(--font-text); font-size: var(--fs-label); font-weight: 700; font-variant-caps: all-small-caps; letter-spacing: 0.14em;
+  border-block-start: 3px solid var(--rule); padding-block-start: var(--s-2); margin-block: var(--s-8) var(--s-4);
+}
+.edition--legacy > h2:has(> a) + p { color: var(--muted); font-size: var(--fs-meta); line-height: var(--lh-meta); margin-block: var(--s-2) var(--s-4); }
+.edition--legacy > h2:has(> a) + p a { color: var(--ink-2); }
+.edition--legacy > h2:has(> a) + p + p { font-size: var(--fs-body); }
+.edition--legacy ul { display: grid; gap: var(--s-2); padding-inline-start: 1.25em; list-style: disc; margin-block: var(--s-3); }
+.edition--legacy p + p, .edition--legacy p + ul, .edition--legacy ul + p { margin-block-start: var(--s-3); }
+.edition--legacy .discussion__title {
+  font-family: var(--font-text); font-size: var(--fs-label); font-weight: 700; font-variant-caps: all-small-caps; letter-spacing: 0.14em;
+  color: var(--accent); margin-block: var(--s-5) var(--s-2);
+}
+.edition--legacy > h3:not(.discussion__title, .brief-section) { font-size: var(--fs-h3); margin-block: var(--s-5) var(--s-2); }
+.edition--legacy > p { color: var(--ink-2); }
+.edition--legacy blockquote {
+  margin-block-start: var(--s-4); padding-inline-start: var(--s-4); border-inline-start: 3px solid var(--accent);
+  font-style: italic; line-height: 1.5; color: var(--ink);
+}
+.edition--legacy blockquote a { font-style: normal; color: var(--ink-2); }
+.edition--legacy blockquote + p { margin-block-start: var(--s-4); }
+.edition--legacy > .votes { display: flex; margin-block-start: var(--s-3); margin-inline-start: calc(var(--s-3) * -1); }
+.edition--legacy > .tune { margin-block-start: var(--s-1); }
+.edition--legacy h3.brief-section {
+  font-family: var(--font-text); font-size: 1.0625rem; font-weight: 700; font-variant-caps: all-small-caps; letter-spacing: 0.14em;
+  color: var(--accent); padding-block-end: var(--s-2); border-block-end: 1px solid var(--rule); margin-block: var(--s-6) var(--s-2);
+}
+.edition--legacy h3.brief-section ~ p:has(.votes) { padding-block: var(--s-3); border-block-end: 1px solid var(--hairline); font-size: var(--fs-small); line-height: 1.5; color: var(--ink-2); }
+.edition--legacy h3.brief-section ~ p:has(.votes) > a:first-child { color: var(--ink); font-weight: 650; }
+.edition--legacy p > .votes { display: inline-flex; margin-inline-start: var(--s-2); vertical-align: middle; }
+@media (max-width: 40em) { .edition--legacy p > .votes { display: flex; margin-inline-start: calc(var(--s-3) * -1); margin-block-start: var(--s-2); } }
+.edition--legacy > p:last-child { color: var(--muted); font-size: var(--fs-meta); margin-block-start: var(--s-5); }

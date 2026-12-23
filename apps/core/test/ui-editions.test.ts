@@ -41,7 +41,8 @@ test('Editions lists and renders under the CSP with the trace; another workspace
   assert.equal(list.status, 200);
   const listBody = await list.text();
   assert.match(listBody, new RegExp(`href="/editions/${id}"`));
-  assert.match(listBody, /2026-02-20/);
+  assert.match(listBody, /Daily edition, Friday 20 February 2026/);
+  assert.doesNotMatch(listBody, /2026-02-20/, 'no ISO date');
   const page = await a.browser.request(`/editions/${id}`);
   assert.equal(page.status, 200);
   assert.equal(page.headers.get('content-security-policy'), CSP);
@@ -53,8 +54,12 @@ test('Editions lists and renders under the CSP with the trace; another workspace
     const external = [...document.querySelectorAll('a[href]')].filter(a => new URL(a.getAttribute('href')!, 'http://127.0.0.1:47801').origin !== 'http://127.0.0.1:47801');
     assert.ok(external.some(a => a.getAttribute('href') === 'https://story.example.test/a'), 'story link present');
     for (const link of external) assert.equal(link.getAttribute('rel'), 'noopener noreferrer', link.getAttribute('href')!);
-    const why = [...document.querySelectorAll('details summary')].map(s => s.textContent);
-    assert.ok(why.some(text => text?.startsWith('Why is this here?') && text.includes('A <i>synthetic</i> story')), 'the trace, escaped');
+    // The note is one line when closed and holds the trace, escaped, when opened.
+    const why = document.querySelector('details.why')!;
+    assert.equal(why.querySelector('summary')!.textContent, 'Why is this here?');
+    assert.ok(why.querySelector('pre.raw')!.textContent!.includes('"score"'), 'the technical trace is inside');
+    assert.equal(document.querySelector('h3.story__title')!.textContent, 'A <i>synthetic</i> story', 'the title, escaped');
+    assert.equal(document.querySelectorAll('i').length, 0);
   });
   assert.doesNotMatch(body, /<i>synthetic<\/i>/, 'titles are escaped');
 
