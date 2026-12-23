@@ -1,4 +1,5 @@
 import { todayRoutes } from './today.ts';
+import { startRoutes } from './start.ts';
 import { accountDataRoutes } from './account.ts';
 import { billingRoutes } from './billing.ts';
 import { MAX_IMPORT_REQUEST_BYTES } from '../../account/import.ts';
@@ -183,6 +184,7 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
   forwardingRoutes(app,ctx);
   editionsRoutes(app,ctx);
   todayRoutes(app,ctx);
+  startRoutes(app,ctx);
   accountDataRoutes(app,ctx,limiter);
   billingRoutes(app,ctx);
   app.onError((error, c) => {

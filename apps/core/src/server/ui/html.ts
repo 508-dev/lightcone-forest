@@ -29,7 +29,7 @@ export const LOGO = '<svg width="24" height="24" viewBox="0 0 24 24" aria-hidden
 interface NavItem { href: string; label: string; admin?: boolean; match: RegExp }
 /** The destinations and their order. `match` says which paths count as being "in" that destination. */
 const NAV: readonly NavItem[] = [
-  { href: '/today', label: 'Today', match: /^\/(today|runs)(\/|$)/ },
+  { href: '/today', label: 'Today', match: /^\/(today|runs|start)(\/|$)/ },
   { href: '/editions', label: 'Editions', match: /^\/(editions|feed-reader)(\/|$)/ },
   { href: '/sources', label: 'Sources & feeds', match: /^\/(sources|social|newsletters)(\/|$)/ },
   { href: '/settings/edition', label: 'Edition settings', match: /^\/settings\/(edition|interests|my-schedule)(\/|$)/ },
@@ -83,7 +83,8 @@ export function fieldError(id: string, errors: Record<string, string> = {}): Htm
 /** The five states a step or run can show. Each is a glyph and a word. */
 const BADGES: Record<string, { cls: string; word: string }> = {
   queued: { cls: 'wait', word: 'Waiting' }, running: { cls: 'run', word: 'Running' }, cancelling: { cls: 'run', word: 'Stopping' },
-  done: { cls: 'done', word: 'Done' }, skipped: { cls: 'skip', word: 'Skipped' }, failed: { cls: 'fail', word: 'Failed' }, cancelled: { cls: 'skip', word: 'Stopped' },
+  done: { cls: 'done', word: 'Done' }, warn: { cls: 'warn', word: 'Warning' }, skipped: { cls: 'skip', word: 'Skipped' },
+  failed: { cls: 'fail', word: 'Failed' }, cancelled: { cls: 'skip', word: 'Stopped' },
 };
 export function statusBadge(status: string): Html {
   const badge = BADGES[status] ?? { cls: 'wait', word: status };
