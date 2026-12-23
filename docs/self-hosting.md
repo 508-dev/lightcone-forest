@@ -210,6 +210,65 @@ alone.
   requests. The separate Hacker News bridge follows at most five redirects and does not read
   instance settings.
 
+## Mail
+
+Outbound mail is optional and off until you configure it. With no mail settings, nothing changes:
+features that need to send mail say plainly that mail is not set up, and nothing is queued.
+
+The instance admin configures it under **Settings → Instance → Mail**:
+
+- **SMTP host and port**;
+- **security:** implicit TLS (usually port 465), STARTTLS required (usually port 587), or none;
+- **username and password** (optional when your relay needs no login);
+- **from address and name**, and an optional **reply-to** address.
+
+"None" security is allowed only when the host is loopback (`localhost`, `127.x.x.x` or `::1`), for a
+local relay on the same machine. Any other host must use TLS, and certificates are verified. If a
+local loopback relay uses a self-signed certificate, tick **Allow a self-signed certificate** (only
+shown for loopback hosts) or set `LF_SMTP_ALLOW_SELF_SIGNED=1`; do not disable certificate checking
+for a remote host.
+
+The saved SMTP password is encrypted with `LF_SECRETS_KEY` and is never shown back; leave the field
+blank to keep it, or enter a new value to replace it. Every setting can instead be set from the
+environment, which wins over the saved value and is marked as coming from the environment on the
+page:
+
+| Variable | Meaning |
+|---|---|
+| `LF_SMTP_HOST` | SMTP server hostname or IP address |
+| `LF_SMTP_PORT` | SMTP port (default 587) |
+| `LF_SMTP_SECURITY` | `tls` (implicit TLS), `starttls` (required) or `none` (loopback only) |
+| `LF_SMTP_USERNAME` | SMTP username, if the server uses authentication |
+| `LF_SMTP_PASSWORD` | SMTP password |
+| `LF_SMTP_FROM` | From address |
+| `LF_SMTP_FROM_NAME` | From display name |
+| `LF_SMTP_REPLY_TO` | Reply-to address |
+| `LF_SMTP_ALLOW_SELF_SIGNED` | `1` allows a self-signed certificate from a loopback relay only |
+
+Use **Test** on that page to send a short message to the instance admin's own address; it reports
+"Test message sent." or what failed in plain words. The same test is available from the shell:
+
+```sh
+docker compose exec core lf-entrypoint lf mail test you@example.org
+```
+
+Mail is queued as a job with retries and backoff. Temporary failures (4xx replies, connection errors
+and timeouts) retry up to five attempts; permanent 5xx replies stop at once. The same kind of message
+to one address is limited to five an hour. Failed or successful sends are recorded for 30 days as the
+recipient, kind, status, attempts, time and a sanitised error code only — never the subject, body,
+links or tokens. Tokens for one-time links are created at send time and stored only as a hash.
+
+Lightcone Forest never adds open-tracking pixels, click tracking or link rewriting; links in mail are
+plain links to your instance. Check your provider's dashboard and turn off anything named open
+tracking, click tracking, link tracking or link rewriting. For example: Lettermint and Mailgun have
+open and click tracking off by default (confirm in the project or domain settings); in Postmark keep
+the open and click tracking boxes unchecked in the message stream or default settings; in SendGrid
+open Settings → Tracking and turn off Click Tracking, Open Tracking and Subscription Tracking if you
+do not want it; in Amazon SES do not enable open or click event destinations and check any
+configuration set. After saving, send a test message and check the received source: there should be
+no image pixels and the link text should be the original address. The hosted service's notes are in
+[operations.md](operations.md).
+
 ## Deleting and exporting an account
 
 A reader can delete their own account under **Settings → Delete account** (`/account` links to it).
@@ -226,6 +285,7 @@ Deletion follows the inventory in `apps/core/src/account/inventory.ts` and runs 
 - In a workspace with other members, the workspace and its content stay; the reader leaves, their
   own votes and credentials go, and history that named them is anonymised.
 - `llm_usage` rows lose their workspace link and keep their counts.
+- Mail delivery records for the account or its address are deleted.
 - Shared items and their enrichments stay: they are public and belong to no one.
 - It cannot be undone, not even by an operator. Backups must age out within 30 days for the
   privacy promise to hold.

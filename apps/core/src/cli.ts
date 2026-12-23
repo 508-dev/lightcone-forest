@@ -41,6 +41,7 @@ import { configureFetchPolicyDb, fetchPolicy, normalizeOptOut, saveFetchPolicy }
 import { ACCOUNT_SORTS, accountView, errorSummary24h, findAccountId, listAccounts, type AccountSort } from './console/queries.ts';
 import { assignWorkspacePlanCli, suspendAccount, unsuspendAccount } from './console/actions.ts';
 import { runChecks } from './operations/check.ts';
+import { sendTestMessage } from './mail/send.ts';
 
 const USAGE = `Lightcone Forest CLI (lf)
 
@@ -91,6 +92,7 @@ const USAGE = `Lightcone Forest CLI (lf)
   lf fetch-policy list                list the information URL and opt-out hosts
   lf fetch-policy add <host>          never fetch a host or its subdomains
   lf fetch-policy remove <host>       remove a host from the opt-out list
+  lf mail test <address>              send a test message with the saved mail settings
   lf bootstrap                       create roles/schemas (superuser; idempotent)
   lf upgrade-names                   [--rename-existing-roles SUFFIX | --replace-unused-roles]
                                     one-time rename of a database from before the rename:
@@ -400,6 +402,21 @@ export async function main(): Promise<void> {
         await saveFetchPolicy(db, { ...policy, optOut }, null);
         printJson(await fetchPolicy(db));
       } else throw new Error('Use fetch-policy list, add <host> or remove <host>.');
+    } finally { await pool.end(); }
+    return;
+  }
+
+  if (command === 'mail' && positional[1] === 'test') {
+    const address = positional[2];
+    if (!address) throw new Error('mail test requires <address>');
+    const pool = createPool(config.db, config.db.system);
+    try {
+      const result = await sendTestMessage(createKysely(pool), { to: address });
+      if (result.ok) console.log('Test message sent.');
+      else {
+        console.error(`Test message not sent: ${result.message}`);
+        process.exitCode = 1;
+      }
     } finally { await pool.end(); }
     return;
   }

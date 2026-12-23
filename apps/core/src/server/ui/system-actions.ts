@@ -49,6 +49,8 @@ import { sharedWaitingCount, syncPrefetchSchedule } from '../../prefetch/runner.
 import { backgroundRequestRate } from '../../models/concurrency.ts';
 import { checkSocialAccountAllowed, listPlans, workspaceUsage, type WorkspaceUsage } from '../../quotas.ts';
 import { fetchPolicy, saveFetchPolicy, type FetchPolicy } from '../../instance/fetch-policy.ts';
+import { describeMailSettings, resolveMailSettings, saveMailSettings as saveSmtpSettings, type MailInput } from '../../mail/settings.ts';
+import { recentMailCounts, sendTestMessage } from '../../mail/send.ts';
 import { deleteAccount as deleteAccountInDb, isLastInstanceAdmin } from '../../account/delete.ts';
 import { exportAccount } from '../../account/export.ts';
 import { importAccountExport } from '../../account/import.ts';
@@ -229,7 +231,7 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       await requireAdmin(session);
       const view = await features(systemDb);
       const history = (await sql<{key:string;old_value:unknown;new_value:unknown;created_at:Date}>`
-        select key,old_value,new_value,created_at from instance_setting_change where key like 'feature.%' or key like 'prefetch.%'
+        select key,old_value,new_value,created_at from instance_setting_change where key like 'feature.%' or key like 'prefetch.%' or key like 'mail.smtp.%'
         order by created_at desc,id desc limit 12`.execute(systemDb)).rows;
       const plans = view.values.quotas ? await listPlans(systemDb) : [];
       return {...view, history, plans};
@@ -266,6 +268,27 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       const saved = await savePrefetchSettings(systemDb, input, session.userId);
       await applyPrefetchModelLimits(systemDb);
       return saved;
+    },
+    async mailView(session: Session) {
+      await requireAdmin(session);
+      const [view, resolved, counts, admin] = await Promise.all([
+        describeMailSettings(systemDb),
+        resolveMailSettings(systemDb),
+        recentMailCounts(systemDb),
+        sql<{ email: string }>`select l.email from login_identity l where l.user_id = ${session.userId}`.execute(systemDb),
+      ]);
+      return { ...view, reason: resolved.problem, counts, adminEmail: admin.rows[0]?.email ?? '' };
+    },
+    async saveMailSettings(session: Session, input: MailInput) {
+      await requireAdmin(session);
+      await saveSmtpSettings(systemDb, input, session.userId);
+    },
+    async testMail(session: Session) {
+      await requireAdmin(session);
+      const admin = (await sql<{ email: string }>`select l.email from login_identity l
+        where l.user_id = ${session.userId}`.execute(systemDb)).rows[0];
+      if (!admin) throw new Error('Account not found.');
+      return sendTestMessage(systemDb, { to: admin.email, userId: session.userId, workspaceId: session.workspaceId });
     },
     async instanceFetchPolicy(session:Session) {
       await requireAdmin(session);

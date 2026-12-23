@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 
 export type Network = 'bluesky' | 'mastodon';
-export interface SecretContext { workspaceId: string; network: Network | 'imap' | 'model-chat' | 'model-embedding'; id: string }
+export interface SecretContext { workspaceId: string; network: Network | 'imap' | 'model-chat' | 'model-embedding' | 'smtp'; id: string }
 export function generateSecretsKey(): string { return randomBytes(32).toString('base64'); }
 export function secretsKey(value = process.env.LF_SECRETS_KEY): Buffer {
   if (!value || !/^[A-Za-z0-9+/]{43}=$/.test(value)) throw new Error('Set LF_SECRETS_KEY to connect accounts');

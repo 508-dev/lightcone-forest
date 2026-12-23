@@ -187,7 +187,7 @@ export async function inviteUser(db: Kysely<Database>, workspace: string, email:
   return issueSetupToken(db, userId, 'setup');
 }
 
-async function issueSetupToken(db: Kysely<Database>, userId: string, purpose: 'setup' | 'reset'): Promise<string> {
+export async function issueSetupToken(db: Kysely<Database>, userId: string, purpose: 'setup' | 'reset'): Promise<string> {
   const token = randomToken();
   await sql`update setup_token set used_at=now() where user_id=${userId} and used_at is null`.execute(db);
   await sql`insert into setup_token(user_id,token_hash,purpose) values (${userId},${hashToken(token)},${purpose})`.execute(db);

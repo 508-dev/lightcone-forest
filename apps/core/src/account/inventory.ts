@@ -293,6 +293,12 @@ export const ACCOUNT_INVENTORY: Readonly<Record<string, TableInventory>> = {
     delete: 'keep',
     note: 'Operational error tracking: time, route or task, sanitised code and stack frames only; purged after 14 days.',
   },
+  mail_send: {
+    link: 'workspace and user (nullable); recipient address',
+    export: { mode: 'exclude', reason: 'Delivery records hold the recipient address and no message content.' },
+    delete: 'delete',
+    note: 'Rows for the account or its address go on account deletion; a sole workspace cascade also clears its rows. Purged after 30 days.',
+  },
 
   // Migration bookkeeping.
   kysely_migration: {

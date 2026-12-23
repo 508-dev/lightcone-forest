@@ -101,6 +101,12 @@ export async function deleteAccount(
     await cancelBilling(trx, workspaceIds);
     // Notes on actions targeting this account may contain its email or other personal details.
     await sql`update admin_action set note = null where target_user_id = ${userId}`.execute(trx);
+    // Mail delivery records carry the recipient address; clear the account's rows and any row sent
+    // to its address, including those with no user link.
+    const emails = (await sql<{ normalized_email: string }>`select normalized_email from login_identity
+      where user_id = ${userId}`.execute(trx)).rows.map(row => row.normalized_email);
+    for (const email of emails) await sql`delete from mail_send where recipient = ${email}`.execute(trx);
+    await sql`delete from mail_send where user_id = ${userId}`.execute(trx);
 
     for (const workspaceId of sole) {
       await sql`delete from workspace where id = ${workspaceId}`.execute(trx);
