@@ -36,6 +36,8 @@ export interface Flash {
   values?: Record<string, string>;
   results?: Array<{ title: string; status: string }>;
   previewDay?: string;
+  /** When a reload lands on an anchor, render the visible notice inside this section id. */
+  section?: string;
 }
 export interface FeedDraft { choices: Array<{url: string; title: string}>; expires: number }
 

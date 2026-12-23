@@ -35,7 +35,7 @@ export function newsletterRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
     const session = c.get('session'); const flash = await ctx.auth.takeFlash(session);
     const [mailbox, forwarding, zone] = await Promise.all([ctx.actions.mailboxInfo(session), ctx.actions.forwardingView(session), workspaceZone(ctx, session)]);
     return c.html(page('Newsletters', html`${sourcesSubnav('newsletters')}${notices(flash)}
-      ${newsletterSection(mailbox, session, ctx.actions.socialAvailable(), await ctx.actions.pythonAvailable(), flash.errors, forwarding ? forwardingBlock(forwarding, session, zone) : undefined)}`, session));
+      ${newsletterSection(mailbox, session, ctx.actions.socialAvailable(), await ctx.actions.pythonAvailable(), flash.errors, forwarding ? forwardingBlock(forwarding, session, zone, notices(flash, 'forwarding')) : undefined)}`, session));
   });
   app.post('/newsletters',async c=> {
     const session=c.get('session'),form=c.get('form');

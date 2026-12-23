@@ -23,6 +23,8 @@ const TOKEN = 'synthetic-inbound-token-0123456789abcdef';
 const bridgePath = fileURLToPath(new URL('../../../bridges/inbound/bridge.py', import.meta.url));
 const digest = readFileSync(new URL('./fixtures/newsletters/sections.html', import.meta.url), 'utf8');
 const saved = { domain: process.env.LF_INBOUND_DOMAIN, token: process.env.LF_INBOUND_TOKEN };
+const shownAddress = (html: string): string => /<code id="forwarding-address">([\s\S]*?)<\/code>/.exec(html)?.[1]?.replace(/<wbr>/g, '') ?? '';
+
 let t: TestDb;
 let core: ReturnType<typeof serve>;
 let coreUrl: string;
@@ -116,7 +118,7 @@ function mime(id: string, subject: string, body: string, html = false) {
 test('a newsletter sent over SMTP to the address appears in the next edition; others are refused at RCPT', { timeout: 120_000 }, async () => {
   const r = await signedIn(t, 'Forwarding e2e');
   assert.equal((await r.browser.post('/newsletters/forwarding/create', {}, r.csrf)).status, 303);
-  const address = /<code id="forwarding-address">([^<]+)<\/code>/.exec(await r.browser.get('/sources/newsletters'))![1]!;
+  const address = shownAddress(await r.browser.get('/sources/newsletters'));
 
   const smtp = await Smtp.open();
   const accepted = await smtp.send([address], mime('e2e-digest', 'Daily Workshop Digest', digest, true));
@@ -188,7 +190,7 @@ test('with the core down, the bridge answers 4xx so the sender retries', { timeo
 
 async function addressOf(r: Awaited<ReturnType<typeof signedIn>>) {
   assert.equal((await r.browser.post('/newsletters/forwarding/create', {}, r.csrf)).status, 303);
-  return /<code id="forwarding-address">([^<]+)<\/code>/.exec(await r.browser.get('/sources/newsletters'))![1]!;
+  return shownAddress(await r.browser.get('/sources/newsletters'));
 }
 const itemsOf = async (workspaceId: string) =>
   Number((await sql<{ n: number }>`select count(*)::int as n from item where owner_workspace_id = ${workspaceId}`.execute(t.systemDb)).rows[0]!.n);

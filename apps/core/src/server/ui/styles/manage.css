@@ -7,8 +7,6 @@
   .nav { overflow-x: visible; margin-inline: calc(var(--gutter) * -1); }
   .nav ul { flex-wrap: wrap; inline-size: auto; justify-content: space-between; padding-inline: var(--gutter); }
   .nav a { padding-inline: 0.2rem; letter-spacing: 0.04em; }
-  /* The edition's bare masthead already sits inside the page gutter, so its navigation needs no second inset. */
-  .top--bare .nav ul { padding-inline: 0; }
 }
 .manage-index ul { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-4); }
 .manage-index a { display: inline-flex; align-items: center; min-block-size: var(--target); }
@@ -136,4 +134,9 @@ main.page--narrow .confirm { max-inline-size: 100%; }
   #plans .table th[scope="row"] { grid-column: 1 / -1; font-size: var(--fs-h3); }
   #plans .table .num { text-align: start; }
   #plans .table td[data-label]::before { content: attr(data-label) ": "; font-weight: 600; color: var(--muted); font-size: var(--fs-meta); }
+}
+
+/* Very narrow phones: tighten the five navigation labels so they stay on one row. */
+@media (max-width: 22em) {
+  .nav a { padding-inline: 0; letter-spacing: 0; }
 }
