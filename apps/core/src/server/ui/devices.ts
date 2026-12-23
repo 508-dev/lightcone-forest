@@ -4,7 +4,7 @@ import { sql } from 'kysely';
 import { withUserScope } from '../../db/scope.ts';
 import type { Session } from '../../login-auth.ts';
 import { type UiContext, type UiEnv, formText, hiddenCsrf } from './context.ts';
-import { html, join, page, notices, invalid, fieldError } from './html.ts';
+import { html, join, page, notices, invalid, fieldError, sourcesSubnav } from './html.ts';
 import { UiNotFound } from './system-actions.ts';
 
 interface Device {
@@ -18,7 +18,7 @@ export function devicesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
   const devices = (s: Session) => scoped(s, async db => (await sql<Device>`
     select id,name,scopes,created_at,last_used_at,revoked_at from api_token
     where user_id=${s.userId} and workspace_id=${s.workspaceId} order by created_at desc`.execute(db)).rows);
-  const render = async (s: Session, token?: string, error?: string) => { const zone = await workspaceZone(ctx,s); return page('Connected devices', html`<p><a href="/feed-reader">Read editions in a feed reader</a></p>
+  const render = async (s: Session, token?: string, error?: string) => { const zone = await workspaceZone(ctx,s); return page('Connected devices', html`${sourcesSubnav('devices')}<p><a href="/sources/feed-reader">Read editions in a feed reader</a></p>
     ${token ? html`<section class="section" aria-labelledby="new-device-token"><h2 id="new-device-token">New device token</h2><p>Copy this token now and paste it into the extension. It will not be shown again.</p><p><code class="mono" id="device-token">${token}</code></p><p><a href="/sources/devices">Done</a></p></section>` : html``}
     ${notices(error ? {errors: {name: error}} : {})}
     <form data-swap="#main" method="post" action="/devices">${hiddenCsrf(s)}<fieldset class="stack"><legend>Add a device</legend>
@@ -29,6 +29,11 @@ export function devicesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     </tbody></table></section>`, s); };
   app.get('/devices', c => c.redirect('/sources/devices', 303));
   app.get('/sources/devices', async c => c.html(await render(c.get('session'))));
+  app.post('/sources/devices', async c => {
+    const session = c.get('session'); const name = formText(c.get('form'), 'name').trim();
+    if (!name || name.length > 100) return c.html(await render(session, undefined, 'Enter a device name of 1–100 characters.'), 400);
+    return c.html(await render(session, await ctx.actions.createDevice(session, name)));
+  });
   app.post('/devices', async c => {
     const session = c.get('session'); const name = formText(c.get('form'), 'name').trim();
     if (!name || name.length > 100) return c.html(await render(session, undefined, 'Enter a device name of 1–100 characters.'), 400);

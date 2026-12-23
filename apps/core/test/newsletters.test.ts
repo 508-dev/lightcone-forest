@@ -82,7 +82,7 @@ after(async () => {
 test('the panel saves the mailbox encrypted, tests the connection without secrets in argv, and refuses CSRF', async () => {
   const deps: ImapDeps = {python: fake, stateRoot: join(dir, 'state')};
   const a = await signedIn(t, 'Mail panel', {...deps, enrich: enrichFor(models.url)});
-  let page = await a.browser.get('/sources');
+  let page = await a.browser.get('/sources/newsletters');
   assert.match(page, /<section class="section" id="newsletters"[^>]*>/);
   assert.doesNotMatch(page, /Python 3 is not available/);
   const saved = await a.browser.post('/newsletters', {host: 'mail.example.test', port: '993', user: 'reader@mail.example.test', password: MAIL_PASSWORD, folder: 'Newsletters', markSeen: '1'}, a.csrf);
@@ -91,14 +91,14 @@ test('the panel saves the mailbox encrypted, tests the connection without secret
   assert.doesNotMatch(row.secret, new RegExp(MAIL_PASSWORD));
   assert.equal(JSON.stringify(row.settings).includes(MAIL_PASSWORD), false);
   assert.equal((await sql`select id from source where owner_workspace_id=${a.workspaceId} and key='newsletters' and scope='personal'`.execute(t.systemDb)).rows.length, 1, 'newsletters source created');
-  page = await a.browser.get('/sources');
+  page = await a.browser.get('/sources/newsletters');
   assert.doesNotMatch(page, new RegExp(MAIL_PASSWORD), 'the password is never shown');
   assert.match(page, /Connected\. Fetch newsletters from Today/);
 
   await resetRecords();
   const tested = await a.browser.post('/newsletters/test', {}, a.csrf);
   assert.equal(tested.status, 303);
-  page = await a.browser.get('/sources');
+  page = await a.browser.get('/sources/newsletters');
   assert.match(page, /Connection works\. The folder has 7 messages\. Nothing was fetched or marked\./);
   const [record] = await records();
   assert.equal(record!.argv.at(-1), '--test-connection');
@@ -115,7 +115,7 @@ test('the panel saves the mailbox encrypted, tests the connection without secret
   assert.equal((await sql<{settings: {host: string}}>`select settings from newsletter_connection where workspace_id=${a.workspaceId}`.execute(t.systemDb)).rows[0]!.settings.host, 'mail.example.test');
   // Another workspace sees none of it.
   const b = await signedIn(t, 'Mail other', {...deps, enrich: enrichFor(models.url)});
-  assert.doesNotMatch(await b.browser.get('/sources'), /mail\.example\.test|Connected\. Fetch newsletters/);
+  assert.doesNotMatch(await b.browser.get('/sources/newsletters'), /mail\.example\.test|Connected\. Fetch newsletters/);
 });
 
 test('known failures map to plain messages and never echo stderr or the password', async () => {
@@ -126,7 +126,7 @@ test('known failures map to plain messages and never echo stderr or the password
     ['corerefused.example.test', 'Lightcone Forest refused the newsletter upload. Try again; if it keeps happening, check the server log.']] as const) {
     await saveMailbox(t.systemDb, a.workspaceId, a.userId, settings(host), MAIL_PASSWORD);
     await a.browser.post('/newsletters/test', {}, a.csrf);
-    const page = await a.browser.get('/sources');
+    const page = await a.browser.get('/sources/newsletters');
     assert.ok(page.replaceAll('&#39;', "'").includes(message), message);
     assert.doesNotMatch(page, /Traceback|LOGIN failed|HTTPError/);
     assert.doesNotMatch(page, new RegExp(MAIL_PASSWORD));
@@ -240,7 +240,7 @@ test('cancel terminates the child process and removes its temporary files', asyn
 test('a missing python3 gets the plain message on the panel and in the step', async () => {
   const missing: ImapDeps = {python: join(dir, 'no-such-python3'), stateRoot: join(dir, 'state')};
   const a = await signedIn(t, 'Mail no python', {...missing, enrich: enrichFor(models.url)});
-  assert.match(await a.browser.get('/sources'), /Python 3 is not available\. Install Python 3 to fetch newsletters\./);
+  assert.match(await a.browser.get('/sources/newsletters'), /Python 3 is not available\. Install Python 3 to fetch newsletters\./);
   await assert.rejects(runMailbox(settings('mail.example.test'), MAIL_PASSWORD, {test: true, workspace: a.workspaceId, source: 's', coreUrl: 'http://127.0.0.1:9'}, missing),
     /Python 3 is not available\. Install Python 3 to fetch newsletters\./);
   assert.equal((await stat(dir)).isDirectory(), true);
@@ -259,10 +259,10 @@ c.append(bridge.quote_mailbox(name),None,None,DIGEST); c.append(bridge.quote_mai
   const mailbox = {host: 'localhost', port: 993 as const, user: 'news', folder: folder.trim(), markSeen: true};
   await saveMailbox(t.systemDb, a.workspaceId, a.userId, {...mailbox, folder: 'No such folder'}, 'synthetic');
   await a.browser.post('/newsletters/test', {}, a.csrf);
-  assert.ok((await a.browser.get('/sources')).replaceAll('&#39;', "'").includes("That folder doesn't exist on the mailbox."));
+  assert.ok((await a.browser.get('/sources/newsletters')).replaceAll('&#39;', "'").includes("That folder doesn't exist on the mailbox."));
   await saveMailbox(t.systemDb, a.workspaceId, a.userId, mailbox, 'synthetic');
   await a.browser.post('/newsletters/test', {}, a.csrf);
-  assert.match(await a.browser.get('/sources'), /The folder has 2 messages/);
+  assert.match(await a.browser.get('/sources/newsletters'), /The folder has 2 messages/);
   const core = serve({fetch: createApp({config: {...readConfig(), db: t.config}, appDb: t.appDb, systemDb: t.systemDb}).fetch, hostname: '127.0.0.1', port: 0});
   await new Promise(resolve => core.once('listening', resolve));
   const coreUrl = `http://127.0.0.1:${(core.address() as {port: number}).port}`;

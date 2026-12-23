@@ -139,16 +139,19 @@ With the opt-out the server logs a warning at start-up, and a louder one if
 
 ## Admin UI
 
-The core serves a small server-rendered admin UI next to the API: **Sources &
-feeds** (`/sources`), **Edition settings** (`/settings/edition`),
-**Connected devices** (`/devices`), **Account** (`/account`, change password) and, only when hosted
-Stripe billing is configured, **Billing** (`/settings/billing`; see [operations.md](operations.md#billing-with-stripe)
-and `ARCHITECTURE.md` §8). There is no JavaScript, no build
-step and nothing loaded from other sites. Signup is closed: the first account
-comes from the one-time `/setup?token=…` link the core prints while there are no
-accounts, and later ones from the CLI, which prints a one-time link, so a
-password never passes through the shell. The first account is the instance
-admin and alone sees **Models** (`/settings/models`) and **Schedule**
+The core serves a small server-rendered admin UI next to the API. The main
+navigation has five destinations: **Today** (`/today`), **Editions**
+(`/editions`), **Sources** (`/sources`), **Settings** (`/settings`) and
+**Account** (`/account`, change password and sign out). When hosted Stripe
+billing is configured, **Billing** (`/settings/billing`) is reachable from
+Account, marks Account in the navigation and links back to Account; see
+[operations.md](operations.md#billing-with-stripe) and `ARCHITECTURE.md` §8.
+There is no JavaScript, no build step and nothing loaded from other sites.
+Signup is closed: the first account comes from the one-time `/setup?token=…`
+link the core prints while there are no accounts, and later ones from the CLI,
+which prints a one-time link, so a password never passes through the shell.
+The first account is the instance admin and alone sees **Models**
+(`/settings/models`) and **Schedule**
 (`/settings/schedule`).
 
 ### Sign in for the first time
@@ -214,9 +217,15 @@ changing it under Account, signs out every other session.
 
 - The main navigation groups reading under **Today** and **Editions**, sources under **Sources**,
   and reader and instance preferences under **Settings**. **Account** contains sign out, password,
-  export and deletion. The old `/devices` link redirects to `/sources/devices`; the extension and
-  existing bookmarks continue to work. Sources links to devices
-  and feed-reader tokens; the Settings index shows administrator options only to administrators.
+  export and deletion. Under **Sources**, the second-level navigation opens feeds (`/sources`),
+  social accounts (`/sources/social`), email newsletters and forwarding
+  (`/sources/newsletters`), connected devices (`/sources/devices`) and feed-reader links
+  (`/sources/feed-reader`). The old `/social`, `/newsletters`, `/devices` and `/feed-reader`
+  addresses redirect to those pages, so the extension, old bookmarks and links in past editions
+  continue to work. Under **Settings**, the index at `/settings` and the second-level navigation
+  list edition settings, interests, my schedule, usage when quotas are on, and the administrator
+  pages Models, Schedule, Instance and the operator console. Readers never see model settings,
+  hosted or self-hosted.
 - **Sources & feeds:** paste a feed or website URL and choose among the feeds
   the site advertises; pick or type a folder; personal is forced on when the
   address looks like it carries a secret. The feed is fetched once on add.

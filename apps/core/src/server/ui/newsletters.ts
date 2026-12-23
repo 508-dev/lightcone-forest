@@ -2,9 +2,11 @@ import type { Hono } from 'hono';
 import type { Session } from '../../login-auth.ts';
 import type { MailSettings } from '../../newsletters/store.ts';
 import { StepFailure } from '../../pipeline/runner.ts';
-import { html, page, invalid, fieldError, type Html } from './html.ts';
+import { html, page, notices, invalid, fieldError, sourcesSubnav, type Html } from './html.ts';
 import { formText, hiddenCsrf, type UiEnv, type UiContext } from './context.ts';
 import { AddressLimiter, clientAddress } from './protection.ts';
+import { forwardingBlock } from './forwarding.ts';
+import { workspaceZone } from './time.ts';
 export function newsletterSection(settings:MailSettings|null,session:Session,secrets:boolean,python:boolean,errors?:Record<string,string>,forwarding?:Html) {
   return html`<section class="section" id="newsletters" aria-labelledby="newsletters-heading"><h2 id="newsletters-heading">Email newsletters</h2>
     ${forwarding??html``}
@@ -24,6 +26,13 @@ export function newsletterSection(settings:MailSettings|null,session:Session,sec
 }
 export function newsletterRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
   const limiter=new AddressLimiter();
+  app.get('/newsletters', c => c.redirect('/sources/newsletters', 303));
+  app.get('/sources/newsletters', async c => {
+    const session = c.get('session'); const flash = await ctx.auth.takeFlash(session);
+    const [mailbox, forwarding, zone] = await Promise.all([ctx.actions.mailboxInfo(session), ctx.actions.forwardingView(session), workspaceZone(ctx, session)]);
+    return c.html(page('Email newsletters', html`${sourcesSubnav('newsletters')}${notices(flash)}
+      ${newsletterSection(mailbox, session, ctx.actions.socialAvailable(), await ctx.actions.pythonAvailable(), flash.errors, forwarding ? forwardingBlock(forwarding, session, zone) : undefined)}`, session));
+  });
   app.post('/newsletters',async c=> {
     const session=c.get('session'),form=c.get('form');
     try {
@@ -34,7 +43,7 @@ export function newsletterRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
       await ctx.auth.flash(session,{errors:{'imap-host':ctx.actions.socialAvailable()?
         'Check the mailbox fields. Use port 993 or 143 with STARTTLS.':'Set LF_SECRETS_KEY to connect newsletters.'}});
     }
-    return c.redirect('/sources#newsletters',303);
+    return c.redirect('/sources/newsletters',303);
   });
   app.post('/newsletters/test',async c=> {
     const session=c.get('session');
@@ -46,6 +55,6 @@ export function newsletterRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
     } catch(error) {
       await ctx.auth.flash(session,{message:error instanceof StepFailure?error.message:'Could not test the mailbox. Check its settings and LF_SECRETS_KEY.'});
     }
-    return c.redirect('/sources#newsletters',303);
+    return c.redirect('/sources/newsletters',303);
   });
 }

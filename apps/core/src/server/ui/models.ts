@@ -1,6 +1,6 @@
 import type { Hono } from 'hono';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
-import { html, join, page, notices, invalid, fieldError, type Html } from './html.ts';
+import { html, join, page, notices, invalid, fieldError, settingsSubnav, type Html } from './html.ts';
 import { localTime } from './time.ts';
 import { envNames, ModelSettingsError, PRESETS, type Endpoint, type FieldView, type ValueSource } from '../../models/settings.ts';
 import { REEMBED_DAYS } from '../../models/reembed.ts';
@@ -102,7 +102,9 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const job = view.job;
     const active = job && (job.status === 'queued' || job.status === 'running');
     const counts = job?.counts ?? {};
-    return c.html(page('Models', html`${notices(flash)}
+    const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
+    const usage = await ctx.actions.usageView(session);
+    return c.html(page('Models', html`${settingsSubnav(session, 'models', { readerSchedules, usage: !!usage })}${notices(flash)}
       <p>These settings apply to the whole server, for every workspace. Environment variables are the defaults; values saved here
         override them. <code>docs/models.md</code> in the repository covers hosted and local set-ups.</p>
       ${view.notice ? html`<section class="notice" aria-labelledby="model-notice"><h2 id="model-notice">The embedding model changed</h2>
