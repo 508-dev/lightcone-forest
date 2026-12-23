@@ -13,7 +13,8 @@ COPY bridges/hn/package.json bridges/hn/
 RUN pnpm install --frozen-lockfile --prod --ignore-scripts \
       --filter "@lightcone-forest/core..." --filter "@lightcone-forest/hn-bridge..."
 
-# Stage 2: the runtime. python3 (standard library only) runs the newsletter (IMAP) bridge.
+# Stage 2: the runtime. python3 (standard library only) runs the newsletter (IMAP) bridge and, as a
+# separate container started with `lf-entrypoint inbound`, the inbound SMTP bridge for forwarding.
 FROM node:22-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 \
@@ -22,7 +23,9 @@ WORKDIR /app
 COPY --from=deps /app /app
 COPY packages/schema/src packages/schema/src
 COPY bridges/hn/src bridges/hn/src
+COPY bridges/lfmail.py bridges/lfmail.py
 COPY bridges/imap/bridge.py bridges/imap/bridge.py
+COPY bridges/inbound/bridge.py bridges/inbound/bridge.py
 COPY apps/core/src apps/core/src
 COPY docker/entrypoint.sh /usr/local/bin/lf-entrypoint
 # The core's state (newsletter bridge cursors) lives in /app/var: mount a volume there.
