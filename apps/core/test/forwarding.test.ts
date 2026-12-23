@@ -618,9 +618,12 @@ test('the record is written in the delivery transaction as lf_app, for its own w
 test('replacing and turning off ask first, name the address, and a refusal changes nothing', async () => {
   const a = await reader('Forwarding confirm');
   const before = /<code id="forwarding-address">([^<]+)<\/code>/.exec(await a.browser.get('/sources/newsletters'))![1]!;
-  for (const [path, title, danger] of [['rotate', 'Replace your forwarding address?', 'Make a new address'], ['disable', 'Turn off forwarding?', 'Turn off forwarding']] as const) {
+  for (const [path, title, danger] of [
+    ['rotate', `Replace forwarding address ${before}?`, 'Make a new address'],
+    ['disable', `Turn off forwarding for ${before}?`, 'Turn off forwarding'],
+  ] as const) {
     const page = await a.browser.get(`/newsletters/forwarding/${path}`);
-    assert.match(page, new RegExp(`<h1 class="page-title">${title.replace('?', '\\?')}</h1>`));
+    assert.match(page, new RegExp(`<h1 class="page-title">${title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</h1>`));
     assert.match(page, new RegExp(`<code>${before}</code>`), 'names the address');
     assert.match(page, new RegExp(`action="/newsletters/forwarding/${path}"`));
     assert.match(page, new RegExp(`<button class="btn btn--danger">${danger}</button>`));
