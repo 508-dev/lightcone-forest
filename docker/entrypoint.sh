@@ -11,6 +11,12 @@ if [ "${1:-}" = "lf" ]; then
   exec node apps/core/src/cli.ts "$@"
 fi
 
+if [ "${1:-}" = "inbound" ]; then
+  # `lf-entrypoint inbound`: the inbound SMTP bridge for newsletter forwarding. It needs no database, runs
+  # no migrations and is configured only by LF_INBOUND_* (see bridges/inbound/README.md).
+  exec python3 -B bridges/inbound/bridge.py
+fi
+
 if [ -n "${LF_ADMIN_PASSWORD:-}" ]; then
   tries=0
   until node apps/core/src/cli.ts bootstrap; do

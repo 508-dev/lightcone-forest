@@ -65,6 +65,52 @@ services:
       start_period: 60s
       retries: 20
 
+  # The inbound SMTP bridge for newsletter forwarding (#23): the hosted service runs its own MX. It uses
+  # the same image as the core but holds no database access and none of the core's secrets: only the
+  # inbound domain, the inbound token and the paths of the certificate Caddy obtains for the MX host.
+  # It listens on 2525 inside the container; the host's port 25 is published to it. It runs as root
+  # only so it can read the private key Caddy writes (mode 0600); every capability is dropped, the
+  # root filesystem and the certificate volume are read-only. See docs/operations.md.
+  inbound:
+    image: ${LF_IMAGE:-ghcr.io/508-dev/lightcone-forest:0.1.0}
+    restart: unless-stopped
+    command: ["inbound"]
+    user: "0:0"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
+    depends_on:
+      core:
+        condition: service_healthy
+      caddy:
+        condition: service_started
+    environment:
+      LF_INBOUND_DOMAIN: ${LF_INBOUND_DOMAIN:?Set LF_INBOUND_DOMAIN in LF_ENV_FILE}
+      LF_INBOUND_TOKEN: ${LF_INBOUND_TOKEN:?Set LF_INBOUND_TOKEN in LF_ENV_FILE}
+      LF_INBOUND_HOSTNAME: ${LF_INBOUND_MX_HOST:?Set LF_INBOUND_MX_HOST in LF_ENV_FILE}
+      LF_INBOUND_CORE_URL: http://core:47801
+      LF_INBOUND_BIND: 0.0.0.0
+      LF_INBOUND_PORT: "2525"
+      LF_INBOUND_TLS_CERT_FILE: /caddy-data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/${LF_INBOUND_MX_HOST}/${LF_INBOUND_MX_HOST}.crt
+      LF_INBOUND_TLS_KEY_FILE: /caddy-data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/${LF_INBOUND_MX_HOST}/${LF_INBOUND_MX_HOST}.key
+    ports:
+      - "25:2525"
+    volumes:
+      - caddy_data:/caddy-data:ro
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('127.0.0.1', 2525), 3).close()"]
+      interval: 60s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
   caddy:
     image: caddy:2.10-alpine
     restart: unless-stopped
@@ -78,6 +124,8 @@ services:
         condition: service_healthy
     environment:
       LF_DOMAIN: ${LF_DOMAIN:?Set LF_DOMAIN in LF_ENV_FILE}
+      # Caddy obtains the certificate for the MX host (newsletter forwarding); see the Caddyfile.
+      LF_INBOUND_MX_HOST: ${LF_INBOUND_MX_HOST:?Set LF_INBOUND_MX_HOST in LF_ENV_FILE}
     ports:
       - "80:80"
       - "443:443"

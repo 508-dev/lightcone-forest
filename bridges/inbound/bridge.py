@@ -99,7 +99,7 @@ def settings_from_env(env=None):
     return Settings(
         domain=domain, token=token, core_url=core_url.rstrip('/'),
         bind=env.get('LF_INBOUND_BIND', defaults.bind).strip() or defaults.bind,
-        port=number('LF_INBOUND_PORT', defaults.port, minimum=1),
+        port=number('LF_INBOUND_PORT', defaults.port, minimum=0),  # 0 lets the system choose (tests)
         hostname=env.get('LF_INBOUND_HOSTNAME', '').strip().lower(),
         tls_cert_file=cert, tls_key_file=key,
         max_message_bytes=number('LF_INBOUND_MAX_MESSAGE_BYTES', defaults.max_message_bytes),

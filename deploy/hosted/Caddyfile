@@ -24,3 +24,10 @@
 	header -Server
 	reverse_proxy core:47801
 }
+
+# The MX host for newsletter forwarding. Caddy only obtains and renews its certificate here; the inbound
+# bridge reads it from Caddy's data volume and offers it with STARTTLS. Nothing is served on it.
+{$LF_INBOUND_MX_HOST} {
+	header -Server
+	respond "Not found" 404
+}
