@@ -12,10 +12,12 @@ test('the main navigation groups management pages and marks the current destinat
     ['/today', '/today'], ['/editions/one', '/editions'], ['/sources', '/sources'],
     ['/social/one/disconnect', '/sources'], ['/devices', '/sources'], ['/settings/delivery', '/settings'],
     ['/sources/social', '/sources'], ['/sources/newsletters', '/sources'], ['/sources/devices', '/sources'], ['/sources/feed-reader', '/sources'],
-    ['/newsletters/forwarding/rotate', '/sources'],
-    ['/settings', '/settings'], ['/settings/interests', '/settings'], ['/settings/models', '/settings'],
-    ['/settings/usage', '/settings'], ['/admin', '/settings'], ['/account', '/account'],
-    ['/settings/account/delete', '/account'],
+    ['/newsletters/forwarding/rotate', '/sources'], ['/newsletters/forwarding/disable', '/sources'],
+    ['/sources/one/unsubscribe', '/sources'], ['/devices/one/revoke', '/sources'], ['/feed-reader/one/revoke', '/settings'],
+    ['/settings', '/settings'], ['/settings/edition', '/settings'], ['/settings/interests', '/settings'], ['/settings/models', '/settings'],
+    ['/settings/usage', '/settings'], ['/settings/schedule', '/settings'], ['/settings/instance', '/settings'],
+    ['/admin', '/settings'], ['/admin/accounts', '/settings'], ['/admin/waitlist', '/settings'], ['/admin/components', '/settings'],
+    ['/account', '/account'], ['/settings/export', '/account'], ['/settings/account/delete', '/account'],
   ]) {
     const result = withRequestPath(path!, () => page('Test', html``, reader));
     const nav = result.match(/<nav class="nav"[\s\S]*?<\/nav>/)?.[0] ?? '';

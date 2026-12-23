@@ -51,7 +51,7 @@ export function interestsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       </section>
       <section class="section" id="interest"><h2>Add an interest by hand</h2><form data-swap="#main" method="post" action="/settings/interests/add">${hiddenCsrf(session)}<fieldset class="stack"><legend>New interest</legend>${interestFields()}<button class="btn btn--primary">Add interest</button></fieldset></form></section>
       <section class="section" id="filter-file" aria-labelledby="filter-heading"><h2 id="filter-heading">Filter file</h2>
-        <p>Your accepted interests, muted topics and edition settings in one file that another install can import. Sources, per-feed weights, similarity thresholds and unreviewed clicks are not included; export sources as OPML from Sources &amp; feeds.</p>
+        <p>Your accepted interests, muted topics and edition settings in one file that another install can import. Sources, per-feed weights, similarity thresholds and unreviewed clicks are not included; export sources as OPML from Sources → Feeds.</p>
         <form method="get" action="/settings/interests/export"><label class="choice"><input type="checkbox" name="private" value="1"><span class="choice__title">Include example titles from private sources (newsletters, Reddit captures, social posts)</span></label>
           <button class="btn">Export filter file</button></form>
         <details class="disclosure" ${flash.errors?.filter?html`open`:html``}><summary>Import a filter file</summary>

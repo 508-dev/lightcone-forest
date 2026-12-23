@@ -97,6 +97,7 @@ test('toggles, confirmation disconnect, account rate limits and per-feed five-mi
   assert.match(disconnect, /<h1 class="page-title">Disconnect this Mastodon account\?<\/h1>/);
   assert.match(disconnect, /<dt>Mastodon account<\/dt><dd>@alice\.example\.test<\/dd>/);
   assert.match(disconnect, /Confirm disconnect/);
+  assert.match(disconnect, /<nav class="nav"[\s\S]*?href="\/sources" aria-current="page"/);
   assert.equal((await a.actions.socialList(a.session)).accounts[0]!.disconnected_at,null);
   await a.browser.post(`/social/${id}/disconnect`,{},csrf);assert.ok((await a.actions.socialList(a.session)).accounts[0]!.disconnected_at);
   for(let i=0;i<7;i++)await a.browser.post(`/social/${id}/fetch`,{},csrf);

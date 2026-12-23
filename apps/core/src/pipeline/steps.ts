@@ -45,8 +45,8 @@ export function feedsStatus(polled:number,failed:number):'done'|'skipped'|'faile
 }
 export function feedsMessage(polled:number,failed:number):string {
   if (!polled) return 'No feeds are due. The fetch limit and backoff still apply.';
-  if (failed===polled) return `${failed===1?'The due feed':`All ${failed} due feeds`} couldn't be fetched; see Sources & feeds.`;
-  if (failed) return `${plural(failed,'feed')} couldn't be fetched; see Sources & feeds. ${plural(polled-failed,'feed')} polled.`;
+  if (failed===polled) return `${failed===1?'The due feed':`All ${failed} due feeds`} couldn't be fetched; see Sources → Feeds.`;
+  if (failed) return `${plural(failed,'feed')} couldn't be fetched; see Sources → Feeds. ${plural(polled-failed,'feed')} polled.`;
   return `${plural(polled,'feed')} polled.`;
 }
 export function sharedFeedBackgroundNote(lastRunAt: string | null, now = Date.now()): string {
@@ -75,7 +75,7 @@ export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:Pipeli
       const source=(await sql<{id:string}>`select s.id from source s join subscription sub on sub.source_id=s.id
         where s.scope='shared' and s.key='hn:front' and sub.workspace_id=${ctx.run.workspace_id}
         and sub.ended_at is null`.execute(db)).rows[0];
-      if (!source) return {status:'skipped',message:'Subscribe to Hacker News on Sources & feeds first.'};
+      if (!source) return {status:'skipped',message:'Subscribe to Hacker News on Sources → Feeds first.'};
       let fetched=0,added=0;const unfinished:string[]=[];
       for (const day of hnListingDays(ctx.run.day)) {
         await ctx.check();
@@ -148,8 +148,8 @@ export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:Pipeli
       const counts={fetched:results.reduce((n,r)=>n+r.received,0),stored:results.reduce((n,r)=>n+r.stored,0),failed:results.filter(r=>r.error).length};
       const attempted=results.filter(r=>!r.skipped).length;
       return {status:!attempted?'skipped':counts.failed===attempted?'failed':'done',counts,
-        message:!attempted?'No connected social feeds are due.':counts.failed===attempted?'No social feeds could be fetched. Check the connected accounts on Sources & feeds.':
-          counts.failed?`${plural(counts.failed,'social feed')} couldn't be fetched; see the connected accounts on Sources & feeds. The rest were saved.`:'Social posts saved.'};
+        message:!attempted?'No connected social feeds are due.':counts.failed===attempted?'No social feeds could be fetched. Check the connected accounts on Sources → Social.':
+          counts.failed?`${plural(counts.failed,'social feed')} couldn't be fetched; see the connected accounts on Sources → Social. The rest were saved.`:'Social posts saved.'};
     },
     newsletters:deps.newsletters??newsletterHandler(db,`http://${loopbackHost(config.host)}:${config.port}`),
     enrich:async ctx=> {

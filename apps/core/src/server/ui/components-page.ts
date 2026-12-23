@@ -70,7 +70,7 @@ function feedback(): Html {
 function forms(): Html {
   return html`
     ${spec('Text, email, password, URL', 'Input text is 17 px, never smaller than 16. Tokens and URLs use the monospace face. Help text is tied to its control with aria-describedby.', html`
-      <div class="field"><label for="c-name">Reader name</label><input id="c-name" type="text" value="Kitchen tablet" aria-describedby="c-name-hint"><p class="hint" id="c-name-hint">Shown on Connected devices so you can tell readers apart.</p></div>
+      <div class="field"><label for="c-name">Reader name</label><input id="c-name" type="text" value="Kitchen tablet" aria-describedby="c-name-hint"><p class="hint" id="c-name-hint">Shown on Sources → Devices so you can tell readers apart.</p></div>
       <div class="field"><label for="c-email">Email</label><input id="c-email" type="email" value="reader@demo.example" autocomplete="off"></div>
       <div class="field"><label for="c-pass">New password (12–256 characters)</label><input id="c-pass" type="password" value="correct horse battery"></div>
       <div class="field"><label for="c-url">Feed address</label><input id="c-url" type="url" value="https://harbor-ledger.example/feed.xml"></div>
@@ -100,7 +100,7 @@ Local-first software and sync engines</textarea></div>
         <div class="field"><label for="c-max">Maximum leads</label><input id="c-max" type="number" value="6"></div></fieldset>`)}
     ${spec('Form-level error summary and saved confirmation', 'The summary names each problem and links to its field. The saved confirmation is announced politely.', html`
       <section class="notice notice--err" role="group" aria-labelledby="c-summary-h"><h2 id="c-summary-h">Please check the form</h2><ul><li><a href="#c-bad">Word budget: enter a whole number of at least 50.</a></li><li><a href="#c-email">Email: enter an address like name@example.com.</a></li></ul></section>
-      ${callout('ok', html`<p>Edition settings saved.</p>`)}`)}`;
+      ${callout('ok', html`<p>Edition saved.</p>`)}`)}`;
 }
 
 function notices(): Html {
@@ -124,9 +124,9 @@ function badges(): Html {
 
 function navigation(): Html {
   return html`
-    ${spec('Header and navigation', 'The wordmark links to Today. The current page carries aria-current and a heavy underline. On a phone the links are one row that scrolls sideways. This is the real header, repeated for the specimen.', html`
+    ${spec('Header and navigation', 'The wordmark links to Today. The current page carries aria-current and a heavy underline. On a phone the links wrap to another row rather than scroll sideways. This is the real header, repeated for the specimen.', html`
       <div class="specimen-top"><div class="top"><a class="brand" href="#navigation"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 1.5 6.2 9h3L4.6 15h4.1L5.2 20.2h5.6V23h2.4v-2.8h5.6L15.3 15h4.1L14.8 9h3z"/></svg><span>Lightcone Forest</span></a>
-      <nav class="nav" aria-label="Example"><ul><li><a href="#navigation">Today</a></li><li><a href="#navigation" aria-current="page">Editions</a></li><li><a href="#navigation">Sources &amp; feeds</a></li><li><a href="#navigation">Edition settings</a></li><li><a href="#navigation">Connected devices</a></li><li><a href="#navigation">Account</a></li><li><button type="button">Sign out</button></li></ul></nav></div></div>`)}
+      <nav class="nav" aria-label="Example"><ul><li><a href="#navigation">Today</a></li><li><a href="#navigation" aria-current="page">Editions</a></li><li><a href="#navigation">Sources</a></li><li><a href="#navigation">Settings</a></li><li><a href="#navigation">Account</a></li></ul></nav></div></div>`)}
     ${spec('Skip link and live status', 'The skip link is the first control on every page and overlays the page when focused. The live status region is announced by screen readers and takes no space.', html`
       <p>Press Tab on any page to see "Skip to content". The region is <code>&lt;p id="live-status" class="sr" role="status" aria-live="polite"&gt;</code>.</p>`)}
     ${spec('Footer', 'A double rule and one line.', html`<footer class="foot"><p>Your sources. Your edition.</p></footer>`)}`;

@@ -1,8 +1,8 @@
 # Sources
 
-Everything starts on **Sources & feeds**. You don't need every source: an edition can be made
-from feeds alone. Each source has its own section in the edition, and the first-run sequence on Today
-walks through picking starter packs or adding your own sources.
+Everything starts on **Sources → Feeds**. You don't need every source: an edition can be made
+from feeds alone. Each source has its own section in the edition, and Today's Getting started
+list shows which ones are connected.
 
 Some sources keep a secret (a mailbox password, a Bluesky app password, a Mastodon token). Those
 need `LF_SECRETS_KEY` set (see [self-hosting.md](self-hosting.md)); the secret is stored encrypted
@@ -14,7 +14,7 @@ and never shown again.
   RSS, Atom and JSON Feed work.
 - **Import OPML:** upload your feed reader's export (up to 1 MB). Folders become edition
   sections, in the file's order. **Export OPML** gives the list back.
-- A feed is fetched at most every five minutes. Failing feeds back off, and Sources & feeds shows
+- A feed is fetched at most every five minutes. Failing feeds back off, and **Sources → Feeds** shows
   their health with a **Try again** button.
 - Addresses that look secret (with a token or key in them) are kept personal to your workspace;
   other feeds are shared between workspaces on the same instance, so each is fetched once.
@@ -52,7 +52,7 @@ From the command line: `lf feeds add`, `lf feeds import-opml`, `lf feeds export-
 
 ## Starter packs
 
-**Starter packs** on Sources & feeds are curated sets of public feeds in folders, for example
+**Starter packs** on **Sources → Feeds** are curated sets of public feeds in folders, for example
 Technology, Science, Open source, AI policy, Climate, Cybersecurity and World news. A new workspace
 can add a whole pack in one click. Pack feeds are shared sources: if another workspace already
 follows one, it is reused rather than fetched twice.
@@ -90,7 +90,7 @@ Newsletters are read from a mailbox folder over IMAP with TLS.
 
 1. Create a folder (or a label) for newsletters in your mail account, and a filter that moves
    them there. Many providers need an app password for IMAP.
-2. On Sources & feeds → **Email newsletters**, enter the server, user, app password and folder,
+2. On **Sources → Newsletters**, enter the server, user, app password and folder,
    and press **Test connection**.
 3. Each run reads new mail from that folder only. Mail is marked as read unless you turn that off.
 
@@ -121,7 +121,7 @@ newsletters become stories exactly like mailbox ones, and count toward the same 
 1. In Bluesky, open **Settings → Privacy and security → App passwords** and add one. Leave
    **Allow access to your direct messages** unticked. Use an app password, never your account
    password.
-2. On Sources & feeds → **Social accounts → Connect Bluesky**, enter your handle and the app
+2. On **Sources → Social** → **Social accounts → Connect Bluesky**, enter your handle and the app
    password.
 3. Your **Following** timeline is added automatically. Add custom feeds and lists by pasting their
    links, or choose one of your lists.
@@ -131,7 +131,7 @@ newsletters become stories exactly like mailbox ones, and count toward the same 
 1. On your server, open **Preferences → Development → New application**. Clear every scope that
    is ticked by default, tick only `read:statuses`, `read:lists` and `read:accounts`, and copy
    **Your access token**.
-2. On Sources & feeds → **Connect Mastodon**, enter your server's `https://` address and the
+2. On **Sources → Social** → **Connect Mastodon**, enter your server's `https://` address and the
    token.
 3. Your **Home** timeline is added automatically. Add lists and hashtags there too.
 
@@ -149,7 +149,7 @@ anything itself, and never sends usernames. Firefox asks you at install to allow
 website content and browsing activity (which Reddit posts you saw); it sends them only to the
 server you pair it with.
 
-1. On **Connected devices**, add a device and copy its token (shown once).
+1. On **Sources → Devices**, add a device and copy its token (shown once).
 2. In Firefox 140 or newer, open `about:debugging#/runtime/this-firefox`, choose **Load Temporary
    Add-on** and pick `apps/browser-extension/manifest.json`. (A temporary add-on is removed when
    Firefox restarts; load it again then.)
@@ -158,7 +158,7 @@ server you pair it with.
 4. Browse Reddit. The toolbar badge shows whether it's capturing; the popup shows the counts.
 
 **Pause** stops capturing. **Unpair** removes the token from the browser; also revoke the device
-on Connected devices. More detail, including exactly what is and isn't captured, is in
+on **Sources → Devices**. More detail, including exactly what is and isn't captured, is in
 [DEVELOPMENT.md](DEVELOPMENT.md#reddit-capture-extension).
 
 ## Your own scripts

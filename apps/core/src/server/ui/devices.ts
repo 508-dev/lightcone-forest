@@ -23,10 +23,10 @@ export function devicesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const list = await devices(s);
     const rows = list.map(d => html`<li class="manage-row${d.revoked_at ? ' manage-row--ended' : ''}">
       <div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${d.name}</span>${d.revoked_at ? html`<span class="badge badge--skip">Revoked</span>` : html`<span class="badge badge--done">Active</span>`}</div>
-      <div class="manage-row__value"><span>${d.scopes.join(', ')}</span><span>Created ${localTime(d.created_at,zone)}</span><span>Last used ${localTime(d.last_used_at,zone)}</span>${d.revoked_at ? html`<span>Revoked ${localTime(d.revoked_at,zone)}</span>` : html``}</div></div>
+      <div class="manage-row__value"><span>${d.scopes.map(scope => scope === 'ingest' ? 'Browser extension' : scope === 'feed' ? 'Feed reader' : scope).join(', ')}</span><span>Created ${localTime(d.created_at,zone)}</span><span>Last used ${localTime(d.last_used_at,zone)}</span>${d.revoked_at ? html`<span>Revoked ${localTime(d.revoked_at,zone)}</span>` : html``}</div></div>
       <div class="manage-row__actions">${d.revoked_at ? html`` : html`<a class="btn btn--danger btn--sm" aria-label="Revoke ${d.name}" data-confirm href="/devices/${d.id}/revoke">Revoke</a>`}</div>
     </li>`);
-    return page('Connected devices', html`${sourcesSubnav('devices')}
+    return page('Devices', html`${sourcesSubnav('devices')}
       ${token ? html`<section class="section" aria-labelledby="new-device-token"><h2 id="new-device-token">New device token</h2><p>Copy this token now and paste it into the extension. It will not be shown again.</p><p><code class="mono" id="device-token">${token}</code></p><p><a href="/sources/devices">Done</a></p></section>` : html``}
       ${notices(error ? {errors: {name: error}} : {})}
       <section class="section" aria-labelledby="device-list"><h2 id="device-list">Your API tokens</h2>

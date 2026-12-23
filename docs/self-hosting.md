@@ -289,7 +289,7 @@ no image pixels and the link text should be the original address. The hosted ser
 
 Forwarding lets readers send newsletters to a private address instead of handing over a mailbox
 password. Each workspace can make one address, rotate it (the old one stops at once) or turn it off,
-on Sources & feeds → Email newsletters, next to the IMAP connection, which stays as it is. It is **off
+on Sources → Newsletters, next to the IMAP connection, which stays as it is. It is **off
 unless you set up both parts below**, so a self-hosted install that does nothing sees no change.
 
 It needs a machine that can receive mail from the internet: a public address, an MX record and
@@ -346,8 +346,7 @@ port forward that hides them, every sender looks like one client: raise
 ### Editions by email
 
 A reader can choose to get each new scheduled edition by email. It is off by default and per
-account: **Settings → Edition settings → Editions by email** has **Send each new edition by email**,
-next to the edition and schedule settings. It needs a verified email address and mail to be set up;
+account: **Settings → Delivery → Editions by email** has **Send each new edition by email**. It needs a verified email address and mail to be set up;
 otherwise the box is shown disabled with the reason in plain words.
 
 The instance admin can turn edition mail off for everyone with **Settings → Instance → Editions by
@@ -364,7 +363,7 @@ deferred to later hourly windows with a scheduled job until they are sent; defer
 once the edition is older than the retry window (default 12 hours, set under **Settings → Instance**
 or `LF_MAIL_EDITION_MAX_AGE_HOURS`), and the skipped send is recorded as a failed send with error
 code `edition-mail-expired` and an error event. Only a permanent 5xx answer to `RCPT TO` is about
-the reader's address: it turns edition mail off for that account and **Edition settings** then shows
+the reader's address: it turns edition mail off for that account and **Settings → Delivery** then shows
 why, with a button to turn it back on. Authentication failures, sender (MAIL FROM) refusals and DATA
 rejections fail that send and record an operator-visible error event, leaving the reader's setting
 on. Temporary failures retry as other mail does.
@@ -467,7 +466,7 @@ and what import restores.
 
 ## Operator console and accounts
 
-The instance admin gets an **Operator console** link on Edition settings and Instance settings. It
+The instance admin gets an **Operator console** link in the Settings sub-navigation. It
 opens `/admin`, server-rendered like the rest of the app and usable without JavaScript.
 
 - **Accounts** lists one row per account: email, created date, verified date, plan, billing status
@@ -597,7 +596,7 @@ not a slot before the workspace was created.
 Editions by email is on whenever mail is configured and can be turned off for everyone as an
 operator switch; see [Editions by email](#editions-by-email).
 
-Starter packs are on by default. Setting them to off hides them on Sources & feeds and Today and
+Starter packs are on by default. Setting them to off hides them on Sources and Today and
 makes their add and remove routes refuse requests.
 
 Environment variables override the saved settings: `LF_SIGNUP` is `closed`, `waitlist`, or `open`;

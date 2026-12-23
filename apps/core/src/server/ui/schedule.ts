@@ -31,18 +31,18 @@ export function scheduleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const usage = await ctx.actions.usageView(session);
     return c.html(page('Schedule', html`${settingsSubnav(session, 'schedule', { readerSchedules, usage: !!usage })}${notices(flash)}
       <p>When a workspace's schedule is on, its edition for yesterday is made every day at the time below, in the workspace's
-        time zone (Edition settings), by the same steps as Today's button. Schedules are off until you turn them on.</p>
+        time zone (set under Settings → Edition), by the same steps as Today's button. Schedules are off until you turn them on.</p>
       ${jobs ? html`` : html`<p class="notice" role="status">Jobs are off on this server, so nothing runs on a schedule until they are on again.</p>`}
       <section class="section" aria-labelledby="workspace-schedules"><h2 id="workspace-schedules">Workspace schedules</h2>
       ${view.workspaces.length ? html`<ul class="manage-list">${join(view.workspaces.map((w) => html`<li class="manage-row" id="schedule-${w.workspace_id}">
         <div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${w.name}</span>${w.enabled ? html`<span class="badge badge--done">On</span>` : html`<span class="badge badge--skip">Off</span>`}</div>
-        <div class="manage-row__value"><span>${w.timezone}</span><span>${nextEditionText(w, jobs)}</span>${w.last_day ? html`<span>Last: ${OUTCOME[w.last_outcome ?? ''] ?? 'Handled'} on ${w.last_day}. ${w.last_message ?? ''}</span>` : html``}</div></div>
+        <div class="manage-row__value"><span>${w.timezone}</span>${w.enabled ? html`<span>${nextEditionText(w, jobs)}</span>` : html``}${w.last_day ? html`<span>Last: ${OUTCOME[w.last_outcome ?? ''] ?? 'Handled'} on ${w.last_day}. ${w.last_message ?? ''}</span>` : html``}</div></div>
         <form class="manage-row__actions schedule-form" method="post" action="/settings/schedule">${hiddenCsrf(session)}<input type="hidden" name="workspace" value="${w.workspace_id}">
         <label class="choice choice--plain" for="enabled-${w.workspace_id}"><input type="checkbox" id="enabled-${w.workspace_id}" name="enabled" value="1" ${w.enabled ? html`checked` : html``}>
           <span class="choice__title">Every day</span></label>
         <div class="field"><label for="time-${w.workspace_id}">Time (${w.timezone})</label>
         <input type="time" id="time-${w.workspace_id}" name="time" required value="${w.local_time || DEFAULT_TIME}" ${invalid(`time-${w.workspace_id}`, errors)}>${fieldError(`time-${w.workspace_id}`, errors)}</div>
-        <button class="btn btn--sm" aria-label="Save schedule for ${w.name}">Save</button></form>
+        <button class="btn btn--text btn--sm" aria-label="Save schedule for ${w.name}">Save</button></form>
       </li>`))}</ul>` : html`<div class="notice"><p>No workspaces yet. Create one before turning on a schedule.</p><p class="actions"><a class="btn btn--text btn--sm" href="/admin/accounts">Open accounts</a></p></div>`}
       </section>
       <section class="section" aria-labelledby="catch-up"><h2 id="catch-up">Missed runs</h2>

@@ -167,7 +167,7 @@ openssl s_client -starttls smtp -connect mx.example.net:25 -servername mx.exampl
 #   RCPT TO:<nobody@in.example.net>   ->   550 5.1.1 Mailbox unavailable
 ```
 
-Then create an address on Sources & feeds → Email newsletters and forward a test newsletter to it.
+Then create an address on Sources → Newsletters and forward a test newsletter to it.
 
 **Limits** (the defaults; every one has an `LF_INBOUND_*` setting, listed in
 [bridges/inbound/README.md](../bridges/inbound/README.md)):
