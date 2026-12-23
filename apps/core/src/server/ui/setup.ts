@@ -5,7 +5,7 @@ import type { LoginAuth } from '../../login-auth.ts';
 import type { SystemActions } from './system-actions.ts';
 import { html, join, page, notices, invalid, fieldError } from './html.ts';
 import { flowActions, flowHeader } from './onboarding-components.ts';
-import { firstRunSteps } from './start.ts';
+import { firstRunSteps } from './first-run-steps.ts';
 import { type AddressLimiter, anonymousCsrf, clientAddress, CSP, equal, sameOrigin, sessionCookie } from './protection.ts';
 
 const ZONES = [...new Set(['UTC', ...Intl.supportedValuesOf('timeZone')])];

@@ -31,11 +31,14 @@
 .today-hero--ready,
 .today-hero--fresh,
 .today-hero--onboarding { border-inline-start-color: var(--accent); }
+.today-hero--stale,
+.today-hero--stopped { border-inline-start-color: var(--muted); }
 .today-hero--partial { border-inline-start-color: var(--warn); }
 .today-hero--running { border-inline-start-color: var(--run); }
 .today-hero--failed { border-inline-start-color: var(--err); }
 
 .today-hero__status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+.today-hero__status .badge { font-size: var(--fs-meta); white-space: normal; }
 .today-hero > h2 {
   font-size: clamp(1.5rem, 1.2rem + 1.4vw, 2.25rem);
   line-height: 1.12;
@@ -60,6 +63,16 @@
   max-inline-size: var(--measure);
   line-height: var(--lh-body);
 }
+.today-hero__next {
+  padding: var(--s-2) var(--s-3);
+  background: var(--paper-2);
+  border-inline-start: 3px solid var(--rule);
+  border-radius: var(--radius);
+  color: var(--ink);
+  font-size: var(--fs-small);
+  line-height: var(--lh-meta);
+  max-inline-size: 40rem;
+}
 .today-hero__warning {
   padding: var(--s-2) var(--s-3);
   background: var(--warn-wash);
@@ -75,6 +88,14 @@
 
 @media (max-width: 40em) {
   .today-hero { padding: var(--s-4); }
+  .today-hero--ready .today-hero__teaser,
+  .today-hero--partial .today-hero__teaser,
+  .today-hero--stale .today-hero__teaser {
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
 }
 @media (max-width: 30em) {
   .today-hero > .actions { flex-direction: column; align-items: stretch; }
@@ -84,19 +105,31 @@
 
 /* Folded drawers below the hero: Make another edition & Last build log */
 .today-fold > summary {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: var(--s-1) var(--s-3);
+  gap: var(--s-1) var(--s-2);
   padding-block: var(--s-3);
   min-block-size: var(--target);
 }
-.today-fold > summary::before { margin-block-start: 0; }
+.today-fold > summary::before {
+  margin-block-start: 0;
+  margin-inline-end: var(--s-1);
+}
+.today-fold__title {
+  min-inline-size: 0;
+}
 .today-fold__meta {
-  margin-inline-start: auto;
+  justify-self: end;
   font-weight: 400;
   font-size: var(--fs-meta);
   color: var(--muted);
+  max-inline-size: 100%;
+}
+.today-fold__meta .tag,
+.today-fold__meta .badge {
+  white-space: normal;
+  max-inline-size: 100%;
 }
 .today-fold__body {
   display: grid;
@@ -104,7 +137,8 @@
   padding-block: var(--s-2) var(--s-4);
 }
 @media (max-width: 40em) {
-  .today-fold__meta { margin-inline-start: 0; flex-basis: 100%; padding-inline-start: 1.05em; }
+  .today-fold > summary { grid-template-columns: auto minmax(0, 1fr); }
+  .today-fold__meta { grid-column: 2; justify-self: start; }
 }
 
 /* Earlier edition (second place during Running or Failed) */
@@ -145,7 +179,13 @@
 .run-progress::-webkit-progress-value { background: var(--run); }
 .run-progress::-moz-progress-bar { background: var(--run); }
 
-.today-failed-log { margin-block-start: var(--s-3); }
+.today-failed-log {
+  margin-block-start: var(--s-3);
+  padding-block-start: var(--s-3);
+  border-block-start: 1px solid var(--hairline);
+  display: grid;
+  gap: var(--s-2);
+}
 .run-log { display: grid; gap: var(--s-3); }
 .run-log__meta {
   font-size: var(--fs-meta);
@@ -175,6 +215,9 @@
   gap: var(--s-1) var(--s-3);
   font-weight: 600;
   max-inline-size: none;
+}
+@media (max-width: 30em) {
+  .step__name { flex-direction: column; align-items: flex-start; gap: var(--s-1); }
 }
 .step__note { color: var(--ink-2); font-size: var(--fs-small); line-height: var(--lh-meta); }
 .step__stats { color: var(--muted); font-size: var(--fs-meta); font-variant-numeric: lining-nums tabular-nums; }
@@ -252,6 +295,11 @@ a.flow-steps__item:hover {
 .flow-actions {
   margin-block-start: var(--s-2);
   padding-block-start: var(--s-3);
+}
+@media (max-width: 30em) {
+  .flow-actions { flex-direction: column; align-items: stretch; }
+  .flow-actions form { display: grid; }
+  .flow-actions .btn--text { align-self: flex-start; padding-inline-start: 0; }
 }
 form:has(.field, fieldset, .choice) > .flow-actions {
   padding-block-start: var(--s-4);
