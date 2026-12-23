@@ -281,6 +281,60 @@ configuration set. After saving, send a test message and check the received sour
 no image pixels and the link text should be the original address. The hosted service's notes are in
 [operations.md](operations.md).
 
+## Newsletter forwarding
+
+Forwarding lets readers send newsletters to a private address instead of handing over a mailbox
+password. Each workspace can make one address, rotate it (the old one stops at once) or turn it off,
+on Sources & feeds → Email newsletters, next to the IMAP connection, which stays as it is. It is **off
+unless you set up both parts below**, so a self-hosted install that does nothing sees no change.
+
+It needs a machine that can receive mail from the internet: a public address, an MX record and
+port 25 open to the world. If you can't do that, keep using IMAP.
+
+1. **Pick a domain** for the addresses, such as `in.example.net`, and set it in the core's
+   environment as `LF_INBOUND_DOMAIN`, with a shared secret in `LF_INBOUND_TOKEN` (32 or more
+   characters: `openssl rand -base64 32`). The token opens the two endpoints the bridge uses and
+   nothing else. Restart the core.
+2. **Run the inbound bridge**, a separate Python process (3.11+, standard library only) that needs the
+   same domain and token and the core's address. From the image:
+
+   ```sh
+   docker run -d --name lf-inbound --restart unless-stopped \
+     --network <the compose network> -p 25:2525 \
+     -e LF_INBOUND_DOMAIN=in.example.net -e LF_INBOUND_TOKEN="$LF_INBOUND_TOKEN" \
+     -e LF_INBOUND_CORE_URL=http://core:47801 -e LF_INBOUND_BIND=0.0.0.0 -e LF_INBOUND_PORT=2525 \
+     ghcr.io/508-dev/lightcone-forest:0.1.0 inbound
+   ```
+
+   or from a checkout: `LF_INBOUND_DOMAIN=… LF_INBOUND_TOKEN_FILE=… python3 bridges/inbound/bridge.py`
+   (it listens on `127.0.0.1:2525` unless told otherwise). Every setting is listed in
+   [bridges/inbound/README.md](../bridges/inbound/README.md). Give it a certificate and key
+   (`LF_INBOUND_TLS_CERT_FILE`, `LF_INBOUND_TLS_KEY_FILE`) to offer STARTTLS; it re-reads them when the
+   files change, so a renewal needs no restart.
+3. **Add DNS records** (see [operations.md](operations.md#inbound-mail-newsletter-forwarding) for the
+   exact shape): an MX record for the domain pointing at a host name, and an A (and AAAA) record for
+   that host pointing at your machine.
+
+What it accepts and keeps:
+
+- It accepts mail only for addresses the core says are active, and answers `550` to everything else
+  while the sender is still talking. It never relays and offers no login, `VRFY` or `EXPN`.
+- Limits: 10 MB a message, 5 recipients, 25 connections at once and 3 per client address, with a
+  timeout on every step. All can be changed with `LF_INBOUND_*` settings.
+- A forwarded newsletter becomes the same item an IMAP one does: summarized from its own text, no
+  link or image fetched, and the HTML read only to split link digests and never stored.
+- For each message received the core keeps the sender, subject and time for 7 days (the last 10 per
+  address), and for a mail service's forwarding confirmation also its text, so the reader can find
+  the code. These show only to that workspace and are deleted when the address is rotated or turned
+  off, and with the workspace.
+- The bridge logs one line per connection with reply codes only: no addresses, subjects, content or
+  client addresses. It uses the client address only in memory, to count connections.
+- If the bridge can't reach the core, it answers `451` and the sending server retries later.
+
+The per-client connection limit needs the bridge to see real client addresses. Behind a proxy or a
+port forward that hides them, every sender looks like one client: raise
+`LF_INBOUND_MAX_CONNECTIONS_PER_CLIENT` in that case.
+
 ## Deleting and exporting an account
 
 A reader can delete their own account under **Settings → Delete account** (`/account` links to it).
@@ -298,6 +352,7 @@ Deletion follows the inventory in `apps/core/src/account/inventory.ts` and runs 
   own votes and credentials go, and history that named them is anonymised.
 - `llm_usage` rows lose their workspace link and keep their counts.
 - Mail delivery records for the account or its address are deleted.
+- A deleted workspace's forwarding address and the few messages recorded at it go with it.
 - Shared items and their enrichments stay: they are public and belong to no one.
 - It cannot be undone, not even by an operator. Backups must age out within 30 days for the
   privacy promise to hold.

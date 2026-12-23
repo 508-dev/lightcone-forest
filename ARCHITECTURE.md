@@ -95,6 +95,12 @@ Items reach the core in two ways.
     mailbox folder over TLS. The core runs it as a child process with a fixed argv, no shell, and
     a per-run, ingest-only token that is revoked when the step ends. The mailbox password comes
     from the encrypted store and is passed in a temporary 0600 file.
+  - **Forwarded newsletters:** where a reader would rather not give out a mailbox password, each
+    workspace can have one private forwarding address on the instance's inbound domain
+    (`LF_INBOUND_DOMAIN`). The reader sets a filter in their own mail to forward newsletters to it. A
+    separate inbound SMTP bridge (`bridges/inbound`, Python standard library only) receives the mail
+    and posts it to the core, which maps the address to the workspace's newsletter source (the same
+    personal source IMAP uses), so everything downstream is unchanged (§8 and §10).
   - **Reddit:** the Firefox extension (§10) sends the posts and comments the reader sees.
   - **Your own scripts:** anything that can make an HTTP request.
 
@@ -105,7 +111,8 @@ Items reach the core in two ways.
   thread (`root`, `parent`), engagement, provenance and a raw snapshot.
 - The dedupe key is `(source, source item id)`. Comments are items with a thread parent, so a
   discussion is a tree of items.
-- **The server takes the owner from the token, never from the payload.**
+- **The server takes the owner from the token, never from the payload.** (The inbound bridge's
+  endpoints take it from the recipient address instead: §8, Newsletter forwarding.)
 - A service token can be bound to one shared source, as the standalone HN bridge uses.
 
 ### Why connectors are separate programs
@@ -607,7 +614,8 @@ first.
 - **Deletion is the exception to retiring data.** Most of the app soft-deletes or retires (interests,
   undoable votes, soft-unsubscribed feeds). Account deletion really removes the account, and each
   workspace where the reader is the only member with all its personal data. Shared items, their
-  enrichments and shared caches stay because they belong to no one; `llm_usage` keeps its counts with
+  enrichments and shared caches stay because they belong to no one; a workspace's forwarding address
+  and its recent messages go with the workspace; `llm_usage` keeps its counts with
   `workspace_id` cleared. In a shared workspace the workspace stays for the other members, the
   reader's votes and credentials go, and history that named them is anonymised (`on delete set null`).
   It all happens in one transaction, and the last instance admin cannot delete their account.
@@ -666,6 +674,39 @@ Account deletion deletes that account's records (by user or recipient address), 
 purges rows older than 30 days. Settings → Instance shows recent counts by kind and status, never
 addresses.
 
+### Newsletter forwarding
+
+Forwarding is off unless the instance sets `LF_INBOUND_DOMAIN` and `LF_INBOUND_TOKEN`. With either
+missing there is no section on the page and the two inbound endpoints answer 404.
+
+- **The address.** A workspace has at most one row in `forwarding_address`: a random local part of
+  20 characters from 31 (digits 2-9 and lowercase letters without `i`, `l`, `o`), about 99 bits,
+  on the inbound domain. Nothing about the workspace can be derived from it. Rotating deletes the row
+  and makes a new one, so the old address stops at once; turning it off deletes the row. The row
+  points at the workspace's personal `imap`/`email`/`newsletters` source, the same source an IMAP
+  connection uses, so editions, "What was left out", quotas (#26) and export (#27) work unchanged and
+  a message that arrives both ways is one item (same Message-ID hash).
+- **Two endpoints, one secret.** The bridge sends `LF_INBOUND_TOKEN`, an instance-level secret in the
+  environment. It is not an `api_token` row and belongs to no user or workspace; it is compared as a
+  digest in constant time and opens only `POST /api/v1/inbound/recipient` (is this address active?)
+  and `POST /api/v1/inbound/message` (a parsed message and its recipients). No workspace token opens
+  them, and it opens nothing else. The core resolves each recipient to a workspace itself and writes
+  as that workspace under the usual row-level security. A message that reaches no active address
+  stores nothing, so rotation takes effect at once even while the bridge still remembers the old
+  address for up to 60 seconds.
+- **Confirmations.** Mail services send a confirmation message to a new forwarding address.
+  `forwarding_message` keeps the last 10 messages received at an address for 7 days: sender, subject
+  and time for every message and, for a message that looks like a confirmation, its plain text (cut
+  to 4000 characters). A message looks like one only when its sender is at a known mail service and its
+  subject is about forwarding and confirming. Such a message is shown on the reader's Email newsletters
+  page and is not ingested as a newsletter. Text is shown as plain text and nothing in it becomes a
+  link; the core fetches nothing. Rows are read by their own workspace under row-level security
+  (`lf_app` can only select), go with the address when it is rotated or turned off and with the
+  workspace, and are purged hourly after 7 days (reads ignore older rows at once).
+- **What the core stores for a forwarded newsletter** is what it stores for an IMAP one: the item
+  (text, title, sender, time, link to the web version if the message names one). The HTML is read to
+  split link digests and is never stored, and no link or image is fetched.
+
 ### Logs, metrics and operational records
 
 - **Logs** are for operators: start-up and migrations, warnings, scheduled run outcomes and job
@@ -680,7 +721,8 @@ addresses.
   signup, waitlist joins and password reset requests; entries drop when their window ends or the
   process restarts. Forwarded headers are ignored unless the
   socket peer is in `LF_TRUSTED_PROXIES` (a comma-separated list of CIDRs, empty by default); then
-  the rightmost untrusted `X-Forwarded-For` hop is used, still only in memory. Sessions, sign-in
+  the rightmost untrusted `X-Forwarded-For` hop is used, still only in memory. The inbound SMTP
+  bridge likewise uses the client's address only to count connections in memory, and logs none. Sessions, sign-in
   backoff (kept per account, not per address), ingest, feedback, error records and logs store no IP
   address, and no table does. Because none is stored, there is no IP record to purge; anything
   added later must keep addresses no longer than 14 days with a scheduled purge. The hosted stack
@@ -770,6 +812,9 @@ The schema lives in `apps/core/src/db/migrations/`. At a high level:
 - **Mail:** `mail_send` (recipient, kind, status, attempts, timestamps, sanitised error code; no
   content; kept 30 days), `limit_hit` (hourly cap-hit counters by kind, no addresses, kept 30
   days).
+- **Forwarding:** `forwarding_address` (one random address per workspace, with its newsletter
+  source) and `forwarding_message` (the last 10 messages at an address, 7 days: sender, subject,
+  time, and the text of a forwarding confirmation).
 
 Vector caches are keyed by the embedding model, and query caches by the query template too.
 Changing the embedding model never mixes vectors from two models.
@@ -784,6 +829,9 @@ Each client gets its own token, tied to one user. Tokens are scoped:
   extension token can add junk but can't expose the ledger.
 - `feed`: read the workspace's editions as a feed.
 - `read` and `admin` are reserved.
+
+The inbound SMTP bridge's token is not one of these. It is one instance-level secret in the
+environment (`LF_INBOUND_TOKEN`), never a stored row, and opens only the two inbound endpoints (§8).
 
 Tokens are created and revoked in the web UI (**Connected devices**, and the feed-reader page)
 and stored hashed.
@@ -808,6 +856,27 @@ and stored hashed.
 `bridges/imap/bridge.py` reads one folder over TLS and pushes each message to the ingest API. It
 uses only the Python standard library. The core normally runs it as part of a run (§3). It can
 also run on its own with an ingest token.
+
+### The inbound SMTP bridge
+
+`bridges/inbound/bridge.py` is a receive-only SMTP server for forwarding addresses (§8). It uses only
+the Python standard library (`asyncio` streams and `ssl`) and runs as its own process: in the hosted
+stack, a container of the same image with Caddy's certificate for the MX host.
+
+- It holds no mailbox, no database access and no per-workspace token. At RCPT time it asks the core
+  whether the address is active (answers cached 60 s for yes, 10 s for no); only addresses on the
+  inbound domain that the core says are active are accepted, and everything else gets `550`. It never
+  relays, and offers no AUTH, VRFY or EXPN. STARTTLS is offered when a certificate and key are
+  configured, and the certificate is re-read when its files change.
+- It caps message size (10 MB, advertised with `SIZE`), recipients (5), line length, concurrent
+  connections and connections per client address, and every phase has a timeout.
+- DATA follows RFC 5321: dot-unstuffing, and only CRLF ends a line, so a bare LF or CR refuses the
+  message and a smuggled `\n.\n` cannot end it early.
+- It parses each message with the code the IMAP bridge uses (`bridges/lfmail.py`) and posts the item
+  with its recipients. A core that is unreachable or unwell gives `4xx`, so the sender retries; a message
+  the core refuses gives `5xx`.
+- It logs one JSON line per connection with reply codes only, never an address, subject, content or
+  client address.
 
 ### The Hacker News bridge
 

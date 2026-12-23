@@ -99,6 +99,23 @@ image). Only the folder you chose is read, only over TLS, and links in the mail 
 when it is read. A newsletter becomes a story in the Newsletters section, summarized from its own
 text; its links aren't fetched.
 
+### Forwarding instead of a mailbox
+
+If the instance runs inbound mail (see [self-hosting](self-hosting.md#newsletter-forwarding)), the
+same section can give you a private address instead. Press **Create a forwarding address**, then
+either subscribe to newsletters with that address or set your mail service to forward newsletters
+to it. Your mail service may first send a confirmation message with a code or link; it shows
+under **Recently received** on the same page, as plain text (nothing in it is opened). Forwarded
+newsletters become stories exactly like mailbox ones, and count toward the same newsletter limit.
+
+- Each workspace has one address. **Make a new address** replaces it at once and the old one
+  stops accepting mail; **Turn off** removes it. Anyone who has the address can send to it, so
+  rotate it if it leaks.
+- The page keeps the sender, subject and time of the last 10 messages for 7 days, and only to
+  show you that forwarding works.
+- Only the four mail services named on the page have setup help; for others, see their own help
+  for forwarding or filters.
+
 ## Bluesky
 
 1. In Bluesky, open **Settings → Privacy and security → App passwords** and add one. Leave

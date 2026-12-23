@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Newsletter forwarding (#23): a workspace can make a private forwarding address, rotate it (the
+  old one stops at once) or turn it off, on Sources & feeds → Email newsletters, and send or forward
+  newsletters to it instead of connecting a mailbox. The hosted service receives them with its own
+  inbound SMTP bridge (`bridges/inbound`, Python standard library; STARTTLS, size, recipient and
+  connection limits, no relaying), which accepts only active addresses and passes each message
+  to the core over a token that can do nothing else. Items go through the IMAP path, so quotas, digest
+  splitting and export work as before. Mail services' confirmation messages are shown as plain text
+  for 7 days, not ingested. Off unless `LF_INBOUND_DOMAIN` and `LF_INBOUND_TOKEN` are set; the
+  hosted compose file gains an `inbound` service and Caddy a block for the MX host. Needs an
+  MX record, a certificate and port 25 (see the operations guide). The IMAP bridge and the new one
+  share a parser, `bridges/lfmail.py`.
 - Starter source packs (#21): Sources & feeds lists curated packs of public feeds (Tech news,
   Science, Open source, AI policy, Climate, Cybersecurity and World news). Adding a pack
   subscribes its feeds in folders, reuses shared sources, leaves feeds you already follow alone
