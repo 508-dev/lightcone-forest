@@ -58,7 +58,7 @@ test('console queries module stays within its content-free table allowlist', asy
   const allowed = new Set([
     'app_user', 'login_identity', 'workspace', 'edition', 'membership', 'user_session',
     'pipeline_run', 'pipeline_step', 'graphile_worker._private_jobs', 'graphile_worker._private_tasks',
-    'source', 'subscription', 'enrichment', 'admin_action', 'error_event',
+    'source', 'subscription', 'enrichment', 'admin_action', 'error_event', 'waitlist_entry',
   ]);
   assert.ok(tables.length > 0);
   assert.deepEqual([...new Set(tables)].filter(table => !allowed.has(table)).sort(), [],
@@ -182,7 +182,7 @@ test('suspend and unsuspend through the console refuse sign-in with a plain mess
   assert.match(csv.headers.get('content-type')!, /text\/csv/);
   assert.match(csv.headers.get('content-disposition')!, /attachment; filename="accounts\.csv"/);
   const csvText = await csv.text();
-  assert.equal(csvText.split(/\r?\n/)[0], 'Email,Created,Plan,Billing status,Last edition,Workspaces,Suspended,Last sign-in');
+  assert.equal(csvText.split(/\r?\n/)[0], 'Email,Created,Verified,Plan,Billing status,Last edition,Workspaces,Suspended,Last sign-in');
   assert.match(csvText, /console-suspend-reader@example\.test/);
   assert.match(await admin.browser.get('/admin'), /Exported accounts CSV/);
 
@@ -273,14 +273,16 @@ test('paging, search, sorting and CSV columns', { timeout: 30000 }, async () => 
   const lines = csv.trimEnd().split(/\r?\n/);
   const accountCount = Number((await sql<{ n: number }>`select count(*)::int as n from login_identity`.execute(t.systemDb)).rows[0]!.n);
   assert.equal(lines.length, accountCount + 1, 'header plus one line per account');
-  assert.equal(lines[0], 'Email,Created,Plan,Billing status,Last edition,Workspaces,Suspended,Last sign-in');
+  assert.equal(lines[0], 'Email,Created,Verified,Plan,Billing status,Last edition,Workspaces,Suspended,Last sign-in');
   assert.ok(lines.some(line => line.startsWith('page-reader-05@example.test,') && line.includes(',paging-plan,')));
   const row05 = lines.find(line => line.startsWith('page-reader-05@example.test,'))!;
   const cells = row05.split(',');
-  assert.equal(cells[4], '', 'no edition yet');
-  assert.equal(cells[5], '2', 'two workspaces');
-  assert.equal(cells[6], 'yes', 'suspended');
-  assert.equal(cells[7], '', 'no recorded sign-in');
+  assert.ok(cells[1], 'created date');
+  assert.equal(cells[2], '', 'not verified');
+  assert.equal(cells[5], '', 'no edition yet');
+  assert.equal(cells[6], '2', 'two workspaces');
+  assert.equal(cells[7], 'yes', 'suspended');
+  assert.equal(cells[8], '', 'no recorded sign-in');
   const filtered = await (await admin.browser.post('/admin/accounts.csv', { q: 'page-reader-05', sort: 'email', dir: 'asc' }, csvCsrf)).text();
   assert.equal(filtered.trimEnd().split(/\r?\n/).length, 2);
 });

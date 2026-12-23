@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import * as admin from '../src/admin.ts';
 import { setupTestDb, teardownTestDb, createWorkspaceUser, type TestDb } from './helpers.ts';
 import { features, initializeSchedule, saveFeatures } from '../src/instance/features.ts';
+import { saveMailSettings } from '../src/mail/settings.ts';
 import { listSchedules, nextSlot, tick } from '../src/schedule.ts';
 import { createFirstAdmin, issueFirstRunToken } from '../src/first-run.ts';
 import { inviteUser } from '../src/login-auth.ts';
@@ -19,6 +20,10 @@ after(async () => { if (t) await teardownTestDb(t); });
 
 test('features use stored values and environment overrides, and audit changes', async () => {
   const ws = await createWorkspaceUser(t.systemDb, 'Feature audit', 'reader');
+  await saveMailSettings(t.systemDb, {
+    host: '127.0.0.1', port: '2525', security: 'none', username: '', password: '',
+    fromAddress: 'noreply@example.test', fromName: '', replyTo: '', allowSelfSigned: false,
+  }, null, {});
   assert.deepEqual((await features(t.systemDb, {})).values, { signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: false });
   await saveFeatures(t.systemDb, { signup: 'waitlist', billing: true, quotas: true, reader_schedules: true, packs: false, shared_prefetch: true, search_indexing: true }, ws.userId);
   assert.deepEqual((await features(t.systemDb, {})).values, { signup: 'waitlist', billing: true, quotas: true, reader_schedules: true, packs: false, shared_prefetch: true, search_indexing: true });
