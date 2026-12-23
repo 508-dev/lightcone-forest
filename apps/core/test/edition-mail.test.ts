@@ -668,11 +668,15 @@ test('unsubscribe: POST turns it off without sign-in, GET changes nothing, and t
   const dom = new JSDOM(pageHtml);
   assert.equal(pageHtml.includes(ownerEmail), false, 'the page never prints the reader address');
   assert.match(pageHtml, /for this account/);
+  assert.match(pageHtml, /class="confirm"/);
   const form = dom.window.document.querySelector('form') as HTMLFormElement | null;
   assert.ok(form);
   assert.equal(form.getAttribute('method'), 'post');
   assert.equal(form.getAttribute('action'), path);
   assert.ok(form.querySelector('button[type="submit"]'));
+  assert.equal(form.querySelector('button')?.className, 'btn btn--primary');
+  const cancel = [...dom.window.document.querySelectorAll('a')].find(anchor => anchor.textContent === 'Keep edition emails');
+  assert.equal(cancel?.className, 'btn btn--text');
   dom.window.close();
 
   const stillOn = (await sql<{ edition_mail_enabled: boolean }>`select edition_mail_enabled from login_identity where user_id = ${ws.userId}`.execute(t.systemDb)).rows[0]!;
@@ -683,7 +687,14 @@ test('unsubscribe: POST turns it off without sign-in, GET changes nothing, and t
     method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'List-Unsubscribe=One-Click',
   });
   assert.equal(posted.status, 200);
-  assert.match(await posted.text(), /Editions by email are off/i);
+  const resultHtml = await posted.text();
+  assert.match(resultHtml, /Editions by email are off/i);
+  assert.match(resultHtml, /class="confirm"/);
+  assert.match(resultHtml, /notice notice--ok/);
+  // A later GET of the same link shows the already-off result, not a second confirmation.
+  const again = await anonymous.request(path);
+  assert.equal(again.status, 200);
+  assert.match(await again.text(), /Editions by email are off/i);
   const off = (await sql<{ edition_mail_enabled: boolean; edition_mail_error_code: string | null }>`
     select edition_mail_enabled, edition_mail_error_code from login_identity where user_id = ${ws.userId}`.execute(t.systemDb)).rows[0]!;
   assert.deepEqual(off, { edition_mail_enabled: false, edition_mail_error_code: null });

@@ -1,5 +1,5 @@
 export type ColorScheme = 'light' | 'dark';
-export type DemoAccountKey = 'anon' | 'reader' | 'fresh' | 'running' | 'failed' | 'admin';
+export type DemoAccountKey = 'anon' | 'reader' | 'fresh' | 'running' | 'failed' | 'admin' | 'unverified';
 
 export const DEFAULT_WIDTHS: readonly number[] = [360, 768, 1280];
 export const DEFAULT_SCHEMES: readonly ColorScheme[] = ['light', 'dark'];
@@ -16,6 +16,8 @@ export interface DynamicRoutes {
   signupInvitePath: string;
   resetPath: string;
   adminAccountPath: string;
+  editionUnsubscribeConfirmPath: string;
+  editionUnsubscribeDonePath: string;
 }
 
 export interface ScreenshotTarget {
@@ -194,6 +196,22 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     jsOff: true,
   },
   {
+    page: 'unsubscribe-edition',
+    state: 'confirm',
+    route: '/unsubscribe/edition/:token',
+    account: 'anon',
+    label: 'Turn off editions by email (confirmation)',
+    resolvePath: (r) => r.editionUnsubscribeConfirmPath,
+  },
+  {
+    page: 'unsubscribe-edition',
+    state: 'done',
+    route: '/unsubscribe/edition/:token',
+    account: 'anon',
+    label: 'Editions by email are off (result)',
+    resolvePath: (r) => r.editionUnsubscribeDonePath,
+  },
+  {
     page: 'sources',
     state: 'populated',
     route: '/sources',
@@ -269,11 +287,35 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
   },
   {
     page: 'settings-edition',
-    state: 'default',
+    state: 'off',
     route: '/settings/edition',
     account: 'reader',
-    label: 'Edition settings',
-    resolvePath: () => '/settings/edition',
+    label: 'Edition settings — editions by email off',
+    resolvePath: () => '/settings/edition#edition-mail',
+  },
+  {
+    page: 'settings-edition',
+    state: 'on',
+    route: '/settings/edition',
+    account: 'running',
+    label: 'Edition settings — editions by email on',
+    resolvePath: () => '/settings/edition#edition-mail',
+  },
+  {
+    page: 'settings-edition',
+    state: 'disabled',
+    route: '/settings/edition',
+    account: 'unverified',
+    label: 'Edition settings — editions by email unavailable with reason',
+    resolvePath: () => '/settings/edition#edition-mail',
+  },
+  {
+    page: 'settings-edition',
+    state: 'notice',
+    route: '/settings/edition',
+    account: 'failed',
+    label: 'Edition settings — edition email turned off notice',
+    resolvePath: () => '/settings/edition#edition-mail',
   },
   {
     page: 'settings-interests',
@@ -432,7 +474,6 @@ export const EXCLUDED_ROUTES: Readonly<Record<string, string>> = {
   '/verify/resend': 'Public resend-verification form needs mail configured and an unverified account; not in the demo.',
   '/waitlist/confirm/:token': 'Waitlist confirmation page requires a live one-time token sent by mail; not part of the seeded demo.',
   '/waitlist/remove/:token': 'Waitlist removal page requires a live removal token from a waitlist mail; not part of the seeded demo.',
-  '/unsubscribe/edition/:token': 'Edition mail unsubscribe page requires a live signed token from an edition mail; not part of the seeded demo.',
 };
 
 /** Exact filename format required by #9: `page--state--width--scheme.png`. */
