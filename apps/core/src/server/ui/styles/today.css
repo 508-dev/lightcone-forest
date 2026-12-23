@@ -1,25 +1,277 @@
-/* today.css: Today and the run progress: tickets, banners, steps.
+/* today.css: Today, run progress, and shared onboarding / first-run flow components.
  * Owner: #14. Built on the tokens, base and components; adds no tokens of its own.
  */
 
-/* ── Run progress: one row per step, a badge and plain words ───────────── */
-#run-progress { margin-block-start: var(--s-7); display: grid; gap: var(--s-3); justify-items: start; }
-#run-progress > h2 { font-size: var(--fs-h3); }
-#run-progress [data-result] .badge { margin-inline-end: var(--s-2); }
-.steps { display: grid; inline-size: 100%; border-block-start: 3px solid var(--rule); }
-.step { display: grid; gap: var(--s-1); padding: var(--s-3); border-block-end: 1px solid var(--hairline); border-inline-start: 4px solid transparent; }
-.step__name { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-3); font-weight: 600; max-inline-size: none; }
-.step__note { color: var(--ink-2); font-size: var(--fs-small); }
+/* ── Today: single focused editorial column ───────────────────────────── */
+.today-main {
+  max-inline-size: 46rem;
+  display: grid;
+  gap: var(--s-5);
+}
+.today-main > *,
+.today-hero > *,
+.today-previous > *,
+.today-fold__body > *,
+.flow > *,
+.flow-header > *,
+.flow-steps > *,
+.addon > * { margin-block: 0; }
+
+/* Primary state card: Broadsheet rules + Morning hierarchy */
+.today-hero {
+  display: grid;
+  gap: var(--s-3);
+  padding: var(--s-5) var(--s-6);
+  background: var(--paper);
+  border: 1px solid var(--hairline);
+  border-block-start: 3px solid var(--rule);
+  border-inline-start: 5px solid var(--accent);
+  border-radius: var(--radius);
+}
+.today-hero--ready,
+.today-hero--fresh,
+.today-hero--onboarding { border-inline-start-color: var(--accent); }
+.today-hero--partial { border-inline-start-color: var(--warn); }
+.today-hero--running { border-inline-start-color: var(--run); }
+.today-hero--failed { border-inline-start-color: var(--err); }
+
+.today-hero__status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+.today-hero > h2 {
+  font-size: clamp(1.5rem, 1.2rem + 1.4vw, 2.25rem);
+  line-height: 1.12;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+.today-hero__meta {
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-variant-numeric: lining-nums tabular-nums;
+}
+.today-hero__teaser {
+  font-size: var(--fs-body);
+  color: var(--ink-2);
+  max-inline-size: var(--measure);
+  line-height: var(--lh-body);
+}
+.today-hero__safe {
+  font-size: var(--fs-small);
+  color: var(--ink-2);
+  max-inline-size: var(--measure);
+  line-height: var(--lh-body);
+}
+.today-hero__warning {
+  padding: var(--s-2) var(--s-3);
+  background: var(--warn-wash);
+  border-inline-start: 3px solid var(--warn);
+  border-radius: var(--radius);
+  color: var(--ink-2);
+  font-size: var(--fs-small);
+  line-height: var(--lh-meta);
+  max-inline-size: 40rem;
+}
+.today-hero > .actions { margin-block-start: var(--s-2); }
+.today-hero > form { margin-block-start: var(--s-2); }
+
+@media (max-width: 40em) {
+  .today-hero { padding: var(--s-4); }
+}
+@media (max-width: 30em) {
+  .today-hero > .actions { flex-direction: column; align-items: stretch; }
+  .today-hero > .actions form { display: grid; }
+  .today-hero > .actions .btn--text { align-self: flex-start; padding-inline-start: 0; }
+}
+
+/* Folded drawers below the hero: Make another edition & Last build log */
+.today-fold > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-1) var(--s-3);
+  padding-block: var(--s-3);
+  min-block-size: var(--target);
+}
+.today-fold > summary::before { margin-block-start: 0; }
+.today-fold__meta {
+  margin-inline-start: auto;
+  font-weight: 400;
+  font-size: var(--fs-meta);
+  color: var(--muted);
+}
+.today-fold__body {
+  display: grid;
+  gap: var(--s-4);
+  padding-block: var(--s-2) var(--s-4);
+}
+@media (max-width: 40em) {
+  .today-fold__meta { margin-inline-start: 0; flex-basis: 100%; padding-inline-start: 1.05em; }
+}
+
+/* Earlier edition (second place during Running or Failed) */
+.today-previous {
+  display: grid;
+  gap: var(--s-2);
+  padding: var(--s-4) var(--s-5);
+  background: var(--paper-2);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+}
+.today-previous > h2 { font-size: var(--fs-h3); font-weight: 650; }
+.today-previous > .actions { margin-block-start: var(--s-2); }
+
+/* Build time at the very bottom of Today */
+.today-built {
+  padding-block-start: var(--s-4);
+  border-block-start: 1px dotted var(--hairline);
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-variant-numeric: lining-nums tabular-nums;
+  max-inline-size: none;
+}
+
+/* ── Run progress and step log ────────────────────────────────────────── */
+.run-progress {
+  inline-size: 100%;
+  block-size: 0.625rem;
+  appearance: none;
+  border: 1px solid var(--hairline);
+  border-radius: 99px;
+  background: var(--paper-2);
+  overflow: hidden;
+  display: block;
+}
+.run-progress::-webkit-progress-bar { background: var(--paper-2); }
+.run-progress::-webkit-progress-value { background: var(--run); }
+.run-progress::-moz-progress-bar { background: var(--run); }
+
+.today-failed-log { margin-block-start: var(--s-3); }
+.run-log { display: grid; gap: var(--s-3); }
+.run-log__meta {
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--muted);
+  max-inline-size: none;
+}
+.run-log__meta .badge { margin-inline-end: var(--s-2); }
+
+.run-steps {
+  display: grid;
+  inline-size: 100%;
+  border-block-start: 2px solid var(--rule);
+}
+.step {
+  display: grid;
+  gap: var(--s-1);
+  padding: var(--s-3);
+  border-block-end: 1px solid var(--hairline);
+  border-inline-start: 4px solid transparent;
+}
+.step__name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-1) var(--s-3);
+  font-weight: 600;
+  max-inline-size: none;
+}
+.step__note { color: var(--ink-2); font-size: var(--fs-small); line-height: var(--lh-meta); }
 .step__stats { color: var(--muted); font-size: var(--fs-meta); font-variant-numeric: lining-nums tabular-nums; }
 .step--running, .step--cancelling { border-inline-start-color: var(--run); background: var(--run-wash); }
+.step--warn { border-inline-start-color: var(--warn); background: var(--warn-wash); }
 .step--failed { border-inline-start-color: var(--err); background: var(--err-wash); }
 .step--queued .step__name, .step--skipped .step__name, .step--cancelled .step__name { color: var(--muted); font-weight: 500; }
 
-/* ── Getting started: a checklist ──────────────────────────────────────── */
-.checklist > li { padding-block: var(--s-2); border-block-end: 1px dotted var(--hairline); font-size: var(--fs-small); }
-.checklist ul { margin-block-start: var(--s-1); padding-inline-start: var(--s-5); }
-.checklist li li { border-block-end: 0; }
-.checklist .mark { display: inline-block; inline-size: 1.25rem; font-weight: 700; }
-.checklist .is-done > .mark { color: var(--ok); }
-.checklist .is-todo > .mark { color: var(--muted); }
-.checklist p { color: var(--muted); font-size: var(--fs-meta); }
+/* ── Shared onboarding / first-run flow components (#14 & #20) ────────── */
+.flow {
+  max-inline-size: 40rem;
+  display: grid;
+  gap: var(--s-5);
+}
+.flow .section { margin-block-start: var(--s-2); }
+.flow .choices,
+.flow .choice { max-inline-size: 100%; }
+.flow-header {
+  display: grid;
+  gap: var(--s-3);
+}
+.flow-header__count { color: var(--accent); }
+.flow-progress { inline-size: 100%; }
+.flow-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(6.5rem, 1fr));
+  gap: var(--s-2) var(--s-3);
+}
+.flow-steps li {
+  border-block-start: 3px solid var(--hairline);
+  padding-block-start: var(--s-1);
+  font-size: var(--fs-label);
+  font-weight: 600;
+  font-variant-caps: all-small-caps;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  line-height: 1.3;
+  min-inline-size: 0;
+}
+.flow-steps li[aria-current="step"] {
+  border-block-start-color: var(--accent);
+  color: var(--accent);
+}
+.flow-steps li.is-done {
+  border-block-start-color: var(--ink);
+  color: var(--ink);
+}
+.flow-steps__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+  min-block-size: var(--target-min);
+  color: inherit;
+  text-decoration: none;
+}
+a.flow-steps__item:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.flow-steps__num { font-variant-numeric: lining-nums; }
+.flow-steps__opt {
+  display: block;
+  margin-block-start: -0.2rem;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+@media (max-width: 40em) {
+  .flow-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--s-2) var(--s-3);
+  }
+}
+
+.flow-actions {
+  margin-block-start: var(--s-2);
+  padding-block-start: var(--s-3);
+}
+form:has(.field, fieldset, .choice) > .flow-actions {
+  padding-block-start: var(--s-4);
+  border-block-start: 1px solid var(--hairline);
+}
+.flow-complete { max-inline-size: 40rem; }
+
+/* Optional source add-on rows (Broadsheet onboarding-4-accounts pattern) */
+.addon {
+  display: grid;
+  gap: var(--s-2) var(--s-5);
+  padding-block: var(--s-4);
+  border-block-end: 1px solid var(--hairline);
+}
+.addon:first-of-type { padding-block-start: 0; }
+.addon h3 { font-size: var(--fs-h4); margin: 0; }
+.addon p { color: var(--ink-2); font-size: var(--fs-small); max-inline-size: 34rem; }
+.addon .fine { color: var(--muted); font-size: var(--fs-meta); margin-block-start: var(--s-1); }
+.addon > .btn { justify-self: start; }
+@media (min-width: 40em) {
+  .addon { grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+  .addon > .btn { justify-self: end; }
+}
