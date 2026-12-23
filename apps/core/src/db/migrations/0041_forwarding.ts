@@ -14,8 +14,11 @@ import type { Database } from '../types.ts';
  * reader can find the code. It holds no other message content. It goes with the address (rotation,
  * turning it off) and with the workspace.
  *
- * Both tables force row level security. A workspace can read its own rows as lf_app; only lf_system
- * writes them, after the UI has authorised the reader. The orchestrator renumbers this migration at
+ * Both tables force row level security. A workspace can read its own rows as lf_app; lf_system manages
+ * them (the UI authorises the reader first). lf_app may also INSERT a message row, only for its own
+ * workspace and only for that workspace's own address: a delivery records the message in the very
+ * transaction that re-checks the address and ingests the item, so a failure anywhere aborts all three
+ * (nothing else, no update and no delete, is granted). The orchestrator renumbers this migration at
  * merge (#19 takes 0040).
  */
 export async function up(db: Kysely<Database>): Promise<void> {
@@ -51,6 +54,10 @@ export async function up(db: Kysely<Database>): Promise<void> {
     await sql.raw(`create policy ${table}_select on ${table} for select to lf_app
       using (workspace_id = lf.current_workspace_id())`).execute(db);
   }
+  await sql`grant insert on forwarding_message to lf_app`.execute(db);
+  await sql`create policy forwarding_message_insert on forwarding_message for insert to lf_app
+    with check (workspace_id = lf.current_workspace_id()
+      and exists (select 1 from forwarding_address a where a.id = address_id and a.workspace_id = forwarding_message.workspace_id))`.execute(db);
 }
 
 export async function down(): Promise<void> {
