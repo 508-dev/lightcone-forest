@@ -417,7 +417,8 @@ version 1).
 - The first account is the **instance admin**. Only the admin sets the model endpoints and the
   instance schedule. Readers can set their own workspace schedule if the admin enables it. More
   accounts are invited from the CLI, which prints a one-time link, so a password never passes
-  through the shell. Signup is closed.
+  through the shell. Self-serve signup defaults to closed; the instance admin can set it to
+  `open` or `waitlist` once mail is set up (#19).
 - `apps/core/src/instance/features.ts` resolves instance features from saved settings and environment
   overrides. They default to closed or off.
 - **Quotas and plans.** With the `quotas` feature on, a workspace's work is capped by its plan
@@ -462,18 +463,63 @@ version 1).
 | `lf_app` | web and API request handlers | applies; no `BYPASSRLS` |
 | `lf_system` | background jobs, shared-source writes, sign-in | `BYPASSRLS` |
 
+### Signup, verification and the waitlist
+
+A self-serve account is an email address and a password; no name, phone or date of birth is
+collected. Each new account gets its own personal workspace on the `default` quota plan. The
+account can sign in at once, but no edition is built for it, by schedule, by hand or from the CLI,
+until `login_identity.email_verified_at` is set. Existing accounts, first-run admins and accounts
+made by the CLI are verified; self-serve rows start unverified with `self_registered = true`.
+Unverified accounts keep only the normal identity fields (email, password hash, timestamps and
+`last_verification_mail_at` for the resend cooldown) and their personal workspace; housekeeping
+deletes self-serve accounts still unverified after 30 days, which removes the account and its
+sole workspace through the normal account-deletion path. Verified accounts are unaffected.
+
+A `waitlist_entry` is personal data, not an account: it stores only the lower-cased email
+address, `removal_nonce` and `removal_token_hash` (so every mail can carry the same removal link
+without storing the raw token), and the join, confirmation and invitation dates. Only `lf_system`
+can read it. Unconfirmed entries are deleted after 7 days; confirmed entries are deleted when the
+invitation is used, after 12 months, when the removal link in a waitlist mail is used, when the
+operator removes them, or when an account with the same address is deleted. The console shows
+waitlist emails and dates only, and the CLI `lf waitlist list|invite|remove` does the same; both
+log operator actions without putting waitlist addresses in the action detail.
+
+One-time links (verification 24 hours, password reset 1 hour, waitlist confirmation and
+invitation 7 days, plus the existing setup/reset links) live in `setup_token` with a hash only and
+either a user or a waitlist entry. Their token is created when the mail send row is rendered from
+its private nonce, never in a job payload, log or error record. Issuing a link never revokes
+existing links; using one invalidates the unused links of the same kind for that account or
+waitlist entry. Password reset revokes every session and does not sign the reader in until they
+submit the new password. With mail not configured, signup and the waitlist cannot be opened and
+say why; the CLI one-time links still work.
+
+Abuse limits use no third parties. Per client address (in memory, using `LF_TRUSTED_PROXIES`):
+10 signups, waitlist joins or password reset requests per hour each, overridable with
+`LF_SIGNUP_ADDRESS_HOURLY_LIMIT`, `LF_WAITLIST_ADDRESS_HOURLY_LIMIT` and
+`LF_RESET_ADDRESS_HOURLY_LIMIT`. Per normalised email address the mail module stores and locks
+each kind to five messages an hour; verification resends also have a 60-second per-account
+cooldown. The global signup cap defaults to 100 self-serve accounts an hour, is settable under
+Settings → Instance or `LF_SIGNUP_GLOBAL_HOURLY_LIMIT`, and is checked under an advisory lock
+inside the creating transaction. Public signup, waitlist and reset answers are the same for known
+and unknown addresses; a per-email mail limit gives the same answer as an accepted public
+request, while a client-address limit says plainly when to try again. A reset flood delays reset
+mails but never locks password sign-in. Terms and privacy links, when set with `LF_TERMS_URL` and
+`LF_PRIVACY_URL`, render in one marked signup section with a required checkbox (#32 will expand
+this).
+
 ### Operator console
 
 The instance admin has a server-rendered console at `/admin`, linked from Settings. It is for the
 hosted operator and works without JavaScript; the rest of the reader UI is unchanged.
 
-- **What it can see:** account emails, creation dates, plan names, suspension state, workspace
-  counts, last edition dates, last recorded sign-in dates (from existing session rows), usage
-  against plan limits (the same numbers as Settings → Usage), recent run status, date and allowlisted
-  step names, instance health counts (waiting jobs by task and the oldest waiting job, runs by
-  status in the last 24 hours, failing and paused feed counts, allowlisted model error codes,
-  currently blocked hosts, disk free and database size), feed and blocked hosts at the naming
-  threshold below, and the operator action log.
+- **What it can see:** account emails, creation and verification dates, plan names, suspension
+  state, workspace counts, last edition dates, last recorded sign-in dates (from existing session
+  rows), usage against plan limits (the same numbers as Settings → Usage), recent run status, date
+  and allowlisted step names, instance health counts (waiting jobs by task and the oldest waiting
+  job, runs by status in the last 24 hours, failing and paused feed counts, allowlisted model error
+  codes, currently blocked hosts, disk free and database size), feed and blocked hosts at the
+  naming threshold below, waitlist entries with their email and dates, and the operator action
+  log.
 - **What it can never see:** editions, items, titles, URLs of personal sources (or their hosts),
   votes, interests, mutes, newsletters, captures or social handles. All console read queries live
   in one module, `apps/core/src/console/queries.ts`, so that can be checked in one place. A test
@@ -497,9 +543,10 @@ hosted operator and works without JavaScript; the rest of the reader UI is uncha
   same quotas code as `lf plans assign`; CSV export uses the accounts list columns, is a
   CSRF-protected form POST, prefixes spreadsheet formula characters, and records only that a search
   was used (not its text).
-- **Action log:** every console action (suspend, unsuspend, plan assignment, CSV export) inserts
-  into `admin_action` with actor and target user links (`on delete set null`), action, optional
-  note, detail and time. The account inventory classifies it as anonymised on deletion, as
+- **Action log:** every console action (suspend, unsuspend, plan assignment, CSV export, waitlist
+  invitation and removal) inserts into `admin_action` with actor and target user links
+  (`on delete set null`), action, optional note, detail and time. Waitlist details hold counts,
+  not email addresses. The account inventory classifies it as anonymised on deletion, as
   `instance_setting_change` is; account deletion also clears the free-text note of every action
   that targeted the deleted account. The CLI has matching
   `lf accounts list|show|suspend|unsuspend` commands that write the same log with source `cli`.
@@ -593,7 +640,10 @@ maintenance turns `sending` rows older than 15 minutes into `unknown` without se
 interrupted attempt is never sent twice. One-time tokens use a private random nonce per send row
 and a derived subkey; the Message-ID uses a separate random value, so nothing in mail headers
 reveals token input. Messages of one kind to one address are limited to five an hour, with a global
-hourly cap per kind (default 100, operator-settable).
+hourly cap per kind (default 100, operator-settable). Kinds cover test messages, the CLI one-time
+link, verification, password reset, "you already have an account", waitlist confirmation,
+waitlist invitation and waitlist removal confirmation; waitlist mails carry the entry's removal
+link.
 
 `mail_send` records each send as the recipient address, kind, status, attempts, timestamps and a
 sanitised error code, never the subject, body, links or tokens. Only `lf_system` can read it.
@@ -611,8 +661,9 @@ addresses.
   start by design; it works once and expires within 24 hours.
 - **IP addresses.** The core reads the connecting socket's address only to rate-limit actions in
   memory: `AddressLimiter` keeps at most 10 requests a minute per address for sign-in, setup,
-  password change, feed discovery/fetch, social and newsletter actions, and drops entries when
-  their 60-second window ends or the process restarts. Forwarded headers are ignored unless the
+  password change, feed discovery/fetch, social and newsletter actions, and hourly limits for
+  signup, waitlist joins and password reset requests; entries drop when their window ends or the
+  process restarts. Forwarded headers are ignored unless the
   socket peer is in `LF_TRUSTED_PROXIES` (a comma-separated list of CIDRs, empty by default); then
   the rightmost untrusted `X-Forwarded-For` hop is used, still only in memory. Sessions, sign-in
   backoff (kept per account, not per address), ingest, feedback, error records and logs store no IP
@@ -678,8 +729,9 @@ See [SECURITY.md](SECURITY.md) for the threat model.
 
 The schema lives in `apps/core/src/db/migrations/`. At a high level:
 
-- **Tenancy:** `workspace`, `app_user`, `membership`, `login_identity`, `user_session`,
-  `setup_token`, `api_token`.
+- **Tenancy:** `workspace`, `app_user`, `membership`, `login_identity` (with verification state),
+  `user_session`, `setup_token` (user or waitlist one-time links), `waitlist_entry` (email, removal
+  token hash/nonce and dates; only `lf_system` reads it), `api_token`.
 - **Sources:** `source` (kind, platform, key, scope, owner if personal, config including feed
   health), `subscription` (workspace ↔ source, folder, ended), `source_credential` (encrypted),
   `social_feed`, `newsletter_connection`.

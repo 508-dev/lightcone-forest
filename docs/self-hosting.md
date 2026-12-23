@@ -331,11 +331,15 @@ and what import restores.
 The instance admin gets an **Operator console** link on Edition settings and Instance settings. It
 opens `/admin`, server-rendered like the rest of the app and usable without JavaScript.
 
-- **Accounts** lists one row per account: email, created date, plan, billing status (a placeholder
-  until billing exists), last edition date, number of workspaces, whether it is suspended and its
-  last recorded sign-in date (new sessions are already recorded; no extra sign-in tracking was
-  added). It searches by email, sorts and pages. **Export CSV** downloads the same columns and is
-  recorded in the action log.
+- **Accounts** lists one row per account: email, created date, verified date, plan, billing status
+  (a placeholder until billing exists), last edition date, number of workspaces, whether it is
+  suspended and its last recorded sign-in date (new sessions are already recorded; no extra
+  sign-in tracking was added). It searches by email, sorts and pages. **Export CSV** downloads the
+  same columns and is recorded in the action log.
+- **Waitlist** (`/admin/waitlist`) lists waitlist entries with their email address and join,
+  confirmation and invitation dates, and invites the oldest N confirmed entries or chosen
+  entries. Removing an entry sends the removal confirmation and logs the action. See
+  [Signup, waitlist and password reset](#signup-waitlist-and-password-reset).
 - **Account detail** shows the same facts, the home workspace's usage against its plan limits (the
   same numbers as Settings → Usage), recent runs with status, date and step names only, suspend and
   unsuspend forms with an optional note, and plan assignment. Plan assignment uses the same code as
@@ -359,8 +363,8 @@ workspaces keep working for their other members, the last active instance admin 
 suspended, and unsuspending restores access (old sessions stay signed out). This is the same state
 as `lf users disable`, not a second mechanism.
 
-Every console action (suspend, unsuspend, plan assignment, CSV export) writes an entry to the
-action log shown in the console: who acted, what they did, which account, the optional note and
+Every console action (suspend, unsuspend, plan assignment, CSV export, waitlist invitation and
+removal) writes an entry to the action log shown in the console: who acted, what they did, which account, the optional note and
 when. CSV exports record only that a search was used, never its text. Account deletion clears the
 operator and target links and clears the note of every action that targeted the deleted account,
 as instance settings history is anonymised, and keeps the anonymised action.
@@ -389,8 +393,9 @@ scheduled runs and missed ones, and job runner activity. It never logs passwords
 than the one-time setup link, email addresses, item content, titles, personal feed URLs, or model
 prompts and responses. A run's progress and errors are on Today, in plain words.
 
-The core logs no IP addresses and does not store them. The socket address is used only for a short
-in-memory rate limit (about 10 requests a minute per address), never logged or written to the
+The core logs no IP addresses and does not store them. The socket address is used only for
+in-memory rate limits (about 10 requests a minute for sign-in and password forms, and hourly
+limits for signup, waitlist joins and password reset requests), never logged or written to the
 database. If a reverse proxy runs on the same machine, list its CIDR in `LF_TRUSTED_PROXIES` so
 the core can use the rightmost untrusted `X-Forwarded-For` hop for that in-memory limit only;
 forwarded headers from any other peer are ignored. Also configure your proxy so it does not log
@@ -438,7 +443,8 @@ the containers but keeps the volumes. Only `docker compose down --volumes` delet
 # Instance features
 
 The instance admin can open Settings → Instance to configure features for this installation.
-Signup defaults to closed; waitlist and open are reserved for future signup pages. Billing is off
+Signup defaults to closed; open signup and the waitlist need mail to be set up first (see
+[Signup, waitlist and password reset](#signup-waitlist-and-password-reset)). Billing is off
 and reserved for future work. Quotas are off by default; see [Quotas and plans](#quotas-and-plans).
 Reader schedules are off by default. When enabled, workspace members can change their own daily
 schedule, and new workspaces start with it on at 06:00 in their time zone. Existing schedules do
@@ -453,6 +459,88 @@ Environment variables override the saved settings: `LF_SIGNUP` is `closed`, `wai
 `LF_SEARCH_INDEXING` are `on` or `off`. Invalid
 values fail closed. The settings page identifies environment overrides. Changes to saved settings
 are recorded in the instance setting history.
+
+## Signup, waitlist and password reset
+
+**Signup modes.** Signup is `closed` by default: `/signup` and `/waitlist` are 404 and their
+routes refuse requests. **Settings → Instance** sets it to `closed`, `waitlist` or `open`, or
+`LF_SIGNUP` overrides it. Opening signup or the waitlist requires mail to be set up: without
+mail the settings page says why, refuses to open them, and the pages explain that mail is not set
+up. The first-run setup link and the CLI's one-time setup links keep working without mail.
+
+**Open signup** at `/signup` asks only for an email address and a password. Passwords follow the
+existing rules (12–256 characters, not the email address) and are stored with scrypt. Each new
+account gets its own personal workspace on the `default` quota plan. The reader can sign in at
+once, but no edition is built, by schedule or by hand, until the address is verified. Today says
+so and has a **Resend verification email** button; resends have a 60-second per-account cooldown
+and count against the mail rate limit. The verification link lasts 24 hours and works once.
+Accounts made by the CLI, first-run setup or invitations count as verified. Self-serve accounts
+that never verify are deleted after 30 days by the hourly housekeeping job.
+
+**Waitlist** mode shows an email-only form at `/signup` and `/waitlist`. Joining sends a
+confirmation mail (double opt-in); the entry is not confirmed until the link is used. The
+confirmation link lasts 7 days and works once. Unconfirmed entries are deleted after 7 days;
+confirmed entries are deleted when their invitation is used, after 12 months, when the removal
+link in any waitlist mail is used, or when the operator removes them. Every waitlist mail from a
+live entry includes that removal link. The console page `/admin/waitlist` shows entries with
+their email and join, confirmation and invitation dates, and can invite the oldest confirmed
+entries or chosen entries. The CLI does the same, logging operator actions in `admin_action`
+(without waitlist email addresses in the log detail):
+
+```sh
+docker compose exec core lf-entrypoint lf waitlist list
+docker compose exec core lf-entrypoint lf waitlist invite --oldest 10
+docker compose exec core lf-entrypoint lf waitlist invite --email reader@example.org
+docker compose exec core lf-entrypoint lf waitlist remove --email reader@example.org
+```
+
+An invitation is a one-time link to the signup page (7 days) that works while signup is set to
+`waitlist`. The signup email must match the invited address, and the waitlist entry is deleted
+when the invitation is used. A waitlist entry stores only the email address, a hash of its
+removal token (and the nonce used to derive it), and those dates; it is not an account.
+
+**Password reset** works for every account, self-hosted included, once mail is set up:
+**Forgot your password?** on the sign-in page takes an address and always answers "If that
+address has an account, we've sent a link." The link lasts 1 hour and works once; it sets a new
+password, revokes every other session, and does not sign the reader in until they submit the new
+password. A request for a known address sends the link; an unknown address gets nothing. The
+CLI's `lf users reset-link` one-time link keeps working. Resetting a password invalidates other
+password-setting links for the account.
+
+**One-time links.** Verification, password reset, waitlist confirmation and invitation tokens
+are created when the mail is sent, stored only as hashes, and never put in job payloads, logs or
+error records. Tokens work once and expire (verification 24 hours, reset 1 hour, waitlist
+confirmation and invitation 7 days). Using one invalidates the other unused tokens of the same
+kind for the account or waitlist entry; issuing a new one never revokes existing links.
+
+**Abuse limits.** There are no CAPTCHAs, disposable-address lookups or third-party scripts. The
+limits are:
+
+| Limit | Default | Setting or where enforced |
+|---|---|---|
+| Signups per client address per hour | 10 | In memory, using `LF_TRUSTED_PROXIES`; `LF_SIGNUP_ADDRESS_HOURLY_LIMIT` |
+| Waitlist joins per client address per hour | 10 | In memory, using `LF_TRUSTED_PROXIES`; `LF_WAITLIST_ADDRESS_HOURLY_LIMIT` |
+| Password reset requests per client address per hour | 10 | In memory, using `LF_TRUSTED_PROXIES`; `LF_RESET_ADDRESS_HOURLY_LIMIT` |
+| Messages of one kind to one normalised address per hour | 5 | Stored in `mail_send` with an advisory lock (the mail module's limit) |
+| Verification resends per account | 60-second cooldown | Stored on `login_identity.last_verification_mail_at` |
+| Global signups per hour, all addresses | 100 | **Settings → Instance** or `LF_SIGNUP_GLOBAL_HOURLY_LIMIT`; 0 pauses signups |
+| Messages of one kind per hour, all addresses | 100 | Mail settings under **Settings → Instance** or `LF_MAIL_GLOBAL_HOURLY_LIMIT` |
+
+A client-address limit answers with a plain page saying to try again later and when. Per-email
+mail limits give the same answer as an accepted request on the public signup, waitlist and
+password-reset pages, so they never show which addresses have accounts; resend from Today says
+plainly when the cooldown or mail limit applies. A reset flood delays more reset mails but never
+blocks password sign-in. Signup also checks the global cap inside the creating transaction, so
+parallel requests cannot exceed it.
+
+**Terms and privacy (#32).** If `LF_TERMS_URL` and/or `LF_PRIVACY_URL` are set, the signup page
+renders links to them and a required checkbox in one marked section; the form refuses without
+it. Leave both unset to omit the section entirely. No consent record is stored yet beyond
+rendering and requiring the checkbox; #32 will own the fuller legal configuration.
+
+The public signup, waitlist and password-reset pages follow the same crawler defaults as the rest
+of the core (`robots.txt`, `X-Robots-Tag` and the robots meta tag unless search indexing is on)
+and work without JavaScript at 360 px.
 
 ## Shared sources in the background
 
