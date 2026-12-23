@@ -27,10 +27,19 @@ const OLD_ZONE_NAMES: Record<string, string> = {
   'Pacific/Truk': 'Pacific/Chuuk',
 };
 export const IANA_TIMEZONES: readonly string[] = [...new Set(['UTC', ...Intl.supportedValuesOf('timeZone').map(zone => OLD_ZONE_NAMES[zone] ?? zone)])].sort();
+// Postgres tzdata has Etc/GMT-0..-14 and Etc/GMT+0..+12, but not Etc/GMT+13/+14.
+const ETC_ZONES = [
+  ...Array.from({ length: 13 }, (_, hours) => `Etc/GMT+${hours}`),
+  ...Array.from({ length: 15 }, (_, hours) => `Etc/GMT-${hours}`),
+];
+/** Every canonical name the strict writer or tolerant read resolver can return. */
+export const CANONICAL_TIMEZONES: readonly string[] = [...new Set([
+  'UTC', ...IANA_TIMEZONES, ...Object.values(OLD_ZONE_NAMES), ...ETC_ZONES,
+])].sort();
 const SAFE_ZONE_NAME = /^[A-Z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)+$/;
 // Fixed-offset IANA Etc zones are accepted by Postgres and Intl, though this ICU's
 // supportedValuesOf list omits them. Used by the +HH:MM migration mapping.
-const ETC_FIXED_ZONE = /^Etc\/GMT[+-](?:[0-9]|1[0-4])$/;
+const ETC_FIXED_ZONE = /^Etc\/GMT(?:-(?:[0-9]|1[0-4])|\+(?:[0-9]|1[0-2]))$/;
 
 /**
  * Return the canonical IANA zone name, or null when the value is not an IANA zone.
@@ -54,6 +63,21 @@ export function canonicalTimezone(value: string): string | null {
 /** Whether a stored or posted value is a canonical IANA zone name. */
 export function validTimezone(value: string): boolean {
   return canonicalTimezone(value) !== null;
+}
+
+/**
+ * Resolve a legacy stored time zone if Intl understands it, or return null when it is not a
+ * time zone at all. Used for filter imports, which accept old aliases/casing but still refuse
+ * nonsense values (unlike stored reads, which fall back to UTC).
+ */
+export function resolveLegacyTimezone(value: unknown): string | null {
+  const strict = typeof value === 'string' ? canonicalTimezone(value.trim()) : null;
+  if (strict) return strict;
+  if (typeof value !== 'string' || !value.trim() || value.length > 100 || CONTROL_CHARS.test(value)) return null;
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: value.trim() }).format();
+  } catch { return null; }
+  return resolveStoredTimezone(value).timezone;
 }
 
 /**

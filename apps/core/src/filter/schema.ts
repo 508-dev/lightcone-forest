@@ -1,12 +1,12 @@
 import { z } from 'zod';
 import { plainText } from '../interests/store.ts';
-import { validTimezone } from '../edition/window.ts';
+import { resolveLegacyTimezone } from '../edition/window.ts';
 export const MAX_FILTER_BYTES=256*1024;
 const weight=z.number().min(0).max(100);
 const section=plainText(120).refine(s=>!['__proto__','prototype','constructor'].includes(s),'Invalid section name.');
 const editionSchema=z.object({
   wordBudget:z.number().int().min(50).max(100000).optional(),minLeads:z.number().int().min(1).max(100).optional(),maxLeads:z.number().int().min(1).max(100).optional(),
-  style:z.enum(['editorial','bullets']).optional(),showThemeLinks:z.boolean().optional(),timezone:z.string().max(100).refine(validTimezone).optional(),
+  style:z.enum(['editorial','bullets']).optional(),showThemeLinks:z.boolean().optional(),timezone:z.string().max(100).refine(v=>resolveLegacyTimezone(v)!==null).transform(v=>resolveLegacyTimezone(v)!).optional(),
   sectionWeights:z.record(section,weight).refine(v=>Object.keys(v).length<=100).optional(),sectionOrder:z.array(section).max(100).optional(),
   engagementWeight:weight.optional(),storyWeight:weight.optional(),themeWeight:weight.optional(),coverageWeight:weight.optional(),socialWeight:weight.optional(),
   socialTopicsMax:z.number().int().min(0).max(10).optional(),summary:z.boolean().optional(),summaryWords:z.number().int().min(20).max(400).optional(),widelyCovered:z.number().int().min(2).max(50).optional(),

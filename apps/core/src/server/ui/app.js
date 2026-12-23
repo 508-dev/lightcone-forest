@@ -197,6 +197,18 @@ if (zoneControl instanceof HTMLInputElement) {
 }
 
 
+// Hosted onboarding sources: keep the selected-pack count near the primary button in step with the checkboxes.
+const sourceCount = document.querySelector('[data-source-count]');
+if (sourceCount) {
+  const sourceChoices = [...document.querySelectorAll('input[data-source-choice]')].filter(input => input instanceof HTMLInputElement);
+  const updateSourceCount = () => {
+    const count = sourceChoices.filter(input => input.checked).length;
+    sourceCount.textContent = count === 0 ? 'No packs selected yet' : `${count} ${count === 1 ? 'pack' : 'packs'} selected`;
+  };
+  document.addEventListener('change', event => { if (event.target instanceof HTMLInputElement && sourceChoices.includes(event.target)) updateSourceCount(); });
+  updateSourceCount();
+}
+
 // Copy buttons are progressive enhancement: the markup starts hidden so the address stays plain selectable text without scripts.
 for (const button of document.querySelectorAll('[data-copy]')) button.hidden = false;
 document.addEventListener('click', async event => {
