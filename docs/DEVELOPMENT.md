@@ -1167,8 +1167,10 @@ ref for `pull_request`, which is what would land) and compares it against the ev
 (`github.event.pull_request.base.sha`). That means a pull request branched before this workflow or
 its determinism fixes existed still runs the version of the scripts on the base branch once they are
 on `main`, and the diff shows exactly what merging would change. The workflow runs on `opened`,
-`synchronize`, `reopened`, `labeled` and `unlabeled`; label events run the job only when the label
-is `visual-change`, and a per-pull-request concurrency group cancels superseded runs.
+`synchronize`, `reopened`, `labeled` and `unlabeled`, and a per-pull-request concurrency group
+cancels superseded runs. Every label event re-runs the comparison, whichever label changed: skipping
+the job for other labels would leave a skipped `visual` check, which counts as passing, in place of
+the run it cancelled.
 
 Both screenshots are built from temporary git worktrees on the same runner, with the same demo
 seed, Firefox binary, self-hosted fonts, fixed demo date and `TZ=UTC`. Animations, transitions,

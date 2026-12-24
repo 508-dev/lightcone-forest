@@ -15,9 +15,9 @@ concurrency:
 
 jobs:
   visual:
-    if: >-
-      (github.event.action != 'labeled' && github.event.action != 'unlabeled')
-      || github.event.label.name == 'visual-change'
+    # No job-level `if`: a skipped run would count as passing if `visual` is a required check, and a
+    # label event's run cancels the in-progress one through the concurrency group. Every label event
+    # therefore re-runs the comparison.
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
