@@ -8,7 +8,9 @@ import { QuotaError } from '../../quotas.ts';
 import { DEFAULT_TIME } from '../../schedule.ts';
 import type { Session } from '../../login-auth.ts';
 import { EmailNotVerifiedError } from '../../signup/verification.ts';
+import { BillingRunError } from '../../billing/state.ts';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
+import { billingBlocksRuns, renderBillingNotice } from './billing-notice.ts';
 import { callout, escape, fieldError, html, invalid, join, notices, page, raw, type Html } from './html.ts';
 import { flowActions, flowComplete, flowHeader, stepIndex } from './onboarding-components.ts';
 import { firstRunSteps } from './first-run-steps.ts';
@@ -884,15 +886,16 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
 
   app.get('/start/first-edition', async c => {
     const session = c.get('session');
-    const [flash, isAdmin, data] = await Promise.all([
+    const [flash, isAdmin, data, billing] = await Promise.all([
       ctx.auth.takeFlash(session),
       ctx.actions.isAdmin(session),
       loadStartData(ctx, session),
+      ctx.actions.billingToday(session),
     ]);
     const yesterday = yesterdayInZone(data.zone, ctx.actions.now());
     const enabled = ctx.actions.jobsEnabled();
     const unverified = session.emailVerified === false;
-    const disabled = !enabled || unverified;
+    const disabled = !enabled || unverified || billingBlocksRuns(billing);
     const sourceCount = sourceCountOf(data);
 
     if (isHostedReader(isAdmin, data)) {
@@ -950,6 +953,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       return c.html(page('Your first edition', html`
         <div class="flow">
           ${notices(flash)}
+          ${renderBillingNotice(billing)}
           ${enabled ? html`` : callout('warn', html`<p>${jobsMessage(ctx.actions.jobsOff(), { isAdmin: false, hosted: true })}</p>`, 'status')}
           ${flowHeader({
             stepNumber: idx + 1,
@@ -1061,6 +1065,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <div class="flow">
         ${unverifiedNotice(session)}
         ${notices(flash)}
+        ${renderBillingNotice(billing)}
         ${enabled ? html`` : callout('warn', html`<p>${jobsMessage(ctx.actions.jobsOff(), { isAdmin, hosted: data.hosted })}</p>`, 'status')}
         ${flowHeader({
           stepNumber: idx + 1,
@@ -1143,7 +1148,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         ? ` Your next edition builds automatically at ${data.schedule.local_time} (${data.zone}).`
         : '';
       await ctx.auth.flash(session, {
-        message: error instanceof QuotaError || error instanceof EmailNotVerifiedError
+        message: error instanceof QuotaError || error instanceof EmailNotVerifiedError || error instanceof BillingRunError
           ? `${quotaMessage || error.message}${nextSchedule}`
           : ctx.actions.jobsEnabled()
           ? 'Could not start the build. Try again in a moment.'

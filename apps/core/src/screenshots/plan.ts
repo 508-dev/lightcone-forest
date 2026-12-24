@@ -15,6 +15,7 @@ export type DemoAccountKey =
   | 'hostedReady'
   | 'hostedBuilding'
   | 'hostedEmpty'
+  | 'hostedBlocked'
   | 'thin'
   | 'admin';
 
@@ -266,6 +267,14 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     route: '/start/first-edition',
     account: 'hostedReady',
     label: 'Hosted onboarding — step 4: ready for the first edition',
+    resolvePath: () => '/start/first-edition',
+  },
+  {
+    page: 'hosted-onboarding',
+    state: 'billing-blocked',
+    route: '/start/first-edition',
+    account: 'hostedBlocked',
+    label: 'Hosted onboarding — first edition blocked by billing',
     resolvePath: () => '/start/first-edition',
   },
   {

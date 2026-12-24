@@ -829,6 +829,7 @@ async function main(): Promise<void> {
       hostedReady: DEMO_ACCOUNTS.hostedReady.email,
       hostedBuilding: DEMO_ACCOUNTS.hostedBuilding.email,
       hostedEmpty: DEMO_ACCOUNTS.hostedEmpty.email,
+      hostedBlocked: DEMO_ACCOUNTS.hostedBlocked.email,
       thin: DEMO_ACCOUNTS.thin.email,
       admin: DEMO_ACCOUNTS.admin.email,
     };

@@ -15,7 +15,7 @@ import { migrate, migrateTo } from '../src/db/migrate.ts';
 import { addFeed } from '../src/feeds/admin.ts';
 import { upsertItem } from '../src/ingest.ts';
 import { loadEditionSettings } from '../src/edition/settings.ts';
-import { IANA_TIMEZONES, CANONICAL_TIMEZONES, resolveStoredTimezone } from '../src/edition/window.ts';
+import { IANA_TIMEZONES, CANONICAL_TIMEZONES, canonicalTimezone, resolveLegacyTimezone, resolveStoredTimezone } from '../src/edition/window.ts';
 import { buildEditionForWorkspace } from '../src/edition/build.ts';
 import { up as backfillTimezones } from '../src/db/migrations/0044_timezone_backfill.ts';
 
@@ -56,6 +56,15 @@ test('0044 rewrites every stored time-zone shape and restores forced RLS', { tim
       ['-14:00', 'UTC'],
       ['Asia/Calcutta', 'Asia/Kolkata'],
       ['Europe/Kiev', 'Europe/Kyiv'],
+      ['CST6CDT', 'America/Chicago'],
+      ['MST7MDT', 'America/Denver'],
+      ['PST8PDT', 'America/Los_Angeles'],
+      ['Etc/GMT', 'UTC'],
+      ['Etc/UTC', 'UTC'],
+      ['Etc/Universal', 'UTC'],
+      ['Universal', 'UTC'],
+      ['Zulu', 'UTC'],
+      ['UCT', 'UTC'],
       ['Mars/Phobos', 'UTC'],
       ['not a zone', 'UTC'],
     ] as const;
@@ -166,6 +175,29 @@ test('an unmappable stored zone builds on UTC and records one operator error per
   } finally {
     await teardownTestDb(t);
   }
+});
+
+test('explicit legacy time-zone aliases do not depend on ICU resolution', () => {
+  const aliases = [
+    ['EST5EDT', 'America/New_York'], ['CST6CDT', 'America/Chicago'],
+    ['MST7MDT', 'America/Denver'], ['PST8PDT', 'America/Los_Angeles'],
+    ['GMT', 'UTC'], ['Etc/GMT', 'UTC'], ['Etc/UTC', 'UTC'], ['Etc/Universal', 'UTC'],
+    ['Universal', 'UTC'], ['Zulu', 'UTC'], ['UCT', 'UTC'],
+    ['Asia/Calcutta', 'Asia/Kolkata'], ['Europe/Kiev', 'Europe/Kyiv'],
+  ] as const;
+  const blocked = new Set<string>(aliases.map(([raw]) => raw));
+  const OriginalDateTimeFormat = Intl.DateTimeFormat;
+  Intl.DateTimeFormat = function (locales?: Intl.LocalesArgument, options?: Intl.DateTimeFormatOptions) {
+    if (options?.timeZone && blocked.has(options.timeZone)) throw new RangeError('ICU alias resolution unavailable');
+    return new OriginalDateTimeFormat(locales, options);
+  } as unknown as typeof Intl.DateTimeFormat;
+  try {
+    for (const [raw, expected] of aliases) {
+      assert.equal(canonicalTimezone(raw), expected, `canonical ${raw}`);
+      assert.deepEqual(resolveStoredTimezone(raw), { timezone: expected, fellBack: false }, `stored ${raw}`);
+      assert.equal(resolveLegacyTimezone(raw), expected, `legacy ${raw}`);
+    }
+  } finally { Intl.DateTimeFormat = OriginalDateTimeFormat; }
 });
 
 test('every zone the select offers and every canonical resolver result is accepted by Postgres', async () => {

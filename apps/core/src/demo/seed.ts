@@ -57,6 +57,7 @@ export const DEMO_ACCOUNTS = {
   hostedReady: { email: 'hosted-ready@demo.example', workspace: 'Step Four Desk', slug: 'hosted-ready', role: 'Hosted onboarding step 4: ready for the first edition' },
   hostedBuilding: { email: 'hosted-building@demo.example', workspace: 'Building Desk', slug: 'hosted-building', role: 'Hosted onboarding step 4: first edition building' },
   hostedEmpty: { email: 'hosted-empty@demo.example', workspace: 'Quiet Start', slug: 'quiet-start', role: 'Hosted onboarding empty first build (one quiet source)' },
+  hostedBlocked: { email: 'hosted-blocked@demo.example', workspace: 'Blocked Desk', slug: 'hosted-blocked', role: 'Hosted onboarding step 4: first edition blocked by billing' },
   thin: { email: 'thin@demo.example', workspace: 'Quiet Corner', slug: 'quiet-corner', role: 'Thin edition state (one quiet source)' },
   invited: { email: 'invited@demo.example', workspace: 'Invited Reader', slug: 'invited-reader', role: 'Pending invite (valid one-time setup link)' },
 } as const;
@@ -497,6 +498,16 @@ async function populateDemoData(
     isAdmin: false,
     createdAt: baseTs,
   });
+  const hostedBlockedAcc = await seedAccount(db, {
+    key: 'hosted:blocked',
+    workspaceName: DEMO_ACCOUNTS.hostedBlocked.workspace,
+    workspaceSlug: DEMO_ACCOUNTS.hostedBlocked.slug,
+    handle: 'hosted-blocked',
+    email: DEMO_ACCOUNTS.hostedBlocked.email,
+    passwordHash,
+    isAdmin: false,
+    createdAt: baseTs,
+  });
   const thinAcc = await seedAccount(db, {
     key: 'thin',
     workspaceName: DEMO_ACCOUNTS.thin.workspace,
@@ -611,6 +622,11 @@ async function populateDemoData(
     `.execute(db);
     await sql`update workspace set plan = 'hosted' where id = ${wsId}`.execute(db);
   }
+  // The blocked onboarding reader is a new hosted workspace with no subscription or trial.
+  await sql`
+    insert into workspace_billing(workspace_id, updated_at)
+    values (${hostedBlockedAcc.workspaceId}, ${latestTs}::timestamptz)
+  `.execute(db);
 
   // 3. Schedules (admin schedule page shows multiple workspaces in on/off states).
   await sql`
@@ -621,7 +637,8 @@ async function populateDemoData(
       (${hostedExtrasAcc.workspaceId}, true, '06:00', ${addDays(today, 1)}, null, null, null, ${hostedExtrasAcc.userId}, ${baseTs}::timestamptz),
       (${hostedReadyAcc.workspaceId}, true, '06:00', ${addDays(today, 1)}, null, null, null, ${hostedReadyAcc.userId}, ${baseTs}::timestamptz),
       (${hostedBuildingAcc.workspaceId}, true, '06:00', ${addDays(today, 1)}, null, null, null, ${hostedBuildingAcc.userId}, ${baseTs}::timestamptz),
-      (${hostedEmptyAcc.workspaceId}, true, '06:00', ${addDays(today, 1)}, null, null, null, ${hostedEmptyAcc.userId}, ${baseTs}::timestamptz)
+      (${hostedEmptyAcc.workspaceId}, true, '06:00', ${addDays(today, 1)}, null, null, null, ${hostedEmptyAcc.userId}, ${baseTs}::timestamptz),
+      (${hostedBlockedAcc.workspaceId}, true, '06:00', ${addDays(today, 1)}, null, null, null, ${hostedBlockedAcc.userId}, ${baseTs}::timestamptz)
   `.execute(db);
 
   // 4. Sources & subscriptions.
@@ -647,6 +664,7 @@ async function populateDemoData(
     ['hosted:ready', hostedReadyAcc.workspaceId],
     ['hosted:building', hostedBuildingAcc.workspaceId],
     ['hosted:empty', hostedEmptyAcc.workspaceId],
+    ['hosted:blocked', hostedBlockedAcc.workspaceId],
     ['thin', thinAcc.workspaceId],
   ] as const) {
     await sql`
@@ -826,13 +844,13 @@ async function populateDemoData(
     `.execute(db);
   }
   // Hosted onboarding states: step 3 has sources + time zone; step 4 adds the completed extras choice.
-  for (const wsId of [hostedExtrasAcc.workspaceId, hostedReadyAcc.workspaceId, hostedBuildingAcc.workspaceId, hostedEmptyAcc.workspaceId]) {
+  for (const wsId of [hostedExtrasAcc.workspaceId, hostedReadyAcc.workspaceId, hostedBuildingAcc.workspaceId, hostedEmptyAcc.workspaceId, hostedBlockedAcc.workspaceId]) {
     await sql`
       insert into workspace_setting (workspace_id, key, value, created_at, updated_at)
       values (${wsId}, 'edition.timezone', '"UTC"'::jsonb, ${baseTs}::timestamptz, ${latestTs}::timestamptz)
     `.execute(db);
   }
-  for (const wsId of [hostedReadyAcc.workspaceId, hostedBuildingAcc.workspaceId, hostedEmptyAcc.workspaceId]) {
+  for (const wsId of [hostedReadyAcc.workspaceId, hostedBuildingAcc.workspaceId, hostedEmptyAcc.workspaceId, hostedBlockedAcc.workspaceId]) {
     await sql`
       insert into workspace_setting (workspace_id, key, value, created_at, updated_at)
       values (${wsId}, 'onboarding.extras_done', 'true'::jsonb, ${baseTs}::timestamptz, ${latestTs}::timestamptz)

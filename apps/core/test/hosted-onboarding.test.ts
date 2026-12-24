@@ -497,7 +497,7 @@ test('Step 2 time zone: works without JS with sensible default, enhances with ap
   }
 });
 
-test('time zone validation rejects offsets, wrong case, POSIX names and control characters, and maps legacy aliases', async () => {
+test('time zone validation rejects offsets, wrong case, unknown zones and control characters, and maps POSIX and legacy aliases', async () => {
   await setHostedMode(true, { readerSchedules: true });
   try {
     const storedZone = async (ws: string) => (await sql<{ value: unknown }>`select value from workspace_setting
@@ -505,7 +505,7 @@ test('time zone validation rejects offsets, wrong case, POSIX names and control 
     const reader = await signedIn(t, 'Hosted timezone validation reader', { enrich: enrichFor(models.url), jobsEnabled: true });
     await reader.browser.post('/start/sources', { hn: '1' }, reader.csrf);
 
-    for (const bad of ['+05:00', 'europe/london', 'EST5EDT', 'GMT', 'Etc/GMT+15', 'Mars/Phobos', 'UTC+5', '"><script>alert(1)</script>']) {
+    for (const bad of ['+05:00', 'europe/london', 'Etc/GMT+15', 'Mars/Phobos', 'UTC+5', '"><script>alert(1)</script>']) {
       const res = await reader.browser.post('/start/timezone', { timezone: bad }, reader.csrf);
       assert.equal(res.status, 303, bad);
       assert.equal(res.headers.get('location'), '/start/timezone', bad);
@@ -525,10 +525,17 @@ test('time zone validation rejects offsets, wrong case, POSIX names and control 
     const valid = await reader.browser.post('/start/timezone', { timezone: 'Europe/Berlin' }, reader.csrf);
     assert.equal(valid.headers.get('location'), '/start/extras');
     assert.equal(await storedZone(reader.workspaceId), 'Europe/Berlin');
-    const alias = await reader.browser.post('/start/timezone', { timezone: 'Asia/Calcutta' }, reader.csrf);
-    assert.equal(alias.headers.get('location'), '/start/extras');
-    assert.equal(await storedZone(reader.workspaceId), 'Asia/Kolkata',
-      'saving Asia/Calcutta stores Asia/Kolkata, the modern canonical name Postgres accepts');
+    for (const [input, expected] of [
+      ['Asia/Calcutta', 'Asia/Kolkata'],
+      ['EST5EDT', 'America/New_York'], ['CST6CDT', 'America/Chicago'],
+      ['MST7MDT', 'America/Denver'], ['PST8PDT', 'America/Los_Angeles'],
+      ['GMT', 'UTC'], ['Etc/GMT', 'UTC'], ['Etc/UTC', 'UTC'], ['Etc/Universal', 'UTC'],
+      ['Universal', 'UTC'], ['Zulu', 'UTC'], ['UCT', 'UTC'],
+    ] as const) {
+      const alias = await reader.browser.post('/start/timezone', { timezone: input }, reader.csrf);
+      assert.equal(alias.headers.get('location'), '/start/extras', input);
+      assert.equal(await storedZone(reader.workspaceId), expected, `${input} is stored as ${expected}`);
+    }
     const fixed = await reader.browser.post('/start/timezone', { timezone: 'Etc/GMT-5' }, reader.csrf);
     assert.equal(fixed.headers.get('location'), '/start/extras');
     assert.equal(await storedZone(reader.workspaceId), 'Etc/GMT-5');
@@ -557,6 +564,7 @@ test('time zone validation rejects offsets, wrong case, POSIX names and control 
     const storedReader = await signedIn(t, 'Stored zone settings reader', { enrich: enrichFor(models.url), jobsEnabled: true });
     for (const [raw, expected] of [
       ['GMT', 'UTC'], ['Etc/GMT+5', 'Etc/GMT+5'], ['EST5EDT', 'America/New_York'],
+      ['CST6CDT', 'America/Chicago'], ['MST7MDT', 'America/Denver'], ['PST8PDT', 'America/Los_Angeles'],
       ['europe/london', 'Europe/London'], ['+05:00', 'UTC'], ['Asia/Calcutta', 'Asia/Kolkata'],
     ] as const) {
       await sql`insert into workspace_setting(workspace_id, key, value)

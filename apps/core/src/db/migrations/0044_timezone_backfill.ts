@@ -1,5 +1,6 @@
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../types.ts';
+import { timezoneAlias } from '../../edition/timezone-aliases.ts';
 
 /**
  * Rewrite stored `edition.timezone` values into canonical IANA names.
@@ -8,8 +9,9 @@ import type { Database } from '../types.ts';
  * names and numeric offsets. Reads now resolve legacy values tolerantly too, but rewriting them
  * once keeps schedules, settings forms and SQL day windows on canonical names.
  *
- * - Aliases and casing map through the runtime's IANA list (Asia/Calcutta -> Asia/Kolkata,
- *   europe/london -> Europe/London, EST5EDT -> America/New_York, GMT -> UTC).
+ * - Explicit legacy aliases map before any Intl lookup: Asia/Calcutta -> Asia/Kolkata,
+ *   EST5EDT -> America/New_York, GMT -> UTC and the other names in timezone-aliases.ts.
+ * - Other casing maps through the runtime's IANA list (europe/london -> Europe/London).
  * - Offset strings such as `+05:00` meant UTC+5 to the reader. Postgres's Etc/GMT names invert the
  *   sign, so UTC+5 is `Etc/GMT-5` and UTC-5 is `Etc/GMT+5`. Offsets with non-zero minutes, more
  *   than 14 hours east, or more than 12 hours west (where Postgres has no Etc zone) become UTC.
@@ -19,40 +21,22 @@ import type { Database } from '../types.ts';
  * The migration is idempotent: canonical values are left as they are.
  */
 const NODE_TIMEZONES = new Set(['UTC', ...Intl.supportedValuesOf('timeZone')]);
-const OLD_ZONE_NAMES: Record<string, string> = {
-  'Africa/Asmera': 'Africa/Asmara',
-  'America/Buenos_Aires': 'America/Argentina/Buenos_Aires',
-  'America/Catamarca': 'America/Argentina/Catamarca',
-  'America/Cordoba': 'America/Argentina/Cordoba',
-  'America/Godthab': 'America/Nuuk',
-  'America/Indianapolis': 'America/Indiana/Indianapolis',
-  'America/Jujuy': 'America/Argentina/Jujuy',
-  'America/Louisville': 'America/Kentucky/Louisville',
-  'America/Mendoza': 'America/Argentina/Mendoza',
-  'Asia/Calcutta': 'Asia/Kolkata',
-  'Asia/Katmandu': 'Asia/Kathmandu',
-  'Asia/Rangoon': 'Asia/Yangon',
-  'Asia/Saigon': 'Asia/Ho_Chi_Minh',
-  'Atlantic/Faeroe': 'Atlantic/Faroe',
-  'Europe/Kiev': 'Europe/Kyiv',
-  'Pacific/Enderbury': 'Pacific/Kanton',
-  'Pacific/Ponape': 'Pacific/Pohnpei',
-  'Pacific/Truk': 'Pacific/Chuuk',
-};
 const SAFE_ZONE_NAME = /^[A-Z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)+$/;
 const ETC_FIXED_ZONE = /^Etc\/GMT(?:-(?:[0-9]|1[0-4])|\+(?:[0-9]|1[0-2]))$/;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 
 function canonical(value: string): string | null {
   if (!value || value.length > 100 || CONTROL_CHARS.test(value)) return null;
+  const alias = timezoneAlias(value);
+  if (alias) return alias;
   if (value === 'UTC') return 'UTC';
-  if (NODE_TIMEZONES.has(value)) return OLD_ZONE_NAMES[value] ?? value;
+  if (NODE_TIMEZONES.has(value)) return value;
   if (!SAFE_ZONE_NAME.test(value)) return null;
   try {
     const resolved = new Intl.DateTimeFormat('en', { timeZone: value }).resolvedOptions().timeZone;
     if (ETC_FIXED_ZONE.test(value) && resolved === value) return value;
     if (!NODE_TIMEZONES.has(resolved)) return null;
-    return OLD_ZONE_NAMES[resolved] ?? resolved;
+    return timezoneAlias(resolved) ?? resolved;
   } catch { return null; }
 }
 

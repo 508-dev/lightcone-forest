@@ -1,32 +1,13 @@
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import { wallClock } from '../local-time.ts';
+import { TIMEZONE_ALIAS_TARGETS, timezoneAlias } from './timezone-aliases.ts';
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 // The ICU build behind Node can list older IANA names that current Postgres tzdata no longer
 // accepts (for example Asia/Calcutta), so store and offer the modern canonical names instead.
 const NODE_TIMEZONES = new Set(['UTC', ...Intl.supportedValuesOf('timeZone')]);
-const OLD_ZONE_NAMES: Record<string, string> = {
-  'Africa/Asmera': 'Africa/Asmara',
-  'America/Buenos_Aires': 'America/Argentina/Buenos_Aires',
-  'America/Catamarca': 'America/Argentina/Catamarca',
-  'America/Cordoba': 'America/Argentina/Cordoba',
-  'America/Godthab': 'America/Nuuk',
-  'America/Indianapolis': 'America/Indiana/Indianapolis',
-  'America/Jujuy': 'America/Argentina/Jujuy',
-  'America/Louisville': 'America/Kentucky/Louisville',
-  'America/Mendoza': 'America/Argentina/Mendoza',
-  'Asia/Calcutta': 'Asia/Kolkata',
-  'Asia/Katmandu': 'Asia/Kathmandu',
-  'Asia/Rangoon': 'Asia/Yangon',
-  'Asia/Saigon': 'Asia/Ho_Chi_Minh',
-  'Atlantic/Faeroe': 'Atlantic/Faroe',
-  'Europe/Kiev': 'Europe/Kyiv',
-  'Pacific/Enderbury': 'Pacific/Kanton',
-  'Pacific/Ponape': 'Pacific/Pohnpei',
-  'Pacific/Truk': 'Pacific/Chuuk',
-};
-export const IANA_TIMEZONES: readonly string[] = [...new Set(['UTC', ...Intl.supportedValuesOf('timeZone').map(zone => OLD_ZONE_NAMES[zone] ?? zone)])].sort();
+export const IANA_TIMEZONES: readonly string[] = [...new Set(['UTC', ...Intl.supportedValuesOf('timeZone').map(zone => timezoneAlias(zone) ?? zone)])].sort();
 // Postgres tzdata has Etc/GMT-0..-14 and Etc/GMT+0..+12, but not Etc/GMT+13/+14.
 const ETC_ZONES = [
   ...Array.from({ length: 13 }, (_, hours) => `Etc/GMT+${hours}`),
@@ -34,7 +15,7 @@ const ETC_ZONES = [
 ];
 /** Every canonical name the strict writer or tolerant read resolver can return. */
 export const CANONICAL_TIMEZONES: readonly string[] = [...new Set([
-  'UTC', ...IANA_TIMEZONES, ...Object.values(OLD_ZONE_NAMES), ...ETC_ZONES,
+  'UTC', ...IANA_TIMEZONES, ...TIMEZONE_ALIAS_TARGETS, ...ETC_ZONES,
 ])].sort();
 const SAFE_ZONE_NAME = /^[A-Z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)+$/;
 // Fixed-offset IANA Etc zones are accepted by Postgres and Intl, though this ICU's
@@ -43,20 +24,22 @@ const ETC_FIXED_ZONE = /^Etc\/GMT(?:-(?:[0-9]|1[0-4])|\+(?:[0-9]|1[0-2]))$/;
 
 /**
  * Return the canonical IANA zone name, or null when the value is not an IANA zone.
- * Only names in the runtime's IANA list (plus UTC and the fixed-offset Etc/GMT±N zones)
- * are accepted. A correctly-cased legacy IANA alias maps to its modern canonical name;
- * offsets, lowercase names and POSIX names are rejected.
+ * Explicit legacy aliases (including POSIX names and UTC aliases) map before any Intl lookup.
+ * Other names must be in the runtime's IANA list (plus UTC and the fixed-offset Etc/GMT±N
+ * zones); offsets, lowercase names and unknown names are rejected.
  */
 export function canonicalTimezone(value: string): string | null {
   if (typeof value !== 'string' || !value || value.length > 100 || CONTROL_CHARS.test(value)) return null;
+  const alias = timezoneAlias(value);
+  if (alias) return alias;
   if (value === 'UTC') return 'UTC';
-  if (NODE_TIMEZONES.has(value)) return OLD_ZONE_NAMES[value] ?? value;
+  if (NODE_TIMEZONES.has(value)) return value;
   if (!SAFE_ZONE_NAME.test(value)) return null;
   try {
     const resolved = new Intl.DateTimeFormat('en', { timeZone: value }).resolvedOptions().timeZone;
     if (ETC_FIXED_ZONE.test(value) && resolved === value) return value;
     if (!NODE_TIMEZONES.has(resolved)) return null;
-    return OLD_ZONE_NAMES[resolved] ?? resolved;
+    return timezoneAlias(resolved) ?? resolved;
   } catch { return null; }
 }
 
@@ -71,26 +54,32 @@ export function validTimezone(value: string): boolean {
  * nonsense values (unlike stored reads, which fall back to UTC).
  */
 export function resolveLegacyTimezone(value: unknown): string | null {
-  const strict = typeof value === 'string' ? canonicalTimezone(value.trim()) : null;
+  const raw = typeof value === 'string' ? value.trim() : '';
+  const alias = raw ? timezoneAlias(raw) : null;
+  if (alias) return alias;
+  const strict = typeof value === 'string' ? canonicalTimezone(raw) : null;
   if (strict) return strict;
-  if (typeof value !== 'string' || !value.trim() || value.length > 100 || CONTROL_CHARS.test(value)) return null;
+  if (typeof value !== 'string' || !raw || value.length > 100 || CONTROL_CHARS.test(value)) return null;
   try {
-    new Intl.DateTimeFormat('en', { timeZone: value.trim() }).format();
+    new Intl.DateTimeFormat('en', { timeZone: raw }).format();
   } catch { return null; }
   return resolveStoredTimezone(value).timezone;
 }
 
 /**
- * Read-side resolver for a stored `edition.timezone`. Legacy aliases and casing are
- * canonicalised where Intl resolves them; anything else falls back to UTC and reports
- * `fellBack` so the caller can record one operator event for the workspace.
+ * Read-side resolver for a stored `edition.timezone`. Explicit legacy aliases map before
+ * Intl; other legacy casing is canonicalised where Intl resolves it. Anything else falls
+ * back to UTC and reports `fellBack` so the caller can record one operator event.
  */
 export function resolveStoredTimezone(value: unknown): { timezone: string; fellBack: boolean } {
-  const strict = typeof value === 'string' ? canonicalTimezone(value.trim()) : null;
+  const raw = typeof value === 'string' ? value.trim() : '';
+  const alias = raw ? timezoneAlias(raw) : null;
+  if (alias) return { timezone: alias, fellBack: false };
+  const strict = typeof value === 'string' ? canonicalTimezone(raw) : null;
   if (strict) return { timezone: strict, fellBack: false };
-  if (typeof value === 'string' && value.trim() && value.length <= 100 && !CONTROL_CHARS.test(value)) {
+  if (typeof value === 'string' && raw && value.length <= 100 && !CONTROL_CHARS.test(value)) {
     try {
-      const resolved = new Intl.DateTimeFormat('en', { timeZone: value.trim() }).resolvedOptions().timeZone;
+      const resolved = new Intl.DateTimeFormat('en', { timeZone: raw }).resolvedOptions().timeZone;
       const canonical = canonicalTimezone(resolved);
       if (canonical) return { timezone: canonical, fellBack: false };
     } catch { /* fall back to UTC below */ }

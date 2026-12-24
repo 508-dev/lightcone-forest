@@ -23,7 +23,7 @@ import type { Session } from '../../login-auth.ts';
 import { nearLimits, QuotaError } from '../../quotas.ts';
 import { EmailNotVerifiedError } from '../../signup/verification.ts';
 import { BillingRunError } from '../../billing/state.ts';
-import { formatBillingDate } from '../../billing/settings.ts';
+import { billingBlocksRuns, renderBillingNotice } from './billing-notice.ts';
 import { flowProgress, stepIndex } from './onboarding-components.ts';
 import { firstRunSteps } from './first-run-steps.ts';
 import { hostedOnboardingSteps } from './hosted-onboarding-steps.ts';
@@ -774,9 +774,10 @@ function earlierEditionBlock(latest: LatestEditionRow): Html {
 export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
   app.get('/runs/:id/progress', async c => {
     const session = c.get('session');
-    const [isAdmin, hosted, schedule, data] = await Promise.all([
+    const [isAdmin, hosted, billing, schedule, data] = await Promise.all([
       ctx.actions.isAdmin(session),
       ctx.actions.isHosted(session),
+      ctx.actions.billingToday(session),
       ctx.actions.scheduleFor(session),
       withUserScope(ctx.appDb, session.userId, session.workspaceId, async db => {
         const run = (await sql<Run>`select * from pipeline_run where workspace_id=${session.workspaceId}
@@ -793,7 +794,7 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const active = ACTIVE_STATUSES.includes(data.run.status);
     const zone = data.settings.timezone;
     const todayDay = yesterdayInZone(zone, ctx.actions.now());
-    const disabled = ctx.actions.jobsEnabled() && session.emailVerified !== false ? html`` : html`disabled`;
+    const disabled = ctx.actions.jobsEnabled() && session.emailVerified !== false && !billingBlocksRuns(billing) ? html`` : html`disabled`;
     const pageTitle = 'Build status';
     c.header('Cache-Control', 'no-store');
     return c.html(page(pageTitle, html`<div class="today-main">
@@ -858,15 +859,7 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       ctx.actions.readerSchedulesEnabled(session),
       ctx.actions.billingToday(session),
     ]);
-    const billingBlocked = billing ? !billing.canRun : false;
-    const billingNotice = !billing ? html``
-      : billing.state === 'grace' ? callout('warn', html`<p>Payment failed for this workspace. Editions are still being made until ${formatBillingDate(billing.graceEndsAt)}. <a href="/settings/billing">Update payment in Billing</a>.</p>`, 'status')
-      : billing.state === 'paused' ? callout('warn', html`<p>This workspace is paused because payment lapsed, so new editions will not start. You can still read old editions and <a href="/settings/export">export your data</a>. <a href="/settings/billing">Update payment in Billing</a>.</p>`, 'status')
-      : billing.state === 'deletion_warning' || billing.state === 'deletion_due' ? callout('err', html`<p>This workspace and its data will be deleted on ${formatBillingDate(billing.deletionDueAt)} unless payment resumes. <a href="/settings/export">Export your data</a> or <a href="/settings/billing">update payment in Billing</a>.</p>`, 'status')
-      : billing.state === 'free_beta' ? callout('info', html`<p>This workspace is free until ${formatBillingDate(billing.freeUntilEnd)}. <a href="/settings/billing">Billing</a>.</p>`, 'status')
-      : billing.state === 'trial' ? callout('info', html`<p>This workspace is on a free trial until ${formatBillingDate(billing.trialEndsAt)}. <a href="/settings/billing">Billing</a>.</p>`, 'status')
-      : billing.state === 'not_subscribed' ? callout('info', html`<p>This workspace has no active subscription yet. <a href="/settings/billing">Subscribe in Billing</a> to make new editions.</p>`, 'status')
-      : html``;
+    const billingBlocked = billingBlocksRuns(billing);
 
     const near = usage ? nearLimits(usage.entries) : [];
     const shortLabel = (label: string) => label.replace(/^Connected /, '').replace(/^Active /, '').toLowerCase();
@@ -1038,7 +1031,7 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <form method="post" action="/verify/resend">${hiddenCsrf(session)}<button class="btn">Resend verification email</button></form>
         </section>` : html``}
         ${notices(flash)}
-        ${billingNotice}
+        ${renderBillingNotice(billing)}
         ${notice ? callout('warn', html`<p>${notice.text} ${join(notice.keys.map((k, i) => html`${i ? ', ' : ''}${settingLabels[k] ?? k}`))}${notice.keys.length ? '.' : ''}</p>`, 'status') : html``}
         ${near.length ? callout('warn', html`<p>${quotaNotice} <a href="/settings/usage">See your usage</a>.</p>`, 'status') : html``}
         ${enabled ? html`` : callout('warn', html`<p>${jobsMessage(ctx.actions.jobsOff(), { isAdmin, hosted })}</p>`, 'status')}
