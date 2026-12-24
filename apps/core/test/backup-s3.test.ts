@@ -623,7 +623,7 @@ test('weekly uploads once per ISO week, and a failed weekly list leaves the stam
   const secondWeeklyPuts = fake.requests.filter(r => r.method === 'PUT' && r.path.includes('/weekly/'));
   assert.equal(secondWeeklyPuts.length, 0, 'second run in the same ISO week does not PUT a weekly object');
   assert.ok(fake.requests.some(r => r.method === 'GET' && r.path === `/${BUCKET}`
-    && r.query.includes('list-type=2') && r.query.includes('prefix=weekly-once/weekly/lf-')), 'weekly check uses ListObjectsV2');
+    && r.query.includes('list-type=2') && r.query.includes('prefix=weekly-once%2Fweekly%2Flf-')), 'weekly check uses ListObjectsV2 with percent-encoded prefix');
   assert.match(second.stdout, /skip existing: weekly-once\/weekly\/lf-/);
   assert.ok(fake.requests.every(r => r.validSignature));
   assert.equal(fake.requests.some(r => r.method === 'DELETE'), false);
