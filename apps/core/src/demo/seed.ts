@@ -1578,9 +1578,10 @@ async function populateDemoData(
     if (!built || !built.editionId) {
       throw new Error(`Demo edition build returned null for ${day}`);
     }
-    // Pin deterministic edition updated_at so timestamps stay fixed to `--today`.
+    // Pin deterministic edition updated_at and grouping timing so the trace stays fixed to `--today`.
     await sql`
-      update edition set created_at = ${isoAt(day, 22, 45)}::timestamptz, updated_at = ${isoAt(day, 22, 45)}::timestamptz
+      update edition set created_at = ${isoAt(day, 22, 45)}::timestamptz, updated_at = ${isoAt(day, 22, 45)}::timestamptz,
+        trace = jsonb_set(trace, '{grouping,stats,ms}', '0'::jsonb)
       where id = ${built.editionId}
     `.execute(db);
 

@@ -1105,8 +1105,12 @@ Checks that keep it honest:
 - `design-system.test.ts` covers the stylesheet and font delivery, the CSP, the component page
   and the navigation.
 - The screenshot harness (below) fails on overflow at 320 and 360 px, targets under 24 px
-  (44 px for a primary action), a missing or second `h1`, a skipped heading level, duplicate ids,
-  `style` attributes, inline scripts, CSP errors and fonts that fail to load.
+  (44 px for a primary action), a missing or extra `main` landmark, a missing or second `h1`, a
+  skipped heading level, duplicate ids, form controls without accessible names, images without
+  `alt`, links and buttons without discernible text, a missing `lang`, `aria-labelledby`,
+  `aria-describedby` and `for` references to ids that do not exist, interactive elements that
+  cannot be reached by keyboard or have no visible focus style, `style` attributes, inline
+  scripts, CSP errors and fonts that fail to load.
 - `site-tokens.test.ts` fails if `site/tokens.css` or `site/fonts/` differ from the app's by
   a single byte. After editing `tokens.css` or the fonts, copy them into `site/`.
 
@@ -1154,6 +1158,61 @@ Each run writes into `var/screenshots/<run>/` (never committed):
 `apps/core/test/screenshots-coverage.test.ts` inspects every `GET` route on the
 Hono app and fails if a route is neither in `SCREENSHOT_TARGETS` nor listed in
 `EXCLUDED_ROUTES` with a reason (`apps/core/src/screenshots/plan.ts`).
+
+### Visual comparison and accessibility checks in CI
+
+The `visual` job in `.github/workflows/ci.yml` runs on every pull request alongside `test`. It
+checks out the pull request's head and finds the merge base with the pull request's base branch
+(`main` for normal pull requests), then builds the screenshot set twice from temporary git
+worktrees on the same runner: once at the merge base and once at the head. Both builds use the same
+demo seed, Firefox binary, self-hosted fonts, fixed demo date and `TZ=UTC`. Animations, transitions,
+smooth scrolling and the text caret are off, so an unchanged tree produces the same pixels.
+768 px is left out in CI to keep the job short; all states are captured at 360 and 1280 px in light
+and dark.
+
+The comparison decodes both PNGs with the small pure-Node decoder in
+`apps/core/src/screenshots/png.ts` (`zlib` only) and compares RGBA pixels directly. That needs no
+new dependency, no browser round-trip and no committed reference images. A pixel counts as changed
+when any colour channel differs by more than `channelTolerance` (8), and a shot fails when the share
+of changed pixels is above `maxChangedRatio` (0.0001, 0.01%) or the image dimensions differ. The
+thresholds live in `apps/core/src/screenshots/visual.ts` and are set from repeated runs of the same
+commit on the same runner.
+
+A shot beyond the thresholds fails the job unless the pull request has the label `visual-change`.
+Only people with triage rights can add it, and adding or removing it re-runs the job (without
+re-running the tests). New and removed shots are listed in the artifact and job summary but never
+fail on their own.
+
+The job writes a short summary to the step summary (the count and names of changed shots) and
+uploads the `visual-diff` workflow artifact. Open `index.html` from the artifact: each changed shot
+shows base, head and a highlighted diff (changed pixels in magenta over a faded base), with new
+shots and removed shots listed separately and any accessibility problems underneath. The
+`diff.json` file has the same counts in machine-readable form. If a shot changed because of an
+intended design update, a maintainer adds the `visual-change` label. If the shot changed
+accidentally, fix it instead.
+
+The same job runs the accessibility checks on the head build, and they fail the job on their own
+whatever the label says. Known exceptions go in
+`apps/core/src/screenshots/a11y-allowlist.json`, an array of `{ "page", "state", "issue", "reason" }`
+entries. The page, state and issue must match exactly and every entry needs a one-line reason; CI
+fails on any problem not on the list. Prefer fixing a real problem to allowlisting it. The
+screenshot harness applies the allowlist too, so `pnpm screenshots` reports only blocking problems
+and lists allowlisted ones as `ALLOWLISTED` lines.
+
+Run the same comparison locally:
+
+```sh
+pnpm visual:diff --base origin/main
+pnpm visual:diff --base origin/main --head HEAD --labels visual-change   # accept changed shots
+```
+
+It creates temporary base and head worktrees under `var/visual-diff/.worktrees/`, builds both
+screenshot sets there (never in your main checkout), uses throwaway scratch databases on loopback
+ports, writes the same contact sheet to `var/visual-diff/<run>/index.html`, and removes the
+worktrees afterwards. `--keep-worktrees` keeps them for debugging, `--out <dir>` changes the output
+directory and `--widths 360,768,1280` includes 768 px. The command exits non-zero when the CI
+decision would fail. The workflow uses `pull_request` (never `pull_request_target`), a read-only
+`contents: read` token, no secrets, and the same GitHub-hosted runner sandbox as the test job.
 
 ## Environment
 

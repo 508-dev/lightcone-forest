@@ -231,7 +231,7 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
   app.get('/sources/export-opml', async c => {
     const session=c.get('session');
     const {opml,zone}=await scoped(session,async db=>({opml:await exportOpml(db,session.workspaceId,{includePersonal:c.req.query('personal')==='1'}),zone:String(await getSetting(db,session.workspaceId,'edition.timezone'))}));
-    const day=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+    const day=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(ctx.actions.now());
     return c.body(opml.xml,200,{'content-type':'text/x-opml; charset=utf-8','content-disposition':`attachment; filename="lightcone-forest-feeds-${day}.opml"`,'cache-control':'no-store'});
   });
   app.get('/sources/import', async c => {

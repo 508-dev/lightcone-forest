@@ -122,7 +122,7 @@ export function interestsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     try {
       const {file,zone}=await withUserScope(ctx.appDb,session.userId,session.workspaceId,async db=>({
         file:(await exportFilter(db,session.workspaceId,includePrivate)).file,zone:String(await getSetting(db,session.workspaceId,'edition.timezone'))}));
-      const day=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+      const day=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(ctx.actions.now());
       return c.body(JSON.stringify(file,null,2)+'\n',200,{'content-type':'application/json; charset=utf-8',
         'content-disposition':`attachment; filename="${filterFileName(day)}"`,'cache-control':'no-store'});
     } catch(error) {

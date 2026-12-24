@@ -9,6 +9,7 @@ import { readConfig } from '../src/config.ts';
 import { applyLegacyEnv } from '../src/env.ts';
 import { createKysely, createPool } from '../src/db/pool.ts';
 import { createApp } from '../src/server/app.ts';
+import { ensureBillingStarted } from '../src/billing/state.ts';
 import { issueFirstRunToken, SETUP_KEY } from '../src/first-run.ts';
 import { addDays } from '../src/schedule.ts';
 import { generateSecretsKey, secretsAvailable } from '../src/social/crypto.ts';
@@ -50,6 +51,8 @@ import {
   type ScreenshotRecord,
 } from '../src/screenshots/contact-sheet.ts';
 import { AUDIT_WIDTHS, TARGET_CHECK_WIDTH, auditExpression, auditIssues, zoomAuditExpression, zoomAuditIssues, type PageAudit, type ZoomAudit } from '../src/screenshots/audit.ts';
+import { filterAllowlisted } from '../src/screenshots/decision.ts';
+import { loadAllowlist } from '../src/screenshots/allowlist.ts';
 import { launchBidiFirefox, type BidiFirefoxSession } from '../../browser-extension/test/firefox.mjs';
 
 const USAGE = `Usage: pnpm screenshots [options]
@@ -262,15 +265,21 @@ interface CapturePassOptions {
  * Two small editions for the states the demo days don't have: one with no stories at all, and one stored by the
  * older renderer (flat markup, no story wrappers). They are older than the demo days, so "latest" stays the real one.
  */
+const fixedDiskFree = async () => ({ freeBytes: 96 * 1024 ** 3, totalBytes: 2 * 1024 ** 4 });
+const fixedDatabaseSize = async () => 15 * 1024 ** 2;
+
 const EDGE_EDITIONS = {
   empty: { period: '2026-12-03', words: 'Thursday 3 December 2026' },
   legacy: { period: '2026-12-02', words: 'Wednesday 2 December 2026' },
 };
-async function seedEdgeEditions(systemDb: Kysely<Database>): Promise<void> {
+async function seedEdgeEditions(systemDb: Kysely<Database>, today: string): Promise<void> {
   const reader = (await sql<{ workspace_id: string }>`select u.workspace_id from app_user u join workspace w on w.id = u.workspace_id
     where w.slug = ${DEMO_ACCOUNTS.reader.slug} limit 1`.execute(systemDb)).rows[0]!;
-  const insert = async (period: string, html: string, trace: unknown) => sql`insert into edition(workspace_id, kind, period, title, html, trace)
-    values (${reader.workspace_id}, 'daily', ${period}, ${`Daily edition — ${period}`}, ${html}, ${JSON.stringify(trace)})`.execute(systemDb);
+  const insert = async (period: string, html: string, trace: unknown) => {
+    const builtAt = `${period}T22:45:00.000Z`;
+    await sql`insert into edition(workspace_id, kind, period, title, html, trace, created_at, updated_at)
+      values (${reader.workspace_id}, 'daily', ${period}, ${`Daily edition — ${period}`}, ${html}, ${JSON.stringify(trace)}, ${builtAt}::timestamptz, ${builtAt}::timestamptz)`.execute(systemDb);
+  };
   await insert(EDGE_EDITIONS.empty.period, renderEdition({ day: EDGE_EDITIONS.empty.period, leads: [], briefs: [], omittedCount: 0, models: [], style: 'editorial',
     showThemeLinks: false, storyCount: 0, minutes: 1, sections: [] }), { stories: [], sectionOrder: [], leftOutCount: 0 });
   const id = '00000000-0000-4000-8000-0000000000a1';
@@ -286,28 +295,39 @@ async function seedEdgeEditions(systemDb: Kysely<Database>): Promise<void> {
 }
 
 /** Forwarding addresses for the demo: `reader` with two received messages (one a Gmail confirmation), `running` with none. */
-async function seedForwarding(systemDb: Kysely<Database>): Promise<void> {
+async function seedForwarding(systemDb: Kysely<Database>, today: string): Promise<void> {
   const owner = async (slug: string) => (await sql<{ workspace_id: string; id: string }>`
     select u.workspace_id, u.id from app_user u join workspace w on w.id = u.workspace_id where w.slug = ${slug} limit 1`.execute(systemDb)).rows[0]!;
   const reader = await owner(DEMO_ACCOUNTS.reader.slug);
   const readerAddress = await createAddress(systemDb, reader.workspace_id, reader.id);
+  // Deterministic local part and fixed received times for repeatable screenshots.
+  await sql`update forwarding_address set local_part = ${'reader2345news234567'}, created_at = ${`${today}T07:00:00.000Z`}::timestamptz
+    where id = ${readerAddress.id}`.execute(systemDb);
   const messages = [
-    { key: 'demo-1', sender: 'editor@harbor-ledger.example', subject: 'Harbor Ledger weekly: ferries, tides and tariffs', confirmationText: null },
+    { key: 'demo-1', sender: 'editor@harbor-ledger.example', subject: 'Harbor Ledger weekly: ferries, tides and tariffs',
+      confirmationText: null, receivedAt: `${today}T08:20:00.000Z` },
     { key: 'demo-2', sender: 'forwarding-noreply@google.com', subject: 'Gmail Forwarding Confirmation - Receive Mail from reader@demo.example',
-      confirmationText: 'reader@demo.example has requested to automatically forward mail to your email address.\n\nConfirmation code: 123456789\n\nTo allow the request, enter the code in the Forwarding settings of that account.' },
+      confirmationText: 'reader@demo.example has requested to automatically forward mail to your email address.\n\nConfirmation code: 123456789\n\nTo allow the request, enter the code in the Forwarding settings of that account.',
+      receivedAt: `${today}T08:25:00.000Z` },
   ];
-  for (const message of messages) await recordMessage(systemDb, { addressId: readerAddress.id, workspaceId: reader.workspace_id, ...message });
+  for (const message of messages) {
+    await recordMessage(systemDb, { addressId: readerAddress.id, workspaceId: reader.workspace_id, ...message });
+    await sql`update forwarding_message set received_at = ${message.receivedAt}::timestamptz
+      where address_id = ${readerAddress.id} and message_key = ${message.key}`.execute(systemDb);
+  }
   const running = await owner(DEMO_ACCOUNTS.running.slug);
-  await createAddress(systemDb, running.workspace_id, running.id);
+  const runningAddress = await createAddress(systemDb, running.workspace_id, running.id);
+  await sql`update forwarding_address set local_part = ${'starts2345news234567'}, created_at = ${`${today}T07:00:00.000Z`}::timestamptz
+    where id = ${runningAddress.id}`.execute(systemDb);
 }
 
 /** Seed edition-mail UI states: running is opted in, failed has a 5xx notice, reader is off, and a dedicated account is unverified. */
-async function seedEditionMail(systemDb: Kysely<Database>): Promise<void> {
+async function seedEditionMail(systemDb: Kysely<Database>, today: string): Promise<void> {
   const email = 'unverified@demo.example';
   const workspaceId = demoUuid('workspace', 'unverified');
   const userId = demoUuid('user', 'unverified');
   const membershipId = demoUuid('membership', 'unverified');
-  const now = new Date().toISOString();
+  const now = `${today}T04:00:00.000Z`;
   const passwordHash = await hashPassword(DEMO_PASSWORD);
   await sql`
     insert into workspace (id, name, slug, created_at, updated_at)
@@ -345,7 +365,7 @@ async function seedEditionMail(systemDb: Kysely<Database>): Promise<void> {
 }
 
 /** Hosted-mode and usage demo rows so the management screenshots show populated and empty states. */
-async function seedManagementDemo(systemDb: Kysely<Database>): Promise<void> {
+async function seedManagementDemo(systemDb: Kysely<Database>, today: string): Promise<void> {
   await sql`insert into instance_setting(key,value) values ('feature.quotas','true'::jsonb)
     on conflict (key) do update set value=excluded.value`.execute(systemDb);
   const admin = (await sql<{ user_id: string; workspace_id: string }>`
@@ -356,9 +376,9 @@ async function seedManagementDemo(systemDb: Kysely<Database>): Promise<void> {
     await sql`
       insert into llm_usage(workspace_id, feature, model, input_tokens, output_tokens, cost_usd, created_at)
       values
-        (${admin.workspace_id}, 'article_summary', ${DEMO_CHAT_MODEL}, 1200, 350, 0.0123, now() - interval '1 day'),
-        (${admin.workspace_id}, 'embedding', ${DEMO_EMBEDDING_MODEL}, 800, 0, 0.001, now() - interval '2 days'),
-        (null, 'article_summary', ${DEMO_CHAT_MODEL}, 2400, 600, null, now() - interval '20 days')
+        (${admin.workspace_id}, 'article_summary', ${DEMO_CHAT_MODEL}, 1200, 350, 0.0123, ${`${today}T05:00:00.000Z`}::timestamptz),
+        (${admin.workspace_id}, 'embedding', ${DEMO_EMBEDDING_MODEL}, 800, 0, 0.001, ${`${addDays(today, -1)}T05:00:00.000Z`}::timestamptz),
+        (null, 'article_summary', ${DEMO_CHAT_MODEL}, 2400, 600, null, ${`${addDays(today, -19)}T05:00:00.000Z`}::timestamptz)
     `.execute(systemDb);
   }
   const changes = (await sql<{ n: number }>`select count(*)::int as n from instance_setting_change`.execute(systemDb)).rows[0]!.n;
@@ -366,14 +386,14 @@ async function seedManagementDemo(systemDb: Kysely<Database>): Promise<void> {
     await sql`
       insert into instance_setting_change(user_id, key, old_value, new_value, created_at)
       values
-        (${admin.user_id}, 'models.chat.input_price', '1'::jsonb, '2'::jsonb, now() - interval '3 days'),
-        (${admin.user_id}, 'models.embedding.input_price', '0.02'::jsonb, '0.01'::jsonb, now() - interval '5 days')
+        (${admin.user_id}, 'models.chat.input_price', '1'::jsonb, '2'::jsonb, ${`${addDays(today, -2)}T05:00:00.000Z`}::timestamptz),
+        (${admin.user_id}, 'models.embedding.input_price', '0.02'::jsonb, '0.01'::jsonb, ${`${addDays(today, -4)}T05:00:00.000Z`}::timestamptz)
     `.execute(systemDb);
   }
 }
 
 /** Legal settings and consent records for the demo: everyone accepted the current versions except `consentPending`, who accepted an older one so the version-change notice is real. */
-async function seedConsentDemo(systemDb: Kysely<Database>): Promise<void> {
+async function seedConsentDemo(systemDb: Kysely<Database>, today: string): Promise<void> {
   const current = {
     terms: { version: '2027-01-15', url: 'https://demo.example/terms' },
     privacy: { version: '2027-01-15', url: 'https://demo.example/privacy' },
@@ -390,13 +410,13 @@ async function seedConsentDemo(systemDb: Kysely<Database>): Promise<void> {
     if (account.email === pendingEmail) {
       for (const document of documents) {
         await sql`insert into consent_record(user_id, document, version, accepted_at)
-          values (${account.user_id}, ${document.document}, '2026-12-01', now() - interval '30 days')
+          values (${account.user_id}, ${document.document}, '2026-12-01', ${`${addDays(today, -30)}T05:00:00.000Z`}::timestamptz)
           on conflict (user_id, document, version) do nothing`.execute(systemDb);
       }
     } else {
       for (const document of documents) {
         await sql`insert into consent_record(user_id, document, version, accepted_at)
-          values (${account.user_id}, ${document.document}, ${document.version}, now())
+          values (${account.user_id}, ${document.document}, ${document.version}, ${`${today}T05:00:00.000Z`}::timestamptz)
           on conflict (user_id, document, version) do update set accepted_at = excluded.accepted_at`.execute(systemDb);
       }
     }
@@ -426,6 +446,12 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
       // 0 = dark, 1 = light in Firefox content-override.
       'layout.css.prefers-color-scheme.content-override': scheme === 'dark' ? 0 : 1,
       'javascript.enabled': jsEnabled,
+      // Determinism: no motion or smooth scrolling, and no blinking caret.
+      'ui.prefersReducedMotion': 1,
+      'general.smoothScroll': false,
+      'ui.caretBlinkTime': 0,
+      // No history: :visited link colours cannot vary with earlier pages in the capture pass.
+      'places.history.enabled': false,
     },
   });
   activeBrowsers.add(ff);
@@ -524,6 +550,16 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
           if (other === signature) problems.push({ page: target.page, state: stateSlug, scheme, js: true, issue: `Delivery state HTML is identical to ${otherState}` });
         }
         deliverySignatures.set(stateSlug, signature);
+      }
+      if (jsEnabled) {
+        // Belt and braces for determinism on pages without the reduced-motion stylesheet:
+        // no animation, transition or smooth scrolling, and a transparent caret.
+        await ff.evaluate(context, `(() => {
+          const sheet = new CSSStyleSheet();
+          sheet.replaceSync('*, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; caret-color: transparent !important; scrollbar-width: none !important; }');
+          document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+          return true;
+        })()`);
       }
       if (jsEnabled && target.prepareJs) {
         await ff.evaluate(context, target.prepareJs);
@@ -762,7 +798,7 @@ async function main(): Promise<void> {
           const setupToken = await issueFirstRunToken(systemDb);
           if (!setupToken) throw new Error('Expected first-run setup token on empty scratch DB.');
           const preConfig = { ...cfg, db: dbConfig, port, publicBaseUrl: baseUrl };
-          const preApp = createApp({ config: preConfig, appDb, systemDb }, {}, { jobsEnabled: true, now: demoNow });
+          const preApp = createApp({ config: preConfig, appDb, systemDb }, {}, { jobsEnabled: true, now: demoNow, diskFree: fixedDiskFree, databaseSize: fixedDatabaseSize });
           await new Promise<void>((resolveListen) => {
             server = serve({ fetch: preApp.fetch, hostname: '127.0.0.1', port }, () => resolveListen());
           });
@@ -831,15 +867,34 @@ async function main(): Promise<void> {
       process.env.LF_STRIPE_PRICE_MONTHLY ??= 'price_fake_monthly_not_a_real_price';
       process.env.LF_STRIPE_PRICE_YEARLY ??= 'price_fake_yearly_not_a_real_price';
       process.env.LF_STRIPE_API_BASE ??= 'http://127.0.0.1:47819';
-      await seedForwarding(systemDb);
-      await seedEditionMail(systemDb);
-      await seedEdgeEditions(systemDb);
-      await seedManagementDemo(systemDb);
-      await seedConsentDemo(systemDb);
+      // Give every workspace without a billing row its deterministic fallback at the fixed demo date
+      // before the capture passes start, so no page races the lazy fallback.
+      await ensureBillingStarted(systemDb, demoNow());
+      await seedForwarding(systemDb, today);
+      await seedEditionMail(systemDb, today);
+      await seedEdgeEditions(systemDb, today);
+      await seedManagementDemo(systemDb, today);
+      await seedConsentDemo(systemDb, today);
+      // Give the consent-pending workspace a fixed grace row up front so the console account page
+      // does not race its lazy billing fallback between the light and dark passes.
+      const consentWorkspace = (await sql<{ workspace_id: string }>`
+        select u.workspace_id from app_user u join workspace w on w.id = u.workspace_id
+        where w.slug = ${DEMO_ACCOUNTS.consentPending.slug} limit 1`.execute(systemDb)).rows[0]!;
+      await sql`insert into workspace_billing(workspace_id, lapse_started_at, grace_ends_at, updated_at)
+        values (${consentWorkspace.workspace_id}, ${`${today}T05:00:00.000Z`}::timestamptz,
+          ${`${addDays(today, 14)}T05:00:00.000Z`}::timestamptz, ${`${today}T22:00:00.000Z`}::timestamptz)
+        on conflict (workspace_id) do nothing`.execute(systemDb);
+      // Model errors while seeding are only operational noise: replace them with one fixed row so
+      // the console overview is deterministic across runs and minute boundaries.
+      const fixedErrorAt = `${today}T22:00:00.000Z`;
+      await sql`delete from error_event`.execute(systemDb);
+      await sql`insert into error_event(created_at, last_seen_at, place, code, stack_hash, stack, count)
+        values (${fixedErrorAt}::timestamptz, ${fixedErrorAt}::timestamptz, 'model:chat', 'model-error',
+          ${'0'.repeat(64)}, '', 5)`.execute(systemDb);
 
       sessionDb = systemDb;
       const config = { ...readConfig(), db: dbConfig, port, publicBaseUrl: baseUrl };
-      const app = createApp({ config, appDb, systemDb }, {}, { jobsEnabled: true, now: demoNow });
+      const app = createApp({ config, appDb, systemDb }, {}, { jobsEnabled: true, now: demoNow, diskFree: fixedDiskFree, databaseSize: fixedDatabaseSize });
       await new Promise<void>((resolveListen) => {
         server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port }, () => resolveListen());
       });
@@ -899,27 +954,33 @@ async function main(): Promise<void> {
       return map;
     };
 
+    // Create every pass's sessions before capturing, then pin their sign-in dates so the console's
+    // "Last sign-in" column is the same on every run of the demo.
+    const jsOnPasses = await Promise.all(schemes.map(async (scheme) => ({ scheme, passSession: await passCookies(mainTargets) })));
+    const jsOffPasses = await Promise.all(schemes.map(async (scheme) => ({ scheme, passSession: await passCookies(jsOffTargets) })));
+    if (sessionDb) {
+      await sql`update user_session set created_at = ${`${today}T23:00:00.000Z`}::timestamptz`.execute(sessionDb);
+    }
+
     // Run light and dark JS-on passes concurrently with coordinated abort & cleanup.
     const jsOnResults = mainTargets.length
       ? await runParallelPasses(
           abort,
-          await Promise.all(schemes.map(async (scheme) => {
-            const passSession = await passCookies(mainTargets);
-            return () =>
-              runCapturePass({
-                baseUrl,
-                outDir,
-                targets: mainTargets,
-                routes,
-                cookies: passSession,
-                widths,
-                scheme,
-                jsEnabled: true,
-                signal: abort.signal,
-                activeBrowsers,
-                problems,
-              });
-          })),
+          jsOnPasses.map(({ scheme, passSession }) => () =>
+            runCapturePass({
+              baseUrl,
+              outDir,
+              targets: mainTargets,
+              routes,
+              cookies: passSession,
+              widths,
+              scheme,
+              jsEnabled: true,
+              signal: abort.signal,
+              activeBrowsers,
+              problems,
+            }),
+          ),
         )
       : [];
 
@@ -927,23 +988,21 @@ async function main(): Promise<void> {
     const jsOffResults = jsOffTargets.length
       ? await runParallelPasses(
           abort,
-          await Promise.all(schemes.map(async (scheme) => {
-            const passSession = await passCookies(jsOffTargets);
-            return () =>
-              runCapturePass({
-                baseUrl,
-                outDir,
-                targets: jsOffTargets,
-                routes,
-                cookies: passSession,
-                widths,
-                scheme,
-                jsEnabled: false,
-                signal: abort.signal,
-                activeBrowsers,
-                problems,
-              });
-          })),
+          jsOffPasses.map(({ scheme, passSession }) => () =>
+            runCapturePass({
+              baseUrl,
+              outDir,
+              targets: jsOffTargets,
+              routes,
+              cookies: passSession,
+              widths,
+              scheme,
+              jsEnabled: false,
+              signal: abort.signal,
+              activeBrowsers,
+              problems,
+            }),
+          ),
         )
       : [];
 
@@ -960,6 +1019,8 @@ async function main(): Promise<void> {
     });
 
     const finishedAt = new Date();
+    const allProblems = dedupeProblems(problems);
+    const { blocking: blockingProblems, allowlisted: allowlistedProblems } = filterAllowlisted(allProblems, loadAllowlist());
     const manifest: ScreenshotManifest = {
       run: runName,
       startedAt: startedAt.toISOString(),
@@ -970,7 +1031,8 @@ async function main(): Promise<void> {
       schemes,
       firefoxBin: process.env.FIREFOX_BIN || '/usr/bin/firefox',
       shots,
-      problems: dedupeProblems(problems),
+      problems: blockingProblems,
+      allowlistedProblems,
     };
 
     await writeFile(join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
@@ -978,6 +1040,7 @@ async function main(): Promise<void> {
 
     const overflows = shots.filter((s) => s.overflow === true);
     for (const p of manifest.problems) console.error(`PROBLEM ${p.page}/${p.state} ${p.scheme}${p.js ? '' : ' (JS off)'}: ${p.issue}`);
+    for (const p of manifest.allowlistedProblems ?? []) console.error(`ALLOWLISTED ${p.page}/${p.state} ${p.scheme}${p.js ? '' : ' (JS off)'}: ${p.issue}`);
     if (manifest.problems.length) process.exitCode = 1;
     console.log(
       JSON.stringify(

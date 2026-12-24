@@ -129,7 +129,7 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
     const weights=values['edition.section_weights'] as Record<string,number>;
     const feedWeights=values['social.feed_weights'] as Record<string,number>;
     const storedOrder=Array.isArray(values['edition.section_order'])?values['edition.section_order'] as string[]:[];
-    const day=flash.values?.day ?? flash.previewDay ?? yesterdayInZone(String(values['edition.timezone']));
+    const day=flash.values?.day ?? flash.previewDay ?? yesterdayInZone(String(values['edition.timezone']), ctx.actions.now());
     const preview=flash.previewDay ? await ctx.actions.preview(session,flash.previewDay) : undefined;
     const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
     const usage = await ctx.actions.usageView(session);

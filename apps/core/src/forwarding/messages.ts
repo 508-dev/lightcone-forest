@@ -85,10 +85,11 @@ export interface RecentMessage {
 }
 
 /** The workspace's recent messages, newest first. Run under `withUserScope` so row-level security does the scoping too. */
-export async function recentMessages(db: Kysely<Database>, workspaceId: string): Promise<RecentMessage[]> {
+export async function recentMessages(db: Kysely<Database>, workspaceId: string, now: Date = new Date()): Promise<RecentMessage[]> {
+  const cutoff = new Date(now.getTime() - MESSAGE_RETENTION_DAYS * 24 * 3600_000);
   return (await sql<{ id: string; received_at: Date; sender: string; subject: string; confirmation_text: string | null }>`
     select id, received_at, sender, subject, confirmation_text from forwarding_message
-    where workspace_id = ${workspaceId} and received_at >= now() - ${MESSAGE_RETENTION_DAYS} * interval '1 day'
+    where workspace_id = ${workspaceId} and received_at >= ${cutoff}
     order by received_at desc, id desc limit ${MESSAGES_KEPT}`.execute(db)).rows
     .map(row => ({ id: row.id, receivedAt: row.received_at, sender: row.sender, subject: row.subject, confirmationText: row.confirmation_text }));
 }

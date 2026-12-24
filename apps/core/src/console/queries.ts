@@ -75,7 +75,7 @@ const BILLING_SELECT = sql`
   wb.comped_at as wb_comped_at, wb.trial_ends_at as wb_trial_ends_at
 `;
 
-async function attachBillingStatus<T extends AccountRow & RawAccountBilling>(db: Kysely<Database>, rows: T[]): Promise<AccountRow[]> {
+async function attachBillingStatus<T extends AccountRow & RawAccountBilling>(db: Kysely<Database>, rows: T[], now = new Date()): Promise<AccountRow[]> {
   const on = await billingEnabled(db);
   if (!on) return rows.map(row => ({
     id: row.id, email: row.email, created_at: row.created_at, verified_at: row.verified_at,
@@ -83,7 +83,6 @@ async function attachBillingStatus<T extends AccountRow & RawAccountBilling>(db:
     workspaces: row.workspaces, suspended_at: row.suspended_at, last_sign_in_at: row.last_sign_in_at,
   }));
   const settings = await loadBillingSettings(db);
-  const now = new Date();
   return rows.map(row => {
     const summary = computeBillingSummary(billingRowFromRaw(row), settings,
       { plan: row.workspace_plan, created_at: row.workspace_created_at }, now);
@@ -124,6 +123,7 @@ export interface AccountListOptions {
   dir?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
+  now?: Date;
 }
 
 function cleanSearch(value: string | undefined): string | null {
@@ -168,7 +168,7 @@ export async function listAccounts(
     order by ${order} ${direction} nulls last, l.user_id asc
     limit ${limit} offset ${offset}
   `.execute(db)).rows;
-  const rows = await attachBillingStatus(db, rawRows);
+  const rows = await attachBillingStatus(db, rawRows, opts.now);
   const total = Number((await sql<{ n: number }>`
     select count(*)::int as n
     from app_user u join login_identity l on l.user_id = u.id
@@ -189,7 +189,7 @@ export async function findAccountId(db: Kysely<Database>, identifier: string): P
 }
 
 /** The account facts shown on its detail page; no workspace content. */
-export async function getAccount(db: Kysely<Database>, userId: string): Promise<AccountDetailRow | null> {
+export async function getAccount(db: Kysely<Database>, userId: string, now = new Date()): Promise<AccountDetailRow | null> {
   const raw = (await sql<AccountDetailRow & RawAccountBilling>`
     select u.id, l.email, l.created_at, l.email_verified_at as verified_at, w.plan as workspace_plan,
       null::text as billing_status,
@@ -206,7 +206,7 @@ export async function getAccount(db: Kysely<Database>, userId: string): Promise<
     where u.id::text = ${userId}
   `.execute(db)).rows[0];
   if (!raw) return null;
-  const [mapped] = await attachBillingStatus(db, [raw]);
+  const [mapped] = await attachBillingStatus(db, [raw], now);
   return mapped ? { ...mapped, workspace_id: raw.workspace_id, is_admin: raw.is_admin } as AccountDetailRow : null;
 }
 
@@ -235,7 +235,7 @@ export interface AccountView {
 
 /** Account detail plus the same usage numbers Settings -> Usage shows for the home workspace. */
 export async function accountView(db: Kysely<Database>, userId: string, now = new Date()): Promise<AccountView | null> {
-  const account = await getAccount(db, userId);
+  const account = await getAccount(db, userId, now);
   if (!account) return null;
   const [usage, runs, billing] = await Promise.all([
     workspaceUsage(db, account.workspace_id, { now }),
