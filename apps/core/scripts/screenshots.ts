@@ -40,6 +40,7 @@ import {
   DEFAULT_WIDTHS,
   SCREENSHOT_TARGETS,
   screenshotFilename,
+  shouldAudit,
   type ColorScheme,
   type DemoAccountKey,
   type DynamicRoutes,
@@ -575,7 +576,7 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
           issue: inView === 'missing' ? `${target.expectInView} is not on the page` : `${target.expectInView} is not on the first screen after following the link` });
       }
 
-      if (jsEnabled && target.audit !== false) {
+      if (shouldAudit(target, jsEnabled)) {
         for (const width of AUDIT_WIDTHS) {
           await ff.setViewport(context, width, 900, 1);
           const audit = await ff.value<PageAudit>(context, auditExpression(width === TARGET_CHECK_WIDTH));

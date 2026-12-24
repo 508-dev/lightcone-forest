@@ -6,16 +6,16 @@ import type { DecodedPng } from './png.ts';
 /**
  * Per-shot pixel thresholds, set from repeated runs of the same commit on the same runner.
  * A pixel counts as changed when a colour channel differs by more than `channelTolerance`;
- * a shot fails when the share of changed pixels is above `maxChangedRatio` (or its size changed).
+ * a shot fails when it has more changed pixels than `maxChangedPixels` (or its size changed).
  */
 export interface VisualThresholds {
   channelTolerance: number;
-  maxChangedRatio: number;
+  maxChangedPixels: number;
 }
 
 export const VISUAL_THRESHOLDS: VisualThresholds = {
-  channelTolerance: 8,
-  maxChangedRatio: 0.0001,
+  channelTolerance: 2,
+  maxChangedPixels: 16,
 };
 
 export interface VisualShot {
@@ -60,6 +60,13 @@ export interface ChangedShot {
   diff: ImageDiffResult;
 }
 
+export interface NearMiss {
+  file: string;
+  changedPixels: number;
+  changedRatio: number;
+  maxChannelDelta: number;
+}
+
 export interface VisualComparison {
   thresholds: VisualThresholds;
   compared: number;
@@ -67,7 +74,9 @@ export interface VisualComparison {
   changed: ChangedShot[];
   added: VisualShot[];
   removed: VisualShot[];
-  /** Largest per-channel delta and largest changed-pixel ratio seen across all compared shots. */
+  /** Shots that changed within the threshold (0 < changedPixels <= maxChangedPixels). */
+  nearMisses: NearMiss[];
+  /** Largest per-channel delta and largest changed-pixel ratio seen across non-failing shots. */
   maxChannelDelta: number;
   maxChannelDeltaShot: string | null;
   maxChangedRatio: number;
@@ -104,7 +113,7 @@ export function compareImages(base: DecodedPng, head: DecodedPng, thresholds: Vi
     if (delta > thresholds.channelTolerance) changedPixels++;
   }
   const changedRatio = totalPixels ? changedPixels / totalPixels : 0;
-  const changed = changedRatio > thresholds.maxChangedRatio;
+  const changed = changedPixels > thresholds.maxChangedPixels;
   let highlight: HighlightImage | null = null;
   if (changed) {
     const rgba = new Uint8Array(base.rgba.length);
@@ -159,6 +168,7 @@ export async function compareShotSets(
   const changed: ChangedShot[] = [];
   const added: VisualShot[] = [];
   const removed: VisualShot[] = [];
+  const nearMisses: NearMiss[] = [];
   let compared = 0;
   let unchanged = 0;
   let maxChannelDelta = 0;
@@ -181,6 +191,15 @@ export async function compareShotSets(
     const baseImage = await loadImage(baseShot, 'base');
     const headImage = await loadImage(headShot, 'head');
     const diff = compareImages(baseImage, headImage, thresholds);
+    if (diff.changed) {
+      changed.push({ shot: headShot, base: baseShot, head: headShot, diff });
+      continue;
+    }
+    unchanged++;
+    if (diff.changedPixels > 0) {
+      nearMisses.push({ file, changedPixels: diff.changedPixels, changedRatio: diff.changedRatio, maxChannelDelta: diff.maxChannelDelta });
+    }
+    // Raw noise only covers shots that did not fail; a failing shot's delta is not noise.
     if (diff.maxChannelDelta > maxChannelDelta) {
       maxChannelDelta = diff.maxChannelDelta;
       maxChannelDeltaShot = file;
@@ -189,11 +208,10 @@ export async function compareShotSets(
       maxChangedRatio = diff.changedRatio;
       maxChangedRatioShot = file;
     }
-    if (diff.changed) changed.push({ shot: headShot, base: baseShot, head: headShot, diff });
-    else unchanged++;
   }
+  nearMisses.sort((a, b) => b.changedPixels - a.changedPixels || a.file.localeCompare(b.file));
   return {
-    thresholds, compared, unchanged, changed, added, removed,
+    thresholds, compared, unchanged, changed, added, removed, nearMisses,
     maxChannelDelta, maxChannelDeltaShot, maxChangedRatio, maxChangedRatioShot,
   };
 }
@@ -286,7 +304,7 @@ export function renderDiffContactSheet(
   <p class="summary">
     base <code>${escapeHtml(meta.base)}</code> (${escapeHtml(meta.baseSha.slice(0, 12))}) → head <code>${escapeHtml(meta.head)}</code> (${escapeHtml(meta.headSha.slice(0, 12))}) ·
     ${comparison.compared} compared, ${comparison.unchanged} unchanged, <strong>${comparison.changed.length} changed</strong>, ${comparison.added.length} new, ${comparison.removed.length} removed ·
-    thresholds: channel ±${comparison.thresholds.channelTolerance}, changed-pixel ratio > ${comparison.thresholds.maxChangedRatio} ·
+    thresholds: channel ±${comparison.thresholds.channelTolerance}, changed-pixel cap > ${comparison.thresholds.maxChangedPixels} ·
     raw noise: max channel Δ ${comparison.maxChannelDelta}${comparison.maxChannelDeltaShot ? ` (${escapeHtml(comparison.maxChannelDeltaShot)})` : ''}, max changed ratio ${comparison.maxChangedRatio.toFixed(6)}${comparison.maxChangedRatioShot ? ` (${escapeHtml(comparison.maxChangedRatioShot)})` : ''} ·
     label visual-change: ${decision.labelAccepted ? 'present' : 'absent'} ·
     accessibility: ${a11y.blocking.length} blocking, ${a11y.allowlisted.length} allowlisted
@@ -343,8 +361,13 @@ export function renderStepSummary(
   } else {
     lines.push(`Accessibility: no blocking problems${decision.allowlistedA11y.length ? ` (${decision.allowlistedA11y.length} allowlisted)` : ''}.`);
   }
-  lines.push(`Raw noise: max channel Δ **${comparison.maxChannelDelta}**${comparison.maxChannelDeltaShot ? ` (\`${comparison.maxChannelDeltaShot}\`)` : ''}, max changed-pixel ratio **${comparison.maxChangedRatio.toFixed(6)}** (${(comparison.maxChangedRatio * 100).toFixed(4)}%)${comparison.maxChangedRatioShot ? ` (\`${comparison.maxChangedRatioShot}\`)` : ''}.`);
-  lines.push(`Thresholds: channel ±${comparison.thresholds.channelTolerance}, changed-pixel ratio > ${comparison.thresholds.maxChangedRatio}.`);
+  lines.push(`Raw noise (non-failing shots): max channel Δ **${comparison.maxChannelDelta}**${comparison.maxChannelDeltaShot ? ` (\`${comparison.maxChannelDeltaShot}\`)` : ''}, max changed-pixel ratio **${comparison.maxChangedRatio.toFixed(6)}** (${(comparison.maxChangedRatio * 100).toFixed(4)}%)${comparison.maxChangedRatioShot ? ` (\`${comparison.maxChangedRatioShot}\`)` : ''}.`);
+  lines.push(`Thresholds: channel ±${comparison.thresholds.channelTolerance}, changed-pixel cap > ${comparison.thresholds.maxChangedPixels}.`);
+  if (comparison.nearMisses.length) {
+    lines.push(`Near misses (0 < changed pixels <= ${comparison.thresholds.maxChangedPixels}):`);
+    lines.push(comparison.nearMisses.map((shot) =>
+      `- \`${shot.file}\`: ${shot.changedPixels} changed px, ratio ${shot.changedRatio.toFixed(6)}, max channel Δ ${shot.maxChannelDelta}`).join('\n'));
+  }
   lines.push('The `visual-diff` workflow artifact has the contact sheet with base, head and highlighted diffs.');
   return lines.join('\n\n') + '\n';
 }

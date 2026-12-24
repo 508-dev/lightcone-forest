@@ -75,6 +75,16 @@ export async function runInPageAudit(doc: Document, win: Window, checkTargets: b
     const s = win.getComputedStyle(el);
     return r.width > 1 && r.height > 1 && s.visibility !== 'hidden' && s.display !== 'none';
   };
+  // Rendered means not display:none/visibility:hidden/content-visibility:hidden. It intentionally
+  // includes opacity:0 and clipped controls (custom checkboxes, skip links) that become visible on focus.
+  const rendered = (el: Element) => {
+    if ((el as HTMLElement).hidden) return false;
+    const s = win.getComputedStyle(el);
+    if (s.display === 'none' || s.visibility === 'hidden') return false;
+    const check = (el as any).checkVisibility;
+    if (typeof check === 'function' && !check.call(el, { checkVisibilityCSS: true })) return false;
+    return true;
+  };
   const overflow = doc.documentElement.scrollWidth > vw
     ? [...doc.querySelectorAll('body *')].filter((el) => {
         const r = el.getBoundingClientRect();
@@ -188,7 +198,7 @@ export async function runInPageAudit(doc: Document, win: Window, checkTargets: b
   const unreachableInteractive: string[] = [];
   const interactive: Element[] = [];
   for (const el of doc.querySelectorAll(interactiveSelector)) {
-    if (!visible(el)) continue;
+    if (!rendered(el)) continue;
     if ((el as HTMLButtonElement).disabled) continue;
     interactive.push(el);
     const tabIndex = (el as HTMLElement).tabIndex;
@@ -198,25 +208,32 @@ export async function runInPageAudit(doc: Document, win: Window, checkTargets: b
   const noVisibleFocus: string[] = [];
   if (checkFocus) {
     const previousFocus = doc.activeElement as HTMLElement | null;
+    const visibleOutline = (s: CSSStyleDeclaration) => {
+      const transparent = !s.outlineColor || s.outlineColor === 'transparent' || /rgba\([^)]*,\s*0\)$/.test(s.outlineColor);
+      return s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) > 0 && !transparent;
+    };
     const snapshot = (node: Element | null) => {
       if (!node) return '';
       const s = win.getComputedStyle(node);
-      return [s.boxShadow, s.borderTopColor, s.borderTopWidth, s.borderBottomWidth, s.borderLeftWidth, s.borderRightWidth,
+      const outline = visibleOutline(s) ? `${s.outlineStyle}|${s.outlineWidth}|${s.outlineColor}|${s.outlineOffset}` : 'none';
+      const shadow = s.boxShadow && s.boxShadow !== 'none' ? s.boxShadow : 'none';
+      return [outline, shadow,
+        s.borderTopColor, s.borderTopWidth, s.borderBottomWidth, s.borderLeftWidth, s.borderRightWidth,
         s.backgroundColor, s.color, s.textDecorationLine].join('|');
     };
     const related = (el: Element) => {
       const nodes: Element[] = [el];
       let p = el.parentElement;
       for (let i = 0; p && i < 3; i++, p = p.parentElement) nodes.push(p);
-      return nodes;
+      if (el.parentElement) for (const sibling of el.parentElement.children) nodes.push(sibling);
+      const labels = (el as HTMLInputElement).labels;
+      if (labels) for (const label of labels) nodes.push(label);
+      return [...new Set(nodes)];
     };
-    const hasIndicator = (nodes: Element[]) => nodes.some((node) => {
-      const s = win.getComputedStyle(node);
-      const transparentOutline = !s.outlineColor || s.outlineColor === 'transparent' || /rgba\([^)]*,\s*0\)$/.test(s.outlineColor);
-      const outline = s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) > 0 && !transparentOutline;
-      const shadow = Boolean(s.boxShadow) && s.boxShadow !== 'none';
-      return outline || shadow;
-    });
+    const hasOwnIndicator = (el: Element) => {
+      const s = win.getComputedStyle(el);
+      return visibleOutline(s) || (Boolean(s.boxShadow) && s.boxShadow !== 'none');
+    };
     for (const el of interactive) {
       if (el.closest('[inert]')) continue;
       const nodes = related(el);
@@ -225,7 +242,7 @@ export async function runInPageAudit(doc: Document, win: Window, checkTargets: b
       const focused = doc.activeElement === el || (doc.activeElement !== null && el.contains(doc.activeElement));
       const after = nodes.map(snapshot);
       const changed = after.some((value, index) => value !== before[index]);
-      if (!focused || !(changed || hasIndicator(nodes))) {
+      if (!focused || !(changed || hasOwnIndicator(el))) {
         noVisibleFocus.push(describe(el) + (focused ? ' has no visible focus style' : ' cannot take focus'));
       }
     }
