@@ -31,6 +31,7 @@ import { createAddress } from '../src/forwarding/address.ts';
 import { createEditionMailToken } from '../src/mail/edition-tokens.ts';
 import { hashPassword, normalizeEmail } from '../src/passwords.ts';
 import { createLoginAuth } from '../src/login-auth.ts';
+import { activeLegalDocuments, loadLegalSettings } from '../src/legal/settings.ts';
 import { recordMessage } from '../src/forwarding/messages.ts';
 import { setupTestDb, teardownTestDb, type TestDb } from '../test/helpers.ts';
 import {
@@ -173,6 +174,7 @@ async function discoverDynamicRoutes(
   let feedReaderRevokePath = '';
   let runningRunProgressPath = '';
   let adminAccountPath = '';
+  let consentAccountPath = '';
 
   if (reader) {
     const editionsHtml = await fetchPageHtml(baseUrl, '/editions', reader);
@@ -201,6 +203,8 @@ async function discoverDynamicRoutes(
   if (admin) {
     const accountsHtml = await fetchPageHtml(baseUrl, '/admin/accounts', admin);
     adminAccountPath = /href="(\/admin\/accounts\/[0-9a-f-]{36})"/.exec(accountsHtml)?.[1] ?? '';
+    const consentHtml = await fetchPageHtml(baseUrl, `/admin/accounts?q=${encodeURIComponent('consent-pending')}`, admin);
+    consentAccountPath = /href="(\/admin\/accounts\/[0-9a-f-]{36})"/.exec(consentHtml)?.[1] ?? '';
   }
 
   if (running) {
@@ -233,6 +237,7 @@ async function discoverDynamicRoutes(
     signupInvitePath: `/signup?invite=${encodeURIComponent(DEMO_WAITLIST_INVITE_TOKEN)}`,
     resetPath: `/reset/${encodeURIComponent(DEMO_RESET_TOKEN)}`,
     adminAccountPath,
+    consentAccountPath,
     editionUnsubscribeConfirmPath: `/unsubscribe/edition/${encodeURIComponent(createEditionMailToken(readConfig().linkSecret, demoUuid('user', 'running')))}`,
     editionUnsubscribeDonePath: `/unsubscribe/edition/${encodeURIComponent(createEditionMailToken(readConfig().linkSecret, demoUuid('user', 'reader')))}`,
   };
@@ -364,6 +369,37 @@ async function seedManagementDemo(systemDb: Kysely<Database>): Promise<void> {
         (${admin.user_id}, 'models.chat.input_price', '1'::jsonb, '2'::jsonb, now() - interval '3 days'),
         (${admin.user_id}, 'models.embedding.input_price', '0.02'::jsonb, '0.01'::jsonb, now() - interval '5 days')
     `.execute(systemDb);
+  }
+}
+
+/** Legal settings and consent records for the demo: everyone accepted the current versions except `consentPending`, who accepted an older one so the version-change notice is real. */
+async function seedConsentDemo(systemDb: Kysely<Database>): Promise<void> {
+  const current = {
+    terms: { version: '2027-01-15', url: 'https://demo.example/terms' },
+    privacy: { version: '2027-01-15', url: 'https://demo.example/privacy' },
+  };
+  await sql`insert into instance_setting(key, value) values ('legal', ${JSON.stringify(current)}::jsonb)
+    on conflict (key) do update set value = excluded.value, updated_at = now()`.execute(systemDb);
+  const settings = await loadLegalSettings(systemDb);
+  const documents = activeLegalDocuments(settings);
+  const pendingEmail = normalizeEmail(DEMO_ACCOUNTS.consentPending.email);
+  const accounts = (await sql<{ user_id: string; email: string }>`
+    select u.id as user_id, l.normalized_email as email from app_user u join login_identity l on l.user_id = u.id
+  `.execute(systemDb)).rows;
+  for (const account of accounts) {
+    if (account.email === pendingEmail) {
+      for (const document of documents) {
+        await sql`insert into consent_record(user_id, document, version, accepted_at)
+          values (${account.user_id}, ${document.document}, '2026-12-01', now() - interval '30 days')
+          on conflict (user_id, document, version) do nothing`.execute(systemDb);
+      }
+    } else {
+      for (const document of documents) {
+        await sql`insert into consent_record(user_id, document, version, accepted_at)
+          values (${account.user_id}, ${document.document}, ${document.version}, now())
+          on conflict (user_id, document, version) do update set accepted_at = excluded.accepted_at`.execute(systemDb);
+      }
+    }
   }
 }
 
@@ -749,6 +785,7 @@ async function main(): Promise<void> {
             signupInvitePath: '',
             resetPath: '',
             adminAccountPath: '',
+            consentAccountPath: '',
             editionUnsubscribeConfirmPath: '',
             editionUnsubscribeDonePath: '',
           };
@@ -798,6 +835,7 @@ async function main(): Promise<void> {
       await seedEditionMail(systemDb);
       await seedEdgeEditions(systemDb);
       await seedManagementDemo(systemDb);
+      await seedConsentDemo(systemDb);
 
       sessionDb = systemDb;
       const config = { ...readConfig(), db: dbConfig, port, publicBaseUrl: baseUrl };
@@ -831,6 +869,7 @@ async function main(): Promise<void> {
       hostedEmpty: DEMO_ACCOUNTS.hostedEmpty.email,
       hostedBlocked: DEMO_ACCOUNTS.hostedBlocked.email,
       thin: DEMO_ACCOUNTS.thin.email,
+      consentPending: DEMO_ACCOUNTS.consentPending.email,
       admin: DEMO_ACCOUNTS.admin.email,
     };
     const loginAccounts = async (accounts: Iterable<DemoAccountKey>): Promise<Map<DemoAccountKey, SessionCookie>> => {

@@ -383,6 +383,33 @@ which is acceptable at this volume. Stripe keeps its own invoice and tax records
 Stripe's retention policies; the app stores none of them. Processed Stripe event ids are kept 30
 days and purged by maintenance.
 
+## Legal documents and consent
+
+Publish the hosted terms of use and privacy policy under **Settings → Instance → Legal**. Enter a
+version string for each document (free text such as `2027-01-15`) and the HTTP(S) URL where the
+published document lives. Leave all four fields blank to turn consent off; a self-hosted install
+that leaves them blank never shows the checkbox, the notice or a console count, and records
+nothing.
+
+**Publishing a new version.**
+
+1. Publish the updated document at its URL first.
+2. In **Settings → Instance → Legal**, change that document's version string (and its URL if it
+   moved). Set both documents and both URLs, or leave all four blank; a partial save is refused.
+3. Save. Every signed-in reader who has not accepted the new version is blocked on their next
+   page load by a full-page notice that links the changed document, with one **Accept and
+   continue** action and quiet links to export their data, delete their account, sign out or open
+   the document. Admins keep working but see the notice as a banner and can accept from
+   `/consent`.
+4. Watch the count under **Operator console → Legal consent**; it shows how many active
+   non-admin readers have not accepted the current versions. Each account page shows the exact
+   accepted versions and dates.
+
+Acceptance records one row per document in `consent_record`: the account, `terms` or `privacy`,
+the current version and the time. No IP address and no user agent are stored. Older records are
+kept as history, included in the reader's export (`consent.json`), and deleted with the account.
+The last 12 legal setting changes also appear in **Settings → Instance → Recent changes**.
+
 ## First deploy
 
 ```sh

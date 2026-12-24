@@ -8,6 +8,7 @@ import { flowActions, flowHeader } from './onboarding-components.ts';
 import { firstRunSteps } from './first-run-steps.ts';
 import { type AddressLimiter, anonymousCsrf, clientAddress, CSP, equal, sameOrigin, sessionCookie } from './protection.ts';
 import { IANA_TIMEZONES } from '../../edition/window.ts';
+import { legalCheckbox } from './legal.ts';
 
 const ZONES = [...IANA_TIMEZONES];
 const notFound = () => page('Not found', html`<p>This page is not available.</p>`, undefined, false, 'narrow');
@@ -27,6 +28,7 @@ export function setupPages(auth: LoginAuth, config: Config, limiter: AddressLimi
     const csrf = anonymousCsrf(c, config, true);
     const entry = firstRunErrors.get(csrf); firstRunErrors.delete(csrf);
     const { errors, values } = entry && entry.expires > Date.now() ? entry : { errors: {}, values: {} as Record<string, string> };
+    const legal = await actions.firstRun.legalSettings();
     const adminSteps = firstRunSteps({ isAdmin: true, canSchedule: true, signedIn: false });
     return c.html(page('Set up Lightcone Forest', html`
       <div class="flow">
@@ -49,6 +51,7 @@ export function setupPages(auth: LoginAuth, config: Config, limiter: AddressLimi
       <input id="timezone" name="timezone" required maxlength="64" list="zones" autocomplete="off" value="${values.timezone ?? 'UTC'}" ${values.timezone ? html`` : html`data-local-timezone`} ${invalid('timezone', errors, 'timezone-help')}>${fieldError('timezone', errors)}
       <p class="hint" id="timezone-help">Editions follow this time zone’s days. Your browser’s zone is filled in; you can change it later under Settings → Edition.</p></div>
       <datalist id="zones">${join(ZONES.map(zone => html`<option value="${zone}">`))}</datalist>
+      ${legalCheckbox(legal, errors, 'Before you continue')}
       ${flowActions({ primaryLabel: 'Create workspace and sign in' })}</form></div>`, undefined, false));
   });
   app.post('/setup', async c => {
@@ -60,7 +63,7 @@ export function setupPages(auth: LoginAuth, config: Config, limiter: AddressLimi
       return c.html(page('Too many requests', html`<p>Too many requests, try again in a minute.</p>`), 429);
     }
     const token = text('token');
-    const input = { workspace: text('workspace'), email: text('email'), password: text('password'), timezone: text('timezone') };
+    const input = { workspace: text('workspace'), email: text('email'), password: text('password'), timezone: text('timezone'), accept: text('accept') === '1' };
     const result = await actions.firstRun.create(token, input);
     if (result === 'closed') return c.html(notFound(), 404);
     if (result === 'invalid') return c.html(unavailable(), 403);
@@ -88,6 +91,8 @@ export function setupPages(auth: LoginAuth, config: Config, limiter: AddressLimi
     const csrf = anonymousCsrf(c, config, true);
     const entry = errors.get(csrf); errors.delete(csrf);
     const message = entry && entry.expires > Date.now() ? entry.message : '';
+    const acceptError = /accept the terms/i.test(message);
+    const legal = await actions.firstRun.legalSettings();
     const inviteSteps = firstRunSteps({ isAdmin: false, canSchedule: true, signedIn: false });
     return c.html(page('Set your password', html`
       <div class="flow">
@@ -98,12 +103,13 @@ export function setupPages(auth: LoginAuth, config: Config, limiter: AddressLimi
         currentIndex: 0,
         lede: html`Set a password for ${info.email}. Next you’ll pick your sources and make your first edition.`,
       })}
-      ${notices(message ? {errors: {password: message}} : {})}
+      ${notices(message ? {errors: acceptError ? {accept: message} : {password: message}} : {})}
       <form class="stack" method="post"><input type="hidden" name="csrf" value="${csrf}">
       <div class="field"><label for="password">Password (12–256 characters)</label>
-      <input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256" aria-invalid="${Boolean(message)}" aria-describedby="password-help${message ? ' password-error' : ''}">
+      <input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256" aria-invalid="${Boolean(message && !acceptError)}" aria-describedby="password-help${message && !acceptError ? ' password-error' : ''}">
       <p class="hint" id="password-help">Use a long, memorable password. All kinds of characters are welcome.</p>
-      ${message ? html`<p id="password-error" class="field__error">${message}</p>` : html``}</div>
+      ${message && !acceptError ? html`<p id="password-error" class="field__error">${message}</p>` : html``}</div>
+      ${legalCheckbox(legal, acceptError ? {accept: message} : {}, 'Before you continue')}
       ${flowActions({ primaryLabel: 'Set password and sign in' })}</form></div>`, undefined, false));
   });
   app.post('/setup/:token', async c => {
@@ -114,7 +120,7 @@ export function setupPages(auth: LoginAuth, config: Config, limiter: AddressLimi
       c.header('Retry-After', '60');
       return c.html(page('Too many requests', html`<p>Too many requests, try again in a minute.</p><p><a href="${c.req.path}">Back to the form</a></p>`), 429);
     }
-    const result = await auth.finishSetup(c.req.param('token'), String(form.password ?? ''));
+    const result = await auth.finishSetup(c.req.param('token'), String(form.password ?? ''), { accept: String(form.accept ?? '') === '1' });
     if (typeof result === 'string') {
       for (const [key, value] of errors) if (value.expires <= Date.now()) errors.delete(key);
       if (errors.size < 1000) errors.set(csrf, {message: result, expires: Date.now() + 1800_000});

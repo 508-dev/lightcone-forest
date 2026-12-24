@@ -12,6 +12,7 @@ import { workspaceUsage, type WorkspaceUsage } from '../quotas.ts';
 import { billingEnabled } from '../billing/config.ts';
 import { loadBillingSettings } from '../billing/settings.ts';
 import { computeBillingSummary, loadWorkspaceBilling, type BillingRowForState, type WorkspaceBillingContext } from '../billing/state.ts';
+import { activeLegalDocuments, isConsentActive, type LegalSettings } from '../legal/settings.ts';
 
 export const ACCOUNT_SORTS = ['email', 'created', 'plan', 'last_edition', 'workspaces', 'suspended', 'last_sign_in'] as const;
 export type AccountSort = typeof ACCOUNT_SORTS[number];
@@ -381,6 +382,43 @@ export async function limitHits24h(db: Kysely<Database>, now: Date = new Date())
     from limit_hit where last_at >= ${since}
     group by kind order by kind
   `.execute(db)).rows;
+}
+
+export interface AccountConsentRow { document: 'terms' | 'privacy'; version: string; accepted_at: Date }
+
+/** Accepted versions and dates for one account, newest first. No content, IP or user agent exists. */
+export async function accountConsentRecords(db: Kysely<Database>, userId: string): Promise<AccountConsentRow[]> {
+  return (await sql<AccountConsentRow>`
+    select document, version, accepted_at
+    from consent_record where user_id = ${userId}
+    order by accepted_at desc, document asc, version asc
+  `.execute(db)).rows;
+}
+
+export interface ConsentCounts {
+  configured: boolean;
+  total: number;
+  pending: number;
+  documents: Array<{ document: 'terms' | 'privacy'; version: string }>;
+}
+
+/** How many active non-admin readers have not yet accepted every current legal version. */
+export async function consentCounts(db: Kysely<Database>, settings: LegalSettings): Promise<ConsentCounts> {
+  if (!isConsentActive(settings)) return { configured: false, total: 0, pending: 0, documents: [] };
+  const documents = activeLegalDocuments(settings).map(document => ({ document: document.document, version: document.version }));
+  const terms = settings.terms.version;
+  const privacy = settings.privacy.version;
+  const row = (await sql<{ total: number; pending: number }>`
+    select count(*)::int as total,
+      count(*) filter (where not (
+        exists (select 1 from consent_record c where c.user_id = u.id and c.document = 'terms' and c.version = ${terms})
+        and exists (select 1 from consent_record c where c.user_id = u.id and c.document = 'privacy' and c.version = ${privacy})
+      ))::int as pending
+    from app_user u
+    join login_identity l on l.user_id = u.id
+    where l.disabled_at is null and not u.is_admin
+  `.execute(db)).rows[0];
+  return { configured: true, total: Number(row?.total ?? 0), pending: Number(row?.pending ?? 0), documents };
 }
 
 /** Recent operator actions with actor and target emails when those accounts still exist. */

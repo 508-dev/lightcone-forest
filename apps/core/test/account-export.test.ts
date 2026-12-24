@@ -167,7 +167,7 @@ test('export streams a complete zip with every file and no credential or other w
   const names = [...files.keys()].sort();
   for (const required of ['manifest.json', 'filter.json', 'subscriptions.opml', 'votes.json', 'interests.json', 'captures.json',
     'newsletters.json', 'social.json', 'settings.json', 'schedules.json', 'sources.json', 'usage.json', 'billing.json',
-    'editions/daily-2026-12-18.html', 'editions/daily-2026-12-18.json']) {
+    'consent.json', 'editions/daily-2026-12-18.html', 'editions/daily-2026-12-18.json']) {
     assert.ok(names.includes(required), `missing ${required}`);
   }
   assert.ok(names.every(name => !name.startsWith('editions/') || /\.(html|json)$/.test(name)));

@@ -29,6 +29,7 @@ import { html, page, notices, callout, invalid, fieldError, withRequestPath } fr
 import { fonts, IMMUTABLE_CACHE, stylesheet, stylesheetEtag, stylesheetVersion } from './assets.ts';
 import { setupPages } from './setup.ts';
 import { publicSignupRoutes } from './signup.ts';
+import { consentGuard, legalRoutes } from './legal.ts';
 import { addressHourlyLimit, signupAvailability } from '../../signup/settings.ts';
 import { resolveMailSettings } from '../../mail/settings.ts';
 import { AddressLimiter, anonymousCsrf, assertUiOrigin, clientAddress as address, cookieName, csrfToken, CSP, equal, safeNext, sameOrigin, sessionCookie } from './protection.ts';
@@ -146,6 +147,8 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
       return c.html(page('Database update needed',html`<p>Run <code>pnpm lf migrate</code>.</p><a href="/today">Today</a><form method="post" action="/logout">${hiddenCsrf(c.get('session'))}<button>Sign out</button></form>`,c.get('session')),503);
     await next();
   });
+  consentGuard(app, ctx);
+  legalRoutes(app, ctx);
   app.get('/', c => c.redirect('/today', 303));
   app.get('/settings', async c => {
     const session = c.get('session');

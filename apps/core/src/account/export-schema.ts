@@ -203,6 +203,14 @@ export const sourcesFileSchema = z.object({
   })).max(10_000),
 });
 
+export const consentFileSchema = z.object({
+  records: z.array(z.object({
+    document: z.enum(['terms', 'privacy']),
+    version: z.string().min(1).max(100),
+    acceptedAt: isoDate,
+  })).max(10_000),
+});
+
 export const billingFileSchema = z.object({
   billing: z.object({
     state: z.string().max(50),

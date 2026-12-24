@@ -19,6 +19,7 @@ import { queueMail, runMailJob, MailRateLimitError } from '../src/mail/send.ts';
 import { hashToken } from '../src/tokens.ts';
 import { saveFeatures, features } from '../src/instance/features.ts';
 import { saveSignupGlobalLimit, VERIFICATION_RESEND_COOLDOWN_MS } from '../src/signup/settings.ts';
+import { saveLegalSettings } from '../src/legal/settings.ts';
 import {
   purgeUnverifiedAccounts, requestPasswordReset, resendVerificationEmail,
   signUpAccount, SignupLimitError, RESET_RESPONSE,
@@ -51,7 +52,7 @@ let smtp: FakeSmtp;
 let seq = 0;
 const EMAIL_ENV = [
   'LF_SIGNUP_GLOBAL_HOURLY_LIMIT', 'LF_SIGNUP_ADDRESS_HOURLY_LIMIT', 'LF_WAITLIST_ADDRESS_HOURLY_LIMIT',
-  'LF_RESET_ADDRESS_HOURLY_LIMIT', 'LF_TERMS_URL', 'LF_PRIVACY_URL', 'LF_SIGNUP',
+  'LF_RESET_ADDRESS_HOURLY_LIMIT', 'LF_SIGNUP',
 ] as const;
 const savedEnv = Object.fromEntries(EMAIL_ENV.map(key => [key, process.env[key]]));
 
@@ -885,10 +886,12 @@ test('signup closed refuses pages and routes; mail not configured explains why; 
   delete process.env.LF_SIGNUP;
   await configureMail();
 
-  // Terms and privacy: rendered only when configured, with a required checkbox.
+  // Terms and privacy: rendered only when configured in Settings -> Instance -> Legal, with a required checkbox.
   await setSignup('open');
-  process.env.LF_TERMS_URL = 'https://terms.example.test/';
-  process.env.LF_PRIVACY_URL = 'https://privacy.example.test/';
+  await saveLegalSettings(t.systemDb, {
+    termsVersion: '2027-01-15', termsUrl: 'https://terms.example.test/',
+    privacyVersion: '2027-01-15', privacyUrl: 'https://privacy.example.test/',
+  }, admin.userId);
   try {
     const legalApp = app();
     const legalBrowser = newBrowser(legalApp, '203.0.113.93');
@@ -905,8 +908,7 @@ test('signup closed refuses pages and routes; mail not configured explains why; 
     assert.equal(accepted.status, 303);
     assert.equal((await sql`select 1 from login_identity where normalized_email = ${legalEmail}`.execute(t.systemDb)).rows.length, 1);
   } finally {
-    delete process.env.LF_TERMS_URL;
-    delete process.env.LF_PRIVACY_URL;
+    await sql`delete from instance_setting where key = 'legal'`.execute(t.systemDb);
   }
   const plainPage = await newBrowser(app(), '203.0.113.94').get('/signup');
   assert.doesNotMatch(plainPage, /id="legal"|name="accept"/);

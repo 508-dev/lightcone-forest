@@ -547,9 +547,25 @@ or stale `signup_request` jobs within 24 hours (account deletion also removes ro
 gives the same answer as an accepted public request, while a client-address limit says plainly
 when to try again. A reset flood delays reset mails but never locks password sign-in. Per-kind
 global mail-cap hits and signup-cap hits are stored as hourly `limit_hit` counters (no addresses)
-and shown on the console overview for the last 24 hours. Terms and privacy links, when set with `LF_TERMS_URL` and
-`LF_PRIVACY_URL`, render in one marked signup section with a required checkbox (#32 will expand
-this).
+and shown on the console overview for the last 24 hours.
+
+**Terms and privacy consent.** The operator sets the current terms of use and privacy policy
+versions (free text such as `2027-01-15`) and each document's URL under Settings → Instance →
+Legal. Both versions and both URLs must be set; leave all four blank to turn consent off, which is
+the default so self-hosted installs stay as they are. When configured, every path that creates or
+claims an account asks for a required checkbox that names and links both documents: self-serve
+signup, an invitation, the first-run setup page and a setup link. The server checks acceptance
+itself and records one `consent_record` row per document with the account, `terms` or `privacy`,
+the published version and the acceptance time. Nothing else is stored: no IP address, no user
+agent and no document text. The rows belong to the account (they are exported in `consent.json`)
+and are deleted with it.
+
+When the operator changes a version, a signed-in reader who has not accepted the current versions
+sees a full-page notice on their next page load with a link to each document, one **Accept and
+continue** action and quiet alternatives. Export, account deletion, sign-out and the documents
+themselves stay reachable without accepting. Accepting records the current versions and clears the
+notice. Instance admins are exempt from the block but see the notice as a banner and can accept
+from `/consent`.
 
 ### Operator console
 
@@ -564,7 +580,8 @@ hosted operator and works without JavaScript; the rest of the reader UI is uncha
   (waiting jobs by task and the oldest waiting job, runs by status in the last 24 hours, failing
   and paused feed counts, allowlisted model error codes, currently blocked hosts, disk free and
   database size), feed and blocked hosts at the naming threshold below, waitlist entries with
-  their email and dates, and the operator action log.
+  their email and dates, each account's accepted legal versions and dates, how many active
+  non-admin readers have not accepted the current versions, and the operator action log.
 - **What it can never see:** editions, items, titles, URLs of personal sources (or their hosts),
   votes, interests, mutes, newsletters, captures or social handles. All console read queries live
   in one module, `apps/core/src/console/queries.ts`, so that can be checked in one place. A test
@@ -631,7 +648,8 @@ first.
 - **Export** includes the reader's workspace data: filter file with private examples, OPML of every
   subscription (personal ones too, with credentials removed), editions as HTML and JSON, votes with
   enough item data to match or recreate them, interests and their history, captured items,
-  newsletters, configured social feeds, settings, schedules, billing state and usage. It never includes credentials,
+  newsletters, configured social feeds, settings, schedules, billing state, usage and the reader's
+  own consent records (`consent.json`). It never includes credentials,
   password hashes, token hashes, session data, card data or another workspace's rows. The format is versioned in
   [`docs/export-format.md`](docs/export-format.md).
 - **Deletion is the exception to retiring data.** Most of the app soft-deletes or retires (interests,
@@ -640,8 +658,9 @@ first.
   enrichments and shared caches stay because they belong to no one; a workspace's forwarding address
   and its recent messages go with the workspace; `llm_usage` keeps its counts with
   `workspace_id` cleared. In a shared workspace the workspace stays for the other members, the
-  reader's votes and credentials go, and history that named them is anonymised (`on delete set null`).
-  It all happens in one transaction, and the last instance admin cannot delete their account.
+  reader's votes and credentials go, consent records go with the account, and history that named
+  them is anonymised (`on delete set null`). It all happens in one transaction, and the last
+  instance admin cannot delete their account.
 
 ### Secrets
 

@@ -8,8 +8,9 @@ import { ExportImportError, MAX_IMPORT_ZIP_BYTES } from '../../account/import.ts
 import { UiForbidden } from './system-actions.ts';
 import { LIMIT_KEYS, LIMIT_LABELS } from '../../quotas.ts';
 import { MAIL_ENV, MAX_EDITION_MAIL_MAX_AGE_HOURS, MailSettingsError, type MailField } from '../../mail/settings.ts';
-import { MAX_SIGNUP_GLOBAL_HOURLY_LIMIT, SIGNUP_GLOBAL_LIMIT_ENV, PRIVACY_ENV, TERMS_ENV } from '../../signup/settings.ts';
+import { MAX_SIGNUP_GLOBAL_HOURLY_LIMIT, SIGNUP_GLOBAL_LIMIT_ENV } from '../../signup/settings.ts';
 import { BillingSettingsError, formatBillingDate, MAX_BILLING_PERIOD_DAYS, MAX_TRIAL_DAYS, type BillingSettings } from '../../billing/settings.ts';
+import { LegalSettingsError, type LegalField } from '../../legal/settings.ts';
 
 const labels = { signup: 'Signup', billing: 'Billing', quotas: 'Quotas', reader_schedules: 'Reader schedules', packs: 'Starter packs', shared_prefetch: 'Shared sources in the background', search_indexing: 'Search indexing', edition_mail: 'Editions by email' };
 const BILLING_ERROR_IDS: Record<keyof BillingSettings, string> = {
@@ -26,6 +27,12 @@ const MAIL_ERROR_IDS: Record<MailField, string> = {
   replyTo: 'mail-reply-to', allowSelfSigned: 'mail-allowSelfSigned',
   globalHourlyLimit: 'mail-globalHourlyLimit', editionHourlyLimit: 'mail-editionHourlyLimit',
   editionMaxAgeHours: 'mail-editionMaxAgeHours',
+};
+const LEGAL_ERROR_IDS: Record<LegalField, string> = {
+  termsVersion: 'legal-terms-version',
+  termsUrl: 'legal-terms-url',
+  privacyVersion: 'legal-privacy-version',
+  privacyUrl: 'legal-privacy-url',
 };
 const outcomeLabels: Record<string, string> = {
   done: 'Finished a batch.', idle: 'Nothing was waiting.', deferred: 'Waiting for model capacity or budget.',
@@ -69,7 +76,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           ${join(options.map(([option, text]) => html`<option value="${option}" ${value === option ? html`selected` : html``}>${text}</option>`))}</select>
           ${fieldError(key, flash.errors)}
           ${key === 'signup' && !signupSettings.mailConfigured ? html`<p class="hint" id="signup-mail-note">Mail is not set up, so signup and the waitlist can't be opened. Set up mail below first.</p>` : html``}
-          ${key === 'signup' ? html`<p class="hint" id="signup-terms-hint">Terms and privacy links for the signup page are set from the environment (${TERMS_ENV}, ${PRIVACY_ENV}); leave both unset to hide the checkbox.</p>` : html``}
+          ${key === 'signup' ? html`<p class="hint" id="signup-terms-hint">Terms and privacy links come from the Legal section below; leave all four fields blank to hide the checkbox and record nothing.</p>` : html``}
           ${overridden ? html`<p class="hint" id="${key}-env-hint">Set by the environment (${FEATURE_ENV[key]}).</p>` : html``}</div>`;
       }))}
       <div class="field"><label for="signup-global-limit">Signups allowed per hour (all addresses)</label>
@@ -132,6 +139,25 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
             <input id="billing-trial-days" name="trialDays" type="number" min="0" max="${MAX_TRIAL_DAYS}" value="${flash.values?.['billing-trialDays'] ?? billing.settings.trialDays}" ${invalid('billing-trial-days', mailErrors, 'billing-trial-days-hint')} required>
             ${fieldError('billing-trial-days', mailErrors)}<p class="hint" id="billing-trial-days-hint">New workspaces created after this is saved get a trial of this many days. Choose either a free beta date or trial days, not both.</p></div>
           <div class="actions"><button class="btn btn--primary">Save billing settings</button></div>
+        </form>
+      </section>
+      <section class="section" id="legal"><h2>Legal</h2>
+        <p>Versions and links for the hosted service’s terms of use and privacy policy. When both versions and both URLs are set, new accounts must accept them and readers see a notice after a version changes. Leave all four blank to turn this off; self-hosted installs stay as they are.</p>
+        <form method="post" action="/settings/instance/legal">${hiddenCsrf(session)}
+          <div class="field"><label for="legal-terms-version">Terms of use version</label>
+            <input id="legal-terms-version" name="termsVersion" maxlength="100" autocomplete="off" spellcheck="false" value="${flash.values?.['legal-terms-version'] ?? signupSettings.legal.terms.version}" ${invalid('legal-terms-version', flash.errors, 'legal-terms-version-hint')}>
+            ${fieldError('legal-terms-version', flash.errors)}
+            <p class="hint" id="legal-terms-version-hint">Free text, such as a release label or date. Changing it asks readers who accepted an older version to accept again.</p></div>
+          <div class="field"><label for="legal-terms-url">Terms of use URL</label>
+            <input id="legal-terms-url" name="termsUrl" type="url" maxlength="2000" autocomplete="off" spellcheck="false" value="${flash.values?.['legal-terms-url'] ?? signupSettings.legal.terms.url}" ${invalid('legal-terms-url', flash.errors)}>
+            ${fieldError('legal-terms-url', flash.errors)}</div>
+          <div class="field"><label for="legal-privacy-version">Privacy policy version</label>
+            <input id="legal-privacy-version" name="privacyVersion" maxlength="100" autocomplete="off" spellcheck="false" value="${flash.values?.['legal-privacy-version'] ?? signupSettings.legal.privacy.version}" ${invalid('legal-privacy-version', flash.errors)}>
+            ${fieldError('legal-privacy-version', flash.errors)}</div>
+          <div class="field"><label for="legal-privacy-url">Privacy policy URL</label>
+            <input id="legal-privacy-url" name="privacyUrl" type="url" maxlength="2000" autocomplete="off" spellcheck="false" value="${flash.values?.['legal-privacy-url'] ?? signupSettings.legal.privacy.url}" ${invalid('legal-privacy-url', flash.errors)}>
+            ${fieldError('legal-privacy-url', flash.errors)}</div>
+          <div class="actions"><button class="btn btn--primary">Save legal settings</button></div>
         </form>
       </section>
       <section class="section" id="mail"><h2>Mail</h2>
@@ -237,6 +263,33 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     } catch (error) {
       if (!(error instanceof BillingSettingsError)) throw error;
       await ctx.auth.flash(session, { errors: { [BILLING_ERROR_IDS[error.field]]: error.message }, values: submitted });
+    }
+    return c.redirect('/settings/instance', 303);
+  });
+  app.post('/settings/instance/legal', async c => {
+    const session = c.get('session');
+    const form = c.get('form');
+    const input = {
+      termsVersion: formText(form, 'termsVersion'),
+      termsUrl: formText(form, 'termsUrl'),
+      privacyVersion: formText(form, 'privacyVersion'),
+      privacyUrl: formText(form, 'privacyUrl'),
+    };
+    const submitted: Record<string, string> = {
+      'legal-terms-version': input.termsVersion,
+      'legal-terms-url': input.termsUrl,
+      'legal-privacy-version': input.privacyVersion,
+      'legal-privacy-url': input.privacyUrl,
+    };
+    try {
+      await ctx.actions.saveInstanceLegal(session, input);
+      await ctx.auth.flash(session, { message: 'Legal settings saved.' });
+    } catch (error) {
+      if (!(error instanceof LegalSettingsError)) throw error;
+      await ctx.auth.flash(session, {
+        errors: Object.fromEntries(Object.entries(error.errors).map(([field, message]) => [LEGAL_ERROR_IDS[field as LegalField], message])),
+        values: submitted,
+      });
     }
     return c.redirect('/settings/instance', 303);
   });

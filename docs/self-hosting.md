@@ -715,10 +715,14 @@ Signup also checks the global cap inside the creating transaction, so parallel r
 exceed it; a valid invitation skips the cap. The console overview shows signup-cap hits and
 global mail-cap hits per kind for the last 24 hours, with counts and no addresses.
 
-**Terms and privacy (#32).** If `LF_TERMS_URL` and/or `LF_PRIVACY_URL` are set, the signup page
-renders links to them and a required checkbox in one marked section; the form refuses without
-it. Leave both unset to omit the section entirely. No consent record is stored yet beyond
-rendering and requiring the checkbox; #32 will own the fuller legal configuration.
+**Terms and privacy (#32).** The instance admin sets the current terms and privacy policy
+versions and URLs under **Settings → Instance → Legal**. When both documents are configured, the
+signup page, invitations and the setup pages show a required checkbox naming and linking both
+documents; the server refuses without acceptance and records the accepted versions and time for
+each account. A version change blocks readers with a notice until they accept again; admins are
+exempt from the block but see the notice. The console shows accepted versions and dates and counts
+readers missing the current versions. Leave all four fields blank to omit all of this entirely;
+self-hosted installs record nothing.
 
 The public signup, waitlist and password-reset pages follow the same crawler defaults as the rest
 of the core (`robots.txt`, `X-Robots-Tag` and the robots meta tag unless search indexing is on)

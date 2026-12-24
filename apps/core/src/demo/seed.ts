@@ -60,6 +60,7 @@ export const DEMO_ACCOUNTS = {
   hostedBlocked: { email: 'hosted-blocked@demo.example', workspace: 'Blocked Desk', slug: 'hosted-blocked', role: 'Hosted onboarding step 4: first edition blocked by billing' },
   thin: { email: 'thin@demo.example', workspace: 'Quiet Corner', slug: 'quiet-corner', role: 'Thin edition state (one quiet source)' },
   invited: { email: 'invited@demo.example', workspace: 'Invited Reader', slug: 'invited-reader', role: 'Pending invite (valid one-time setup link)' },
+  consentPending: { email: 'consent-pending@demo.example', workspace: 'Pending Consent Desk', slug: 'pending-consent', role: 'Version-change notice (accepted an older legal version)' },
 } as const;
 
 export interface DemoSeedOptions {
@@ -546,6 +547,16 @@ async function populateDemoData(
     handle: 'invited',
     email: DEMO_ACCOUNTS.invited.email,
     passwordHash: null,
+    isAdmin: false,
+    createdAt: baseTs,
+  });
+  await seedAccount(db, {
+    key: 'consent:pending',
+    workspaceName: DEMO_ACCOUNTS.consentPending.workspace,
+    workspaceSlug: DEMO_ACCOUNTS.consentPending.slug,
+    handle: 'consent-pending',
+    email: DEMO_ACCOUNTS.consentPending.email,
+    passwordHash,
     isAdmin: false,
     createdAt: baseTs,
   });

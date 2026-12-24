@@ -20,7 +20,8 @@ the inventory marks as user-owned (`ownedBy: 'user'`) export only the exporting 
 - their votes, theme/topic feedback and clicks (`preference_event`);
 - their connected social account metadata and feeds (`source_credential`, `social_feed`) and the
   captures and appearances tied to those accounts;
-- their own mailbox connection metadata and its newsletter items (`newsletter_connection`).
+- their own mailbox connection metadata and its newsletter items (`newsletter_connection`);
+- their own consent records (`consent_record`), in `consent.json`.
 
 Another member's votes, social handles, account ids, mailbox address, mailbox settings and
 connected-account feeds never appear in an export. Captures from a workspace-owned personal source
@@ -44,6 +45,7 @@ the exporting member's own mute events and other votes.
 | `captures.json` | `{ "items": [...], "appearances": [...] }`: personal non-email items owned by the workspace (Reddit captures, social posts, personal feed items) and their social appearances. |
 | `newsletters.json` | `{ "connection": { "settings", "updatedAt" } \| null, "items": [...] }`: mailbox settings without the mailbox secret, and newsletter items (including those that arrived by forwarding). The forwarding address itself and its recent-message list are not exported: the address is a secret that is only useful live, and the list is a 7-day delivery log. |
 | `social.json` | `{ "accounts": [...], "feeds": [...] }`: connected account metadata and configured social feeds, without secrets, session tokens or fetch cursors. |
+| `consent.json` | `{ "records": [{ "document", "version", "acceptedAt" }] }`: the exporting member's accepted terms of use and privacy policy versions and dates, newest first. Internal ids are left out, and no IP address or user agent is stored or exported. |
 | `settings.json` | `{ "settings": { key: value }, "history": [...] }`: stored workspace settings and setting history without user ids. |
 | `schedules.json` | `{ "schedule": { "enabled", "localTime", ... } \| null }`: the workspace edition schedule. |
 | `sources.json` | `{ "subscriptions": [...] }`: active subscription metadata (kind, platform, source key, scope, title, sanitised URL, folder, order). Starter-pack provenance is not included. |
@@ -101,6 +103,7 @@ Import an export** restore into one workspace:
   them; import does not copy them into the new workspace yet).
 - Retired interests, proposal history and click history beyond the active filter and votes.
 - Usage counts and setting history beyond what the filter and settings restore.
+- Consent records: acceptance belongs to the account on the original instance and is not imported.
 - Billing state and Stripe customer/subscription ids: a subscription belongs to the original instance and is not imported.
 - Which subscriptions a starter pack added: imported feeds belong to the reader, so removing a pack
   never removes them.

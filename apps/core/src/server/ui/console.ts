@@ -2,10 +2,11 @@ import type { Hono } from 'hono';
 import { statfs } from 'node:fs/promises';
 import type { Session } from '../../login-auth.ts';
 import {
-  ACCOUNT_SORTS, accountView, actionLog, billingCleanupFailures, databaseSize, errorSummary24h, feedHealthCounts,
+  ACCOUNT_SORTS, accountConsentRecords, accountView, actionLog, billingCleanupFailures, consentCounts, databaseSize, errorSummary24h, feedHealthCounts,
   getAccount, limitHits24h, listAccounts, listWaitlistEntries, modelErrors24h, queueDepth, runsLast24h, sharedFeedHosts,
   type AccountSort,
 } from '../../console/queries.ts';
+import { loadLegalSettings } from '../../legal/settings.ts';
 import { accountsCsv, assignAccountPlan, logAdminAction, suspendAccount, unsuspendAccount } from '../../console/actions.ts';
 import { blockedHosts } from '../../enrich/host-limit.ts';
 import { listPlans } from '../../quotas.ts';
@@ -102,10 +103,11 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const session = c.get('session');
     await requireAdmin(ctx, session);
     const flash = await ctx.auth.takeFlash(session);
-    const [queue, runs, feeds, hostRows, errors, errorGroups, dbBytes, actions, disk, limitHits, billingConfig, billingSettings, cleanupFailures] = await Promise.all([
+    const legalSettings = await loadLegalSettings(db);
+    const [queue, runs, feeds, hostRows, errors, errorGroups, dbBytes, actions, disk, limitHits, billingConfig, billingSettings, cleanupFailures, consents] = await Promise.all([
       queueDepth(db), runsLast24h(db), feedHealthCounts(db), sharedFeedHosts(db),
       modelErrors24h(db), errorSummary24h(db), databaseSize(db), actionLog(db, { limit: 50 }), diskFree(),
-      limitHits24h(db), billingConfigSummary(db), loadBillingSettings(db), billingCleanupFailures(db),
+      limitHits24h(db), billingConfigSummary(db), loadBillingSettings(db), billingCleanupFailures(db), consentCounts(db, legalSettings),
     ]);
     const blocked = blockedHosts();
     // A host is named only with shared-source evidence and either at least 3 workspaces following
@@ -190,6 +192,15 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <div><dt>Failed cleanup jobs (24 hours)</dt><dd>${cleanupFailures}</dd></div>
         </dl>
         <p>Periods, the paid plan, the free beta date and trial days are set under <a href="/settings/instance#billing-settings">Settings → Instance</a>. Each workspace's state is on its account page.</p>
+      </section>
+      <section class="section" id="health-consent" aria-labelledby="health-consent-heading"><h2 id="health-consent-heading">Legal consent</h2>
+        ${consents.configured ? html`<dl class="kv">
+          ${join(consents.documents.map(document => html`<div><dt>${document.document === 'terms' ? 'Terms of use' : 'Privacy policy'}</dt><dd>${document.version}</dd></div>`))}
+          <div><dt>Readers who have not accepted the current versions</dt><dd>${consents.pending} of ${consents.total}</dd></div>
+        </dl>
+        <p>Admins are exempt from the block and are not counted here. Accepted versions and dates are on each account page.</p>`
+        : html`<p>Legal documents are not configured, so no consent is shown or recorded.</p>`}
+        <p>Versions and URLs are set under <a href="/settings/instance#legal">Settings → Instance → Legal</a>.</p>
       </section>
       <section class="section" id="health-storage" aria-labelledby="health-storage-heading"><h2 id="health-storage-heading">Storage</h2>
         <p>Disk free: ${formatBytes(disk.freeBytes)}${disk.totalBytes !== null ? html` of ${formatBytes(disk.totalBytes)}` : html``}. Database size: ${formatBytes(dbBytes)}.</p>
@@ -292,6 +303,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     if (!view) throw new UiNotFound('This account is not available.');
     const account = view.account;
     const plans = await listPlans(db);
+    const consents = await accountConsentRecords(db, account.id);
     const usageRows = view.usage.entries.map(entry => {
       const used = entry.limit === null
         ? `${entry.used} used ${entry.daily ? 'today' : 'now'} · No limit on this plan`
@@ -315,6 +327,12 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <div><dt>Status</dt><dd>${account.suspended_at ? html`Suspended since ${localTimeShort(account.suspended_at, 'UTC')}` : html`Active`}</dd></div>
           <div><dt>Last sign-in</dt><dd>${localTimeShort(account.last_sign_in_at, 'UTC')}</dd></div>
         </dl>
+      </section>
+      <section class="section" id="consent" aria-labelledby="consent-heading"><h2 id="consent-heading">Legal consent</h2>
+        ${consents.length ? html`<table class="table"><caption>Accepted document versions and dates</caption>
+          <thead><tr><th scope="col">Document</th><th scope="col">Version</th><th scope="col">Accepted</th></tr></thead>
+          <tbody>${join(consents.map(row => html`<tr><th scope="row">${row.document === 'terms' ? 'Terms of use' : 'Privacy policy'}</th><td data-label="Version">${row.version}</td><td data-label="Accepted">${localTimeShort(row.accepted_at, 'UTC')}</td></tr>`))}</tbody></table>`
+          : html`<div class="notice"><p>No consent records.</p><p class="actions"><a class="btn btn--text btn--sm" href="/settings/instance#legal">Open Legal settings</a></p></div>`}
       </section>
       <section class="section" id="suspend" aria-labelledby="suspend-heading"><h2 id="suspend-heading">${account.suspended_at ? 'Unsuspend' : 'Suspend'}</h2>
         ${account.suspended_at ? html`<p>This account is suspended. Sign-in, API tokens and ingest are refused, and scheduled runs for
