@@ -43,6 +43,7 @@ import { assignWorkspacePlanCli, suspendAccount, unsuspendAccount } from './cons
 import { runChecks } from './operations/check.ts';
 import { sendTestMessage } from './mail/send.ts';
 import { inviteWaitlist, listWaitlist, removeWaitlistByOperator } from './signup/waitlist.ts';
+import { initDemoWorkspace } from './demo/workspace.ts';
 
 const USAGE = `Lightcone Forest CLI (lf)
 
@@ -106,6 +107,10 @@ const USAGE = `Lightcone Forest CLI (lf)
                                     Existing lf_* roles: SUFFIX renames them aside to lf_*_SUFFIX;
                                     --replace-unused-roles drops them if they are unused
   lf migrate                         run app + graphile-worker migrations
+  lf demo init                       [--pack PACK] [--timezone IANA]
+                                    create the public demo workspace (idempotent): Hacker News and
+                                    one starter pack, daily at 06:00, UTC unless --timezone.
+                                    It has no sign-in; turn it on under Settings → Instance → Demo edition.
   lf demo seed                       [--today YYYY-MM-DD] [--public-base-url URL]
                                     fill a scratch or demo database with 5 days of demo data
                                     (default URL: ${DEMO_DEFAULT_BASE_URL}; refuses gf and non-demo DBs)
@@ -534,6 +539,24 @@ export async function main(): Promise<void> {
     } finally {
       await ownerPool.end();
       await systemPool.end();
+    }
+    return;
+  }
+
+  if (command === 'demo' && positional[1] === 'init') {
+    assertNotGfDatabase(config.db.database);
+    for (const flag of flags.keys()) {
+      if (!['pack', 'timezone'].includes(flag)) throw new Error(`Unknown option: --${flag}`);
+    }
+    if (flags.has('pack') && flags.get('pack')!.length !== 1) throw new Error('Pass --pack once.');
+    if (flags.has('timezone') && flags.get('timezone')!.length !== 1) throw new Error('Pass --timezone once.');
+    const pool = createPool(config.db, config.db.system);
+    try {
+      const db = createKysely(pool);
+      const result = await initDemoWorkspace(db, { pack: one(flags, 'pack'), timezone: one(flags, 'timezone') });
+      printJson(result);
+    } finally {
+      await pool.end();
     }
     return;
   }

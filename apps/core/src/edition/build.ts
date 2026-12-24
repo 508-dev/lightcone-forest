@@ -27,6 +27,7 @@ import type { SocialDigest } from '../signals/types.ts';
 import { loadTopicMutes, matchingMute, editionTopicId, type TopicMute } from '../signals/mutes.ts';
 import { loadQuotaExclusions, localDayBounds, quotasEnabled, type QuotaExclusionReason } from '../quotas.ts';
 import { workspaceEmailVerified } from '../signup/verification.ts';
+import { isDemoWorkspace } from '../instance/demo.ts';
 
 /** The day's social-signals digest, when the `signals` step finished. Any other status means none. */
 export async function loadSocialDigest(db: Kysely<Database>, workspaceId: string, day: string): Promise<SocialDigest | null> {
@@ -556,7 +557,7 @@ export async function buildEditionForWorkspace(
   // Unverified accounts get no editions, whether the build is manual, scheduled or from the CLI.
   if (!opts.dryRun && !await workspaceEmailVerified(db, workspaceId)) return null;
   const settings = await loadEditionSettings(db, workspaceId);
-  const quotasOn = await quotasEnabled(db);
+  const quotasOn = !(await isDemoWorkspace(db, workspaceId)) && await quotasEnabled(db);
   const currentDay = localDayBounds(settings.timezone).day;
   const listingId = await loadListingId(db, day);
   const allHn = listingId ? await loadStories(db, listingId, workspaceId) : [];

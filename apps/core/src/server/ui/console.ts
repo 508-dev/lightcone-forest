@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
 import type { Session } from '../../login-auth.ts';
 import {
-  ACCOUNT_SORTS, accountConsentRecords, accountView, actionLog, billingCleanupFailures, consentCounts, errorSummary24h, feedHealthCounts,
+  ACCOUNT_SORTS, accountConsentRecords, accountView, actionLog, billingCleanupFailures, consentCounts, demoConsoleStatus, errorSummary24h, feedHealthCounts,
   getAccount, limitHits24h, listAccounts, listWaitlistEntries, modelErrors24h, queueDepth, runsLast24h, sharedFeedHosts,
   type AccountSort,
 } from '../../console/queries.ts';
@@ -11,6 +11,7 @@ import { blockedHosts } from '../../enrich/host-limit.ts';
 import { listPlans } from '../../quotas.ts';
 import { billingConfigSummary } from '../../billing/config.ts';
 import { formatBillingDate, formatBillingDay, loadBillingSettings } from '../../billing/settings.ts';
+import { demoSettingsView } from '../../instance/demo.ts';
 import { setWorkspaceComp } from '../../billing/actions.ts';
 import { UiForbidden, UiNotFound } from './system-actions.ts';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
@@ -99,11 +100,15 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const flash = await ctx.auth.takeFlash(session);
     const legalSettings = await loadLegalSettings(db);
     const now = ctx.actions.now();
-    const [queue, runs, feeds, hostRows, errors, errorGroups, dbBytes, actions, disk, limitHits, billingConfig, billingSettings, cleanupFailures, consents] = await Promise.all([
+    const [queue, runs, feeds, hostRows, errors, errorGroups, dbBytes, actions, disk, limitHits, billingConfig, billingSettings, cleanupFailures, consents, demo] = await Promise.all([
       queueDepth(db), runsLast24h(db), feedHealthCounts(db), sharedFeedHosts(db),
       modelErrors24h(db), errorSummary24h(db, now), ctx.actions.consoleDatabaseSize(), actionLog(db, { limit: 50 }), ctx.actions.consoleDiskFree(),
       limitHits24h(db, now), billingConfigSummary(db), loadBillingSettings(db), billingCleanupFailures(db, now), consentCounts(db, legalSettings),
+      demoConsoleStatus(db),
     ]);
+    const demoBase = demo;
+    const demoEnabled = demoBase ? (await demoSettingsView(db)).selected === demoBase.id : false;
+    const demoView = demoBase ? { ...demoBase, enabled: demoEnabled } : null;
     const blocked = blockedHosts();
     // A host is named only with shared-source evidence and either at least 3 workspaces following
     // a shared source on it or evidence reached through Hacker News (public). Everything else is
@@ -131,6 +136,15 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     return c.html(page('Operator console', html`${consoleNav('overview')}${notices(flash)}
       <p>One place for accounts, plan usage and instance health. It shows counts, dates, statuses and account emails only,
         never what readers read. Times are UTC. <a href="/admin/accounts">Manage accounts</a>.</p>
+      <section class="section" id="demo-edition" aria-labelledby="demo-edition-heading"><h2 id="demo-edition-heading">Demo edition</h2>
+        ${demoView ? html`<dl class="kv">
+          <div><dt>Workspace</dt><dd>Demo — ${demoView.name} (<code>${demoView.slug}</code>)</dd></div>
+          <div><dt>Public pages</dt><dd>${demoView.enabled ? 'On at /demo' : 'Off'}</dd></div>
+          <div><dt>Latest edition</dt><dd>${demoView.latest_period ? dayInWords(demoView.latest_period) : 'None yet'}</dd></div>
+          <div><dt>Last built</dt><dd>${localTimeShort(demoView.latest_edition_at, 'UTC')}</dd></div>
+        </dl><p>The demo is a workspace built from shared sources only. It has no account or sign-in, is exempt from billing, quotas and the signup cap, and is not counted as a reader or in pending consent.</p>`
+        : html`<p>No demo workspace exists. Create one with <code>pnpm lf demo init</code>, then turn it on under <a href="/settings/instance#demo">Settings → Instance → Demo edition</a>.</p>`}
+      </section>
       <section class="section" id="health-queue" aria-labelledby="health-queue-heading"><h2 id="health-queue-heading">Queue</h2>
         ${queue.rows.length ? html`<table class="table"><caption>Waiting jobs by task</caption>
           <thead><tr><th scope="col">Task</th><th scope="col">Waiting</th><th scope="col">Oldest waiting</th></tr></thead>

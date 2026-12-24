@@ -11,13 +11,14 @@ import { runArticleSummary } from '../enrich/article-summary.ts';
 import { runStoryEmbeddings } from '../enrich/embedding.ts';
 import type { EnrichConfig } from '../enrich/config.ts';
 import { loadQuotaExclusions, localDayBounds, markQuotaExclusion, quotasEnabled, type QuotaExclusionReason } from '../quotas.ts';
+import { isDemoWorkspace } from '../instance/demo.ts';
 
 export async function enrichWindow(db: Kysely<Database>, workspaceId: string, day: string, config: EnrichConfig, hooks: {
   articleDeps?: SsrfDeps; check?: () => Promise<void>; progress?: (done: number, total: number, failed: number) => Promise<void>;
   signal?: AbortSignal; onQuota?: (info: { held: Record<QuotaExclusionReason, number>; newlyHeld: number }) => void;
 } = {}) {
   const timezone = String(await getSetting(db, workspaceId, 'edition.timezone'));
-  const quotasOn = await quotasEnabled(db);
+  const quotasOn = !(await isDemoWorkspace(db, workspaceId)) && await quotasEnabled(db);
   const currentDay = localDayBounds(timezone).day;
   const allItems = await loadWindowItems(db, workspaceId, day, timezone, { includeHeld: true });
   // The edition deliberately uses the selected UTC HN listing, regardless of the feed timezone.

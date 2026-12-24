@@ -28,6 +28,8 @@ import {
   seedDemoDatabase,
 } from '../src/demo/seed.ts';
 import { renderEdition } from '../src/edition/render.ts';
+import { initDemoWorkspace } from '../src/demo/workspace.ts';
+import { saveDemoWorkspace } from '../src/instance/demo.ts';
 import { createAddress } from '../src/forwarding/address.ts';
 import { createEditionMailToken } from '../src/mail/edition-tokens.ts';
 import { hashPassword, normalizeEmail } from '../src/passwords.ts';
@@ -172,6 +174,9 @@ async function discoverDynamicRoutes(
   let legacyEditionId = '';
   let thinEditionId = '';
   let whyHref = '';
+  let demoPastPath = '';
+  let demoWhyHref = '';
+  let demoLeftOutPath = '';
   let feedbackPath = '';
   let sourceUnsubscribePath = '';
   let socialDisconnectPath = '';
@@ -223,12 +228,27 @@ async function discoverDynamicRoutes(
     thinEditionId = /href="\/editions\/([0-9a-f-]{36})"/.exec(editionsHtml)?.[1] ?? '';
   }
 
+  // Public demo routes: the last seven days nav on /demo lists the day pages newest first.
+  try {
+    const demoHtml = await fetchPageHtml(baseUrl, '/demo');
+    demoWhyHref = /class="why-link" href="(\?why=[0-9a-f-]{36}#why-[0-9a-f-]{36})"/.exec(demoHtml)?.[1] ?? '';
+    const daysNav = /<nav class="demo-days"[\s\S]*?<\/nav>/.exec(demoHtml)?.[0] ?? demoHtml;
+    const days = [...new Set([...daysNav.matchAll(/href="\/demo\/(\d{4}-\d{2}-\d{2})"/g)].map(m => m[1]!))];
+    const latestDay = days[0] ?? '';
+    const pastDay = days[1] ?? days[0] ?? '';
+    demoPastPath = pastDay ? `/demo/${pastDay}` : '/demo';
+    demoLeftOutPath = latestDay ? `/demo/${latestDay}/left-out` : '/demo';
+  } catch { /* no public demo on this base URL */ }
+
   return {
     latestEditionId,
     emptyEditionId,
     legacyEditionId,
     thinEditionId,
     whyHref,
+    demoPastPath,
+    demoWhyHref,
+    demoLeftOutPath,
     feedbackPath,
     runningRunProgressPath,
     doneRunProgressPath: `/runs/${demoUuid('run', `reader:${today}`)}/progress`,
@@ -294,6 +314,25 @@ async function seedEdgeEditions(systemDb: Kysely<Database>, today: string): Prom
   { sectionOrder: ['Hacker News'], stories: [
     { itemId: id, title: 'An older edition keeps its plain markup', section: 'Hacker News', decision: 'lead', score: 0.8, reasons: ['Hacker News: percentile 1.00 × section weight 1.00', 'coverage 1 source (+0.00)'], coverage: 1 },
   ] });
+}
+
+/** The public demo workspace for /demo states: shared sources from lf demo init, with the reader's fictional editions copied in. */
+async function seedPublicDemo(systemDb: Kysely<Database>): Promise<void> {
+  const demo = await initDemoWorkspace(systemDb, { pack: 'tech-news' });
+  const reader = (await sql<{ workspace_id: string }>`select u.workspace_id from app_user u join workspace w on w.id = u.workspace_id
+    where w.slug = ${DEMO_ACCOUNTS.reader.slug} limit 1`.execute(systemDb)).rows[0];
+  if (!reader) return;
+  const rows = (await sql<{ kind: string; period: string; title: string | null; html: string | null; trace: unknown; data: unknown; created_at: Date; updated_at: Date }>`
+    select kind, period, title, html, trace, data, created_at, updated_at from edition
+    where workspace_id = ${reader.workspace_id} order by period desc limit 7
+  `.execute(systemDb)).rows;
+  for (const row of rows) {
+    await sql`insert into edition(workspace_id, kind, period, title, html, trace, data, created_at, updated_at)
+      values (${demo.workspace.id}, ${row.kind}, ${row.period}, ${row.title}, ${row.html}, ${JSON.stringify(row.trace)}::jsonb,
+        ${row.data == null ? null : JSON.stringify(row.data)}::jsonb, ${row.created_at}, ${row.updated_at})
+      on conflict (workspace_id, kind, period) do nothing`.execute(systemDb);
+  }
+  await saveDemoWorkspace(systemDb, demo.workspace.id, null);
 }
 
 /** Forwarding addresses for the demo: `reader` with two received messages (one a Gmail confirmation), `running` with none. */
@@ -809,6 +848,9 @@ async function main(): Promise<void> {
             legacyEditionId: '',
             thinEditionId: '',
             whyHref: '',
+            demoPastPath: '',
+            demoWhyHref: '',
+            demoLeftOutPath: '',
             feedbackPath: '',
             runningRunProgressPath: '',
             doneRunProgressPath: '',
@@ -871,6 +913,7 @@ async function main(): Promise<void> {
       // Give every workspace without a billing row its deterministic fallback at the fixed demo date
       // before the capture passes start, so no page races the lazy fallback.
       await ensureBillingStarted(systemDb, demoNow());
+      await seedPublicDemo(systemDb);
       await seedForwarding(systemDb, today);
       await seedEditionMail(systemDb, today);
       await seedEdgeEditions(systemDb, today);

@@ -60,6 +60,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       : html`Not set.`;
     const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
     const usage = await ctx.actions.usageView(session);
+    const demo = await ctx.actions.demoSettings(session);
     return c.html(page('Instance', html`${settingsSubnav(session, 'instance', { readerSchedules, usage: !!usage })}${notices(flash)}
       <p>These settings apply to the whole instance. Signup defaults to closed, and needs mail to be opened; billing is off unless configured with Stripe keys in the environment and turned on here.</p>
       <form class="manage-form" id="instance-settings" method="post">${hiddenCsrf(session)}
@@ -95,6 +96,20 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           ${fieldError('fetch-opt-out', flash.errors)}<p class="hint" id="fetch-opt-out-hint">Each entry includes its subdomains. Guarded feed, article, social and manual requests skip those hosts.</p></div>
           <button>Save fetching settings</button>
         </form>
+      </section>
+      <section class="section" id="demo"><h2>Demo edition</h2>
+        <p>The public demo shows one demo workspace’s latest edition and the last seven days at <code>/demo</code>, read-only and without an account, cookies or tracking. It is off by default and answers 404 while off. The demo workspace is built from shared sources only and is exempt from billing, quotas, console reader counts and the signup cap.</p>
+        <form method="post" action="/settings/instance/demo">${hiddenCsrf(session)}
+          <div class="field"><label for="demo-workspace">Demo workspace</label>
+            <select id="demo-workspace" name="demoWorkspace" ${invalid('demo-workspace', flash.errors, 'demo-workspace-hint')}>
+              <option value="" ${demo.selected === '' ? html`selected` : html``}>Off</option>
+              ${join(demo.workspaces.map(workspace => html`<option value="${workspace.id}" ${demo.selected === workspace.id ? html`selected` : html``}>${workspace.name} (${workspace.slug})</option>`))}
+            </select>
+            ${fieldError('demo-workspace', flash.errors)}
+            <p class="hint" id="demo-workspace-hint">${demo.workspaces.length ? 'Choose Off to turn /demo off at once.' : html`No demo workspace exists yet. Create one with <code>pnpm lf demo init</code>.`}</p></div>
+          <div class="actions"><button class="btn btn--primary">Save demo edition</button></div>
+        </form>
+        <p>One demo workspace at most. Its daily edition is built from Hacker News and one starter pack; the public pages follow the Search indexing setting above.</p>
       </section>
       <section class="section" id="shared-prefetch"><h2>Shared sources in the background</h2>
         <p>When on, a background job polls shared feeds on their own schedule and enriches shared items as they arrive, using model slots and request budgets below. Personal sources and items are never handled here.</p>
@@ -237,6 +252,18 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <div class="field"><label for="export">Export archive (.zip)</label><input type="file" id="export" name="export" accept=".zip,application/zip" required ${invalid('export', flash.errors)}>${fieldError('export', flash.errors)}</div>
           <button>Import export</button></form>
       </section>`, session));
+  });
+  app.post('/settings/instance/demo', async c => {
+    const session = c.get('session');
+    const form = c.get('form');
+    try {
+      const selected = await ctx.actions.saveDemoSettings(session, formText(form, 'demoWorkspace'));
+      await ctx.auth.flash(session, { message: selected ? 'Demo edition is on at /demo.' : 'Demo edition is off.' });
+    } catch (error) {
+      if (!(error instanceof Error) || !/not a demo workspace|pnpm lf demo init/.test(error.message)) throw error;
+      await ctx.auth.flash(session, { errors: { 'demo-workspace': error.message } });
+    }
+    return c.redirect('/settings/instance#demo', 303);
   });
   app.post('/settings/instance/billing', async c => {
     const session = c.get('session');

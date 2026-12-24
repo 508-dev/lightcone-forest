@@ -229,6 +229,65 @@ env file, then `up -d --remove-orphans`. The section disappears from the page an
 not an alias of `name@domain`: it is refused with `550`, since a forwarding address is a random secret
 and nothing should reach it by adding to it.
 
+## The demo edition
+
+The public demo is one workspace built from shared sources, read without an account at `/demo`.
+It is off by default on every install, hosted or self-hosted, and `/demo` is a 404 until you turn
+it on under **Settings → Instance → Demo edition**.
+
+Create it once from the core container:
+
+```sh
+lf-entrypoint lf demo init
+lf-entrypoint lf demo init --pack science --timezone Europe/London
+```
+
+`lf demo init` is safe to run again: it changes nothing when the workspace is already there. It
+creates the workspace `demo` with no sign-in account. A minimal non-login owner (handle `demo`,
+no email or password) exists only because the job pipeline records who requested a run and the
+scheduler needs a member to run as. The workspace is subscribed to Hacker News and one starter
+pack chosen with `--pack` (default `tech-news`; the pack ids are `tech-news`, `science`,
+`open-source`, `ai-policy`, `climate`, `cybersecurity` and `world-news`; `--pack tech` is accepted
+as a unique prefix). Its time zone is `UTC` unless `--timezone` is given, and it has a daily
+schedule at 06:00 in that zone.
+
+**Turn it on and off.** Under **Settings → Instance → Demo edition**, choose the demo workspace
+and save. That writes the instance setting `demo.workspace_id`; choosing **Off** removes it and
+`/demo` answers 404 at once. Existing editions stay in the database when it is off. The console's
+overview shows the demo workspace separately from accounts and links to the setting.
+
+**What it serves.** `/demo` shows the latest edition, `/demo/YYYY-MM-DD` shows any past day, and
+`/demo/YYYY-MM-DD/left-out` is its "What was left out" page. "Why is this here?" works from the
+stored trace. The edition layout and design system are unchanged apart from a short demo banner
+with a sign-up link (`/signup`, or `/waitlist` when waitlist mode is on) and the feedback controls,
+which are read-only explanations of what each would do in a reader's own edition. There is no
+sign-in, no cookie, no CSRF, no tracking and nothing under `/demo` accepts a POST.
+
+**What it costs.** The demo follows only shared sources: Hacker News and the pack's public feeds.
+Shared items are fetched and summarised once for every workspace, so the demo adds almost no model
+work of its own. On the warm end-to-end setup, where another reader has already followed the same
+pack, a full daily run for the demo added 0 chat calls, 0 embedding calls and 0 feed polls. If the
+demo is the first subscriber to a shared source on a given day, that day's shared summaries still
+run once as ordinary shared work (recorded with no workspace), never once per demo reader. The
+public pages never call a model or start a run.
+
+**Serving under load.** Each edition page is rendered once and cached in memory, keyed by the
+edition and its last change (`updated_at`). A repeat or a burst of requests is answered from cache
+with `ETag`, `Last-Modified` and `Cache-Control: public, max-age=60`, and matching revalidation
+gets a 304. Only a small query finds the latest edition per request.
+
+**Privacy and crawlers.** Nothing about a visitor is stored, and no response under `/demo` sets a
+cookie. The demo follows the instance's existing **Search indexing** setting (`LF_SEARCH_INDEXING`
+overrides it): off by default means the deny-all `robots.txt`, `X-Robots-Tag: noindex, nofollow`
+and the robots meta tag apply to `/demo` too. Turning indexing on makes the instance's pages,
+including `/demo`, indexable; see the note in [self-hosting.md](self-hosting.md#crawlers-and-search-indexing).
+
+**What it refuses and what it skips.** Database triggers refuse personal sources, personal items,
+social accounts, mailboxes, forwarding addresses and device/feed tokens on the demo workspace, and
+subscriptions to anything but shared sources. Billing lapse never pauses or deletes it, quota
+limits never refuse its build, the console's reader and pending-consent counts leave it out, and
+the signup cap and unverified-account purge ignore it.
+
 ## Billing with Stripe
 
 Billing is built into the same core and ships in the same AGPL image. It is **off unless all three

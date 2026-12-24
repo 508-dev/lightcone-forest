@@ -18,7 +18,7 @@ import { UiNotFound } from './system-actions.ts';
 /** Past this many per section the page lists the top ones and says how many more there were: thousands render slowly. */
 export const LEFT_OUT_PER_SECTION = 300;
 /** Sections this small start open. */
-const OPEN_UP_TO = 25;
+export const OPEN_UP_TO = 25;
 
 interface TracedStory {
   itemId: string; title?: string; section?: string; sourceTitle?: string; source?: string; url?: string; gist?: string | null;
@@ -32,12 +32,12 @@ interface TracedGrouped {
 interface TracedHeld {
   itemId?: string; title?: string; sender?: string; section?: string; reason?: string;
 }
-interface LeftOutTrace {
+export interface LeftOutTrace {
   stories?: TracedStory[]; grouped?: TracedGrouped[]; heldBack?: TracedHeld[]; leftOutCount?: number; sectionOrder?: string[];
   social?: { muted?: Array<{ title: string; mute: string; similarity: number }> } | null;
 }
 type Kind = 'lowered' | 'not_ready' | 'grouped' | 'didnt_fit' | 'held' | 'unknown';
-interface Entry {
+export interface LeftOutEntry {
   itemId: string; title: string; url: string; gist: string; source: string; section: string; score: number | null;
   kind: Kind;
   /** The reason in one or two sentences. */
@@ -55,13 +55,14 @@ interface Entry {
   /** True when the usual "last story shown scored N" wording belongs once for the whole section. */
   standardCut?: boolean;
 }
+type Entry = LeftOutEntry;
 const HELD_REASON: Record<string, string> = {
   over_newsletter_limit: "Over today's newsletter limit.",
   over_capture_limit: "Over today's capture limit.",
   over_model_token_limit: "Over today's model token limit.",
 };
 /** Tag words, tone and tally label for each reason. The tone is never the only signal: the words are always there. */
-const KIND: Record<Kind, { tag: string; tone: string; tally: string }> = {
+export const KIND: Record<Kind, { tag: string; tone: string; tally: string }> = {
   lowered: { tag: 'Lowered by your feedback', tone: 'warn', tally: 'lowered by your feedback' },
   not_ready: { tag: 'Not ready', tone: 'muted', tally: 'weren’t ready' },
   grouped: { tag: 'Grouped', tone: 'muted', tally: 'grouped with another story' },
@@ -109,7 +110,7 @@ function reasonOf(s: TracedStory): Pick<Entry, 'kind' | 'why' | 'place' | 'place
 
 const TIER_WORDS: Record<string, string> = { link: 'the same link', title: 'nearly the same title', meaning: 'the same story by meaning', judged: 'the same story, confirmed by the model' };
 
-function entriesOf(trace: LeftOutTrace, editionId: string): Entry[] {
+export function entriesOf(trace: LeftOutTrace, editionHref: string): Entry[] {
   const stories = Array.isArray(trace.stories) ? trace.stories.filter((s): s is TracedStory => !!s && typeof s === 'object') : [];
   const groupedRows = Array.isArray(trace.grouped) ? trace.grouped.filter((g): g is TracedGrouped => !!g && typeof g === 'object') : [];
   const shown = new Set(stories.filter(s => s.decision === 'lead' || s.decision === 'brief').map(s => s.itemId));
@@ -120,7 +121,7 @@ function entriesOf(trace: LeftOutTrace, editionId: string): Entry[] {
   });
   const grouped: Entry[] = groupedRows.map(g => {
     // A shown story is linked in the edition; one that was itself left out is linked on this page.
-    const target = g.groupedIntoShown ?? shown.has(g.groupedInto) ? `/editions/${editionId}#story-${g.groupedInto}` : `#left-${g.groupedInto}`;
+    const target = g.groupedIntoShown ?? shown.has(g.groupedInto) ? `${editionHref}#story-${g.groupedInto}` : `#left-${g.groupedInto}`;
     return { itemId: g.itemId, title: g.title || '(untitled)', url: g.url ?? '', gist: g.gist ?? '', source: g.source ?? '', section: g.section || 'Stories',
       score: g.score ?? null, kind: 'grouped' as const, place: g.score != null ? `score ${num(g.score)}` : undefined, placeShort: g.score != null ? `score ${num(g.score)}` : undefined,
       why: html`<strong>Grouped with</strong> <a href="${target}">${g.groupedIntoTitle || 'another story'}</a>${g.tier && TIER_WORDS[g.tier] ? ` (${TIER_WORDS[g.tier]})` : ''}, shown as one story.` };
@@ -150,7 +151,7 @@ export function leftOutRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const exp = Math.floor(Date.now() / 1000) + LINK_TTL_SECONDS;
     const vote = (action: FeedbackAction, target: string) => `/f/${createLinkToken(ctx.config.linkSecret,
       { workspace: session.workspaceId, user: session.userId, action, target, edition: row.period, exp, origin: 'left_out' })}`;
-    const entries = entriesOf(trace, row.id);
+    const entries = entriesOf(trace, `/editions/${row.id}`);
     const safeUrl = (e: Entry) => safeHref(e.url, '');
     const entryRow = (e: Entry, heading: boolean) => {
       const kind = KIND[e.kind];

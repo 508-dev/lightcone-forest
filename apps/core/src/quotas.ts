@@ -4,6 +4,7 @@ import type { Database } from './db/types.ts';
 import { addDays, slotInstant, wallClock } from './local-time.ts';
 import { resolveStoredTimezone } from './edition/window.ts';
 import { timeInZone } from './edition/day.ts';
+import { isDemoWorkspace } from './instance/demo.ts';
 
 /** The seven limits a plan can set. An omitted limit means unlimited. */
 export const LIMIT_KEYS = [
@@ -268,6 +269,8 @@ export async function checkModelBudget(db: Kysely<Database>, workspaceId: string
   if (!workspaceId) return;
   if (opts.quotasOn === false) return;
   if (opts.quotasOn === undefined && !await quotasEnabled(db)) return;
+  // The demo workspace is exempt from every plan limit so its daily build is never refused.
+  if (await isDemoWorkspace(db, workspaceId)) return;
   const now = opts.now ?? new Date();
   const quota = await workspaceQuota(db, workspaceId);
   if (quota.limits.model_tokens_per_day === undefined) return;
@@ -304,6 +307,7 @@ async function countFeedsAdded(db: Kysely<Database>, workspaceId: string, start:
 /** Called before a feed is added or resubscribed. Throws a plain QuotaError when a limit applies. */
 export async function checkFeedAllowed(db: Kysely<Database>, workspaceId: string, now: Date = new Date()): Promise<void> {
   if (!await quotasEnabled(db)) return;
+  if (await isDemoWorkspace(db, workspaceId)) return;
   const quota = await workspaceQuota(db, workspaceId);
   if (quota.limits.active_feeds !== undefined) {
     const active = await countActiveFeeds(db, workspaceId);
@@ -326,6 +330,7 @@ export async function checkFeedAllowed(db: Kysely<Database>, workspaceId: string
 
 export async function checkSocialAccountAllowed(db: Kysely<Database>, workspaceId: string): Promise<void> {
   if (!await quotasEnabled(db)) return;
+  if (await isDemoWorkspace(db, workspaceId)) return;
   const quota = await workspaceQuota(db, workspaceId);
   if (quota.limits.social_accounts === undefined) return;
   const active = Number((await sql<{ n: number }>`select count(*)::int as n from source_credential
@@ -338,6 +343,7 @@ export async function checkSocialAccountAllowed(db: Kysely<Database>, workspaceI
 
 export async function checkManualBuildAllowed(db: Kysely<Database>, workspaceId: string, now: Date = new Date()): Promise<void> {
   if (!await quotasEnabled(db)) return;
+  if (await isDemoWorkspace(db, workspaceId)) return;
   const quota = await workspaceQuota(db, workspaceId);
   if (quota.limits.manual_builds_per_day === undefined) return;
   const bounds = localDayBounds(quota.timezone, now);
@@ -420,7 +426,7 @@ export interface PlanRow {
 export async function listPlans(db: Kysely<Database>): Promise<PlanRow[]> {
   const rows = (await sql<{ name: string; limits: unknown; updated_at: Date; workspaces: number }>`
     select p.name, p.limits, p.updated_at, count(w.id)::int as workspaces
-    from quota_plan p left join workspace w on w.plan = p.name
+    from quota_plan p left join workspace w on w.plan = p.name and not w.is_demo
     group by p.name, p.limits, p.updated_at
     order by p.name
   `.execute(db)).rows;
@@ -455,7 +461,7 @@ export async function editPlan(
   if (!checked.ok) throw new Error(checked.error);
   const updated = (await sql<{ updated_at: Date }>`update quota_plan set limits = ${JSON.stringify(checked.value)}::jsonb,
     updated_at = now() where name = ${name} returning updated_at`.execute(db)).rows[0]!;
-  const workspaces = Number((await sql<{ n: number }>`select count(*)::int as n from workspace where plan = ${name}`.execute(db)).rows[0]?.n ?? 0);
+  const workspaces = Number((await sql<{ n: number }>`select count(*)::int as n from workspace where plan = ${name} and not is_demo`.execute(db)).rows[0]?.n ?? 0);
   return { name, limits: checked.value, workspaces, updated_at: updated.updated_at };
 }
 

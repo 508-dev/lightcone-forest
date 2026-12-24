@@ -3,6 +3,7 @@ export interface Workspace {
   name: string;
   slug: string;
   plan: string;
+  is_demo: boolean;
   created_at: Date;
   updated_at: Date;
 }

@@ -39,19 +39,19 @@ interface GroupingTrace {settings?:Record<string,number>;widelyCovered?:number;e
 interface EditionRow {id:string;kind:string;period:string;title:string;html:string;updated_at:Date;trace:unknown}
 interface EditionListRow {id:string;kind:string;period:string;title:string;updated_at:Date;trace:unknown;stats:string[]|null}
 const objectOf=(value:unknown):Record<string,unknown>|null=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:null;
-const editionStories=(trace:unknown):StoryTrace[]=>{
+export const editionStories=(trace:unknown):StoryTrace[]=>{
   const stories=objectOf(trace)?.stories;
   return Array.isArray(stories)?stories.filter((story):story is StoryTrace=>objectOf(story)!==null):[];
 };
-const editionSocial=(trace:unknown):SocialTrace|null=>{
+export const editionSocial=(trace:unknown):SocialTrace|null=>{
   const row=objectOf(trace);if(!row||!('social' in row))return null;
   return objectOf(row.social) as unknown as SocialTrace|null;
 };
-const editionHasSocial=(trace:unknown):boolean=>{const row=objectOf(trace);return !!row&&'social' in row;};
-const editionGrouping=(trace:unknown):GroupingTrace|undefined=>objectOf(objectOf(trace)?.grouping) as unknown as GroupingTrace|undefined;
+export const editionHasSocial=(trace:unknown):boolean=>{const row=objectOf(trace);return !!row&&'social' in row;};
+export const editionGrouping=(trace:unknown):GroupingTrace|undefined=>objectOf(objectOf(trace)?.grouping) as unknown as GroupingTrace|undefined;
 const NETWORK:Record<string,string>={bluesky:'Bluesky',mastodon:'Mastodon'};
 const postLabel=(p:{network?:string;handle?:string;text?:string|null})=>`${NETWORK[p.network??'']??p.network??''} @${p.handle??'?'}: ${p.text==null?'(not public; not shown)':p.text.replace(/\s+/g,' ').slice(0,200)}`;
-function groupingSection(g:GroupingTrace|undefined) {
+export function groupingSection(g:GroupingTrace|undefined) {
   const stats=objectOf(g?.stats) as unknown as GroupingTrace['stats']|null;
   if(!g||!stats)return html``;
   const q=Array.isArray(g.questions)?g.questions.filter(x=>objectOf(x)!==null):[];
@@ -63,7 +63,7 @@ function groupingSection(g:GroupingTrace|undefined) {
       x.answer===null?'not asked, kept apart':x.answer?'the model said the same story':'the model said different stories'}${x.cached?' (answer reused)':''}</li>`))}</ul>`:html``}
     <pre>${JSON.stringify({settings:g.settings,widelyCovered:g.widelyCovered,stats:g.stats},null,2)}</pre></details></section>`;
 }
-function socialSection(social:SocialTrace|null|undefined,zone:string) {
+export function socialSection(social:SocialTrace|null|undefined,zone:string) {
   if(!social)return html`<section><h2>Social signals</h2><p>No social digest was used for this edition.</p></section>`;
   const counts=objectOf(social.counts)??{};
   const errors=Array.isArray(social.errors)?social.errors.filter(e=>typeof e==='string'):[];
@@ -107,7 +107,7 @@ export function localFeedbackHref(attrs:string,feedbackBase:string):string {
   });
 }
 /** The pieces of the trace that say how scores are put together. */
-function whyContextOf(trace:unknown):WhyContext {
+export function whyContextOf(trace:unknown):WhyContext {
   const row=objectOf(trace)??{};
   return {weights:objectOf(row.weights) as WhyContext['weights']??undefined,coverageWeight:typeof row.coverageWeight==='number'?row.coverageWeight:undefined,
     socialWeight:typeof row.socialWeight==='number'?row.socialWeight:undefined,sectionWeights:objectOf(row.sectionWeights) as Record<string,number>??undefined};
@@ -118,7 +118,7 @@ const indexGroups=(stories:WhyStory[]):Array<[string,WhyStory[]]>=>{
   for(const story of stories)groups.set(story.section??'Stories',[...(groups.get(story.section??'Stories')??[]),story]);
   return [...groups];
 };
-const sectionOrderOf=(trace:unknown):string[]=>{const order=objectOf(trace)?.sectionOrder;return Array.isArray(order)?order.filter((n):n is string=>typeof n==='string'):[];};
+export const sectionOrderOf=(trace:unknown):string[]=>{const order=objectOf(trace)?.sectionOrder;return Array.isArray(order)?order.filter((n):n is string=>typeof n==='string'):[];};
 const plural=(n:number,one:string,many:string)=>`${n} ${n===1?one:many}`;
 const LEGACY_DAY=/^\s*<h2>(?:Hacker News — )?\d{4}-\d{2}-\d{2}<\/h2>\s*/;
 /**

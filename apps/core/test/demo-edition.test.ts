@@ -1,0 +1,455 @@
+// The public demo edition (#33): /demo pages, caching, data-layer refusals, exemptions and the CLI.
+// Invented stories and accounts only; loopback fakes only.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { JSDOM } from 'jsdom';
+import { sql } from 'kysely';
+import type { Kysely } from 'kysely';
+import type { Database } from '../src/db/types.ts';
+import { setupTestDb, teardownTestDb, createWorkspaceUser, type TestDb } from './helpers.ts';
+import { createApp } from '../src/server/app.ts';
+import { readConfig } from '../src/config.ts';
+import { initDemoWorkspace } from '../src/demo/workspace.ts';
+import { saveDemoWorkspace, demoSettingsView, DEMO_WORKSPACE_SETTING } from '../src/instance/demo.ts';
+import { saveFeatures } from '../src/instance/features.ts';
+import { renderEdition } from '../src/edition/render.ts';
+import { resetDemoPageCache, demoRenderCount } from '../src/server/ui/demo.ts';
+import { runBillingMaintenance } from '../src/billing/maintenance.ts';
+import { billingRunCheck, initializeBilling, loadWorkspaceBilling } from '../src/billing/state.ts';
+import { checkFeedAllowed, checkManualBuildAllowed, checkModelBudget, createPlan, assignPlan, listPlans, workspaceQuota } from '../src/quotas.ts';
+import { buildEditionForWorkspace } from '../src/edition/build.ts';
+import { requestRun } from '../src/pipeline/runs.ts';
+import { listAccounts, consentCounts, getAccount } from '../src/console/queries.ts';
+import { saveLegalSettings, loadLegalSettings } from '../src/legal/settings.ts';
+import { saveMailSettings } from '../src/mail/settings.ts';
+import { signUpAccount, SignupLimitError } from '../src/signup/accounts.ts';
+import { withSystem } from '../src/db/scope.ts';
+
+let t: TestDb;
+let app: ReturnType<typeof createApp>;
+let demo: Awaited<ReturnType<typeof initDemoWorkspace>>;
+let demoOwnerId: string;
+let latest: { editionId: string; leadId: string; briefId: string; omittedId: string; period: string };
+let past: { editionId: string; leadId: string; briefId: string; omittedId: string; period: string };
+
+const BASE = 'http://127.0.0.1:47801';
+
+async function storeDemoEdition(db: Kysely<Database>, workspaceId: string, period: string) {
+  const editionId = randomUUID();
+  const leadId = randomUUID();
+  const briefId = randomUUID();
+  const omittedId = randomUUID();
+  const html = renderEdition({
+    day: period,
+    leads: [{
+      itemId: leadId, anchor: `story-${leadId}`, section: 'Hacker News', rank: 1,
+      title: `Demo lead ${period}`, url: `https://demo.example.test/lead/${period}`, domain: 'demo.example.test',
+      points: 10, comments: 2, discussionUrl: 'https://news.ycombinator.com/item?id=1',
+      summary: 'A summary of the demo lead.', keyPoints: [], narrative: 'Commenters discussed it.', quotes: [],
+      likeHref: `${BASE}/f/like-${period}`, lessHref: `${BASE}/f/less-${period}`,
+      themeLinks: [{ theme: 'Ferries', likeHref: `${BASE}/f/theme-more-${period}`, lessHref: `${BASE}/f/theme-less-${period}` }],
+      archived: false,
+    }],
+    sections: [{
+      name: 'Science', isHn: false, omittedCount: 1,
+      briefs: [{ itemId: briefId, anchor: `story-${briefId}`, title: `Demo brief ${period}`, url: `https://demo.example.test/brief/${period}`,
+        domain: 'demo.example.test', points: 5, oneLine: 'One line.', likeHref: `${BASE}/f/blike-${period}`, lessHref: `${BASE}/f/bless-${period}` }],
+    }],
+    briefs: [], omittedCount: 1, models: ['test-model'], style: 'editorial', showThemeLinks: true, storyCount: 2, minutes: 2,
+    leftOut: { count: 1, href: `${BASE}/editions/${editionId}/left-out`, tally: { lowered: 0, notReady: 0, grouped: 0, didntFit: 1, held: 0 } },
+  });
+  const trace = {
+    weights: { engagement: 1, storySimilarity: 1, themeSimilarity: 1 }, sectionWeights: { 'Hacker News': 1, Science: 1 },
+    sectionOrder: ['Hacker News', 'Science'], coverageWeight: 0.15, socialWeight: 0.1, wordBudget: 3000, wordCount: 100,
+    minutes: 2, leftOutCount: 1, social: null,
+    grouping: { settings: {}, stats: { items: 3, atoms: 3, vectors: 0, centred: false, groups: 3, grouped: 0, ms: 1, pairs: {} }, errors: [], questions: [] },
+    stories: [
+      { itemId: leadId, title: `Demo lead ${period}`, section: 'Hacker News', decision: 'lead', score: 1, reasons: ['ranked well'],
+        features: { engagement: 1, sectionPercentile: 1, coverage: 0, social: 0, storySimilarity: 0, themeSimilarity: 0 }, preferences: {}, coverage: 1, group: null, social: null },
+      { itemId: briefId, title: `Demo brief ${period}`, section: 'Science', decision: 'brief', score: 0.6, reasons: [],
+        features: { engagement: 0.6, sectionPercentile: 0.6, coverage: 0, social: 0, storySimilarity: 0, themeSimilarity: 0 }, preferences: {}, coverage: 1, group: null, social: null },
+      { itemId: omittedId, title: `Omitted story ${period}`, section: 'Science', decision: 'omitted', score: 0.2, reasons: [],
+        features: { engagement: 0.2, sectionPercentile: 0.2, coverage: 0, social: 0, storySimilarity: 0, themeSimilarity: 0 }, preferences: {},
+        coverage: 1, group: null, leftOut: { reason: 'didnt_fit', rank: 2, score: 0.2, cut: 0.6 }, url: `https://demo.example.test/omitted/${period}` },
+    ],
+  };
+  await sql`insert into edition(id, workspace_id, kind, period, title, html, trace)
+    values (${editionId}, ${workspaceId}, 'daily', ${period}, ${`Daily edition — ${period}`}, ${html}, ${JSON.stringify(trace)}::jsonb)`.execute(db);
+  return { editionId, leadId, briefId, omittedId, period };
+}
+
+function dom<T>(body: string, fn: (document: Document) => T): T {
+  const d = new JSDOM(body);
+  try { return fn(d.window.document); } finally { d.window.close(); }
+}
+
+before(async () => {
+  t = await setupTestDb();
+  const config = { ...readConfig(), db: t.config, linkSecret: 'demo-test-secret' };
+  app = createApp({ config, appDb: t.appDb, systemDb: t.systemDb }, {}, { jobsEnabled: false });
+  demo = await initDemoWorkspace(t.systemDb, { pack: 'tech-news', now: new Date('2026-12-20T00:00:00Z') });
+  demoOwnerId = demo.owner.id;
+  latest = await storeDemoEdition(t.systemDb, demo.workspace.id, '2026-12-18');
+  past = await storeDemoEdition(t.systemDb, demo.workspace.id, '2026-12-17');
+  await storeDemoEdition(t.systemDb, demo.workspace.id, '2026-12-16');
+  resetDemoPageCache();
+});
+
+after(async () => {
+  if (t) await teardownTestDb(t);
+});
+
+test('with the demo off /demo is a 404 and sets no cookie', async () => {
+  await sql`delete from instance_setting where key = ${DEMO_WORKSPACE_SETTING}`.execute(t.systemDb);
+  for (const path of ['/demo', `/demo/${latest.period}`, `/demo/${latest.period}/left-out`]) {
+    const response = await app.request(path);
+    assert.equal(response.status, 404, path);
+    assert.deepEqual(response.headers.getSetCookie(), [], path);
+    assert.match(await response.text(), /not available/i);
+  }
+  // Setting a non-demo workspace is refused; the setting is not a way to publish a private workspace.
+  const reader = await createWorkspaceUser(t.systemDb, 'Not a demo', 'reader');
+  await assert.rejects(saveDemoWorkspace(t.systemDb, reader.workspaceId, null), /not a demo workspace/);
+  assert.equal((await demoSettingsView(t.systemDb)).selected, '');
+  await saveDemoWorkspace(t.systemDb, demo.workspace.id, null);
+});
+
+test('with the demo on, /demo, a past day, why and left out render without a session, cookies or forms', async () => {
+  for (const path of ['/demo', `/demo/${latest.period}`, `/demo/${past.period}`, `/demo/${latest.period}/left-out`]) {
+    const response = await app.request(path);
+    assert.equal(response.status, 200, path);
+    assert.deepEqual(response.headers.getSetCookie(), [], `${path} sets no cookie`);
+    assert.equal(response.headers.get('cache-control'), 'public, max-age=60', path);
+    const body = await response.text();
+    assert.ok(body.includes('/demo'), path);
+    dom(body, document => {
+      assert.equal(document.querySelectorAll('form').length, 0, `${path} has no form`);
+      assert.equal(document.querySelectorAll('a.vote').length, 0, `${path} has no voting links`);
+      assert.ok(!body.includes('href="/f/') && !body.includes('action="/f/'), `${path} exposes no feedback links`);
+    });
+  }
+  const home = await (await app.request('/demo')).text();
+  dom(home, document => {
+    assert.equal(document.querySelector('h1')!.textContent, 'Daily edition, Friday 18 December 2026');
+    const banner = document.querySelector('.demo-banner')!;
+    assert.ok(banner, 'banner present');
+    assert.match(banner.textContent!, /built from public sources/i);
+    assert.equal(banner.querySelector('a')!.getAttribute('href'), '/signup');
+    const days = [...document.querySelectorAll('.demo-days a')].map(a => a.getAttribute('href'));
+    assert.deepEqual(days, ['/demo/2026-12-18', '/demo/2026-12-17', '/demo/2026-12-16']);
+    assert.ok(document.querySelector(`#story-${latest.leadId} details.why`), 'lead has Why is this here?');
+    assert.ok(document.querySelector(`details.entry#why-${latest.briefId}`), 'brief has a Why entry');
+    assert.ok(document.querySelector('a.why-link'), 'brief has a Why link');
+    const explanations = [...document.querySelectorAll('details.vote-explain')];
+    assert.ok(explanations.length >= 4, 'feedback controls are disclosures');
+    const text = document.body.textContent!.replace(/\s+/g, ' ');
+    assert.match(text, /In your own edition, this tells the ranker you want more stories like this\./);
+    assert.match(text, /In your own edition, this tells the ranker you want fewer stories like this\./);
+    assert.match(text, /In your own edition, this tells the ranker you want more stories with this theme\./);
+    const leftOut = [...document.querySelectorAll('a[href]')].filter(a => a.textContent?.includes('What was left out'));
+    assert.ok(leftOut.length >= 1 && leftOut.every(a => a.getAttribute('href') === `/demo/${latest.period}/left-out`));
+  });
+  // The waitlist is the sign-up link when waitlist mode is on.
+  await sql`insert into instance_setting(key, value) values ('feature.signup', '"waitlist"'::jsonb)
+    on conflict (key) do update set value = excluded.value`.execute(t.systemDb);
+  resetDemoPageCache();
+  assert.match(await (await app.request('/demo')).text(), /href="\/waitlist"/);
+  await sql`delete from instance_setting where key = 'feature.signup'`.execute(t.systemDb);
+  resetDemoPageCache();
+
+  // "Why?" without scripts opens the targeted entry; past day and left out work too.
+  const why = await (await app.request(`/demo?why=${latest.briefId}`)).text();
+  dom(why, document => {
+    assert.ok(document.querySelector(`details.entry#why-${latest.briefId}[open]`));
+  });
+  const pastHtml = await (await app.request(`/demo/${past.period}`)).text();
+  dom(pastHtml, document => {
+    assert.equal(document.querySelector('h1')!.textContent, 'Daily edition, Thursday 17 December 2026');
+    assert.ok(!document.querySelector('.demo-days'), 'the seven-day nav is on /demo');
+    assert.equal(document.querySelector('.dateline__prev a[href="/demo"]')!.textContent, 'Latest edition');
+  });
+  const leftOut = await (await app.request(`/demo/${latest.period}/left-out`)).text();
+  dom(leftOut, document => {
+    assert.ok(document.querySelector('#left-out'));
+    assert.ok(document.querySelector('#left-out details.vote-explain'));
+    assert.match(document.querySelector('p.lede')!.textContent!, /In your own edition, Like and Less like this/);
+    assert.equal(document.querySelectorAll('form').length, 0);
+  });
+
+  // Nothing under /demo accepts a POST, with or without a session cookie.
+  for (const path of ['/demo', `/demo/${latest.period}`, `/demo/${latest.period}/left-out`]) {
+    const post = await app.request(path, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'x=1' });
+    assert.equal(post.status, 405, path);
+    assert.equal(post.headers.get('allow'), 'GET, HEAD');
+    assert.deepEqual(post.headers.getSetCookie(), []);
+  }
+});
+
+test('demo pages are cached by edition and updated_at, revalidate with ETag and Last-Modified, and a burst costs one render', async () => {
+  resetDemoPageCache();
+  const first = await app.request('/demo');
+  assert.equal(first.status, 200);
+  assert.equal(demoRenderCount(), 1);
+  const etag = first.headers.get('etag')!;
+  const lastModified = first.headers.get('last-modified')!;
+  assert.match(etag, /^"[0-9a-f]{20}"$/);
+  assert.ok(Number.isFinite(Date.parse(lastModified)));
+  await first.text();
+  const second = await app.request('/demo');
+  assert.equal(second.status, 200);
+  assert.equal(demoRenderCount(), 1, 'the repeat request is served from the cache');
+  assert.equal(second.headers.get('etag'), etag);
+
+  const notModified = await app.request('/demo', { headers: { 'if-none-match': etag } });
+  assert.equal(notModified.status, 304);
+  assert.deepEqual(notModified.headers.getSetCookie(), []);
+  assert.equal(await notModified.text(), '');
+  const since = await app.request('/demo', { headers: { 'if-modified-since': lastModified } });
+  assert.equal(since.status, 304);
+
+  // A burst of anonymous requests shares one render and never reaches a model or the pipeline.
+  resetDemoPageCache();
+  const usageBefore = Number((await sql<{ n: number }>`select count(*)::int as n from llm_usage`.execute(t.systemDb)).rows[0]!.n);
+  const runsBefore = Number((await sql<{ n: number }>`select count(*)::int as n from pipeline_run`.execute(t.systemDb)).rows[0]!.n);
+  const burst = await Promise.all(Array.from({ length: 30 }, () => app.request('/demo')));
+  assert.ok(burst.every(response => response.status === 200 && response.headers.getSetCookie().length === 0));
+  assert.equal(demoRenderCount(), 1, 'the burst rendered the edition once');
+  assert.equal(Number((await sql<{ n: number }>`select count(*)::int as n from llm_usage`.execute(t.systemDb)).rows[0]!.n), usageBefore);
+  assert.equal(Number((await sql<{ n: number }>`select count(*)::int as n from pipeline_run`.execute(t.systemDb)).rows[0]!.n), runsBefore);
+
+  // A new edition replaces what /demo serves and changes its ETag; an edited edition also re-renders.
+  const newer = await storeDemoEdition(t.systemDb, demo.workspace.id, '2026-12-19');
+  const afterNew = await app.request('/demo');
+  assert.equal(afterNew.status, 200);
+  assert.notEqual(afterNew.headers.get('etag'), etag);
+  assert.equal(demoRenderCount(), 2);
+  const newerHtml = await afterNew.text();
+  assert.match(newerHtml, /Demo lead 2026-12-19/);
+  assert.ok(newerHtml.includes(`#story-${newer.leadId}`) || newerHtml.includes(`story-${newer.leadId}`));
+  await sql`update edition set updated_at = updated_at + interval '5 seconds' where id = ${newer.editionId}`.execute(t.systemDb);
+  const edited = await app.request('/demo');
+  assert.equal(demoRenderCount(), 3, 'a last-change update renders the edition again');
+  assert.notEqual(edited.headers.get('etag'), afterNew.headers.get('etag'));
+  await edited.text();
+  // Restore the latest day for later tests.
+  await sql`delete from edition where id = ${newer.editionId}`.execute(t.systemDb);
+  resetDemoPageCache();
+});
+
+test('data-layer refusals: personal source, social account, forwarding address and device cannot be added to the demo workspace', async () => {
+  const ws = demo.workspace.id;
+  await assert.rejects(sql`insert into source(kind, platform, key, scope, owner_workspace_id)
+    values ('rss', 'rss', 'demo-personal-rss', 'personal', ${ws})`.execute(t.systemDb), /demo workspace allows shared sources only/);
+  const other = await createWorkspaceUser(t.systemDb, 'Refusal other', 'other');
+  const personal = (await sql<{ id: string }>`insert into source(kind, platform, key, scope, owner_workspace_id)
+    values ('rss', 'rss', 'other-personal-rss', 'personal', ${other.workspaceId}) returning id`.execute(t.systemDb)).rows[0]!.id;
+  await assert.rejects(sql`insert into subscription(workspace_id, source_id) values (${ws}, ${personal})`.execute(t.systemDb),
+    /demo workspace allows shared sources only/);
+  await assert.rejects(sql`insert into source_credential(id, workspace_id, user_id, network, account_id, handle, server)
+    values (gen_random_uuid(), ${ws}, ${demoOwnerId}, 'bluesky', 'did:example:demo', 'demo.example.test', 'https://pds.example.test')`.execute(t.systemDb),
+    /demo workspace cannot connect a social account/);
+  const shared = (await (sql<{ id: string }>`select id from source where key = 'hn:front' and scope = 'shared'`).execute(t.systemDb)).rows[0]!.id;
+  await assert.rejects(sql`insert into forwarding_address(workspace_id, user_id, source_id, local_part)
+    values (${ws}, ${demoOwnerId}, ${shared}, '23456789abcdefghjkm')`.execute(t.systemDb),
+    /demo workspaces? cannot have a forwarding address/);
+  await assert.rejects(sql`insert into api_token(user_id, workspace_id, name, scopes, token_hash)
+    values (${demoOwnerId}, ${ws}, 'demo device', array['ingest'], ${'b'.repeat(64)})`.execute(t.systemDb),
+    /demo workspace cannot have devices or tokens/);
+  await assert.rejects(sql`insert into newsletter_connection(id, workspace_id, user_id, source_id, settings, secret)
+    values (gen_random_uuid(), ${ws}, ${demoOwnerId}, ${shared}, '{}'::jsonb, 'synthetic')`.execute(t.systemDb),
+    /demo workspace cannot connect a mailbox/);
+});
+
+test('billing lapse never pauses or deletes the demo workspace; billing never blocks its runs', async () => {
+  const keys = ['LF_STRIPE_SECRET_KEY', 'LF_STRIPE_WEBHOOK_SECRET', 'LF_STRIPE_API_BASE', 'LF_DELETION_LEDGER_FILE'];
+  const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  try {
+    process.env.LF_STRIPE_SECRET_KEY = 'fake-demo-stripe-key';
+    process.env.LF_STRIPE_WEBHOOK_SECRET = 'fake-demo-stripe-webhook';
+    process.env.LF_STRIPE_API_BASE = 'http://127.0.0.1:47819';
+    delete process.env.LF_DELETION_LEDGER_FILE;
+    await sql`insert into instance_setting(key, value) values ('feature.billing', 'true'::jsonb)
+      on conflict (key) do update set value = excluded.value`.execute(t.systemDb);
+    // Even a stale lapse row on the demo is ignored and never advanced or deleted.
+    await sql`insert into workspace_billing(workspace_id, lapse_started_at, grace_ends_at, paused_at, deletion_warned_at, deletion_due_at)
+      values (${demo.workspace.id}, now() - interval '90 days', now() - interval '76 days', now() - interval '60 days', now() - interval '8 days', now() - interval '1 day')
+      on conflict (workspace_id) do update set deletion_due_at = excluded.deletion_due_at`.execute(t.systemDb);
+    const now = new Date(Date.now() + 24 * 3600_000);
+    const check = await billingRunCheck(t.systemDb, demo.workspace.id, now);
+    assert.equal(check.blocked, false);
+    assert.equal((await loadWorkspaceBilling(t.systemDb, demo.workspace.id, { now }))!.summary.canRun, true);
+    await initializeBilling(t.systemDb, demo.workspace.id, now);
+    const result = await runBillingMaintenance(t.systemDb, now, process.env);
+    assert.equal(result.deletions, 0);
+    assert.equal((await sql`select 1 from workspace where id = ${demo.workspace.id}`.execute(t.systemDb)).rows.length, 1, 'demo workspace still exists');
+    const row = (await sql<{ deletion_warned_at: Date | null; paused_at: Date | null }>`select deletion_warned_at, paused_at from workspace_billing
+      where workspace_id = ${demo.workspace.id}`.execute(t.systemDb)).rows[0]!;
+    assert.ok(row.deletion_warned_at && row.paused_at, 'the stale lapse row was not touched by maintenance');
+  } finally {
+    await sql`delete from workspace_billing where workspace_id = ${demo.workspace.id}`.execute(t.systemDb);
+    await sql`delete from instance_setting where key = 'feature.billing'`.execute(t.systemDb);
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
+});
+
+test('quotas never refuse the demo workspace build', async () => {
+  try {
+    await sql`insert into instance_setting(key, value) values ('feature.quotas', 'true'::jsonb)
+      on conflict (key) do update set value = excluded.value`.execute(t.systemDb);
+    const planName = 'demo-zero-plan';
+    await createPlan(t.systemDb, planName, { active_feeds: 0, new_feeds_per_day: 0, social_accounts: 0, newsletters_per_day: 0, captures_per_day: 0, model_tokens_per_day: 0, manual_builds_per_day: 0 });
+    await assignPlan(t.systemDb, demo.workspace.id, planName);
+    await checkFeedAllowed(t.systemDb, demo.workspace.id);
+    await checkManualBuildAllowed(t.systemDb, demo.workspace.id);
+    await checkModelBudget(t.systemDb, demo.workspace.id, 100000, { quotasOn: true });
+    await sql`insert into llm_usage(workspace_id, feature, model, input_tokens, output_tokens)
+      values (${demo.workspace.id}, 'article_summary', 'test-model', 500000, 0)`.execute(t.systemDb);
+    await checkModelBudget(t.systemDb, demo.workspace.id, 100000, { quotasOn: true });
+    // A manual build is not refused by the zero manual-build limit.
+    const run = await requestRun(t.systemDb, demo.workspace.id, demoOwnerId, '2026-12-15', ['build']);
+    assert.ok(run.id);
+    await sql`update pipeline_run set status='done', finished_at=now() where id=${run.id}`.execute(t.systemDb);
+    // A direct build with quotas on still works with a zero plan (and no quota holds).
+    const rssSource = (await sql<{ id: string }>`select s.id from subscription sub join source s on s.id = sub.source_id
+      where sub.workspace_id = ${demo.workspace.id} and s.kind = 'rss' and s.scope = 'shared' order by s.created_at, s.id limit 1`
+      .execute(t.systemDb)).rows[0]!.id;
+    const item = (await sql<{ id: string }>`insert into item(source_id, source_platform, source_item_id, type, title, url, content_text, published_at)
+      values (${rssSource}, 'rss', 'demo-quota-item', 'article', 'A demo quota story', 'https://demo.example.test/quota-story',
+        'A short demo story about ferries.', '2026-12-15T12:00:00Z') returning id`.execute(t.systemDb)).rows[0]!.id;
+    await sql`insert into enrichment(item_id, kind, input_hash, prompt_version, model, status, output) values
+      (${item}, 'article_summary', 'demo-quota-h1', 'v3', 'test-model', 'done',
+        ${JSON.stringify({ summary: 'A summary of the demo story.', key_points: [], one_line: 'A demo one-liner.' })}::jsonb),
+      (${item}, 'embedding', 'demo-quota-h2', 'v1', 'test-embedding', 'done', '{"embedding":[1,0,0]}'::jsonb)`.execute(t.systemDb);
+    const built = await buildEditionForWorkspace(t.systemDb, demo.workspace.id, '2026-12-15', {
+      waitMs: 0, linkSecret: 'demo-test-secret', publicBaseUrl: BASE,
+      enrichConfig: { articleSummary: { baseUrl: 'http://127.0.0.1:1', model: 'test-model' }, discussionSummary: { baseUrl: 'http://127.0.0.1:1', model: 'test-model' },
+        embedding: { baseUrl: 'http://127.0.0.1:1', model: 'test-embedding', queryTemplate: '' } } as never,
+    });
+    assert.ok(built?.editionId);
+    assert.equal((await sql`select 1 from quota_exclusion where workspace_id = ${demo.workspace.id}`.execute(t.systemDb)).rows.length, 0);
+    // Plan counts leave the demo out.
+    const plans = await listPlans(t.systemDb);
+    const plan = plans.find(entry => entry.name === planName)!;
+    assert.equal(plan.workspaces, 0);
+  } finally {
+    await sql`delete from llm_usage where workspace_id = ${demo.workspace.id} and feature = 'article_summary'`.execute(t.systemDb);
+    await sql`update workspace set plan = 'default' where id = ${demo.workspace.id}`.execute(t.systemDb);
+    await sql`delete from instance_setting where key = 'feature.quotas'`.execute(t.systemDb);
+    await sql`delete from pipeline_run where workspace_id = ${demo.workspace.id}`.execute(t.systemDb);
+    await sql`delete from edition where workspace_id = ${demo.workspace.id} and period = '2026-12-15'`.execute(t.systemDb);
+  }
+});
+
+test('the console and signup cap leave the demo out, and the console shows it as the demo', async () => {
+  const admin = await createWorkspaceUser(t.systemDb, 'Console admin', 'console-admin');
+  await sql`update app_user set is_admin = true where id = ${admin.userId}`.execute(t.systemDb);
+  const reader = await createWorkspaceUser(t.systemDb, 'Console reader', 'console-reader');
+  const readerEmail = 'console-reader@example.test';
+  await sql`insert into login_identity(user_id, email, normalized_email, password_hash, password_changed_at)
+    values (${reader.userId}, ${readerEmail}, ${readerEmail}, 'scrypt$17$8$1$00$00', now())`.execute(t.systemDb);
+  // Even if a login row were attached to the demo workspace's user, the demo is not a reader.
+  const demoEmail = 'demo-not-a-reader@example.test';
+  await sql`insert into login_identity(user_id, email, normalized_email, password_hash, password_changed_at, self_registered)
+    values (${demoOwnerId}, ${demoEmail}, ${demoEmail}, 'scrypt$17$8$1$00$00', now(), true)`.execute(t.systemDb);
+  try {
+    const list = await listAccounts(t.systemDb, { limit: 100 });
+    assert.equal(list.rows.some(row => row.email === demoEmail), false, 'demo is not an account row');
+    assert.ok(list.rows.some(row => row.email === readerEmail));
+    assert.equal((await getAccount(t.systemDb, demoOwnerId)), null);
+    await saveLegalSettings(t.systemDb, {
+      termsVersion: '2027-01-15', termsUrl: 'https://legal.example.test/terms',
+      privacyVersion: '2027-01-15', privacyUrl: 'https://legal.example.test/privacy',
+    }, null);
+    const consents = await consentCounts(t.systemDb, await loadLegalSettings(t.systemDb));
+    assert.equal(consents.total, 1, 'only the real reader is counted, not the demo user');
+    assert.equal(consents.pending, 1);
+
+    // The signup cap (set to 1) ignores the demo's self-registered login row.
+    await sql`delete from instance_setting where key = 'legal'`.execute(t.systemDb);
+    await saveMailSettings(t.systemDb, {
+      host: '127.0.0.1', port: '2525', security: 'none', username: '', password: '',
+      fromAddress: 'noreply@example.test', fromName: '', replyTo: '', allowSelfSigned: false,
+    }, null, {});
+    await sql`insert into instance_setting(key, value) values ('signup.global_hourly_limit', '1'::jsonb)
+      on conflict (key) do update set value = excluded.value`.execute(t.systemDb);
+    const created = await signUpAccount(t.systemDb, { email: 'cap-allowed@example.test', password: 'a long synthetic password', env: {} });
+    assert.equal(created.created, true);
+    // A second self-registered account within the same hour is refused by the cap of 1.
+    await assert.rejects(signUpAccount(t.systemDb, { email: 'cap-blocked@example.test', password: 'a long synthetic password', env: {} }),
+      error => error instanceof SignupLimitError);
+
+    // The console overview shows the demo as the demo, and the accounts page does not list it.
+    const { Browser } = await import('./ui-helpers.ts');
+    const { createLoginAuth, inviteUser } = await import('../src/login-auth.ts');
+    const token = await withSystem(t.systemDb, db => inviteUser(db, admin.slug, 'console-admin@example.test'));
+    const auth = createLoginAuth(t.systemDb);
+    const setup = await auth.finishSetup(token, 'a synthetic console password');
+    if (typeof setup === 'string') throw new Error(setup);
+    const browser = new Browser(app, BASE);
+    browser.cookies.set('lf_session', setup.token);
+    const overview = await browser.get('/admin');
+    assert.match(overview, /Demo edition/);
+    assert.match(overview, /Off|On at \/demo/);
+    assert.match(overview, /Demo edition \(<code>demo<\/code>\)|Demo — Demo edition/);
+    assert.ok(!overview.includes(demoEmail));
+    const accounts = await browser.get('/admin/accounts?q=demo-not-a-reader');
+    assert.match(accounts, /No accounts match that search/);
+    await browser.get('/settings/instance');
+  } finally {
+    await sql`delete from instance_setting where key = 'signup.global_hourly_limit'`.execute(t.systemDb);
+    await sql`delete from login_identity where user_id in (${demoOwnerId}, ${reader.userId})`.execute(t.systemDb);
+    await sql`delete from instance_setting where key = 'legal'`.execute(t.systemDb);
+  }
+});
+
+test('lf demo init is idempotent, uses shared sources only, and needs a non-login owner', async () => {
+  const scratch = await setupTestDb();
+  try {
+    const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
+    const env = { ...process.env, LF_DB_NAME: scratch.name };
+    const run = (...args: string[]) => promisify(execFile)(process.execPath, [cli, 'demo', ...args], { env });
+    const first = JSON.parse((await run('init', '--pack', 'tech')).stdout);
+    assert.equal(first.created, true);
+    assert.equal(first.workspace.slug, 'demo');
+    assert.equal(first.pack.id, 'tech-news');
+    assert.equal(first.timezone, 'UTC');
+    assert.equal(first.schedule.enabled, true);
+    assert.equal(first.schedule.localTime, '06:00');
+    const wsId = first.workspace.id as string;
+    assert.equal((await sql<{ is_demo: boolean }>`select is_demo from workspace where id=${wsId}`.execute(scratch.systemDb)).rows[0]!.is_demo, true);
+    const users = (await sql<{ id: string; handle: string }>`select id, handle from app_user where workspace_id=${wsId}`.execute(scratch.systemDb)).rows;
+    assert.equal(users.length, 1);
+    assert.equal(users[0]!.handle, 'demo');
+    assert.equal((await sql`select 1 from login_identity where user_id=${users[0]!.id}`.execute(scratch.systemDb)).rows.length, 0, 'no sign-in identity');
+    assert.equal((await sql<{ role: string }>`select role from membership where workspace_id=${wsId} and user_id=${users[0]!.id}`.execute(scratch.systemDb)).rows[0]!.role, 'owner');
+    const sources = (await sql<{ scope: string; key: string }>`select s.scope, s.key from subscription sub join source s on s.id=sub.source_id
+      where sub.workspace_id=${wsId}`.execute(scratch.systemDb)).rows;
+    assert.ok(sources.some(row => row.key === 'hn:front' && row.scope === 'shared'));
+    assert.ok(sources.filter(row => row.key.startsWith('rss:')).length >= 6);
+    assert.ok(sources.every(row => row.scope === 'shared'), 'only shared sources');
+    assert.ok((await sql`select 1 from edition_schedule where workspace_id=${wsId} and enabled=true and local_time='06:00'`.execute(scratch.systemDb)).rows.length === 1);
+    assert.equal((await sql<{ value: string }>`select value #>> '{}' as value from workspace_setting where workspace_id=${wsId} and key='edition.timezone'`.execute(scratch.systemDb)).rows[0]!.value, 'UTC');
+
+    const counts = async () => (await sql<{ w: number; u: number; m: number; s: number; sub: number; sched: number; set: number }>`select
+      (select count(*)::int from workspace) as w, (select count(*)::int from app_user) as u,
+      (select count(*)::int from membership) as m, (select count(*)::int from source) as s,
+      (select count(*)::int from subscription) as sub, (select count(*)::int from edition_schedule) as sched,
+      (select count(*)::int from workspace_setting) as set`.execute(scratch.systemDb)).rows[0]!;
+    const before = await counts();
+    const second = JSON.parse((await run('init', '--pack', 'tech')).stdout);
+    assert.equal(second.created, false);
+    assert.equal(second.workspace.id, wsId);
+    assert.deepEqual(await counts(), before, 'a second init changes nothing');
+    // Unknown pack / flags fail cleanly.
+    await assert.rejects(run('init', '--pack', 'not-a-pack'), /Unknown starter pack/);
+    await assert.rejects(run('init', '--bogus', 'x'), /Unknown option/);
+  } finally {
+    await teardownTestDb(scratch);
+  }
+});
