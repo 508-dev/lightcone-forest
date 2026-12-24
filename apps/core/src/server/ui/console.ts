@@ -243,7 +243,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <input type="hidden" name="sort" value="${q.sort}"><input type="hidden" name="dir" value="${q.dir}">
         <button class="btn btn--text">Export CSV</button>
       </form>
-      ${result.rows.length ? html`<table class="table"><caption>Accounts</caption>
+      ${result.rows.length ? html`<table class="table accounts-table"><caption>Accounts</caption>
         <thead><tr>
           <th scope="col">${sortHeader(q, 'email', 'Email')}</th>
           <th scope="col">${sortHeader(q, 'created', 'Created')}</th>
@@ -352,7 +352,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <p class="hint" id="billing-note-hint">Cleared if this account is deleted.</p></div>
           <button class="${view.billing.summary.comped ? '' : 'btn btn--primary'}">${view.billing.summary.comped ? 'Remove comp' : 'Comp workspace'}</button>
         </form>
-        <p class="hint">${view.billing.summary.comped ? 'This workspace is free and needs no Stripe subscription.' : 'Comping makes this workspace free with no Stripe subscription, cancelling any existing one.'}</p>`
+        <p class="small muted">${view.billing.summary.comped ? 'This workspace is free and needs no Stripe subscription.' : 'Comping makes this workspace free with no Stripe subscription, cancelling any existing one.'}</p>`
         : html`<p>Billing is off.</p>`}
       </section>
       <section class="section" id="plan" aria-labelledby="plan-heading"><h2 id="plan-heading">Plan</h2>

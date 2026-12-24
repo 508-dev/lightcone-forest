@@ -17,7 +17,7 @@ test('the main navigation groups management pages and marks the current destinat
     ['/settings', '/settings'], ['/settings/edition', '/settings'], ['/settings/interests', '/settings'], ['/settings/models', '/settings'],
     ['/settings/usage', '/settings'], ['/settings/schedule', '/settings'], ['/settings/instance', '/settings'],
     ['/admin', '/settings'], ['/admin/accounts', '/settings'], ['/admin/waitlist', '/settings'], ['/admin/components', '/settings'],
-    ['/account', '/account'], ['/settings/export', '/account'], ['/settings/account/delete', '/account'],
+    ['/account', '/account'], ['/settings/export', '/account'], ['/settings/account/delete', '/account'], ['/settings/billing', '/account'],
   ]) {
     const result = withRequestPath(path!, () => page('Test', html``, reader));
     const nav = result.match(/<nav class="nav"[\s\S]*?<\/nav>/)?.[0] ?? '';
@@ -57,4 +57,14 @@ test('the first-run flow and run pages stay under Today for aria-current', () =>
     assert.match(nav, /href="\/today" aria-current="page"/, path);
     assert.equal((nav.match(/aria-current="page"/g) ?? []).length, 1, path);
   }
+});
+
+test('Billing is not a top-level destination even when billing is on', () => {
+  const billingReader: Session = { ...reader, billing: true };
+  const result = withRequestPath('/settings/billing', () => page('Billing', html``, billingReader));
+  const nav = result.match(/<nav class="nav"[\s\S]*?<\/nav>/)?.[0] ?? '';
+  assert.match(nav, /href="\/account" aria-current="page"/);
+  assert.equal((nav.match(/<li>/g) ?? []).length, 5);
+  assert.doesNotMatch(nav, /href="\/settings\/billing"/);
+  assert.match(result, /<nav aria-label="Account"><a href="\/account">Back to Account<\/a><\/nav>/);
 });

@@ -136,6 +136,17 @@ main.page--narrow .confirm { max-inline-size: 100%; }
   #plans .table td[data-label]::before { content: attr(data-label) ": "; font-weight: 600; color: var(--muted); font-size: var(--fs-meta); }
 }
 
+/* Operator accounts: nine columns, so stack into two columns on tablet widths. */
+@media (min-width: 40.01em) and (max-width: 60em) {
+  .accounts-table thead { position: absolute; clip-path: inset(50%); inline-size: 1px; block-size: 1px; overflow: hidden; }
+  .accounts-table, .accounts-table tbody, .accounts-table tr, .accounts-table th, .accounts-table td, .accounts-table caption { display: block; }
+  .accounts-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-1) var(--s-4); padding-block: var(--s-3); border-block-end: 1px solid var(--hairline); }
+  .accounts-table th, .accounts-table td { border: 0; padding: var(--s-1) 0; overflow-wrap: anywhere; }
+  .accounts-table th[scope="row"] { grid-column: 1 / -1; font-size: var(--fs-h3); }
+  .accounts-table .num { text-align: start; }
+  .accounts-table td[data-label]::before { content: attr(data-label) ": "; font-weight: 600; color: var(--muted); font-size: var(--fs-meta); }
+}
+
 /* Very narrow phones: tighten the five navigation labels so they stay on one row. */
 @media (max-width: 22em) {
   .nav a { padding-inline: 0; letter-spacing: 0; }

@@ -292,7 +292,7 @@ so live keys never touch staging.
    Checkout session and subscription); it never sends a reader's name or postal address, and never
    card data.
 6. **Turn it on.** Under **Settings → Instance**, set Billing to on (or `LF_BILLING=on`), restart
-   the core if you changed the env file, and open **Settings → Billing** while signed in as a
+   the core if you changed the env file, and open **Account → Billing** while signed in as a
    reader. Check the Billing page, a test-mode Checkout, the Customer Portal and a test webhook.
    Turning billing on never blocks every existing workspace at once: the first moment is recorded
    in `instance_setting` as `billing.started_at`, instance admins' workspaces are comped
