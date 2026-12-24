@@ -53,8 +53,10 @@ export async function deleteAccountInTransaction(
   userId: string,
   opts: { password?: string; recordDeletion?: boolean; now?: Date; ledgerPath?: string | null } = {},
 ): Promise<DeleteAccountOutcome> {
-  const user = (await sql<{ id: string; workspace_id: string; is_admin: boolean }>`
-    select id, workspace_id, is_admin from app_user where id = ${userId} for update
+  const user = (await sql<{ id: string; workspace_id: string; is_admin: boolean; home_is_demo: boolean }>`
+    select u.id, u.workspace_id, u.is_admin, coalesce(w.is_demo, false) as home_is_demo
+    from app_user u left join workspace w on w.id = u.workspace_id
+    where u.id = ${userId} for update of u
   `.execute(trx)).rows[0];
   if (!user) return { ok: false, error: 'not-found', deletedWorkspaces: 0, leftWorkspaces: 0 };
 
@@ -93,13 +95,15 @@ export async function deleteAccountInTransaction(
   const sole: string[] = [];
   const shared: string[] = [];
   for (const workspaceId of workspaceIds) {
-    const other = (await sql<{ found: boolean }>`
-      select (
-        exists(select 1 from membership where workspace_id = ${workspaceId} and user_id <> ${userId})
-        or exists(select 1 from app_user where workspace_id = ${workspaceId} and id <> ${userId})
-      ) as found
-    `.execute(trx)).rows[0]!.found;
-    (other ? shared : sole).push(workspaceId);
+    const workspace = (await sql<{ is_demo: boolean; other: boolean }>`
+      select w.is_demo, (
+        exists(select 1 from membership where workspace_id = w.id and user_id <> ${userId})
+        or exists(select 1 from app_user where workspace_id = w.id and id <> ${userId})
+      ) as other
+      from workspace w where w.id = ${workspaceId}
+    `.execute(trx)).rows[0];
+    // The demo workspace is never a sole personal workspace: it always survives account deletion.
+    ((workspace?.is_demo || workspace?.other) ? shared : sole).push(workspaceId);
   }
 
   await cancelBilling(trx, workspaceIds);
@@ -119,8 +123,9 @@ export async function deleteAccountInTransaction(
   for (const workspaceId of sole) {
     await sql`delete from workspace where id = ${workspaceId}`.execute(trx);
   }
-  // If the home workspace was sole, its cascade has already removed the account row.
-  await sql`delete from app_user where id = ${userId}`.execute(trx);
+  // If the home workspace was sole, its cascade has already removed the account row. The demo's
+  // minimal owner is part of the workspace and stays too.
+  if (!user.home_is_demo) await sql`delete from app_user where id = ${userId}`.execute(trx);
 
   return { ok: true, deletedWorkspaces: sole.length, leftWorkspaces: shared.length };
 }

@@ -142,7 +142,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <div><dt>Public pages</dt><dd>${demoView.enabled ? 'On at /demo' : 'Off'}</dd></div>
           <div><dt>Latest edition</dt><dd>${demoView.latest_period ? dayInWords(demoView.latest_period) : 'None yet'}</dd></div>
           <div><dt>Last built</dt><dd>${localTimeShort(demoView.latest_edition_at, 'UTC')}</dd></div>
-        </dl><p>The demo is a workspace built from shared sources only. It has no account or sign-in, is exempt from billing, quotas and the signup cap, and is not counted as a reader or in pending consent.</p>`
+        </dl><p>The demo is a workspace built from shared sources only. Its database triggers refuse any sign-in account, session, setup token, extra user or membership, so it has no sign-in; it is exempt from billing, quotas and the signup cap, and is not counted as a reader or in pending consent.</p>`
         : html`<p>No demo workspace exists. Create one with <code>pnpm lf demo init</code>, then turn it on under <a href="/settings/instance#demo">Settings → Instance → Demo edition</a>.</p>`}
       </section>
       <section class="section" id="health-queue" aria-labelledby="health-queue-heading"><h2 id="health-queue-heading">Queue</h2>

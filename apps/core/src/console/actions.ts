@@ -148,7 +148,7 @@ export async function assignAccountPlan(
       from app_user u
       join login_identity l on l.user_id = u.id
       join workspace w on w.id = u.workspace_id
-      where u.id::text = ${opts.targetUserId}
+      where u.id::text = ${opts.targetUserId} and not w.is_demo
       for update of w
     `.execute(trx)).rows[0];
     if (!row) return { ok: false, error: 'not-found' as const };
@@ -169,10 +169,11 @@ export async function assignWorkspacePlanCli(
   opts: { actorUserId?: string | null; note?: string | null } = {},
 ): Promise<{ workspace: string; plan: string }> {
   return db.transaction().execute(async trx => {
-    const row = (await sql<{ id: string; slug: string; plan: string }>`
-      select id, slug, plan from workspace where id::text = ${workspaceInput} or slug = ${workspaceInput} for update
+    const row = (await sql<{ id: string; slug: string; plan: string; is_demo: boolean }>`
+      select id, slug, plan, is_demo from workspace where id::text = ${workspaceInput} or slug = ${workspaceInput} for update
     `.execute(trx)).rows[0];
     if (!row) throw new Error(`workspace not found: ${workspaceInput}`);
+    if (row.is_demo) throw new Error('That is the demo workspace. It has no plan.');
     const owner = (await sql<{ user_id: string }>`
       select m.user_id from membership m join app_user u on u.id = m.user_id
       join login_identity l on l.user_id = u.id

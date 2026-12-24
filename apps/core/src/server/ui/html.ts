@@ -6,6 +6,8 @@ const requestPath = new AsyncLocalStorage<string>();
 const pageBanner = new AsyncLocalStorage<Html>();
 /** Run a request with the instance's search-indexing setting visible to page(). */
 export function withSearchIndexing<T>(allowed: boolean, fn: () => T): T { return searchIndexing.run(allowed, fn); }
+/** The effective indexing value for the current request; demo pages emit the robots meta at send time. */
+export function searchIndexingAllowed(): boolean { return searchIndexing.getStore() === true; }
 /** Run a request with its path visible to page(), so the navigation can mark the current page. */
 export function withRequestPath<T>(path: string, fn: () => T): T { return requestPath.run(path, fn); }
 /** Run a request with a banner rendered under the page title (used for admins who owe acceptance). */

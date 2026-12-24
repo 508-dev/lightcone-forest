@@ -15,15 +15,22 @@ import { createApp } from '../src/server/app.ts';
 import { readConfig } from '../src/config.ts';
 import { initDemoWorkspace } from '../src/demo/workspace.ts';
 import { saveDemoWorkspace, demoSettingsView, DEMO_WORKSPACE_SETTING } from '../src/instance/demo.ts';
-import { saveFeatures } from '../src/instance/features.ts';
+import { features, invalidateSearchIndexingCache, saveFeatures } from '../src/instance/features.ts';
 import { renderEdition } from '../src/edition/render.ts';
-import { resetDemoPageCache, demoRenderCount } from '../src/server/ui/demo.ts';
+import { resetDemoPageCache, demoRenderCount, demoPageCacheSize } from '../src/server/ui/demo.ts';
 import { runBillingMaintenance } from '../src/billing/maintenance.ts';
+import { setWorkspaceComp } from '../src/billing/actions.ts';
 import { billingRunCheck, initializeBilling, loadWorkspaceBilling } from '../src/billing/state.ts';
-import { checkFeedAllowed, checkManualBuildAllowed, checkModelBudget, createPlan, assignPlan, listPlans, workspaceQuota } from '../src/quotas.ts';
+import { checkFeedAllowed, checkManualBuildAllowed, checkModelBudget, createPlan, listPlans } from '../src/quotas.ts';
 import { buildEditionForWorkspace } from '../src/edition/build.ts';
 import { requestRun } from '../src/pipeline/runs.ts';
+import { tick } from '../src/schedule.ts';
 import { listAccounts, consentCounts, getAccount } from '../src/console/queries.ts';
+import { assignWorkspacePlanCli } from '../src/console/actions.ts';
+import { inviteUser } from '../src/login-auth.ts';
+import * as admin from '../src/admin.ts';
+import { deleteAccount } from '../src/account/delete.ts';
+import { issueFirstRunToken, createFirstAdmin } from '../src/first-run.ts';
 import { saveLegalSettings, loadLegalSettings } from '../src/legal/settings.ts';
 import { saveMailSettings } from '../src/mail/settings.ts';
 import { signUpAccount, SignupLimitError } from '../src/signup/accounts.ts';
@@ -37,6 +44,7 @@ let latest: { editionId: string; leadId: string; briefId: string; omittedId: str
 let past: { editionId: string; leadId: string; briefId: string; omittedId: string; period: string };
 
 const BASE = 'http://127.0.0.1:47801';
+const ROBOTS_META = '<meta name="robots" content="noindex, nofollow">';
 
 async function storeDemoEdition(db: Kysely<Database>, workspaceId: string, period: string) {
   const editionId = randomUUID();
@@ -103,19 +111,42 @@ after(async () => {
   if (t) await teardownTestDb(t);
 });
 
-test('with the demo off /demo is a 404 and sets no cookie', async () => {
+test('with the demo off /demo is a 404 with no body and sets no cookie', async () => {
   await sql`delete from instance_setting where key = ${DEMO_WORKSPACE_SETTING}`.execute(t.systemDb);
   for (const path of ['/demo', `/demo/${latest.period}`, `/demo/${latest.period}/left-out`]) {
     const response = await app.request(path);
     assert.equal(response.status, 404, path);
     assert.deepEqual(response.headers.getSetCookie(), [], path);
-    assert.match(await response.text(), /not available/i);
+    assert.equal(await response.text(), '', path);
   }
   // Setting a non-demo workspace is refused; the setting is not a way to publish a private workspace.
   const reader = await createWorkspaceUser(t.systemDb, 'Not a demo', 'reader');
   await assert.rejects(saveDemoWorkspace(t.systemDb, reader.workspaceId, null), /not a demo workspace/);
   assert.equal((await demoSettingsView(t.systemDb)).selected, '');
   await saveDemoWorkspace(t.systemDb, demo.workspace.id, null);
+});
+
+test('a direct instance_setting pointing at an ordinary workspace is refused on /demo and /demo/:day (read-side check)', async () => {
+  const ordinary = await createWorkspaceUser(t.systemDb, 'Ordinary workspace', 'ordinary-reader');
+  const edition = await storeDemoEdition(t.systemDb, ordinary.workspaceId, '2026-12-14');
+  try {
+    await sql`insert into instance_setting(key, value) values (${DEMO_WORKSPACE_SETTING}, ${JSON.stringify(ordinary.workspaceId)}::jsonb)
+      on conflict (key) do update set value = excluded.value`.execute(t.systemDb);
+    resetDemoPageCache();
+    for (const path of ['/demo', `/demo/${edition.period}`, `/demo/${edition.period}/left-out`]) {
+      const response = await app.request(path);
+      assert.equal(response.status, 404, path);
+      assert.equal(await response.text(), '', path);
+      assert.deepEqual(response.headers.getSetCookie(), [], path);
+    }
+    const body = await (await app.request('/demo')).text();
+    assert.ok(!body.includes(`Demo lead ${edition.period}`), 'ordinary edition content is never served');
+  } finally {
+    await sql`delete from instance_setting where key = ${DEMO_WORKSPACE_SETTING}`.execute(t.systemDb);
+    await sql`delete from edition where id = ${edition.editionId}`.execute(t.systemDb);
+    await saveDemoWorkspace(t.systemDb, demo.workspace.id, null);
+    resetDemoPageCache();
+  }
 });
 
 test('with the demo on, /demo, a past day, why and left out render without a session, cookies or forms', async () => {
@@ -240,6 +271,129 @@ test('demo pages are cached by edition and updated_at, revalidate with ETag and 
   resetDemoPageCache();
 });
 
+test('junk why values cause one render and the latest page stays cached', async () => {
+  resetDemoPageCache();
+  const first = await app.request('/demo');
+  assert.equal(first.status, 200);
+  const firstEtag = first.headers.get('etag');
+  await first.text();
+  assert.equal(demoRenderCount(), 1);
+  for (let i = 0; i < 50; i++) {
+    const response = await app.request(`/demo?why=junk-${i}-${'x'.repeat(40)}`);
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.ok(body.includes(`Demo lead ${latest.period}`));
+  }
+  assert.equal(demoRenderCount(), 1, 'junk why values did not trigger renders');
+  assert.equal(demoPageCacheSize(), 1, 'only the base edition page is cached');
+  const again = await app.request('/demo');
+  assert.equal(again.status, 200);
+  assert.equal(again.headers.get('etag'), firstEtag);
+  assert.equal(demoRenderCount(), 1, 'the latest page stayed cached');
+  // A real story id opens its entry from the cached base page, without rendering a variant.
+  const why = await app.request(`/demo?why=${latest.briefId}`);
+  const whyHtml = await why.text();
+  assert.ok(whyHtml.includes(`<details class="entry" id="why-${latest.briefId}" open>`));
+  assert.match(whyHtml, /<details class="why-group" open>/);
+  assert.equal(demoRenderCount(), 1);
+  // Junk on a past day is ignored in the same way and cannot evict the latest page.
+  for (let i = 0; i < 10; i++) await (await app.request(`/demo/${past.period}?why=other-junk-${i}`)).text();
+  assert.equal(demoRenderCount(), 2, 'one render for the past day, plus the cached latest page');
+  await (await app.request('/demo')).text();
+  assert.equal(demoRenderCount(), 2, 'the latest page is still a cache hit');
+});
+
+test('a cache hit reads only edition metadata and never loads edition.html or trace', async () => {
+  resetDemoPageCache();
+  const seen: string[] = [];
+  const realExecutor = t.systemDb.getExecutor();
+  const spyExecutor = new Proxy(realExecutor, {
+    get(target, prop, recv) {
+      if (prop === 'executeQuery') {
+        return (...args: unknown[]) => {
+          const query = args[0] as { sql?: string };
+          seen.push(query?.sql ?? '');
+          return (target.executeQuery as (...value: unknown[]) => unknown)(...args);
+        };
+      }
+      const value = Reflect.get(target, prop, recv);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const spyDb = new Proxy(t.systemDb, {
+    get(target, prop, recv) {
+      if (prop === 'getExecutor') return () => spyExecutor;
+      const value = Reflect.get(target, prop, recv);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) as typeof t.systemDb;
+  const spyApp = createApp({ config: { ...readConfig(), db: t.config, linkSecret: 'demo-test-secret' }, appDb: t.appDb, systemDb: spyDb }, {}, { jobsEnabled: false });
+  const first = await spyApp.request('/demo');
+  assert.equal(first.status, 200);
+  await first.text();
+  assert.ok(seen.some(text => /\bhtml\b/.test(text) && /\btrace\b/.test(text) && /\bedition\b/.test(text)),
+    'the cache miss loads the edition html and trace');
+  seen.length = 0;
+  const hit = await spyApp.request('/demo');
+  assert.equal(hit.status, 200);
+  await hit.text();
+  assert.ok(seen.length >= 1, 'the cache hit still finds the edition');
+  assert.ok(seen.some(text => /e\.id, e\.workspace_id, e\.period, e\.updated_at/.test(text)), 'the hit reads the metadata row');
+  assert.ok(seen.every(text => !/\bhtml\b|\btrace\b/.test(text)),
+    `a cached hit must not read edition html or trace: ${seen.join('\n')}`);
+  assert.equal(demoRenderCount(), 1);
+});
+
+test('the robots meta is emitted at send time and follows indexing on, off and a cold start', async () => {
+  const original = (await features(t.systemDb)).values.search_indexing;
+  let release: (value: boolean) => void = () => {};
+  try {
+    resetDemoPageCache();
+    const off = await app.request('/demo');
+    assert.equal(off.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.ok((await off.text()).includes(ROBOTS_META));
+    const renders = demoRenderCount();
+
+    await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: true }, demoOwnerId);
+    const on = await app.request('/demo');
+    assert.equal(on.headers.get('x-robots-tag'), null);
+    assert.ok(!(await on.text()).includes(ROBOTS_META), 'indexing on drops the cached page robots meta');
+    assert.equal(demoRenderCount(), renders, 'indexing on did not re-render the edition');
+
+    await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: false }, demoOwnerId);
+    const offAgain = await app.request('/demo');
+    assert.equal(offAgain.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.ok((await offAgain.text()).includes(ROBOTS_META), 'indexing off restores the cached page robots meta');
+    assert.equal(demoRenderCount(), renders, 'indexing off did not re-render the edition');
+
+    invalidateSearchIndexingCache();
+    resetDemoPageCache();
+    const gate = new Promise<boolean>(resolve => { release = resolve; });
+    const coldApp = createApp({ config: { ...readConfig(), db: t.config, linkSecret: 'demo-test-secret' }, appDb: t.appDb, systemDb: t.systemDb }, {}, { jobsEnabled: false }, {
+      expectsJobs: false,
+      searchIndexingLoader: () => gate,
+    });
+    const first = await coldApp.request('/demo');
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.ok((await first.text()).includes(ROBOTS_META), 'the first request after a cold start denies indexing');
+    assert.equal(demoRenderCount(), 1);
+    release(true);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const afterBoot = await coldApp.request('/demo');
+    assert.equal(afterBoot.headers.get('x-robots-tag'), null);
+    assert.ok(!(await afterBoot.text()).includes(ROBOTS_META), 'once indexing is warm the same cached page is indexable');
+    assert.equal(demoRenderCount(), 1, 'the indexing warm-up did not re-render the edition');
+  } finally {
+    release(true);
+    invalidateSearchIndexingCache();
+    try {
+      await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: original }, demoOwnerId);
+    } catch { /* ignore cleanup failure */ }
+    resetDemoPageCache();
+  }
+});
+
 test('data-layer refusals: personal source, social account, forwarding address and device cannot be added to the demo workspace', async () => {
   const ws = demo.workspace.id;
   await assert.rejects(sql`insert into source(kind, platform, key, scope, owner_workspace_id)
@@ -262,6 +416,52 @@ test('data-layer refusals: personal source, social account, forwarding address a
   await assert.rejects(sql`insert into newsletter_connection(id, workspace_id, user_id, source_id, settings, secret)
     values (gen_random_uuid(), ${ws}, ${demoOwnerId}, ${shared}, '{}'::jsonb, 'synthetic')`.execute(t.systemDb),
     /demo workspace cannot connect a mailbox/);
+  await assert.rejects(sql`insert into item(source_id, source_platform, source_item_id, type, title, owner_workspace_id)
+    values (${shared}, 'rss', 'demo-personal-item', 'article', 'Demo personal item', ${ws})`.execute(t.systemDb),
+    /demo workspace holds no personal items/);
+  // No sign-in, extra user or extra member can be attached; invites refuse politely.
+  await assert.rejects(withSystem(t.systemDb, db => inviteUser(db, demo.workspace.slug, 'invite-demo@example.test')),
+    /That is the demo workspace\. It has no sign-in\./);
+  await assert.rejects(admin.createUser(t.systemDb, demo.workspace.slug, 'second-demo-user'),
+    /That is the demo workspace\. It has no sign-in\./);
+  await assert.rejects(sql`insert into login_identity(user_id, email, normalized_email)
+    values (${demoOwnerId}, 'demo-owner@example.test', 'demo-owner@example.test')`.execute(t.systemDb),
+    /demo workspace has no sign-in/);
+  await assert.rejects(sql`insert into app_user(workspace_id, handle) values (${ws}, 'second-demo-user')`.execute(t.systemDb),
+    /demo workspace has only its demo owner/);
+  await assert.rejects(sql`insert into membership(workspace_id, user_id, role) values (${ws}, ${other.userId}, 'member')`.execute(t.systemDb),
+    /demo workspace has only its demo owner/);
+  await assert.rejects(sql`insert into user_session(user_id, workspace_id, token_hash, csrf_secret)
+    values (${demoOwnerId}, ${ws}, ${'c'.repeat(64)}, 'csrf')`.execute(t.systemDb), /demo workspace has no sign-in/);
+  await assert.rejects(sql`insert into setup_token(user_id, token_hash, purpose)
+    values (${demoOwnerId}, ${'d'.repeat(64)}, 'setup')`.execute(t.systemDb), /demo workspace has no sign-in/);
+  await assert.rejects(sql`insert into preference_event(workspace_id, user_id, kind, theme_text)
+    values (${ws}, ${demoOwnerId}, 'like_theme', 'ferries')`.execute(t.systemDb), /reader feedback or taste/);
+  await assert.rejects(sql`insert into interest(workspace_id, user_id, text, direction, weight, origin, status)
+    values (${ws}, ${demoOwnerId}, 'ferries', 'more', 1, 'manual', 'accepted')`.execute(t.systemDb), /reader interests/);
+  await assert.rejects(sql`insert into interest_proposal(workspace_id, user_id, text, direction, weight, kind, support, centroid, prompt_version)
+    values (${ws}, ${demoOwnerId}, 'ferries', 'more', 1, 'new', '{}'::jsonb, array[0.1, 0.2]::real[], 'v1')`.execute(t.systemDb), /reader interests/);
+  await assert.rejects(sql`insert into interest_job(workspace_id, user_id) values (${ws}, ${demoOwnerId})`.execute(t.systemDb), /reader interests/);
+  await assert.rejects(sql`insert into text_mute(workspace_id, text) values (${ws}, 'ferries')`.execute(t.systemDb), /reader mutes/);
+  await assert.rejects(sql`update workspace set is_demo = false where id = ${ws}`.execute(t.systemDb), /is_demo cannot be changed/);
+});
+
+test('account deletion leaves the demo workspace and its owner intact', async () => {
+  const outcome = await deleteAccount(t.systemDb, demoOwnerId);
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.deletedWorkspaces, 0);
+  assert.equal(outcome.leftWorkspaces, 1);
+  assert.equal((await sql`select 1 from workspace where id = ${demo.workspace.id}`.execute(t.systemDb)).rows.length, 1);
+  assert.equal((await sql`select 1 from app_user where id = ${demoOwnerId}`.execute(t.systemDb)).rows.length, 1);
+  assert.equal((await sql`select 1 from membership where workspace_id = ${demo.workspace.id} and user_id = ${demoOwnerId}`.execute(t.systemDb)).rows.length, 1);
+});
+
+test('console comp and workspace-id plan actions refuse the demo workspace', async () => {
+  const comp = await setWorkspaceComp(t.systemDb, demo.workspace.id, true, {});
+  assert.equal(comp.ok, false);
+  assert.equal(comp.error, 'demo');
+  assert.equal((await sql`select 1 from workspace_billing where workspace_id = ${demo.workspace.id}`.execute(t.systemDb)).rows.length, 0);
+  await assert.rejects(assignWorkspacePlanCli(t.systemDb, demo.workspace.slug, 'default'), /demo workspace/);
 });
 
 test('billing lapse never pauses or deletes the demo workspace; billing never blocks its runs', async () => {
@@ -285,10 +485,18 @@ test('billing lapse never pauses or deletes the demo workspace; billing never bl
     await initializeBilling(t.systemDb, demo.workspace.id, now);
     const result = await runBillingMaintenance(t.systemDb, now, process.env);
     assert.equal(result.deletions, 0);
+    assert.equal(result.otherErrors, 0, 'maintenance had no errors touching the demo');
+    assert.equal(result.paused, 0);
+    assert.equal(result.lapsedStarted, 0);
     assert.equal((await sql`select 1 from workspace where id = ${demo.workspace.id}`.execute(t.systemDb)).rows.length, 1, 'demo workspace still exists');
-    const row = (await sql<{ deletion_warned_at: Date | null; paused_at: Date | null }>`select deletion_warned_at, paused_at from workspace_billing
+    const row = (await sql<{ deletion_warned_at: Date | null; paused_at: Date | null; grace_notified_at: Date | null }>`
+      select deletion_warned_at, paused_at, grace_notified_at from workspace_billing
       where workspace_id = ${demo.workspace.id}`.execute(t.systemDb)).rows[0]!;
     assert.ok(row.deletion_warned_at && row.paused_at, 'the stale lapse row was not touched by maintenance');
+    assert.equal(row.grace_notified_at, null, 'the stale lapse row was not advanced by maintenance');
+    const attempts = Number((await sql<{ n: number }>`select count(*)::int as n from error_event
+      where place = 'billing:deletion'`.execute(t.systemDb)).rows[0]!.n);
+    assert.equal(attempts, 0, 'billing maintenance never attempted to delete the demo');
   } finally {
     await sql`delete from workspace_billing where workspace_id = ${demo.workspace.id}`.execute(t.systemDb);
     await sql`delete from instance_setting where key = 'feature.billing'`.execute(t.systemDb);
@@ -304,7 +512,7 @@ test('quotas never refuse the demo workspace build', async () => {
       on conflict (key) do update set value = excluded.value`.execute(t.systemDb);
     const planName = 'demo-zero-plan';
     await createPlan(t.systemDb, planName, { active_feeds: 0, new_feeds_per_day: 0, social_accounts: 0, newsletters_per_day: 0, captures_per_day: 0, model_tokens_per_day: 0, manual_builds_per_day: 0 });
-    await assignPlan(t.systemDb, demo.workspace.id, planName);
+    await sql`update workspace set plan = ${planName} where id = ${demo.workspace.id}`.execute(t.systemDb);
     await checkFeedAllowed(t.systemDb, demo.workspace.id);
     await checkManualBuildAllowed(t.systemDb, demo.workspace.id);
     await checkModelBudget(t.systemDb, demo.workspace.id, 100000, { quotasOn: true });
@@ -353,15 +561,10 @@ test('the console and signup cap leave the demo out, and the console shows it as
   const readerEmail = 'console-reader@example.test';
   await sql`insert into login_identity(user_id, email, normalized_email, password_hash, password_changed_at)
     values (${reader.userId}, ${readerEmail}, ${readerEmail}, 'scrypt$17$8$1$00$00', now())`.execute(t.systemDb);
-  // Even if a login row were attached to the demo workspace's user, the demo is not a reader.
-  const demoEmail = 'demo-not-a-reader@example.test';
-  await sql`insert into login_identity(user_id, email, normalized_email, password_hash, password_changed_at, self_registered)
-    values (${demoOwnerId}, ${demoEmail}, ${demoEmail}, 'scrypt$17$8$1$00$00', now(), true)`.execute(t.systemDb);
   try {
     const list = await listAccounts(t.systemDb, { limit: 100 });
-    assert.equal(list.rows.some(row => row.email === demoEmail), false, 'demo is not an account row');
     assert.ok(list.rows.some(row => row.email === readerEmail));
-    assert.equal((await getAccount(t.systemDb, demoOwnerId)), null);
+    assert.equal((await getAccount(t.systemDb, demoOwnerId)), null, 'the demo owner is not an account');
     await saveLegalSettings(t.systemDb, {
       termsVersion: '2027-01-15', termsUrl: 'https://legal.example.test/terms',
       privacyVersion: '2027-01-15', privacyUrl: 'https://legal.example.test/privacy',
@@ -370,7 +573,7 @@ test('the console and signup cap leave the demo out, and the console shows it as
     assert.equal(consents.total, 1, 'only the real reader is counted, not the demo user');
     assert.equal(consents.pending, 1);
 
-    // The signup cap (set to 1) ignores the demo's self-registered login row.
+    // The signup cap (set to 1) counts real self-registered accounts only.
     await sql`delete from instance_setting where key = 'legal'`.execute(t.systemDb);
     await saveMailSettings(t.systemDb, {
       host: '127.0.0.1', port: '2525', security: 'none', username: '', password: '',
@@ -397,13 +600,12 @@ test('the console and signup cap leave the demo out, and the console shows it as
     assert.match(overview, /Demo edition/);
     assert.match(overview, /Off|On at \/demo/);
     assert.match(overview, /Demo edition \(<code>demo<\/code>\)|Demo — Demo edition/);
-    assert.ok(!overview.includes(demoEmail));
     const accounts = await browser.get('/admin/accounts?q=demo-not-a-reader');
     assert.match(accounts, /No accounts match that search/);
     await browser.get('/settings/instance');
   } finally {
     await sql`delete from instance_setting where key = 'signup.global_hourly_limit'`.execute(t.systemDb);
-    await sql`delete from login_identity where user_id in (${demoOwnerId}, ${reader.userId})`.execute(t.systemDb);
+    await sql`delete from login_identity where user_id = ${reader.userId}`.execute(t.systemDb);
     await sql`delete from instance_setting where key = 'legal'`.execute(t.systemDb);
   }
 });
@@ -449,7 +651,78 @@ test('lf demo init is idempotent, uses shared sources only, and needs a non-logi
     // Unknown pack / flags fail cleanly.
     await assert.rejects(run('init', '--pack', 'not-a-pack'), /Unknown starter pack/);
     await assert.rejects(run('init', '--bogus', 'x'), /Unknown option/);
+    // The CLI invite into the demo refuses politely.
+    await assert.rejects(
+      promisify(execFile)(process.execPath, [cli, 'users', 'invite', '--workspace', first.workspace.slug, '--email', 'demo-cli@example.test'], { env }),
+      error => /That is the demo workspace\. It has no sign-in\./.test(String((error as { stderr?: string }).stderr ?? '')),
+    );
   } finally {
+    await teardownTestDb(scratch);
+  }
+});
+
+test('demo init and ordinary workspace creation pick free slugs in both orders', { timeout: 60000 }, async () => {
+  const scratch1 = await setupTestDb();
+  try {
+    const ordinary = await admin.createWorkspace(scratch1.systemDb, 'Demo');
+    assert.equal(ordinary.slug, 'demo');
+    const d = await initDemoWorkspace(scratch1.systemDb, { pack: 'tech-news' });
+    assert.equal(d.created, true);
+    assert.equal(d.workspace.slug, 'demo-2');
+    assert.notEqual(d.workspace.id, ordinary.id);
+  } finally {
+    await teardownTestDb(scratch1);
+  }
+  const scratch2 = await setupTestDb();
+  try {
+    const d = await initDemoWorkspace(scratch2.systemDb, { pack: 'tech-news' });
+    assert.equal(d.workspace.slug, 'demo');
+    const ordinary = await admin.createWorkspace(scratch2.systemDb, 'Demo');
+    assert.equal(ordinary.slug, 'demo-2');
+    assert.notEqual(ordinary.id, d.workspace.id);
+    const token = (await issueFirstRunToken(scratch2.systemDb))!;
+    const created = await createFirstAdmin(scratch2.systemDb, token, {
+      workspace: 'Demo', email: 'first-demo-name@example.test', password: 'a synthetic first-run password', timezone: 'UTC',
+    });
+    assert.ok(created && typeof created === 'object' && 'token' in created, 'first-run admin created');
+    const firstRun = (await sql<{ slug: string }>`select w.slug from workspace w join app_user u on u.workspace_id = w.id
+      join login_identity l on l.user_id = u.id where l.normalized_email = 'first-demo-name@example.test'`.execute(scratch2.systemDb)).rows[0]!;
+    assert.equal(firstRun.slug, 'demo-3');
+  } finally {
+    await teardownTestDb(scratch2);
+  }
+});
+
+test('the scheduler queues the demo daily run with billing on and zero-limit quotas', { timeout: 60000 }, async () => {
+  const scratch = await setupTestDb();
+  const keys = ['LF_STRIPE_SECRET_KEY', 'LF_STRIPE_WEBHOOK_SECRET', 'LF_STRIPE_API_BASE', 'LF_BILLING', 'LF_QUOTAS'];
+  const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  try {
+    const initialized = await initDemoWorkspace(scratch.systemDb, { pack: 'tech-news', now: new Date('2026-12-20T00:00:00.000Z') });
+    const planName = 'demo-zero-plan-tick';
+    await createPlan(scratch.systemDb, planName, {
+      active_feeds: 0, new_feeds_per_day: 0, social_accounts: 0, newsletters_per_day: 0, captures_per_day: 0, model_tokens_per_day: 0, manual_builds_per_day: 0,
+    });
+    await sql`update workspace set plan = ${planName} where id = ${initialized.workspace.id}`.execute(scratch.systemDb);
+    await sql`insert into instance_setting(key, value) values ('feature.billing', 'true'::jsonb), ('feature.quotas', 'true'::jsonb)
+      on conflict (key) do update set value = excluded.value`.execute(scratch.systemDb);
+    process.env.LF_STRIPE_SECRET_KEY = 'fake-demo-scheduler-stripe-key';
+    process.env.LF_STRIPE_WEBHOOK_SECRET = 'fake-demo-scheduler-webhook-secret';
+    process.env.LF_STRIPE_API_BASE = 'http://127.0.0.1:47819';
+    delete process.env.LF_BILLING;
+    delete process.env.LF_QUOTAS;
+    const outcomes = await tick(scratch.systemDb, new Date('2026-12-20T06:00:00.000Z'));
+    const queued = outcomes.find(outcome => outcome.workspaceId === initialized.workspace.id && outcome.outcome === 'queued');
+    assert.ok(queued, JSON.stringify(outcomes));
+    assert.ok(queued.runId);
+    const run = (await sql<{ origin: string; day: string; status: string }>`select origin, day, status from pipeline_run
+      where id = ${queued.runId}`.execute(scratch.systemDb)).rows[0]!;
+    assert.deepEqual(run, { origin: 'schedule', day: '2026-12-19', status: 'queued' });
+    assert.equal((await billingRunCheck(scratch.systemDb, initialized.workspace.id)).blocked, false);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
     await teardownTestDb(scratch);
   }
 });

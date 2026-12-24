@@ -469,8 +469,11 @@ export async function assignPlan(db: Kysely<Database>, workspaceId: string, plan
   const plan = validatePlanName(planName);
   const exists = (await sql`select name from quota_plan where name = ${plan}`.execute(db)).rows[0];
   if (!exists) throw new Error(`Plan not found: ${plan}`);
+  const workspace = (await sql<{ id: string; slug: string; is_demo: boolean }>`select id, slug, is_demo from workspace
+    where id::text = ${workspaceId} or slug = ${workspaceId}`.execute(db)).rows[0];
+  if (!workspace) throw new Error(`workspace not found: ${workspaceId}`);
+  if (workspace.is_demo) throw new Error('That is the demo workspace. It has no plan.');
   const row = (await sql<{ slug: string; plan: string }>`update workspace set plan = ${plan}, updated_at = now()
-    where id::text = ${workspaceId} or slug = ${workspaceId} returning slug, plan`.execute(db)).rows[0];
-  if (!row) throw new Error(`workspace not found: ${workspaceId}`);
+    where id = ${workspace.id} returning slug, plan`.execute(db)).rows[0]!;
   return { workspace: row.slug, plan: row.plan };
 }

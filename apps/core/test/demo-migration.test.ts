@@ -73,7 +73,29 @@ test('0046 migrates a database with rows and installs the demo data-layer refusa
     // A marked demo workspace refuses every personal path, even for the system/superuser connection.
     const demo = (await scratch.query(`insert into lf.workspace(name,slug,is_demo) values ('Demo edition','demo',true) returning id`)).rows[0].id as string;
     const demoUser = (await scratch.query(`insert into lf.app_user(workspace_id,handle) values ($1,'demo') returning id`, [demo])).rows[0].id as string;
+    await scratch.query(`insert into lf.membership(workspace_id,user_id,role) values ($1,$2,'owner')`, [demo, demoUser]);
     await assert.rejects(scratch.query(`insert into lf.workspace(name,slug,is_demo) values ('Second demo','demo-2',true)`), /workspace_one_demo_idx|duplicate key/);
+    await assert.rejects(scratch.query(`update lf.workspace set is_demo = false where id = $1`, [demo]), /is_demo cannot be changed/);
+    await assert.rejects(scratch.query(`update lf.workspace set is_demo = true where id = $1`, [ws]), /is_demo cannot be changed/);
+    // No sign-in, extra user or extra member may be attached to the demo.
+    await assert.rejects(scratch.query(`insert into lf.app_user(workspace_id,handle) values ($1,'second')`, [demo]),
+      /demo workspace has only its demo owner/);
+    await assert.rejects(scratch.query(`insert into lf.membership(workspace_id,user_id,role) values ($1,$2,'member')`, [demo, user]),
+      /demo workspace has only its demo owner/);
+    await assert.rejects(scratch.query(`insert into lf.login_identity(user_id,email,normalized_email)
+      values ($1,'demo-owner@example.test','demo-owner@example.test')`, [demoUser]), /demo workspace has no sign-in/);
+    await assert.rejects(scratch.query(`insert into lf.user_session(user_id,workspace_id,token_hash,csrf_secret)
+      values ($1,$2,$3,'csrf')`, [demoUser, demo, 'a'.repeat(64)]), /demo workspace has no sign-in/);
+    await assert.rejects(scratch.query(`insert into lf.setup_token(user_id,token_hash,purpose)
+      values ($1,$2,'setup')`, [demoUser, 'b'.repeat(64)]), /demo workspace has no sign-in/);
+    await assert.rejects(scratch.query(`insert into lf.preference_event(workspace_id,user_id,kind,theme_text)
+      values ($1,$2,'like_theme','ferries')`, [demo, demoUser]), /reader feedback or taste/);
+    await assert.rejects(scratch.query(`insert into lf.interest(workspace_id,user_id,text,direction,weight,origin,status)
+      values ($1,$2,'ferries','more',1,'manual','accepted')`, [demo, demoUser]), /reader interests/);
+    await assert.rejects(scratch.query(`insert into lf.interest_proposal(workspace_id,user_id,text,direction,weight,kind,support,centroid,prompt_version)
+      values ($1,$2,'ferries','more',1,'new','{}'::jsonb,array[0.1,0.2]::real[],'v1')`, [demo, demoUser]), /reader interests/);
+    await assert.rejects(scratch.query(`insert into lf.interest_job(workspace_id,user_id) values ($1,$2)`, [demo, demoUser]), /reader interests/);
+    await assert.rejects(scratch.query(`insert into lf.text_mute(workspace_id,text) values ($1,'ferries')`, [demo]), /reader mutes/);
     await assert.rejects(scratch.query(`insert into lf.source(kind,platform,key,scope,owner_workspace_id)
       values ('rss','rss','demo-personal','personal',$1)`, [demo]), /demo workspace allows shared sources only/);
     await assert.rejects(scratch.query(`insert into lf.source(kind,platform,key,scope,owner_workspace_id)

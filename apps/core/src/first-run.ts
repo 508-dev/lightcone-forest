@@ -11,7 +11,7 @@ import { sql, type Kysely } from 'kysely';
 import type { Database } from './db/types.ts';
 import { hashToken } from './tokens.ts';
 import { hashPassword, normalizeEmail, passwordError } from './passwords.ts';
-import { slugify } from './admin.ts';
+import { freeWorkspaceSlug } from './admin.ts';
 import { validateSetting } from './edition/settings.ts';
 import { canonicalTimezone } from './edition/window.ts';
 import { newSession, type NewSession } from './login-auth.ts';
@@ -109,9 +109,9 @@ export async function createFirstAdmin(db: Kysely<Database>, token: string, inpu
     }
     const name = input.workspace.trim();
     const timezone = canonicalTimezone(input.timezone.trim()) ?? input.timezone.trim();
-    if ((await sql`select 1 from workspace where slug = ${slugify(name)}`.execute(trx)).rows.length)
-      return { workspace: 'A workspace with this name already exists. Choose another name.' };
-    const ws = (await sql<{ id: string }>`insert into workspace (name, slug) values (${name}, ${slugify(name)}) returning id`.execute(trx)).rows[0]!;
+    await sql`select pg_advisory_xact_lock(5151, 34)`.execute(trx);
+    const slug = await freeWorkspaceSlug(trx, name);
+    const ws = (await sql<{ id: string }>`insert into workspace (name, slug) values (${name}, ${slug}) returning id`.execute(trx)).rows[0]!;
     const user = (await sql<{ id: string }>`insert into app_user (workspace_id, handle, is_admin)
       values (${ws.id}, ${`reader-${randomUUID()}`}, true) returning id`.execute(trx)).rows[0]!;
     await sql`insert into membership (workspace_id, user_id, role) values (${ws.id}, ${user.id}, 'owner')`.execute(trx);

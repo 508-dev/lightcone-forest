@@ -1,12 +1,13 @@
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
+import { freeWorkspaceSlug } from '../admin.ts';
 import { canonicalTimezone } from '../edition/window.ts';
 import { getSetting, setSetting } from '../edition/settings.ts';
 import { addPack } from '../packs/actions.ts';
 import { PACKS, packById, type Pack } from '../packs/schema.ts';
 import { DEFAULT_TIME, latestPastSlot } from '../schedule.ts';
 
-/** The fixed slug and handle of the one demo workspace per instance. */
+/** The preferred slug (then demo-2, demo-3, …) and fixed owner handle of the demo workspace. */
 export const DEMO_WORKSPACE_SLUG = 'demo';
 export const DEMO_OWNER_HANDLE = 'demo';
 export const DEMO_DEFAULT_PACK = 'tech-news';
@@ -58,10 +59,10 @@ export async function initDemoWorkspace(db: Kysely<Database>, options: DemoInitO
     `.execute(trx)).rows[0];
     let created = false;
     if (!existing) {
-      const clash = (await sql<{ id: string; is_demo: boolean }>`select id, is_demo from workspace where slug = ${DEMO_WORKSPACE_SLUG}`.execute(trx)).rows[0];
-      if (clash) throw new Error(`A workspace already uses the slug "${DEMO_WORKSPACE_SLUG}" but is not the demo workspace. Rename it first.`);
+      await sql`select pg_advisory_xact_lock(5151, 34)`.execute(trx);
+      const slug = await freeWorkspaceSlug(trx, DEMO_WORKSPACE_SLUG);
       existing = (await sql<{ id: string; name: string; slug: string; is_demo: boolean }>`
-        insert into workspace(name, slug, is_demo) values ('Demo edition', ${DEMO_WORKSPACE_SLUG}, true)
+        insert into workspace(name, slug, is_demo) values ('Demo edition', ${slug}, true)
         returning id, name, slug, is_demo
       `.execute(trx)).rows[0]!;
       created = true;

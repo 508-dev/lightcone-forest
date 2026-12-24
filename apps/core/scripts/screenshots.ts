@@ -316,23 +316,88 @@ async function seedEdgeEditions(systemDb: Kysely<Database>, today: string): Prom
   ] });
 }
 
-/** The public demo workspace for /demo states: shared sources from lf demo init, with the reader's fictional editions copied in. */
-async function seedPublicDemo(systemDb: Kysely<Database>): Promise<void> {
-  const demo = await initDemoWorkspace(systemDb, { pack: 'tech-news' });
-  const reader = (await sql<{ workspace_id: string }>`select u.workspace_id from app_user u join workspace w on w.id = u.workspace_id
-    where w.slug = ${DEMO_ACCOUNTS.reader.slug} limit 1`.execute(systemDb)).rows[0];
-  if (!reader) return;
-  const rows = (await sql<{ kind: string; period: string; title: string | null; html: string | null; trace: unknown; data: unknown; created_at: Date; updated_at: Date }>`
-    select kind, period, title, html, trace, data, created_at, updated_at from edition
-    where workspace_id = ${reader.workspace_id} order by period desc limit 7
-  `.execute(systemDb)).rows;
-  for (const row of rows) {
-    await sql`insert into edition(workspace_id, kind, period, title, html, trace, data, created_at, updated_at)
-      values (${demo.workspace.id}, ${row.kind}, ${row.period}, ${row.title}, ${row.html}, ${JSON.stringify(row.trace)}::jsonb,
-        ${row.data == null ? null : JSON.stringify(row.data)}::jsonb, ${row.created_at}, ${row.updated_at})
-      on conflict (workspace_id, kind, period) do nothing`.execute(systemDb);
+/**
+ * The public demo workspace for /demo states: shared sources from lf demo init, with synthetic
+ * editions shaped like a real demo day (one Hacker News lead plus briefs from the tech-news pack,
+ * and no social, newsletter or Reddit content).
+ */
+async function seedPublicDemo(systemDb: Kysely<Database>, today: string): Promise<void> {
+  const demo = await initDemoWorkspace(systemDb, { pack: 'tech-news', now: new Date(`${today}T06:00:00.000Z`) });
+  await sql`delete from edition where workspace_id = ${demo.workspace.id}`.execute(systemDb);
+  const base = 'https://demo.example.test';
+  const briefsData = [
+    { source: 'Ars Technica', domain: 'arstechnica.com', title: 'A practical test of sodium-ion storage at a municipal substation', oneLine: 'What a month of winter peak shaving revealed about cost and cycle life.' },
+    { source: 'The Verge', domain: 'theverge.com', title: 'The right-to-repair tool library that lends torque drivers and wiring diagrams', oneLine: 'Librarians and volunteers explain how they track tools and teach appliance fixes.' },
+    { source: 'The Register', domain: 'theregister.com', title: 'A small open-source project turns old laptops into offline reference kiosks', oneLine: 'Cached manuals, local maps and a one-button recovery image.' },
+  ];
+  for (const offset of [4, 3, 2, 1, 0]) {
+    const period = addDays(today, -offset);
+    const editionId = demoUuid('edition', `public-demo:${period}`);
+    const leadId = demoUuid('story', `public-demo:lead:${period}`);
+    const briefIds = briefsData.map((_, i) => demoUuid('story', `public-demo:brief:${i}:${period}`));
+    const omittedIds = [demoUuid('story', `public-demo:not-ready:${period}`), demoUuid('story', `public-demo:didnt-fit:${period}`)];
+    const lead = {
+      itemId: leadId, anchor: `story-${leadId}`, section: 'Hacker News', rank: 1, isHn: true,
+      title: `Ferry operators publish an open timetable and charging schedule`,
+      url: 'https://harbor-ledger.example/2026/12/ferry-timetable',
+      domain: 'harbor-ledger.example', points: 286, comments: 114,
+      discussionUrl: 'https://news.ycombinator.com/item?id=1',
+      summary: 'A regional transit board published its winter ferry schedules as open data, including charging windows for two electric vessels. The feed is small enough to read on a phone and comes with a plain-language changelog.',
+      keyPoints: ['The package is a handful of CSV files and a JSON schema.', 'Two vessels have published shore-power windows.', 'Operators say the format is meant to be reused by neighbouring routes.'],
+      narrative: 'Commenters liked the small, boring format and asked for the same treatment for the bus network. A harbour engineer corrected one assumption about overnight charging capacity.',
+      quotes: [{ author: 'tidechart', text: 'The changelog is the part every other agency leaves out.', commentId: 'c1' }],
+      likeHref: `${base}/f/lead-like-${period}`, lessHref: `${base}/f/lead-less-${period}`,
+      themeLinks: [{ theme: 'Ferries', likeHref: `${base}/f/theme-more-${period}`, lessHref: `${base}/f/theme-less-${period}` }],
+      archived: false,
+    };
+    const briefs = briefsData.map((brief, i) => ({
+      itemId: briefIds[i]!, anchor: `story-${briefIds[i]}`, title: brief.title, url: `${base}/article/${briefIds[i]}`,
+      domain: brief.domain, sourceTitle: brief.source, isHn: false, points: 0, oneLine: brief.oneLine,
+      likeHref: `${base}/f/brief-like-${i}-${period}`, lessHref: `${base}/f/brief-less-${i}-${period}`,
+    }));
+    const html = renderEdition({
+      day: period, leads: [lead], sections: [{ name: 'Technology', isHn: false, omittedCount: 2, briefs }], briefs: [],
+      omittedCount: 2, models: [DEMO_CHAT_MODEL, DEMO_EMBEDDING_MODEL], style: 'editorial', showThemeLinks: true,
+      storyCount: 1 + briefs.length, minutes: 3,
+      leftOut: { count: 2, href: `${base}/editions/${editionId}/left-out`, tally: { lowered: 0, notReady: 1, grouped: 0, didntFit: 1, held: 0 } },
+    });
+    const storyFeature = (score: number, percentile: number) => ({
+      engagement: score, sectionPercentile: percentile, coverage: 0, social: 0, storySimilarity: 0, themeSimilarity: 0,
+    });
+    const trace = {
+      weights: { engagement: 1, storySimilarity: 1, themeSimilarity: 1 }, sectionWeights: { 'Hacker News': 1, Technology: 1 },
+      coverageWeight: 0.15, socialWeight: 0.1, wordBudget: 3000, wordCount: 320, minutes: 3, leftOutCount: 2, social: null,
+      grouping: { settings: {}, stats: { items: 6, atoms: 6, vectors: 0, centred: false, groups: 6, grouped: 0, ms: 1, pairs: {} }, errors: [], questions: [] },
+      sectionOrder: ['Hacker News', 'Technology'],
+      stories: [
+        { itemId: leadId, title: lead.title, section: 'Hacker News', decision: 'lead', score: 0.82, reasons: ['ranked well'],
+          features: storyFeature(0.82, 1), preferences: {}, coverage: 1, group: null, social: null },
+        ...briefs.map((brief, i) => ({
+          itemId: brief.itemId, title: brief.title, section: 'Technology', decision: 'brief', score: 0.55 - i * 0.05, reasons: [],
+          features: storyFeature(0.55 - i * 0.05, 1 - i * 0.15), preferences: {}, coverage: 1, group: null, social: null,
+        })),
+        { itemId: omittedIds[0], title: 'A small-town bus network tries on-demand booking', section: 'Technology', decision: 'omitted', score: 0.35,
+          reasons: [], features: storyFeature(0.35, 0.45), preferences: {}, coverage: 1, group: null,
+          leftOut: { reason: 'not_ready', text: 'failed', summary: 'pending', rank: 2, score: 0.35, cut: 0.5 },
+          url: `${base}/article/${omittedIds[0]}` },
+        { itemId: omittedIds[1], title: 'Why a regional archive moved its catalogue to plain text', section: 'Technology', decision: 'omitted', score: 0.22,
+          reasons: [], features: storyFeature(0.22, 0.2), preferences: {}, coverage: 1, group: null,
+          leftOut: { reason: 'didnt_fit', rank: 3, score: 0.22, cut: 0.5 },
+          url: `${base}/article/${omittedIds[1]}` },
+      ],
+    };
+    const builtAt = `${period}T06:00:00.000Z`;
+    await sql`insert into edition(workspace_id, kind, period, title, html, trace, created_at, updated_at)
+      values (${demo.workspace.id}, 'daily', ${period}, ${`Daily edition — ${period}`}, ${html}, ${JSON.stringify(trace)}::jsonb,
+        ${builtAt}::timestamptz, ${builtAt}::timestamptz)`.execute(systemDb);
   }
   await saveDemoWorkspace(systemDb, demo.workspace.id, null);
+  // The public setting is on for the capture; keep its history row out of the deterministic
+  // instance-settings screenshot (it would carry the workspace's random id and a wall-clock time).
+  await sql`delete from instance_setting_change where key = 'demo.workspace_id'`.execute(systemDb);
+  const createdAt = `${today}T05:00:00.000Z`;
+  await sql`update workspace set created_at = ${createdAt}::timestamptz, updated_at = ${createdAt}::timestamptz
+    where id = ${demo.workspace.id}`.execute(systemDb);
 }
 
 /** Forwarding addresses for the demo: `reader` with two received messages (one a Gmail confirmation), `running` with none. */
@@ -913,7 +978,7 @@ async function main(): Promise<void> {
       // Give every workspace without a billing row its deterministic fallback at the fixed demo date
       // before the capture passes start, so no page races the lazy fallback.
       await ensureBillingStarted(systemDb, demoNow());
-      await seedPublicDemo(systemDb);
+      await seedPublicDemo(systemDb, today);
       await seedForwarding(systemDb, today);
       await seedEditionMail(systemDb, today);
       await seedEdgeEditions(systemDb, today);
