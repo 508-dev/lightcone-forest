@@ -157,6 +157,8 @@ nav.inside ul ul { display: flex; list-style: none; flex-wrap: wrap; gap: 0 var(
 .story__foot .votes .vote { min-block-size: var(--target-min); }
 @media (max-width: 40em), (pointer: coarse) { .story__foot .vote, .story__foot summary { min-block-size: var(--target); } }
 .story__foot > details { display: block; }
+.story__foot > details[open] { flex: 1 0 100%; order: 3; }
+.story__foot .vote-explain[open] { order: 0; }
 .story__foot summary { display: inline-flex; align-items: center; min-block-size: var(--target-min); font-size: var(--fs-meta); color: var(--ink-2); font-weight: 500; }
 .story__foot summary:hover { color: var(--accent); }
 .story__foot summary .count { color: var(--muted); margin-inline-start: 0.35em; }
@@ -325,6 +327,37 @@ main > .tally { margin-block: var(--s-4) var(--s-7); }
 .left-out__section .out:last-child { border-block-end: 0; }
 .back { margin-block-start: var(--s-7); }
 #muted-topics-left-out { margin-block-start: var(--s-8); }
+
+/* ── The public demo: banner, day links and read-only feedback notes ───── */
+.demo-banner { margin-block: var(--s-4) var(--s-5); }
+.demo-banner > p { max-inline-size: 46rem; }
+.demo-days { margin-block: 0 var(--s-5); padding-block: var(--s-3); border-block: 1px solid var(--hairline); }
+.demo-days > .label { display: block; margin-block-end: var(--s-1); }
+.demo-days ul { display: flex; flex-wrap: wrap; gap: 0 var(--s-4); }
+.demo-days a { display: inline-flex; align-items: center; min-block-size: var(--target-min); }
+.demo-days a[aria-current="page"] { color: var(--accent); font-weight: 650; text-decoration: none; }
+@media (max-width: 40em), (pointer: coarse) { .demo-days a { min-block-size: var(--target); } }
+.vote-explain { display: inline-block; vertical-align: middle; }
+.vote-explain > summary { list-style: none; }
+.vote-explain > summary::-webkit-details-marker { display: none; }
+.vote-explain > summary::before,
+.vote-explain > summary.vote::before,
+.vote-explain[open] > summary::before {
+  display: inline-block; inline-size: auto; block-size: auto; margin: 0;
+  border: 0; transform: none;
+}
+.vote-explain[open] { display: block; flex-basis: 100%; }
+.vote-explain__note {
+  margin-block-start: var(--s-2); padding: var(--s-3); max-inline-size: 34rem;
+  color: var(--ink-2); background: var(--paper-2); border-inline-start: 3px solid var(--rule);
+  border-radius: var(--radius); font-size: var(--fs-meta); line-height: var(--lh-meta);
+}
+.votes > .vote-explain[open] { inline-size: 100%; }
+.brief__acts .vote-explain { vertical-align: middle; }
+.story__foot .votes .vote-explain__note { margin-inline-start: var(--s-3); margin-block-end: var(--s-2); }
+.out__votes .vote-explain { margin-block: var(--s-1); }
+.out__votes .vote-explain__note { margin-inline-start: var(--s-3); }
+@media (min-width: 56em) { .out__votes .vote-explain__note { margin-inline-start: 0; } }
 
 /* ── The page's edge links, and the build notes ───────────────────────── */
 .edition-links { margin-block-start: var(--s-5); display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-4); }

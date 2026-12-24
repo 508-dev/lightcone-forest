@@ -164,7 +164,8 @@ export async function listAccounts(
     join login_identity l on l.user_id = u.id
     join workspace w on w.id = u.workspace_id
     left join workspace_billing wb on wb.workspace_id = w.id
-    where (${search}::text is null or position(${search} in l.normalized_email) > 0)
+    where not w.is_demo
+      and (${search}::text is null or position(${search} in l.normalized_email) > 0)
     order by ${order} ${direction} nulls last, l.user_id asc
     limit ${limit} offset ${offset}
   `.execute(db)).rows;
@@ -172,7 +173,9 @@ export async function listAccounts(
   const total = Number((await sql<{ n: number }>`
     select count(*)::int as n
     from app_user u join login_identity l on l.user_id = u.id
-    where (${search}::text is null or position(${search} in l.normalized_email) > 0)
+    join workspace w on w.id = u.workspace_id
+    where not w.is_demo
+      and (${search}::text is null or position(${search} in l.normalized_email) > 0)
   `.execute(db)).rows[0]?.n ?? 0);
   return { rows, total };
 }
@@ -203,7 +206,7 @@ export async function getAccount(db: Kysely<Database>, userId: string, now = new
     join login_identity l on l.user_id = u.id
     join workspace w on w.id = u.workspace_id
     left join workspace_billing wb on wb.workspace_id = w.id
-    where u.id::text = ${userId}
+    where u.id::text = ${userId} and not w.is_demo
   `.execute(db)).rows[0];
   if (!raw) return null;
   const [mapped] = await attachBillingStatus(db, [raw], now);
@@ -416,9 +419,29 @@ export async function consentCounts(db: Kysely<Database>, settings: LegalSetting
       ))::int as pending
     from app_user u
     join login_identity l on l.user_id = u.id
-    where l.disabled_at is null and not u.is_admin
+    join workspace w on w.id = u.workspace_id
+    where l.disabled_at is null and not u.is_admin and not w.is_demo
   `.execute(db)).rows[0];
   return { configured: true, total: Number(row?.total ?? 0), pending: Number(row?.pending ?? 0), documents };
+}
+
+export interface DemoConsoleStatus {
+  id: string;
+  name: string;
+  slug: string;
+  latest_period: string | null;
+  latest_edition_at: Date | null;
+}
+
+/** The marked demo workspace, shown separately from accounts and never counted as a reader. */
+export async function demoConsoleStatus(db: Kysely<Database>): Promise<DemoConsoleStatus | null> {
+  const row = (await sql<DemoConsoleStatus>`
+    select w.id, w.name, w.slug,
+      (select max(e.period) from edition e where e.workspace_id = w.id) as latest_period,
+      (select max(e.updated_at) from edition e where e.workspace_id = w.id) as latest_edition_at
+    from workspace w where w.is_demo order by w.created_at, w.id limit 1
+  `.execute(db)).rows[0];
+  return row ?? null;
 }
 
 /** Recent operator actions with actor and target emails when those accounts still exist. */

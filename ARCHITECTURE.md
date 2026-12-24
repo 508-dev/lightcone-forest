@@ -492,6 +492,40 @@ version 1).
 | `lf_app` | web and API request handlers | applies; no `BYPASSRLS` |
 | `lf_system` | background jobs, shared-source writes, sign-in | `BYPASSRLS` |
 
+### The demo workspace
+
+One workspace per instance can be marked as the demo (`workspace.is_demo`, unique when true). It is
+created by `lf demo init`, has the fixed slug `demo`, and is subscribed to Hacker News and one
+shared starter pack. It has a minimal non-login owner (`app_user` handle `demo`, owner membership)
+because `pipeline_run` records a user and the scheduler needs a member to run as; the user has no
+`login_identity`, email or password and cannot sign in.
+
+- **Only shared sources, ever.** Triggers in the database refuse what a real account may have and
+  the demo never should, for every role including `lf_system`: personal `source` rows, personal
+  `item` rows, subscriptions to anything but a shared source, `source_credential`, `social_feed`,
+  `newsletter_connection`, `forwarding_address` and `api_token` (devices and feed reader links).
+  The refusals are data-layer constraints, not UI hiding.
+- **The public pages.** The instance setting `demo.workspace_id` names the demo workspace and turns
+  the public pages on; absent or blank is off (the default) and `/demo` is a 404. `/demo` shows the
+  latest edition, `/demo/:day` any past edition and `/demo/:day/left-out` its "What was left out".
+  They render before the session middleware: no session, no cookies, no CSRF, no tracking, and no
+  POST (405). The edition page and design system are reused from §5; the only additions are a short
+  demo banner with the `/signup` or `/waitlist` link, and read-only feedback disclosures that
+  explain what each control would do in a reader's own edition.
+- **Caching and crawlers.** Each page is rendered once per process and cached in memory keyed by
+  the edition and its `updated_at` (with the query's "why" and sign-up target). Responses carry
+  `ETag`, `Last-Modified` and a short public `Cache-Control`, answer matching revalidation with
+  304, and cost one small query for the latest edition; anonymous bursts never reach the model or
+  the pipeline. The demo follows the one existing crawler setting (`search_indexing`, §8 and
+  `docs/self-hosting.md`); no new crawler switch is added.
+- **Exemptions.** The demo is built for readers, not as an account: billing maintenance skips it
+  (it is never paused or deleted by the lapse path, and billing never blocks its runs); quota
+  limits never refuse its daily build or model calls; the operator console shows it as the demo
+  and leaves it out of reader account counts and pending-consent counts; the signup cap and the
+  unverified-account purge ignore it; plan workspace counts leave it out. Its sources are shared,
+  so the demo adds no per-workspace summaries; on a warm instance a full daily run adds no model
+  calls.
+
 ### Signup, verification and the waitlist
 
 A self-serve account is an email address and a password; no name, phone or date of birth is
@@ -996,7 +1030,7 @@ See [SECURITY.md](SECURITY.md) for the threat model.
 
 The schema lives in `apps/core/src/db/migrations/`. At a high level:
 
-- **Tenancy:** `workspace`, `app_user`, `membership`, `login_identity` (with verification state and
+- **Tenancy:** `workspace` (with `is_demo` for the one public demo workspace), `app_user`, `membership`, `login_identity` (with verification state and
   the edition-mail opt-in flag), `user_session`, `setup_token` (user or waitlist one-time links),
   `waitlist_entry` (email, removal token hash/nonce and dates; only `lf_system` reads it),
   `consent_record` (user, document, version, accepted at; only `lf_system` reads it), `api_token`.
@@ -1014,8 +1048,8 @@ The schema lives in `apps/core/src/db/migrations/`. At a high level:
   as long as the edition row and goes with the workspace).
 - **The reader's taste:** `preference_event` (votes, with origin and undo), `interest`,
   `interest_proposal`, `text_mute`.
-- **Settings:** `workspace_setting`, `setting_change` (history), `instance_setting` (models and
-  features), `edition_schedule`.
+- **Settings:** `workspace_setting`, `setting_change` (history), `instance_setting` (models,
+  features and the demo workspace name), `edition_schedule`.
 - **Running:** `pipeline_run` (with `origin`: manual or schedule), `pipeline_step`, `hn_fetch_claim`,
   `work_claim` (shared-work leases), `embedding_job`, `interest_job`, and graphile-worker's own
   schema.

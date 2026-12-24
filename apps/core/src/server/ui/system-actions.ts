@@ -68,6 +68,7 @@ import { billingConfigSummary, billingEnabled, stripeConfig } from '../../billin
 import { availablePriceKeys, startCheckout, startPortal } from '../../billing/actions.ts';
 import { ensureBillingStarted, loadWorkspaceBilling } from '../../billing/state.ts';
 import { freeBetaEnd, loadBillingSettings, saveBillingSettings, type BillingSettings } from '../../billing/settings.ts';
+import { demoSettingsView, saveDemoWorkspace } from '../../instance/demo.ts';
 
 export class UiNotFound extends Error {
   constructor(message = 'This source is not available.') {
@@ -311,7 +312,7 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       await requireAdmin(session);
       const view = await features(systemDb);
       const history = (await sql<{key:string;old_value:unknown;new_value:unknown;created_at:Date}>`
-        select key,old_value,new_value,created_at from instance_setting_change where key like 'feature.%' or key like 'prefetch.%' or key like 'mail.smtp.%' or key like 'legal%'
+        select key,old_value,new_value,created_at from instance_setting_change where key like 'feature.%' or key like 'prefetch.%' or key like 'mail.smtp.%' or key like 'legal%' or key like 'demo.%'
         order by created_at desc,id desc limit 12`.execute(systemDb)).rows;
       const plans = view.values.quotas ? await listPlans(systemDb) : [];
       return {...view, history, plans};
@@ -366,6 +367,14 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       await saveFeatures(systemDb,input,session.userId);
       await syncPrefetchSchedule(systemDb);
       await ensureBillingStarted(systemDb, now());
+    },
+    async demoSettings(session: Session) {
+      await requireAdmin(session);
+      return demoSettingsView(systemDb);
+    },
+    async saveDemoSettings(session: Session, workspaceId: string) {
+      await requireAdmin(session);
+      return saveDemoWorkspace(systemDb, workspaceId, session.userId);
     },
     async signupSettings(session:Session) {
       await requireAdmin(session);

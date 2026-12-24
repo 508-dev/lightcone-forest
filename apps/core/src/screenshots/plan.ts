@@ -31,6 +31,10 @@ export interface DynamicRoutes {
   thinEditionId: string;
   /** The `?why=…#why-…` href of the first "Why is this here?" link in the latest edition. */
   whyHref: string;
+  /** Public demo paths: a past day, a "Why?" entry, the latest left-out page. */
+  demoPastPath: string;
+  demoWhyHref: string;
+  demoLeftOutPath: string;
   feedbackPath: string;
   runningRunProgressPath: string;
   doneRunProgressPath: string;
@@ -358,6 +362,52 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     account: 'reader',
     label: 'All editions',
     resolvePath: () => '/editions',
+  },
+  {
+    page: 'demo',
+    state: 'latest',
+    route: '/demo',
+    account: 'anon',
+    label: 'Public demo edition — latest',
+    resolvePath: () => '/demo',
+  },
+  {
+    page: 'demo',
+    state: 'past-day',
+    route: '/demo/:day',
+    account: 'anon',
+    label: 'Public demo edition — a past day',
+    resolvePath: (r) => r.demoPastPath,
+  },
+  {
+    page: 'demo',
+    state: 'why',
+    route: '/demo',
+    account: 'anon',
+    label: 'Public demo edition — "Why?" entry followed',
+    resolvePath: (r) => `/demo${r.demoWhyHref}`,
+    expectInView: 'details.entry:target',
+  },
+  {
+    page: 'demo',
+    state: 'left-out',
+    route: '/demo/:day/left-out',
+    account: 'anon',
+    label: 'Public demo — What was left out',
+    resolvePath: (r) => r.demoLeftOutPath,
+  },
+  {
+    page: 'demo',
+    state: 'feedback-open',
+    route: '/demo',
+    account: 'anon',
+    label: 'Public demo edition — a feedback explanation open',
+    resolvePath: () => '/demo',
+    prepareJs: `(() => {
+      const details = document.querySelector('#edition details.vote-explain');
+      if (details) { details.open = true; details.scrollIntoView({block: 'center'}); }
+      return true;
+    })()`,
   },
   {
     page: 'editions',
@@ -942,6 +992,7 @@ export const EXCLUDED_ROUTES: Readonly<Record<string, string>> = {
   '/waitlist/confirm/:token': 'Waitlist confirmation page requires a live one-time token sent by mail; not part of the seeded demo.',
   '/waitlist/remove/:token': 'Waitlist removal page requires a live removal token from a waitlist mail; not part of the seeded demo.',
   '/api/v1/stripe/webhook': 'Stripe webhook endpoint (POST only), not an HTML UI page.',
+  '/demo/*': 'Catch-all 404 for unknown paths under /demo, not an HTML UI page.',
 };
 
 /** The only states that skip the in-page audit, each with its reason. */

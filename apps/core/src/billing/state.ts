@@ -4,6 +4,7 @@ import {
   freeBetaEnd, loadBillingSettings, type BillingSettings,
 } from './settings.ts';
 import type { StripeSubscription } from './stripe.ts';
+import { isDemoWorkspace } from '../instance/demo.ts';
 
 export const DAY_MS = 24 * 3600_000;
 export const BILLING_STARTED_KEY = 'billing.started_at';
@@ -194,14 +195,14 @@ export interface WorkspaceBillingContext {
 export async function loadWorkspaceBilling(
   db: Kysely<Database>, workspaceId: string, opts: { now?: Date; settings?: BillingSettings } = {},
 ): Promise<WorkspaceBillingContext | null> {
-  let workspace = (await sql<{ id: string; name: string; slug: string; plan: string; created_at: Date }>`
-    select id, name, slug, plan, created_at from workspace where id = ${workspaceId}
+  let workspace = (await sql<{ id: string; name: string; slug: string; plan: string; created_at: Date; is_demo: boolean }>`
+    select id, name, slug, plan, created_at, is_demo from workspace where id = ${workspaceId}
   `.execute(db)).rows[0];
   if (!workspace) return null;
   const settings = opts.settings ?? await loadBillingSettings(db);
   const now = opts.now ?? new Date();
   let row = await getWorkspaceBillingRow(db, workspaceId);
-  if (!row) {
+  if (!row && !workspace.is_demo) {
     // A workspace created while billing was off (or before any hook saw it) still gets the
     // no-billing-state fallback as soon as billing is found enabled again. New workspaces created
     // while billing is on have a marker row, so they stay not_subscribed unless given a trial.
@@ -209,14 +210,15 @@ export async function loadWorkspaceBilling(
     if (await billingEnabled(db)) {
       const changed = await withBillingTransaction(db, trx => ensureWorkspaceFallbackInTrx(trx, workspaceId, now));
       if (changed) {
-        const refreshed = (await sql<{ id: string; name: string; slug: string; plan: string; created_at: Date }>`
-          select id, name, slug, plan, created_at from workspace where id = ${workspaceId}
+        const refreshed = (await sql<{ id: string; name: string; slug: string; plan: string; created_at: Date; is_demo: boolean }>`
+          select id, name, slug, plan, created_at, is_demo from workspace where id = ${workspaceId}
         `.execute(db)).rows[0];
         if (refreshed) workspace = refreshed;
         row = await getWorkspaceBillingRow(db, workspaceId);
       }
     }
   }
+  const summary = computeBillingSummary(row, settings, { plan: workspace.plan, created_at: workspace.created_at }, now);
   return {
     workspaceId,
     workspaceName: workspace.name,
@@ -225,7 +227,11 @@ export async function loadWorkspaceBilling(
     createdAt: workspace.created_at,
     row,
     settings,
-    summary: computeBillingSummary(row, settings, { plan: workspace.plan, created_at: workspace.created_at }, now),
+    summary: workspace.is_demo
+      ? { ...summary, state: 'comped', word: 'Demo', badge: 'done', comped: false, isEntitled: true, canRun: true,
+          rawLapseStart: null, lapseStartedAt: null, graceEndsAt: null, pausedAt: null,
+          deletionWarnedAt: null, deletionDueAt: null, warningDueAt: null }
+      : summary,
   };
 }
 
@@ -258,6 +264,7 @@ export async function billingRunCheck(
 ): Promise<BillingRunBlock> {
   const { billingEnabled } = await import('./config.ts');
   if (!await billingEnabled(db)) return { blocked: false, state: 'active', message: null };
+  if (await isDemoWorkspace(db, workspaceId)) return { blocked: false, state: 'active', message: null };
   await ensureBillingStarted(db, now, process.env);
   const view = await loadWorkspaceBilling(db, workspaceId, { now });
   if (!view) return { blocked: false, state: 'active', message: null };
@@ -282,6 +289,7 @@ async function logAutomaticAdminComp(trx: Kysely<Database>, workspaceId: string,
 async function applyNoRowFallbackLocked(
   trx: Kysely<Database>, workspace: { id: string; plan: string }, settings: BillingSettings, now: Date,
 ): Promise<boolean> {
+  if (await isDemoWorkspace(trx, workspace.id)) return false;
   const existing = await getWorkspaceBillingRow(trx, workspace.id);
   if (existing) return false;
   const admin = (await sql<{ id: string }>`
@@ -348,7 +356,7 @@ async function ensureBillingStartedInTrx(
   }
   const settings = await loadBillingSettings(trx);
   const workspaces = (await sql<{ id: string; plan: string }>`
-    select id, plan from workspace order by created_at, id
+    select id, plan from workspace where not is_demo order by created_at, id
   `.execute(trx)).rows;
   for (const workspace of workspaces) {
     if (excludeWorkspaceId && workspace.id === excludeWorkspaceId) continue;
@@ -384,6 +392,7 @@ export async function ensureBillingStarted(
 
 /** New workspaces get a trial when the operator enabled trial days; free-beta workspaces get the paid plan. */
 export async function initializeBilling(db: Kysely<Database>, workspaceId: string, now: Date = new Date()): Promise<void> {
+  if (await isDemoWorkspace(db, workspaceId)) return;
   const { billingEnabled } = await import('./config.ts');
   if (!await billingEnabled(db, process.env)) return;
   await ensureBillingStarted(db, now, process.env, { excludeWorkspaceId: workspaceId });
@@ -490,6 +499,7 @@ export function acceptsFetchedSubscription(row: WorkspaceBilling | BillingRowFor
 export async function applySubscriptionState(
   trx: Kysely<Database>, workspaceId: string, subscription: StripeSubscriptionInput, settings: BillingSettings, now: Date,
 ): Promise<{ accepted: boolean; reason?: string }> {
+  if (await isDemoWorkspace(trx, workspaceId)) return { accepted: false, reason: 'demo' };
   const existing = await getWorkspaceBillingRow(trx, workspaceId);
   if (existing?.comped_at) return { accepted: false, reason: 'comped' };
   if (!acceptsFetchedSubscription(existing, subscription)) return { accepted: false, reason: 'older-subscription' };

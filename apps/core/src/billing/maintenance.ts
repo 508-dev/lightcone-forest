@@ -13,6 +13,7 @@ import { deleteAccountInTransaction, recordDeletionLedger } from '../account/del
 import { deletionLedgerPath } from '../account/deletions.ts';
 import { enqueueBillingCleanup } from './cleanup.ts';
 import { fetchStripeSubscription, listStripeSubscriptions, StripeError } from './stripe.ts';
+import { isDemoWorkspace } from '../instance/demo.ts';
 
 export type BillingMailKind = 'billing-grace' | 'billing-paused' | 'billing-deletion-warning';
 
@@ -101,10 +102,11 @@ async function attemptBillingDeletion(
   try {
     attempt = await db.transaction().execute(async trx => {
       await lockBillingWorkspace(trx, workspaceId);
-      const workspace = (await sql<{ id: string; plan: string; created_at: Date }>`
-        select id, plan, created_at from workspace where id = ${workspaceId} for update
+      const workspace = (await sql<{ id: string; plan: string; created_at: Date; is_demo: boolean }>`
+        select id, plan, created_at, is_demo from workspace where id = ${workspaceId} for update
       `.execute(trx)).rows[0];
       if (!workspace) return { outcome: 'skipped' as const };
+      if (workspace.is_demo) return { outcome: 'skipped' as const };
       const row = (await sql<WorkspaceBilling>`select * from workspace_billing where workspace_id = ${workspaceId} for update`.execute(trx)).rows[0] ?? null;
       const summary = computeBillingSummary(stateRow(row), settings, workspace, now);
       if (summary.state !== 'deletion_due' || !row?.deletion_warned_at || !row.deletion_due_at
@@ -208,12 +210,13 @@ export async function runBillingMaintenance(
   await ensureBillingStarted(db, now, env, { sweep: true });
   const settings = await loadBillingSettings(db);
   const workspaces = (await sql<{ id: string; plan: string; created_at: Date }>`
-    select id, plan, created_at from workspace order by created_at, id
+    select id, plan, created_at from workspace where not is_demo order by created_at, id
   `.execute(db)).rows;
   const result: BillingMaintenanceResult = { ...EMPTY_RESULT };
   const deletions: string[] = [];
 
   for (const workspace of workspaces) {
+    if (await isDemoWorkspace(db, workspace.id)) continue;
     try {
       const step = await db.transaction().execute(async trx => {
         await lockBillingWorkspace(trx, workspace.id);

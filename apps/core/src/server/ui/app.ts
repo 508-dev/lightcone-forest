@@ -34,6 +34,7 @@ import { addressHourlyLimit, signupAvailability } from '../../signup/settings.ts
 import { resolveMailSettings } from '../../mail/settings.ts';
 import { AddressLimiter, anonymousCsrf, assertUiOrigin, clientAddress as address, cookieName, csrfToken, CSP, equal, safeNext, sameOrigin, sessionCookie } from './protection.ts';
 import { recordErrorSafely, routePlace } from '../../operations/errors.ts';
+import { demoRoutes } from './demo.ts';
 
 export function createUi(ctx: UiContext): Hono<UiEnv> {
   const { auth, config } = ctx;
@@ -51,6 +52,10 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
   app.use('*', async (c, next) => {
     c.header('Content-Security-Policy', CSP); c.header('X-Content-Type-Options', 'nosniff');
     c.header('Referrer-Policy', 'same-origin'); c.header('Cache-Control', 'no-store');
+    if ((c.req.path === '/demo' || c.req.path.startsWith('/demo/')) && c.req.method !== 'GET' && c.req.method !== 'HEAD') {
+      c.header('Allow', 'GET, HEAD');
+      return c.body('Method not allowed.', 405, { 'content-type': 'text/plain; charset=utf-8' });
+    }
     await withRequestPath(c.req.path, () => next());
   });
   // Login, setup and password change share one per-address budget: each
@@ -120,6 +125,8 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
     return c.redirect(requestedNext, 303);
   });
   publicSignupRoutes(app, ctx, limiter, signupLimiters);
+  // The public demo pages come before the session middleware: no session, no cookies, no POST.
+  demoRoutes(app, ctx);
   app.use('*', async (c, next) => {
     if (c.req.path.startsWith('/static/')) return next();
     const token = getCookie(c, cookieName(config));

@@ -100,8 +100,11 @@ export async function signUpAccount(db: Kysely<Database>, input: SignupInput): P
       if (!invite) {
         const limit = await signupGlobalHourlyLimit(trx, env);
         const recent = Number((await sql<{ n: number }>`
-          select count(*)::int as n from login_identity
-          where self_registered and created_at > now() - interval '1 hour'
+          select count(*)::int as n
+          from login_identity l
+          join app_user u on u.id = l.user_id
+          join workspace w on w.id = u.workspace_id
+          where l.self_registered and l.created_at > now() - interval '1 hour' and not w.is_demo
         `.execute(trx)).rows[0]?.n ?? 0);
         if (recent >= limit) throw new SignupLimitError();
       }
@@ -220,9 +223,10 @@ export async function requestPasswordReset(db: Kysely<Database>, rawEmail: strin
 export async function purgeUnverifiedAccounts(db: Kysely<Database>, now: Date = new Date()): Promise<number> {
   const rows = (await sql<{ user_id: string }>`
     select l.user_id from login_identity l join app_user u on u.id = l.user_id
+    join workspace w on w.id = u.workspace_id
     where l.self_registered and l.email_verified_at is null
       and l.created_at < ${now}::timestamptz - make_interval(days => ${UNVERIFIED_ACCOUNT_PURGE_DAYS})
-      and not u.is_admin
+      and not u.is_admin and not w.is_demo
     order by l.created_at, l.user_id limit 1000
   `.execute(db)).rows;
   let purged = 0;
