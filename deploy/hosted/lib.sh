@@ -318,8 +318,9 @@ s3_etag_matches() {
 
 # s3_object_prefix_exists <prefix>: 0 if a key starts with prefix, 1 if none, 2 if the list failed.
 s3_object_prefix_exists() {
-  local prefix=$1 url body tmp
-  url="$(s3_bucket_url)?list-type=2&prefix=${prefix}"
+  local prefix=$1 encoded_prefix url body tmp
+  encoded_prefix=${prefix//\//%2F}
+  url="$(s3_bucket_url)?list-type=2&prefix=${encoded_prefix}"
   _s3_make_tmp tmp
   body="$tmp/list.xml"
   if ! s3_get "$url" "$body"; then

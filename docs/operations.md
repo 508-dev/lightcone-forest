@@ -691,22 +691,25 @@ PUT the script confirms the object exists with the right size and matching MD5 E
 5. **Run a first backup and check the objects.** Run `deploy/hosted/backup.sh` by hand (with
    `LF_ENV_FILE` exported). It prints `uploaded: …` or `skip existing: …` for each object and
    `backup ok: …` at the end, and writes the `last-good` stamp only after all uploads and
-   verifications pass. In the B2 console (or with `b2 ls`) check that the bucket has the dump under
-   `daily/` and `weekly/`, and the ledger under `ledger/` when the deletion ledger is enabled.
+   verifications pass. In the B2 console (or with `b2 ls b2://<bucket>/lightcone-backups/`) check
+   that the bucket has the dump under `daily/` and `weekly/`, and the ledger under `ledger/` when
+   the deletion ledger is enabled.
 
    If the first run fails with **`ETag does not match the local MD5`**, B2 returned a 32-hex ETag
    that is not the MD5 of the uploaded ciphertext (for example some bucket encryption or endpoint
    behaviour). The upload may already be stored, but the script failed safe and left `last-good`
-   untouched. Check the object in the B2 console or with `b2 ls`, compare the local file's MD5
+   untouched. Check the object in the B2 console or with
+   `b2 ls b2://<bucket>/lightcone-backups/daily/`, compare the local file's MD5
    (`md5sum`) with the returned ETag, and confirm how your bucket computes ETags. Do not simply
    ignore the mismatch: either change the bucket setting or update the script's verification (for
    example accept a non-MD5 ETag only after the size check), then rerun `backup.sh` and confirm the
    stamp updates.
 
-6. **Do a restore drill.** Find the exact object names under `daily/` and `ledger/` with `b2 ls` (for
-   example `b2 ls <bucket> daily/`) or in the B2 console. On a machine or scratch host with the
-   offline GPG private key and a read-only B2 key in its env file, fetch a named backup and restore
-   it:
+6. **Do a restore drill.** Find the exact object names under `daily/` and `ledger/` with `b2 ls`
+   (for example `b2 ls b2://<bucket>/lightcone-backups/daily/`, replacing `<bucket>` and
+   `lightcone-backups/` with your bucket and prefix) or in the B2 console. On a machine or scratch
+   host with the offline GPG private key and a read-only B2 key in its env file, fetch a named
+   backup and restore it:
    ```sh
    export LF_ENV_FILE=/etc/lightcone-forest/env
    export LF_RESTORE_PRIVATE_KEY_FILE=/root/lightcone-restore-key.asc   # chmod 600
