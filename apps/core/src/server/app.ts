@@ -29,7 +29,7 @@ export interface CreateAppOptions {
 }
 
 function readsSearchIndexing(path: string): boolean {
-  return path !== '/healthz' && path !== '/readyz' && path !== '/metrics' && !path.startsWith('/static/');
+  return path !== '/healthz' && path !== '/readyz' && path !== '/metrics' && path !== '/favicon.ico' && !path.startsWith('/static/');
 }
 
 function hasForwardedHeaders(c: Context): boolean {

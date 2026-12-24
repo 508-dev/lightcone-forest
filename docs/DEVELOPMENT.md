@@ -1180,16 +1180,24 @@ commit on the same runner.
 
 A shot beyond the thresholds fails the job unless the pull request has the label `visual-change`.
 Only people with triage rights can add it, and adding or removing it re-runs the job (without
-re-running the tests). New and removed shots are listed in the artifact and job summary but never
+re-running the tests). The label stays on the pull request until someone removes it, so later
+pushes are accepted too; remove it after reviewing the intended changes so later accidental
+changes fail again. New and removed shots are listed in the artifact and job summary but never
 fail on their own.
 
-The job writes a short summary to the step summary (the count and names of changed shots) and
-uploads the `visual-diff` workflow artifact. Open `index.html` from the artifact: each changed shot
+The job writes a short summary to the step summary (the count and names of changed shots, plus the
+run's maximum channel delta and maximum changed-pixel ratio across all shots so future noise is
+visible) and uploads the `visual-diff` workflow artifact. Open `index.html` from the artifact: each changed shot
 shows base, head and a highlighted diff (changed pixels in magenta over a faded base), with new
 shots and removed shots listed separately and any accessibility problems underneath. The
 `diff.json` file has the same counts in machine-readable form. If a shot changed because of an
 intended design update, a maintainer adds the `visual-change` label. If the shot changed
 accidentally, fix it instead.
+
+Every page links a small self-hosted `/favicon.ico` served publicly (with the CSP's `img-src
+'self'`) without redirecting to sign-in. The harness ignores browser request errors that are only
+a cancelled or binding-aborted request from navigating to the next state, and still reports real
+connection failures and 4xx/5xx responses.
 
 The same job runs the accessibility checks on the head build, and they fail the job on their own
 whatever the label says. Known exceptions go in

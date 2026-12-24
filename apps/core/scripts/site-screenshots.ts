@@ -11,6 +11,7 @@ import { extname, join, resolve } from 'node:path';
 import { launchBidiFirefox } from '../../browser-extension/test/firefox.mjs';
 import { AUDIT_WIDTHS, TARGET_CHECK_WIDTH, auditExpression, auditIssues, type PageAudit } from '../src/screenshots/audit.ts';
 import { one, parseArgs } from '../src/args.ts';
+import { isNavigationAbortError } from '../src/screenshots/network.ts';
 
 const SITE = resolve(import.meta.dirname, '../../../site');
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.woff2': 'font/woff2', '.png': 'image/png', '.svg': 'image/svg+xml' };
@@ -45,7 +46,7 @@ for (const scheme of ['light', 'dark'] as const) {
     ff.listeners.add((message: any) => {
       const params = message.params ?? {};
       if (message.method === 'log.entryAdded' && params.level === 'error') problems.push(`${where} ${scheme}: console error: ${String(params.text).slice(0, 200)}`);
-      else if (message.method === 'network.fetchError') problems.push(`${where} ${scheme}: request failed: ${params.request?.url}`);
+      else if (message.method === 'network.fetchError' && !isNavigationAbortError(params.errorText)) problems.push(`${where} ${scheme}: request failed: ${params.request?.url}`);
       else if (message.method === 'network.responseCompleted' && params.response?.status >= 400 && !String(params.request?.url).endsWith('/favicon.ico')) problems.push(`${where} ${scheme}: HTTP ${params.response.status} ${params.request?.url}`);
     });
     for (const page of pages) {

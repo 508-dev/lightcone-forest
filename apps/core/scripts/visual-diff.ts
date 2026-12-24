@@ -277,6 +277,10 @@ async function main(): Promise<void> {
       thresholds: comparison.thresholds,
       compared: comparison.compared,
       unchanged: comparison.unchanged,
+      maxChannelDelta: comparison.maxChannelDelta,
+      maxChannelDeltaShot: comparison.maxChannelDeltaShot,
+      maxChangedRatio: comparison.maxChangedRatio,
+      maxChangedRatioShot: comparison.maxChangedRatioShot,
       changed: comparison.changed.map(({ shot, diff }) => ({
         file: shot.file, page: shot.page, state: shot.state, width: shot.width, scheme: shot.scheme, js: shot.js,
         reason: diff.reason, changedPixels: diff.changedPixels, changedRatio: diff.changedRatio, maxChannelDelta: diff.maxChannelDelta,

@@ -81,8 +81,10 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Find the merge base with the pull request base branch
         id: base
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
-          git fetch --no-tags origin "${{ github.event.pull_request.base.ref }}"
+          git fetch --no-tags origin "$BASE_REF"
           echo "sha=$(git merge-base HEAD FETCH_HEAD)" >> "$GITHUB_OUTPUT"
       - name: Visual comparison and accessibility checks
         env:

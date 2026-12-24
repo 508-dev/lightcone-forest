@@ -219,7 +219,7 @@ test('an oversized feedback POST is refused before it is read', async () => {
 
 test('nosniff covers API, feeds, static assets, feedback, errors and UI responses', async () => {
   for (const path of ['/healthz', '/api/v1/ingest', '/feeds/invalid/editions.atom', '/feeds/invalid/editions.json',
-    '/static/app.js', '/static/app.css', '/f/invalid', '/login', '/not-found']) {
+    '/static/app.js', '/static/app.css', '/favicon.ico', '/f/invalid', '/login', '/not-found']) {
     const res = await app.request(path, path === '/api/v1/ingest' ? {method: 'POST'} : {});
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff', path);
     if (path !== '/static/app.js') assert.doesNotMatch(res.headers.get('content-type') ?? '', /javascript/);
