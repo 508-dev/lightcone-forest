@@ -13,8 +13,13 @@
 #   LF_BACKUP_DIR           absolute local backup directory (default: ./backups beside this script)
 #   LF_BACKUP_STAMP_FILE    absolute stamp file (default: $LF_BACKUP_DIR/last-good)
 #   LF_BACKUP_GPG_RECIPIENT public key fingerprint, for example 0123... (no WKD lookup)
-#   LF_BACKUP_OFFSITE       rsync target: user@host:/path or a local directory
+#   LF_BACKUP_OFFSITE       rsync target (user@host:/path or a local directory), or
+#                           s3://bucket/prefix for an S3-compatible target such as Backblaze B2
 #   LF_BACKUP_SSH_PORT      optional ssh port for the off-site target
+#   LF_BACKUP_S3_ENDPOINT   S3 target: https:// endpoint (for example https://s3.eu-central-003.backblazeb2.com)
+#   LF_BACKUP_S3_REGION     S3 target: region (for example eu-central-003)
+#   LF_BACKUP_S3_KEY_ID     S3 target: application key id (never logged or put in argv)
+#   LF_BACKUP_S3_SECRET     S3 target: application key (never logged or put in argv)
 #   LF_BACKUP_LOCAL_PG=1    use local pg_dump/PGHOST/PGPORT/PGUSER/PGPASSWORD (tests, self-hosters)
 set -euo pipefail
 
@@ -25,7 +30,8 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 if [ -n "${LF_ENV_FILE:-}" ]; then
   if [ ! -r "$LF_ENV_FILE" ]; then echo "Cannot read LF_ENV_FILE: $LF_ENV_FILE" >&2; exit 1; fi
   load_env_keys "$LF_ENV_FILE" LF_DB_NAME LF_BACKUP_DIR LF_BACKUP_STAMP_FILE \
-    LF_BACKUP_GPG_RECIPIENT LF_BACKUP_OFFSITE LF_BACKUP_SSH_PORT LF_DELETION_LEDGER_FILE
+    LF_BACKUP_GPG_RECIPIENT LF_BACKUP_OFFSITE LF_BACKUP_SSH_PORT LF_DELETION_LEDGER_FILE \
+    LF_BACKUP_S3_ENDPOINT LF_BACKUP_S3_REGION LF_BACKUP_S3_KEY_ID LF_BACKUP_S3_SECRET
 fi
 
 DB_NAME=${LF_DB_NAME:-lightcone}
@@ -130,27 +136,80 @@ if [ -n "${LF_DELETION_LEDGER_FILE:-}" ]; then
 fi
 
 # Copy encrypted backups off-site without --delete: pruning happens on the backup target with
-# prune-offsite.sh, so a compromised or misconfigured server cannot erase off-site history.
-SSH_OPTS=(-o BatchMode=yes)
-if [ -n "${LF_BACKUP_SSH_PORT:-}" ]; then
-  SSH_OPTS+=(-p "$LF_BACKUP_SSH_PORT")
-  export RSYNC_RSH="ssh -o BatchMode=yes -p $LF_BACKUP_SSH_PORT"
+# prune-offsite.sh (SSH target) or the bucket's lifecycle rules (S3 target), so a compromised or
+# misconfigured server cannot erase off-site history. This script never sends DELETE.
+S3_MAX_SINGLE_PUT_BYTES=$((5 * 1024 * 1024 * 1024))
+
+s3_upload_file() {
+  local file=$1 key=$2 size md5 url
+  size=$(file_size "$file")
+  if [ "$size" -gt "$S3_MAX_SINGLE_PUT_BYTES" ]; then
+    echo "Refusing to upload $(basename "$file"): file is over 5 GB and this script uses single-part PUT (multipart upload is not supported)." >&2
+    return 1
+  fi
+  S3_KEY=$key
+  url=$(s3_url)
+  s3_head "$url" || return 1
+  if [ "$S3_STATUS" = "200" ] && [ -n "$S3_SIZE" ] && [ "$S3_SIZE" = "$size" ]; then
+    echo "skip existing: $key"
+    return 0
+  fi
+  s3_put "$url" "$file" || return 1
+  # Confirm the object exists with the right size, and check its MD5 ETag where the endpoint
+  # returns one (B2 does for single-part uploads).
+  s3_head "$url" || return 1
+  if [ "$S3_STATUS" != "200" ]; then
+    echo "S3 upload verification failed for $key: object is missing after PUT" >&2
+    return 1
+  fi
+  if [ -z "$S3_SIZE" ] || [ "$S3_SIZE" != "$size" ]; then
+    echo "S3 upload verification failed for $key: size mismatch (local $size, remote ${S3_SIZE:-missing})" >&2
+    return 1
+  fi
+  md5=$(md5sum "$file" | awk '{print $1}')
+  if ! s3_etag_matches "$md5" "$S3_ETAG"; then
+    echo "S3 upload verification failed for $key: ETag does not match the local MD5" >&2
+    return 1
+  fi
+  echo "uploaded: $key"
+}
+
+if [ "${OFFSITE#s3://}" != "$OFFSITE" ]; then
+  s3_parse_uri "$OFFSITE" || exit 1
+  s3_require_config || exit 1
+  S3_PREFIX=${S3_KEY%/}
+  for spec in 'daily lf-*.dump.gpg' 'weekly lf-*.dump.gpg' 'ledger lf-*.log.gpg'; do
+    subdir=${spec%% *}
+    pattern=${spec#* }
+    [ -d "$BACKUP_DIR/$subdir" ] || continue
+    while IFS= read -r -d '' file; do
+      name=${file##*/}
+      if [ -n "${S3_PREFIX:-}" ]; then key="${S3_PREFIX}/${subdir}/${name}"; else key="${subdir}/${name}"; fi
+      s3_upload_file "$file" "$key" || exit 1
+    done < <(find "$BACKUP_DIR/$subdir" -maxdepth 1 -type f -name "$pattern" -print0 | sort -z)
+  done
 else
-  export RSYNC_RSH="ssh -o BatchMode=yes"
+  SSH_OPTS=(-o BatchMode=yes)
+  if [ -n "${LF_BACKUP_SSH_PORT:-}" ]; then
+    SSH_OPTS+=(-p "$LF_BACKUP_SSH_PORT")
+    export RSYNC_RSH="ssh -o BatchMode=yes -p $LF_BACKUP_SSH_PORT"
+  else
+    export RSYNC_RSH="ssh -o BatchMode=yes"
+  fi
+  case "$OFFSITE" in
+    *:*)
+      host=${OFFSITE%%:*}
+      path=${OFFSITE#*:}
+      ssh "${SSH_OPTS[@]}" "$host" "mkdir -p '$path/daily' '$path/weekly' '$path/ledger'"
+      ;;
+    *)
+      mkdir -p "$OFFSITE/daily" "$OFFSITE/weekly" "$OFFSITE/ledger"
+      ;;
+  esac
+  rsync -a --exclude '*.tmp' "$BACKUP_DIR/daily/" "$OFFSITE/daily/"
+  rsync -a --exclude '*.tmp' "$BACKUP_DIR/weekly/" "$OFFSITE/weekly/"
+  rsync -a --exclude '*.tmp' "$BACKUP_DIR/ledger/" "$OFFSITE/ledger/"
 fi
-case "$OFFSITE" in
-  *:*)
-    host=${OFFSITE%%:*}
-    path=${OFFSITE#*:}
-    ssh "${SSH_OPTS[@]}" "$host" "mkdir -p '$path/daily' '$path/weekly' '$path/ledger'"
-    ;;
-  *)
-    mkdir -p "$OFFSITE/daily" "$OFFSITE/weekly" "$OFFSITE/ledger"
-    ;;
-esac
-rsync -a --exclude '*.tmp' "$BACKUP_DIR/daily/" "$OFFSITE/daily/"
-rsync -a --exclude '*.tmp' "$BACKUP_DIR/weekly/" "$OFFSITE/weekly/"
-rsync -a --exclude '*.tmp' "$BACKUP_DIR/ledger/" "$OFFSITE/ledger/"
 
 # Stamp only after dump, encryption and the off-site copy all succeeded. The stamp holds only a
 # time: 0644 in a 0755 directory so the unprivileged core container can read it.
