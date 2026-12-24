@@ -21,10 +21,12 @@ waits for `/readyz` before it reports success.
   inbound token and port 25 open to the world. See [Inbound mail](#inbound-mail-newsletter-forwarding).
 - **Image registry access.** The core runs `LF_IMAGE`, default
   `ghcr.io/508-dev/lightcone-forest:0.1.0`. The operator must be able to pull it.
-- **Off-site backup target.** An SSH account on another machine and a directory for encrypted
-  backups, set as `LF_BACKUP_OFFSITE` (`user@host:/path`). SSH runs with `BatchMode=yes`, so install
-  a key on the server with no prompt. Run `deploy/hosted/prune-offsite.sh <path>` on that backup
-  target from its own timer; the server never deletes off-site history.
+- **Off-site backup target.** Either an SSH account on another machine and a directory for encrypted
+  backups, set as `LF_BACKUP_OFFSITE` (`user@host:/path`), or a Backblaze B2 bucket, set as
+  `LF_BACKUP_OFFSITE` (`s3://bucket/prefix`). SSH runs with `BatchMode=yes`, so install a key on the
+  server with no prompt. For SSH, run `deploy/hosted/prune-offsite.sh <path>` on that backup target
+  from its own timer; the server never deletes off-site history. For B2, see
+  [Off-site backups on Backblaze B2](#off-site-backups-on-backblaze-b2).
 - **Backup encryption key.** Generate a GPG key pair offline. Copy only the public key file to the
   server and import it once, then put its full fingerprint in `LF_BACKUP_GPG_RECIPIENT`:
   ```sh
@@ -510,12 +512,15 @@ path; the example uses `/var/lib/lightcone-forest/backups`):
 
 Encrypted files are `0600`. The script prunes local files by age, removes `.tmp` files older than a
 day (its own partial files are cleaned by a trap on exit), then copies daily, weekly and ledger
-directories off-site with `rsync` **without `--delete`**. It only then writes the time of the last
-good backup to `last-good` (mode `0644` in a `0755` directory, mounted read-only into the core as
-`/app/var/backups/last-good`). `lf check` reads that stamp.
+files off-site: with `rsync` **without `--delete`** for an SSH or local directory target, or with
+SigV4 signed `curl` PUTs for an `s3://bucket/prefix` target (daily, weekly and ledger files under
+those prefixes; existing files with the same size are skipped). It only then writes the time of the
+last good backup to `last-good` (mode `0644` in a `0755` directory, mounted read-only into the core
+as `/app/var/backups/last-good`). `lf check` reads that stamp. An upload failure leaves the stamp
+alone and exits non-zero.
 
-**Pruning off-site.** Because the server does not delete off-site files, run the prune script on the
-backup target from its own timer, for example daily:
+**Pruning off-site (SSH or local directory target).** Because the server does not delete off-site
+files, run the prune script on the backup target from its own timer, for example daily:
 
 ```cron
 15 4 * * * /usr/local/bin/prune-offsite.sh /srv/lightcone-backups
@@ -523,7 +528,8 @@ backup target from its own timer, for example daily:
 
 Copy `deploy/hosted/prune-offsite.sh` to the target (it needs only bash and `find`). It keeps 14
 daily files, one weekly file per ISO week (the newest) for 4 weeks, 35 days of ledger copies, and
-removes temp files older than a day.
+removes temp files older than a day. For a B2 bucket, use the bucket lifecycle rules below instead;
+`prune-offsite.sh` is not used there.
 
 **Retention and deleted accounts.** The 30-day deletion promise (#28) allows a deleted account to
 survive only until backups expire. Daily backups are kept 14 days and weekly backups 28 days, so a
@@ -566,10 +572,79 @@ GNUPGHOME=/path/to/offline-key gpg --decrypt lf-YYYY-MM-DDTHHMMSSZ-PID.dump.gpg 
 ```
 
 **When `lf check` says `backup old`:** check the backup timer's last output and exit code; check the
-server has free disk and the off-site target is reachable with the cron user's SSH key; check the
-public key for `LF_BACKUP_GPG_RECIPIENT` is still in the server keyring (fingerprint unchanged);
-then run `backup.sh` by hand and read its error. Existing backups are untouched by a failure. If the
-stamp file is missing or unreadable, check its path and permissions (`0644` in a `0755` directory).
+server has free disk and the off-site target is reachable (with the cron user's SSH key, or the B2
+keys and endpoint); check the public key for `LF_BACKUP_GPG_RECIPIENT` is still in the server
+keyring (fingerprint unchanged); then run `backup.sh` by hand and read its error. Existing backups
+are untouched by a failure. If the stamp file is missing or unreadable, check its path and
+permissions (`0644` in a `0755` directory).
+
+### Off-site backups on Backblaze B2
+
+Backblaze B2 offers an S3-compatible API. The server uploads only GPG ciphertext, never plaintext
+or a database dump, so Backblaze holds only ciphertext. The server never deletes off-site files:
+the B2 key has no delete permission, and retention is enforced by bucket lifecycle rules (or Object
+Lock) in the B2 console.
+
+The scripts use `curl --aws-sigv4`, which needs **curl 7.75 or newer**. Credentials are passed to
+curl on stdin, never on a process argument list, and are never logged. Every upload uses a short
+timeout and retries transient failures; files over **5 GB** are refused with a plain message because
+the scripts use single-part PUT (multipart upload is not implemented). Backblaze returns MD5 ETags
+for single-part uploads, and after each PUT the script confirms the object exists with the right
+size and matching MD5 ETag.
+
+1. **Create the bucket.** In the Backblaze B2 console create a **private** bucket in an EU region
+   (for example `eu-central-003`), with **default encryption on** (the backups are already GPG
+   encrypted on top). Note the bucket name and the region in the endpoint, for example
+   `https://s3.eu-central-003.backblazeb2.com`. The endpoint must be `https://`.
+
+2. **Set lifecycle rules.** In the bucket's **Lifecycle Settings**, add rules that delete objects
+   under these prefixes (these match local pruning and the privacy policy's 28-day promise for
+   database backups):
+   - `daily/` after **14 days**;
+   - `weekly/` after **28 days**;
+   - `ledger/` after **35 days**.
+
+   Optionally, also turn on **Object Lock** in **governance mode** for the same periods. Lifecycle
+   rules are the simple default; Object Lock adds protection against early deletion by someone who
+   later gets write access to the bucket, but governance mode can still be bypassed by an
+   account with the right permission.
+
+3. **Create the restricted application key.** In the B2 console create an application key restricted
+   to **only this bucket**, with **List Files** (`listFiles`), **Read Files** (`readFiles`) and
+   **Write Files** (`writeFiles`), and **without Delete Files** (`deleteFiles`). For restoring on
+   another machine, a read-only key with only `listFiles` and `readFiles` is enough. Copy the key id
+   and application key once; they are not shown again.
+
+4. **Set the env keys.** In the env file outside the repository (see `deploy/hosted/env.example`):
+   ```sh
+   LF_BACKUP_OFFSITE=s3://your-bucket-name/lightcone-backups
+   LF_BACKUP_S3_ENDPOINT=https://s3.eu-central-003.backblazeb2.com
+   LF_BACKUP_S3_REGION=eu-central-003
+   LF_BACKUP_S3_KEY_ID=your-b2-application-key-id
+   LF_BACKUP_S3_SECRET=your-b2-application-key
+   ```
+   Keep the env file mode `0600`. The script reads only these named keys from it. Do not put the
+   keys in the repository. Keep `LF_BACKUP_OFFSITE` as an SSH target instead if you are not using B2.
+
+5. **Run a first backup and check the objects.** Run `deploy/hosted/backup.sh` by hand (with
+   `LF_ENV_FILE` exported). It prints `uploaded: …` or `skip existing: …` for each object and
+   `backup ok: …` at the end, and writes the `last-good` stamp only after all uploads and
+   verifications pass. In the B2 console (or with a B2 CLI) check that the bucket has the dump under
+   `daily/` and `weekly/`, and the ledger under `ledger/` when the deletion ledger is enabled.
+
+6. **Do a restore drill.** On a machine or scratch host with the offline GPG private key (and a
+   read-only B2 key in its env file), fetch a named backup and restore it:
+   ```sh
+   export LF_ENV_FILE=/etc/lightcone-forest/env
+   export LF_RESTORE_PRIVATE_KEY_FILE=/root/lightcone-restore-key.asc   # chmod 600
+   deploy/hosted/restore.sh --yes \
+     --ledger s3://your-bucket-name/lightcone-backups/ledger/lf-YYYY-MM-DDTHHMMSSZ-PID.log.gpg \
+     s3://your-bucket-name/lightcone-backups/daily/lf-YYYY-MM-DDTHHMMSSZ-PID.dump.gpg
+   rm -f "$LF_RESTORE_PRIVATE_KEY_FILE"
+   ```
+   `restore.sh` downloads the ciphertext into a private temporary directory, verifies its size and
+   MD5 ETag, decrypts it, and restores as described below. The private GPG key stays offline and is
+   never uploaded to B2. Delete the temporary private key file afterwards.
 
 ## Restore
 
@@ -591,6 +666,12 @@ deploy/hosted/restore.sh --yes \
   /var/lib/lightcone-forest/backups/daily/lf-YYYY-MM-DDTHHMMSSZ-PID.dump.gpg
 rm -f "$LF_RESTORE_PRIVATE_KEY_FILE"
 ```
+
+The backup argument and `--ledger` also accept `s3://bucket/key` URIs for a B2/S3 target. Set the
+four `LF_BACKUP_S3_*` keys (a read-only key is enough) in the env file or environment on the
+restoring machine; see [Off-site backups on Backblaze B2](#off-site-backups-on-backblaze-b2).
+`restore.sh` fetches the named object into its private temporary directory, then decrypts and
+restores it as below. The fetched ciphertext is removed on exit.
 
 **The deletion ledger is required.** `restore.sh` fails unless it finds a ledger; pass
 `--ledger <file>` with the encrypted off-site ledger copy (or a plain ledger file; it is decrypted

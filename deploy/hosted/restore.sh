@@ -6,6 +6,10 @@
 #   deploy/hosted/restore.sh --yes [--ledger <file> | --no-ledger] [--drop-old] \
 #     /var/lib/lightcone-forest/backups/daily/lf-YYYY-MM-DDTHHMMSSZ-PID.dump.gpg
 #
+# The backup argument and --ledger can also be s3://bucket/key URIs for the B2/S3 target. In that
+# case set LF_BACKUP_S3_ENDPOINT, LF_BACKUP_S3_REGION, LF_BACKUP_S3_KEY_ID and LF_BACKUP_S3_SECRET
+# (a read-only key is enough) in the env file or environment on the restoring machine.
+#
 # Hosted mode streams the decrypted dump into a new database, stops the core, re-applies the deletion
 # ledger (unless --no-ledger), disables new connections on the live database, swaps the databases
 # (keeping the old one as <db>_old_<time> unless --drop-old is given), starts the stack and waits
@@ -33,7 +37,8 @@ root=$(CDPATH= cd -- "$here/../.." && pwd)
 
 if [ -n "${LF_ENV_FILE:-}" ]; then
   if [ ! -r "$LF_ENV_FILE" ]; then echo "Cannot read LF_ENV_FILE: $LF_ENV_FILE" >&2; exit 1; fi
-  load_env_keys "$LF_ENV_FILE" LF_DB_NAME LF_COMPOSE_FILE LF_DELETION_LEDGER_FILE
+  load_env_keys "$LF_ENV_FILE" LF_DB_NAME LF_COMPOSE_FILE LF_DELETION_LEDGER_FILE \
+    LF_BACKUP_OFFSITE LF_BACKUP_S3_ENDPOINT LF_BACKUP_S3_REGION LF_BACKUP_S3_KEY_ID LF_BACKUP_S3_SECRET
 fi
 
 YES=0
@@ -56,10 +61,25 @@ while [ $# -gt 0 ]; do
       FILE=$1; shift ;;
   esac
 done
-if [ -z "$FILE" ] || [ ! -f "$FILE" ]; then
-  echo "Usage: restore.sh [--yes] [--ledger <file> | --no-ledger] [--drop-old] <backup.dump.gpg>" >&2
+if [ -z "$FILE" ]; then
+  echo "Usage: restore.sh [--yes] [--ledger <file> | --no-ledger] [--drop-old] <backup.dump.gpg | s3://bucket/key>" >&2
   exit 1
 fi
+case "$FILE" in
+  s3://*)
+    s3_rest=${FILE#s3://}
+    if [ -z "$s3_rest" ] || [[ "$s3_rest" != */* ]] || [ -z "${s3_rest#*/}" ]; then
+      echo "Expected an s3://bucket/key backup URI" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    if [ ! -f "$FILE" ]; then
+      echo "Usage: restore.sh [--yes] [--ledger <file> | --no-ledger] [--drop-old] <backup.dump.gpg | s3://bucket/key>" >&2
+      exit 1
+    fi
+    ;;
+esac
 if [ "$NO_LEDGER" = "1" ] && [ -n "$LEDGER_ARG" ]; then
   echo "Use either --ledger <file> or --no-ledger, not both." >&2
   exit 1
@@ -162,6 +182,17 @@ umask 077
 
 WORK_TMP=$(mktemp -d)
 
+# Fetch a named backup from S3 into the private work directory (ciphertext only).
+if [ "${FILE#s3://}" != "$FILE" ]; then
+  S3_FETCHED="$WORK_TMP/$base"
+  if ! s3_download_uri "$FILE" "$S3_FETCHED"; then
+    echo "Could not fetch backup from S3" >&2
+    exit 1
+  fi
+  chmod 0600 "$S3_FETCHED"
+  FILE="$S3_FETCHED"
+fi
+
 # Decrypt with a tmpfs GNUPGHOME when a private key file is supplied; otherwise use GNUPGHOME.
 if [ -n "${LF_RESTORE_PRIVATE_KEY_FILE:-}" ]; then
   if [ ! -r "$LF_RESTORE_PRIVATE_KEY_FILE" ]; then
@@ -189,6 +220,16 @@ decrypt_backup() {
 LEDGER_PLAIN=""
 if [ "$NO_LEDGER" != "1" ]; then
   if [ -n "$LEDGER_ARG" ]; then
+    if [ "${LEDGER_ARG#s3://}" != "$LEDGER_ARG" ]; then
+      ledger_base=$(basename "$LEDGER_ARG")
+      if [ -z "$ledger_base" ] || [ "$ledger_base" = "/" ] || [ "$ledger_base" = "." ] || [ "$ledger_base" = ".." ]; then
+        echo "Invalid S3 ledger URI: $LEDGER_ARG" >&2; exit 1
+      fi
+      if ! s3_download_uri "$LEDGER_ARG" "$WORK_TMP/$ledger_base"; then
+        echo "Could not fetch ledger from S3" >&2; exit 1
+      fi
+      LEDGER_ARG="$WORK_TMP/$ledger_base"
+    fi
     if [ ! -f "$LEDGER_ARG" ] || [ ! -r "$LEDGER_ARG" ]; then
       echo "Cannot read ledger file: $LEDGER_ARG" >&2; exit 1
     fi
