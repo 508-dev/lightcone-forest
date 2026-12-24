@@ -156,6 +156,8 @@ test('billing is off with no keys or with hosted mode off: nothing shows and not
     assert.doesNotMatch(today, /Billing|Payment failed|no active subscription/i, `${mode}: Today has no billing notice`);
     const nav = new JSDOM(today).window.document.querySelector('nav[aria-label="Main"]')?.textContent ?? '';
     assert.doesNotMatch(nav, /Billing/, `${mode}: no Billing nav link`);
+    const account = new JSDOM(await reader.browser.get('/account')).window.document;
+    assert.equal(account.querySelector('a[href="/settings/billing"]'), null, `${mode}: no Billing link on Account`);
     const webhook = await handleStripeWebhook(t.systemDb, { rawBody: '{}', signature: 't=1,v1=x', env: process.env });
     assert.equal(webhook.status, 404, `${mode}: webhook off`);
     assert.equal((await reader.browser.post('/settings/billing/subscribe', { price: 'monthly' }, reader.csrf)).status, 404);
@@ -170,7 +172,12 @@ test('subscribe creates one reusable customer, opens Checkout with the minimum a
   assert.equal((await reader.browser.request('/settings/billing')).status, 200);
   assert.match(page, /Not subscribed/);
   assert.match(page, /<button class="btn btn--primary">Subscribe<\/button>/);
-  assert.match(page, /href="\/settings\/billing"[^>]*>Billing</);
+  assert.match(page, /href="\/account"[^>]*>Back to Account</);
+  const billingDoc = new JSDOM(page).window.document;
+  assert.deepEqual([...billingDoc.querySelectorAll('nav[aria-label="Main"] [aria-current="page"]')].map(a => a.textContent), ['Account']);
+  assert.doesNotMatch(billingDoc.querySelector('nav[aria-label="Main"]')?.textContent ?? '', /Billing/);
+  const account = await reader.browser.get('/account');
+  assert.match(account, /href="\/settings\/billing"[^>]*>Billing</);
 
   // Add a name/address marker to the account/profile rows to ensure none is sent to Stripe.
   await sql`update app_user set display_name = 'Private Name Marker' where id = ${reader.userId}`.execute(t.systemDb);

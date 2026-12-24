@@ -176,6 +176,10 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
       <div class="field"><label for="current">Current password</label><input id="current" name="current" type="password" autocomplete="current-password" required maxlength="256"></div>
       <div class="field"><label for="password">New password (12–256 characters)</label><input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256" ${invalid('password',flash.errors)}>${fieldError('password',flash.errors)}</div></fieldset>
       <div class="actions"><button class="btn btn--primary">Change password</button></div></form>
+      ${session.billing === true ? html`<section class="section" id="billing"><h2>Billing</h2>
+        <ul class="rows">
+        <li><span class="rows__name"><a href="/settings/billing">Billing</a></span><span class="rows__facts"><span>Manage your workspace subscription and payment details.</span></span></li></ul>
+      </section>` : html``}
       <section class="section"><h2>Your data</h2>
         <ul class="rows">
         <li><span class="rows__name"><a href="/settings/export">Export your data</a></span><span class="rows__facts"><span>Download a zip of your workspace's data.</span></span></li>

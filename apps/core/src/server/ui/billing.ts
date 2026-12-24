@@ -62,7 +62,7 @@ function summarizeDates(view: NonNullable<Awaited<ReturnType<UiContext['actions'
   } else if (needsPortal) {
     action = html`<form method="post" action="/settings/billing/portal">${hiddenCsrf(session!)}
       <div class="actions"><button class="btn btn--primary">Manage billing</button></div>
-      <p class="hint">Change your card or cancel your subscription in the secure Stripe Customer Portal. No card details pass through Lightcone Forest.</p></form>`;
+      <p class="small muted">Change your card or cancel your subscription in the secure Stripe Customer Portal. No card details pass through Lightcone Forest.</p></form>`;
   } else if (view.availablePrices.length > 0) {
     const choice = view.availablePrices.length > 1
       ? html`<fieldset><legend>Billing period</legend><div class="choices">${join(view.availablePrices.map((key, index) => html`
@@ -72,7 +72,7 @@ function summarizeDates(view: NonNullable<Awaited<ReturnType<UiContext['actions'
     action = html`<form method="post" action="/settings/billing/subscribe">${hiddenCsrf(session!)}
       ${choice}
       <div class="actions"><button class="btn btn--primary">Subscribe</button></div>
-      <p class="hint">You will pay in Stripe Checkout. Automatic tax is calculated there, and no card details pass through Lightcone Forest.</p></form>`;
+      <p class="small muted">You will pay in Stripe Checkout. Automatic tax is calculated there, and no card details pass through Lightcone Forest.</p></form>`;
   } else {
     action = callout('info', html`<p>Subscriptions are not available right now. Ask the operator to configure a price.</p>`);
   }

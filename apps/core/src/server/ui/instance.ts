@@ -99,23 +99,23 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <p>Stripe billing is <strong>${billing.config.configured ? 'on' : 'off'}</strong>${billing.config.configured ? '' : html` — the Billing feature must be on, and LF_STRIPE_SECRET_KEY and LF_STRIPE_WEBHOOK_SECRET must be set in the environment.`}. Keys, price ids and the webhook secret are read from the environment only and never stored or shown here.</p>
         <form method="post" action="/settings/instance/billing">${hiddenCsrf(session)}
           <div class="field"><label for="billing-paid-plan">Paid plan</label>
-            <select id="billing-paid-plan" name="paidPlan">${join(billing.plans.map(plan => html`<option value="${plan.name}" ${plan.name === billing.settings.paidPlan ? html`selected` : html``}>${plan.name}</option>`))}</select>
-            <p class="hint">Workspaces with an active subscription, comp or free period are mapped to this quota plan.</p></div>
+            <select id="billing-paid-plan" name="paidPlan" ${invalid('paidPlan', mailErrors, 'billing-paid-plan-hint')}>${join(billing.plans.map(plan => html`<option value="${plan.name}" ${plan.name === billing.settings.paidPlan ? html`selected` : html``}>${plan.name}</option>`))}</select>
+            <p class="hint" id="billing-paid-plan-hint">Workspaces with an active subscription, comp or free period are mapped to this quota plan.</p></div>
           <div class="field"><label for="billing-grace-days">Grace period (days)</label>
-            <input id="billing-grace-days" name="graceDays" type="number" min="0" max="${MAX_BILLING_PERIOD_DAYS}" value="${flash.values?.['billing-graceDays'] ?? billing.settings.graceDays}" ${invalid('graceDays', mailErrors)} required>
-            ${fieldError('graceDays', mailErrors)}<p class="hint">Editions are still made during grace. Default 14.</p></div>
+            <input id="billing-grace-days" name="graceDays" type="number" min="0" max="${MAX_BILLING_PERIOD_DAYS}" value="${flash.values?.['billing-graceDays'] ?? billing.settings.graceDays}" ${invalid('graceDays', mailErrors, 'billing-grace-days-hint')} required>
+            ${fieldError('graceDays', mailErrors)}<p class="hint" id="billing-grace-days-hint">Editions are still made during grace. Default 14.</p></div>
           <div class="field"><label for="billing-paused-days">Paused period (days)</label>
-            <input id="billing-paused-days" name="pausedDays" type="number" min="0" max="${MAX_BILLING_PERIOD_DAYS}" value="${flash.values?.['billing-pausedDays'] ?? billing.settings.pausedDays}" ${invalid('pausedDays', mailErrors)} required>
-            ${fieldError('pausedDays', mailErrors)}<p class="hint">No new runs start while paused. Default 60.</p></div>
+            <input id="billing-paused-days" name="pausedDays" type="number" min="0" max="${MAX_BILLING_PERIOD_DAYS}" value="${flash.values?.['billing-pausedDays'] ?? billing.settings.pausedDays}" ${invalid('pausedDays', mailErrors, 'billing-paused-days-hint')} required>
+            ${fieldError('pausedDays', mailErrors)}<p class="hint" id="billing-paused-days-hint">No new runs start while paused. Default 60.</p></div>
           <div class="field"><label for="billing-warning-days">Deletion warning (days before deletion)</label>
-            <input id="billing-warning-days" name="deletionWarningDays" type="number" min="0" max="${MAX_BILLING_PERIOD_DAYS}" value="${flash.values?.['billing-deletionWarningDays'] ?? billing.settings.deletionWarningDays}" ${invalid('deletionWarningDays', mailErrors)} required>
-            ${fieldError('deletionWarningDays', mailErrors)}<p class="hint">Default 7.</p></div>
+            <input id="billing-warning-days" name="deletionWarningDays" type="number" min="0" max="${MAX_BILLING_PERIOD_DAYS}" value="${flash.values?.['billing-deletionWarningDays'] ?? billing.settings.deletionWarningDays}" ${invalid('deletionWarningDays', mailErrors, 'billing-warning-days-hint')} required>
+            ${fieldError('deletionWarningDays', mailErrors)}<p class="hint" id="billing-warning-days-hint">Default 7.</p></div>
           <div class="field"><label for="billing-free-until">Free beta until (date, blank for off)</label>
-            <input id="billing-free-until" name="freeUntil" type="date" value="${flash.values?.['billing-freeUntil'] ?? billing.settings.freeUntil ?? ''}" ${invalid('freeUntil', mailErrors)}>
-            ${fieldError('freeUntil', mailErrors)}<p class="hint">Everyone is free until the start of this UTC date. ${billing.freeEnd ? `Currently ends ${formatBillingDate(billing.freeEnd)}.` : ''} Leave blank if using a trial instead.</p></div>
+            <input id="billing-free-until" name="freeUntil" type="date" value="${flash.values?.['billing-freeUntil'] ?? billing.settings.freeUntil ?? ''}" ${invalid('freeUntil', mailErrors, 'billing-free-until-hint')}>
+            ${fieldError('freeUntil', mailErrors)}<p class="hint" id="billing-free-until-hint">Everyone is free until the start of this UTC date. ${billing.freeEnd ? `Currently ends ${formatBillingDate(billing.freeEnd)}.` : ''} Leave blank if using a trial instead.</p></div>
           <div class="field"><label for="billing-trial-days">Trial days for new workspaces (0 for off)</label>
-            <input id="billing-trial-days" name="trialDays" type="number" min="0" max="${MAX_TRIAL_DAYS}" value="${flash.values?.['billing-trialDays'] ?? billing.settings.trialDays}" ${invalid('trialDays', mailErrors)} required>
-            ${fieldError('trialDays', mailErrors)}<p class="hint">New workspaces created after this is saved get a trial of this many days. Choose either a free beta date or trial days, not both.</p></div>
+            <input id="billing-trial-days" name="trialDays" type="number" min="0" max="${MAX_TRIAL_DAYS}" value="${flash.values?.['billing-trialDays'] ?? billing.settings.trialDays}" ${invalid('trialDays', mailErrors, 'billing-trial-days-hint')} required>
+            ${fieldError('trialDays', mailErrors)}<p class="hint" id="billing-trial-days-hint">New workspaces created after this is saved get a trial of this many days. Choose either a free beta date or trial days, not both.</p></div>
           <div class="actions"><button class="btn btn--primary">Save billing settings</button></div>
         </form>
       </section>
