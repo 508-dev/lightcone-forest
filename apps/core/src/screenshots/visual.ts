@@ -67,6 +67,11 @@ export interface VisualComparison {
   changed: ChangedShot[];
   added: VisualShot[];
   removed: VisualShot[];
+  /** Largest per-channel delta and largest changed-pixel ratio seen across all compared shots. */
+  maxChannelDelta: number;
+  maxChannelDeltaShot: string | null;
+  maxChangedRatio: number;
+  maxChangedRatioShot: string | null;
 }
 
 export function compareImages(base: DecodedPng, head: DecodedPng, thresholds: VisualThresholds = VISUAL_THRESHOLDS): ImageDiffResult {
@@ -156,6 +161,10 @@ export async function compareShotSets(
   const removed: VisualShot[] = [];
   let compared = 0;
   let unchanged = 0;
+  let maxChannelDelta = 0;
+  let maxChannelDeltaShot: string | null = null;
+  let maxChangedRatio = 0;
+  let maxChangedRatioShot: string | null = null;
   for (const file of allFiles) {
     const baseShot = baseByFile.get(file);
     const headShot = headByFile.get(file);
@@ -172,10 +181,21 @@ export async function compareShotSets(
     const baseImage = await loadImage(baseShot, 'base');
     const headImage = await loadImage(headShot, 'head');
     const diff = compareImages(baseImage, headImage, thresholds);
+    if (diff.maxChannelDelta > maxChannelDelta) {
+      maxChannelDelta = diff.maxChannelDelta;
+      maxChannelDeltaShot = file;
+    }
+    if (diff.changedRatio > maxChangedRatio) {
+      maxChangedRatio = diff.changedRatio;
+      maxChangedRatioShot = file;
+    }
     if (diff.changed) changed.push({ shot: headShot, base: baseShot, head: headShot, diff });
     else unchanged++;
   }
-  return { thresholds, compared, unchanged, changed, added, removed };
+  return {
+    thresholds, compared, unchanged, changed, added, removed,
+    maxChannelDelta, maxChannelDeltaShot, maxChangedRatio, maxChangedRatioShot,
+  };
 }
 
 export interface DiffSheetMeta {
@@ -267,6 +287,7 @@ export function renderDiffContactSheet(
     base <code>${escapeHtml(meta.base)}</code> (${escapeHtml(meta.baseSha.slice(0, 12))}) → head <code>${escapeHtml(meta.head)}</code> (${escapeHtml(meta.headSha.slice(0, 12))}) ·
     ${comparison.compared} compared, ${comparison.unchanged} unchanged, <strong>${comparison.changed.length} changed</strong>, ${comparison.added.length} new, ${comparison.removed.length} removed ·
     thresholds: channel ±${comparison.thresholds.channelTolerance}, changed-pixel ratio > ${comparison.thresholds.maxChangedRatio} ·
+    raw noise: max channel Δ ${comparison.maxChannelDelta}${comparison.maxChannelDeltaShot ? ` (${escapeHtml(comparison.maxChannelDeltaShot)})` : ''}, max changed ratio ${comparison.maxChangedRatio.toFixed(6)}${comparison.maxChangedRatioShot ? ` (${escapeHtml(comparison.maxChangedRatioShot)})` : ''} ·
     label visual-change: ${decision.labelAccepted ? 'present' : 'absent'} ·
     accessibility: ${a11y.blocking.length} blocking, ${a11y.allowlisted.length} allowlisted
   </p>
@@ -322,6 +343,7 @@ export function renderStepSummary(
   } else {
     lines.push(`Accessibility: no blocking problems${decision.allowlistedA11y.length ? ` (${decision.allowlistedA11y.length} allowlisted)` : ''}.`);
   }
+  lines.push(`Raw noise: max channel Δ **${comparison.maxChannelDelta}**${comparison.maxChannelDeltaShot ? ` (\`${comparison.maxChannelDeltaShot}\`)` : ''}, max changed-pixel ratio **${comparison.maxChangedRatio.toFixed(6)}** (${(comparison.maxChangedRatio * 100).toFixed(4)}%)${comparison.maxChangedRatioShot ? ` (\`${comparison.maxChangedRatioShot}\`)` : ''}.`);
   lines.push(`Thresholds: channel ±${comparison.thresholds.channelTolerance}, changed-pixel ratio > ${comparison.thresholds.maxChangedRatio}.`);
   lines.push('The `visual-diff` workflow artifact has the contact sheet with base, head and highlighted diffs.');
   return lines.join('\n\n') + '\n';

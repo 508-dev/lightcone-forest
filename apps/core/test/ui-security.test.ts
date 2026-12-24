@@ -228,6 +228,7 @@ function assertSafePage(path: string, response: Response, body: string, origin: 
   assert.equal(response.headers.get('cache-control'), path === '/static/app.css' ? 'no-cache' : 'no-store', path);
   if (!(response.headers.get('content-type') ?? '').includes('text/html')) return;
   assert.match(body, /<script type="module" src="\/static\/app.js"><\/script>/, path);
+  assert.match(body, /<link rel="icon" href="\/favicon\.ico" type="image\/x-icon">/, path);
   const dom = new JSDOM(body);
   try {
     const document = dom.window.document;

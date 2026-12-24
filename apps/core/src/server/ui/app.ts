@@ -26,7 +26,7 @@ import { usageRoutes } from './usage.ts';
 import { consoleRoutes } from './console.ts';
 import { componentsRoutes } from './components-page.ts';
 import { html, page, notices, callout, invalid, fieldError, withRequestPath } from './html.ts';
-import { fonts, IMMUTABLE_CACHE, stylesheet, stylesheetEtag, stylesheetVersion } from './assets.ts';
+import { favicon, fonts, IMMUTABLE_CACHE, stylesheet, stylesheetEtag, stylesheetVersion } from './assets.ts';
 import { setupPages } from './setup.ts';
 import { publicSignupRoutes } from './signup.ts';
 import { consentGuard, legalRoutes } from './legal.ts';
@@ -56,6 +56,10 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
   // Login, setup and password change share one per-address budget: each
   // attempt runs a 128 MB scrypt derivation.
   app.route('/', setupPages(auth, config, limiter, ctx.actions));
+  app.get('/favicon.ico', c => {
+    c.header('Content-Type', 'image/x-icon'); c.header('Cache-Control', 'public, max-age=86400');
+    return c.body(new Uint8Array(favicon));
+  });
   app.get('/static/app.js', c => { c.header('Content-Type', 'text/javascript; charset=utf-8'); c.header('X-Content-Type-Options', 'nosniff'); return c.body(script); });
   // One stylesheet, versioned by content: the page links /static/app.css?v=<hash>, which never changes, so it
   // caches for a year. Any other version (an old bookmark, a stale page) is revalidated with the ETag.

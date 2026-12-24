@@ -11,7 +11,7 @@ import { readConfig } from '../src/config.ts';
 import { createLoginAuth, inviteUser } from '../src/login-auth.ts';
 import { withSystem } from '../src/db/scope.ts';
 import { CSP } from '../src/server/ui/protection.ts';
-import { FONT_FILES, STYLE_FILES, stylesheet, stylesheetVersion } from '../src/server/ui/assets.ts';
+import { FONT_FILES, STYLE_FILES, favicon, stylesheet, stylesheetVersion } from '../src/server/ui/assets.ts';
 import { Browser } from './ui-helpers.ts';
 
 let t: TestDb;
@@ -64,6 +64,26 @@ test('one stylesheet: every area file joined in order, linked by a versioned URL
   assert.equal(revalidated.status, 304);
   assert.equal((await a.browser.request('/static/app.css?v=stale')).headers.get('cache-control'), 'no-cache', 'an old version is revalidated, not pinned');
   assert.ok(Buffer.byteLength(stylesheet) < 100_000, 'the whole stylesheet stays small');
+});
+
+test('every page links a self-hosted favicon that is served publicly without a redirect', async () => {
+  const config = readConfig();
+  const anonymous = new Browser(createApp({ config: { ...config, db: t.config }, appDb: t.appDb, systemDb: t.systemDb }), config.publicBaseUrl);
+  for (const path of ['/login', '/setup/not-a-real-token', '/f/not-a-real-token', '/unsubscribe/edition/not-a-real-token']) {
+    const response = await anonymous.request(path);
+    const body = await response.text();
+    assert.match(body, /<link rel="icon" href="\/favicon\.ico" type="image\/x-icon">/, path);
+  }
+  const response = await anonymous.request('/favicon.ico');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('location'), null, 'served directly, never redirected to /login');
+  assert.equal(response.headers.get('content-type'), 'image/x-icon');
+  assert.equal(response.headers.get('content-security-policy'), CSP);
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(response.headers.get('cache-control'), 'public, max-age=86400');
+  const bytes = Buffer.from(await response.arrayBuffer());
+  assert.deepEqual(bytes, favicon);
+  assert.equal(bytes.subarray(0, 4).toString('hex'), '00000100', 'a real ICO file');
 });
 
 test('the fonts are served as woff2 with immutable caching, and nothing else can be read through that route', async () => {

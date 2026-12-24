@@ -51,6 +51,7 @@ import {
   type ScreenshotRecord,
 } from '../src/screenshots/contact-sheet.ts';
 import { AUDIT_WIDTHS, TARGET_CHECK_WIDTH, auditExpression, auditIssues, zoomAuditExpression, zoomAuditIssues, type PageAudit, type ZoomAudit } from '../src/screenshots/audit.ts';
+import { networkEventProblem } from '../src/screenshots/network.ts';
 import { filterAllowlisted } from '../src/screenshots/decision.ts';
 import { loadAllowlist } from '../src/screenshots/allowlist.ts';
 import { launchBidiFirefox, type BidiFirefoxSession } from '../../browser-extension/test/firefox.mjs';
@@ -468,10 +469,9 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
     ff.listeners.add((message: any) => {
       const params = message.params ?? {};
       if (message.method === 'log.entryAdded' && params.level === 'error') note(`console error: ${String(params.text).slice(0, 200)}`);
-      else if (message.method === 'network.fetchError') note(`request failed: ${params.request?.url ?? ''}`);
-      else if (message.method === 'network.responseCompleted' && params.response?.status >= 400) {
-        const url = String(params.request?.url ?? '');
-        if (/\/static\//.test(url)) note(`HTTP ${params.response.status}: ${url}`);
+      else {
+        const problem = networkEventProblem(message.method, params);
+        if (problem) note(problem);
       }
     });
     // Navigate once to the loopback origin before manipulating cookies and verifying scheme.

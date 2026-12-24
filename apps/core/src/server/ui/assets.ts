@@ -19,5 +19,7 @@ export const stylesheetHref = `/static/app.css?v=${stylesheetVersion}`;
 export const stylesheetEtag = `"${stylesheetVersion}"`;
 
 export const fonts: ReadonlyMap<string, Buffer> = new Map(FONT_FILES.map(file => [file, read(`./fonts/${file}`)]));
+/** The small ICO served at /favicon.ico and linked from every page. */
+export const favicon: Buffer = read('./favicon.ico');
 /** For files whose URL never changes content: fonts by name, the stylesheet by its ?v= hash. */
 export const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';

@@ -4,7 +4,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { decodePng, encodePng, type DecodedPng } from '../src/screenshots/png.ts';
-import { compareImages, compareShotSets, VISUAL_THRESHOLDS, type VisualShot } from '../src/screenshots/visual.ts';
+import { compareImages, compareShotSets, renderStepSummary, VISUAL_THRESHOLDS, type VisualShot } from '../src/screenshots/visual.ts';
 import { decideVisualCi, filterAllowlisted } from '../src/screenshots/decision.ts';
 import { loadAllowlist } from '../src/screenshots/allowlist.ts';
 
@@ -135,6 +135,27 @@ describe('visual shot-set comparison and CI decision', () => {
     assert.deepEqual(decision.blockingChanged, []);
     assert.deepEqual(decision.addedFiles, ['new--page--360--light.png']);
     assert.deepEqual(decision.removedFiles, ['old--gone--360--light.png']);
+  });
+
+  it('records the maximum channel delta and changed-pixel ratio across the run for the summary', async () => {
+    const base = solid(100, 100, 200, 200, 200);
+    const head = solid(100, 100, 200, 200, 200);
+    // One pixel changes by 50, which is exactly the changed-pixel ratio threshold (1 / 10000).
+    head.rgba[0] = 250;
+    const shots = [shot('today--done--360--light.png')];
+    const comparison = await compareShotSets(shots, shots, async (_shot, side) => side === 'base' ? base : head);
+    assert.equal(comparison.changed.length, 0);
+    assert.equal(comparison.maxChannelDelta, 50);
+    assert.equal(comparison.maxChannelDeltaShot, 'today--done--360--light.png');
+    assert.equal(comparison.maxChangedRatio, 0.0001);
+    assert.equal(comparison.maxChangedRatioShot, 'today--done--360--light.png');
+    const decision = decideVisualCi({ changed: [], added: [], removed: [], labels: [], accessibilityProblems: [] });
+    const summary = renderStepSummary(comparison, decision, {
+      base: 'origin/main', head: 'HEAD',
+      baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40),
+    });
+    assert.match(summary, /Raw noise: max channel Δ \*\*50\*\*/);
+    assert.match(summary, /max changed-pixel ratio \*\*0\.000100\*\*/);
   });
 
   it('fails changed shots without the visual-change label and passes with it', () => {

@@ -144,7 +144,7 @@ test('health, readiness, metrics and static requests do not trigger a features r
     assert.ok(Date.now() - started < 500);
     assert.equal(reads, 1);
 
-    for (const path of ['/healthz', '/readyz', '/metrics', '/static/app.css']) {
+    for (const path of ['/healthz', '/readyz', '/metrics', '/static/app.css', '/favicon.ico']) {
       const begin = Date.now();
       const response = await app.request(path);
       assert.ok(Date.now() - begin < 500, `${path} waited`);
