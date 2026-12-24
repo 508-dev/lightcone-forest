@@ -240,8 +240,9 @@ export type LoginAuth = ReturnType<typeof createLoginAuth>;
 
 export async function inviteUser(db: Kysely<Database>, workspace: string, email: string): Promise<string> {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) || email.length > 320) throw new Error('Enter a valid email address.');
-  const ws = (await sql<{id: string}>`select id from workspace where slug=${workspace} or id::text=${workspace} for update`.execute(db)).rows[0];
+  const ws = (await sql<{id: string; is_demo: boolean}>`select id, is_demo from workspace where slug=${workspace} or id::text=${workspace} for update`.execute(db)).rows[0];
   if (!ws) throw new Error('Workspace not found.');
+  if (ws.is_demo) throw new Error('That is the demo workspace. It has no sign-in.');
   const existing = (await sql`select user_id from login_identity where normalized_email=${normalizeEmail(email)}`.execute(db)).rows[0];
   if (existing) throw new Error('Login already exists. Use users reset-link.');
   const users = (await sql<{id: string}>`select u.id from app_user u

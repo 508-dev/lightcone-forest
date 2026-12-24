@@ -13,16 +13,29 @@ export function slugify(name: string): string {
   return slug || 'workspace';
 }
 
+/** Pick the first free slug: `base`, `base-2`, `base-3`, and so on. */
+export async function freeWorkspaceSlug(db: Kysely<Database>, baseInput: string): Promise<string> {
+  const base = slugify(baseInput);
+  for (let n = 1; ; n++) {
+    const candidate = n === 1 ? base : `${base}-${n}`;
+    if ((await sql`select 1 from workspace where slug = ${candidate}`.execute(db)).rows.length === 0) return candidate;
+  }
+}
+
 export async function createWorkspace(
   db: Kysely<Database>,
   name: string,
 ): Promise<{ id: string; slug: string }> {
-  const slug = slugify(name);
-  const result = await sql<{ id: string; slug: string }>`
-    insert into workspace (name, slug) values (${name}, ${slug})
-    returning id, slug
-  `.execute(db);
-  const workspace = result.rows[0]!;
+  const create = async (trx: Kysely<Database>) => {
+    await sql`select pg_advisory_xact_lock(5151, 34)`.execute(trx);
+    const slug = await freeWorkspaceSlug(trx, name);
+    return (await sql<{ id: string; slug: string }>`
+      insert into workspace (name, slug) values (${name}, ${slug})
+      returning id, slug
+    `.execute(trx)).rows[0]!;
+  };
+  const inTransaction = (db as unknown as { isTransaction?: boolean }).isTransaction === true;
+  const workspace = inTransaction ? await create(db) : await db.transaction().execute(create);
   await initializeSchedule(db, workspace.id);
   await initializeBilling(db, workspace.id);
   return workspace;
@@ -34,23 +47,25 @@ export async function createUser(
   handle: string,
   displayName?: string,
 ): Promise<{ id: string; handle: string }> {
+  const ws = (await sql<{ id: string; is_demo: boolean }>`
+    select id, is_demo from workspace where slug = ${workspaceSlug}
+  `.execute(db)).rows[0];
+  if (!ws) throw new Error(`workspace not found: ${workspaceSlug}`);
+  if (ws.is_demo) throw new Error('That is the demo workspace. It has no sign-in.');
   const result = await sql<{ id: string; handle: string }>`
     insert into app_user (workspace_id, handle, display_name)
-    select id, ${handle}, ${displayName ?? null} from workspace where slug = ${workspaceSlug}
+    values (${ws.id}, ${handle}, ${displayName ?? null})
     returning id, handle
   `.execute(db);
-  const row = result.rows[0];
-  if (!row) throw new Error(`workspace not found: ${workspaceSlug}`);
+  const row = result.rows[0]!;
   // The first user in a workspace is its owner; later ones are members.
   const existing = await sql<{ n: string }>`
-    select count(*)::text as n from membership where workspace_id = (
-      select id from workspace where slug = ${workspaceSlug}
-    )
+    select count(*)::text as n from membership where workspace_id = ${ws.id}
   `.execute(db);
   const role = Number(existing.rows[0]!.n) === 0 ? 'owner' : 'member';
   await sql`
     insert into membership (workspace_id, user_id, role)
-    select id, ${row.id}, ${role} from workspace where slug = ${workspaceSlug}
+    values (${ws.id}, ${row.id}, ${role})
   `.execute(db);
   return row;
 }

@@ -198,8 +198,8 @@ async function rememberEvent(db: Kysely<Database>, id: string): Promise<void> {
 async function reserveBillingSync(db: Kysely<Database>, workspaceId: string): Promise<number | null> {
   return db.transaction().execute(async trx => {
     await lockBillingWorkspace(trx, workspaceId);
-    const workspace = (await sql<{ id: string }>`select id from workspace where id = ${workspaceId}`.execute(trx)).rows[0];
-    if (!workspace) return null;
+    const workspace = (await sql<{ id: string; is_demo: boolean }>`select id, is_demo from workspace where id = ${workspaceId}`.execute(trx)).rows[0];
+    if (!workspace || workspace.is_demo) return null;
     await sql`insert into workspace_billing(workspace_id) values (${workspaceId})
       on conflict (workspace_id) do nothing`.execute(trx);
     const row = (await sql<{ sync_seq: number }>`update workspace_billing set sync_seq = sync_seq + 1

@@ -243,13 +243,18 @@ lf-entrypoint lf demo init --pack science --timezone Europe/London
 ```
 
 `lf demo init` is safe to run again: it changes nothing when the workspace is already there. It
-creates the workspace `demo` with no sign-in account. A minimal non-login owner (handle `demo`,
-no email or password) exists only because the job pipeline records who requested a run and the
-scheduler needs a member to run as. The workspace is subscribed to Hacker News and one starter
-pack chosen with `--pack` (default `tech-news`; the pack ids are `tech-news`, `science`,
-`open-source`, `ai-policy`, `climate`, `cybersecurity` and `world-news`; `--pack tech` is accepted
-as a unique prefix). Its time zone is `UTC` unless `--timezone` is given, and it has a daily
-schedule at 06:00 in that zone.
+creates the workspace with the first free slug from `demo`, `demo-2`, and so on (`lf demo init`
+first, or an existing workspace named Demo first, both get a free slug), and gives it no sign-in
+account. A minimal non-login owner (handle `demo`, no email or password) exists only because the
+job pipeline records who requested a run and the scheduler needs a member to run as. Database
+triggers make that real: a `login_identity`, `user_session` or `setup_token` for the demo is
+refused, as are any additional `app_user` or `membership`, and `lf users invite` /
+`lf admin create-user` refuse the demo workspace with "That is the demo workspace. It has no
+sign-in." The workspace is subscribed to Hacker News and one starter pack chosen with `--pack`
+(default `tech-news`; the pack ids are `tech-news`, `science`, `open-source`, `ai-policy`,
+`climate`, `cybersecurity` and `world-news`; `--pack tech` is accepted as a unique prefix). Its
+time zone is `UTC` unless `--timezone` is given, and it has a daily schedule at 06:00 in that
+zone.
 
 **Turn it on and off.** Under **Settings → Instance → Demo edition**, choose the demo workspace
 and save. That writes the instance setting `demo.workspace_id`; choosing **Off** removes it and
@@ -264,29 +269,42 @@ which are read-only explanations of what each would do in a reader's own edition
 sign-in, no cookie, no CSRF, no tracking and nothing under `/demo` accepts a POST.
 
 **What it costs.** The demo follows only shared sources: Hacker News and the pack's public feeds.
-Shared items are fetched and summarised once for every workspace, so the demo adds almost no model
-work of its own. On the warm end-to-end setup, where another reader has already followed the same
-pack, a full daily run for the demo added 0 chat calls, 0 embedding calls and 0 feed polls. If the
-demo is the first subscriber to a shared source on a given day, that day's shared summaries still
-run once as ordinary shared work (recorded with no workspace), never once per demo reader. The
-public pages never call a model or start a run.
+Shared items are fetched and summarised once for every workspace, so the demo's cost depends on
+whether other readers already follow the same sources. On a warm instance, where another reader
+has already followed the same pack and the HN day is already complete, a full daily run adds 0
+model calls and 0 feed polls. On a cold day, the demo pays the shared work for its sources: about
+one `article_summary` chat call per new pack article, one `discussion_summary` chat call for each
+Hacker News story whose discussion is summarised, plus batched embedding calls and the feed polls.
+Token use depends on article and discussion length; it appears as shared usage, attributed to no
+workspace, on the console's usage page. Shared summaries are recorded with no workspace, never
+once per demo reader. The public pages never call a model or start a run.
 
-**Serving under load.** Each edition page is rendered once and cached in memory, keyed by the
-edition and its last change (`updated_at`). A repeat or a burst of requests is answered from cache
-with `ETag`, `Last-Modified` and `Cache-Control: public, max-age=60`, and matching revalidation
-gets a 304. Only a small query finds the latest edition per request.
+**Serving under load.** Each edition page is rendered once and cached in memory in an LRU cache
+with a 32 MiB byte cap and at most 200 pages, keyed by the edition's workspace, id, last change
+(`updated_at`) and sign-up target. `?why=` never becomes a cache key: an id that is present in the
+cached page is patched open at send time, and junk values are ignored. A repeat or a burst of
+requests is answered from cache with `ETag`, `Last-Modified` and `Cache-Control: public,
+max-age=60`, and matching revalidation gets a 304. The per-request query reads only `id`,
+`workspace_id`, `period`, `updated_at` and the time zone; the stored HTML and trace are read only
+on a cache miss.
 
 **Privacy and crawlers.** Nothing about a visitor is stored, and no response under `/demo` sets a
 cookie. The demo follows the instance's existing **Search indexing** setting (`LF_SEARCH_INDEXING`
 overrides it): off by default means the deny-all `robots.txt`, `X-Robots-Tag: noindex, nofollow`
-and the robots meta tag apply to `/demo` too. Turning indexing on makes the instance's pages,
-including `/demo`, indexable; see the note in [self-hosting.md](self-hosting.md#crawlers-and-search-indexing).
+and the robots meta tag apply to `/demo` too. The robots meta tag is emitted at send time rather
+than baked into the cached page, so turning indexing on makes `/demo` indexable immediately, and a
+cold start's first response still matches the header until the indexing cache is warm; see the
+note in [self-hosting.md](self-hosting.md#crawlers-and-search-indexing).
 
 **What it refuses and what it skips.** Database triggers refuse personal sources, personal items,
-social accounts, mailboxes, forwarding addresses and device/feed tokens on the demo workspace, and
-subscriptions to anything but shared sources. Billing lapse never pauses or deletes it, quota
-limits never refuse its build, the console's reader and pending-consent counts leave it out, and
-the signup cap and unverified-account purge ignore it.
+social accounts, mailboxes, forwarding addresses and device/feed tokens on the demo workspace,
+subscriptions to anything but shared sources, any sign-in account/session/setup token or extra
+user/membership, and reader content (`preference_event`, `interest`, `interest_proposal`,
+`interest_job`, `text_mute`). The `is_demo` marker itself cannot be changed after creation.
+Operator comp and plan actions also refuse the demo workspace. Billing lapse never pauses or
+deletes it, quota limits never refuse its build, the console's reader and pending-consent counts
+leave it out, and the signup cap and unverified-account purge ignore it. Account deletion never
+treats the demo workspace as a sole workspace, so it cannot delete it.
 
 ## Billing with Stripe
 

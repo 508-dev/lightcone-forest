@@ -63,6 +63,9 @@ export async function startCheckout(
 ): Promise<{ url: string; customerId: string; priceKey: 'monthly' | 'yearly' }> {
   const env = opts.env ?? process.env;
   if (!await billingEnabled(db, env)) throw new BillingActionError('billing-off', 'Billing is not available.');
+  if ((await sql<{ is_demo: boolean }>`select is_demo from workspace where id::text = ${opts.workspaceId}`.execute(db)).rows[0]?.is_demo) {
+    throw new BillingActionError('demo', 'That is the demo workspace. It has no billing.');
+  }
   const config = stripeConfig(env).config;
   if (!config) throw new BillingActionError('billing-off', 'Billing is not available.');
   const price = priceFor(config, opts.priceKey);
@@ -114,6 +117,9 @@ export async function startPortal(
 ): Promise<{ url: string }> {
   const env = opts.env ?? process.env;
   if (!await billingEnabled(db, env)) throw new BillingActionError('billing-off', 'Billing is not available.');
+  if ((await sql<{ is_demo: boolean }>`select is_demo from workspace where id::text = ${opts.workspaceId}`.execute(db)).rows[0]?.is_demo) {
+    throw new BillingActionError('demo', 'That is the demo workspace. It has no billing.');
+  }
   const config = stripeConfig(env).config;
   if (!config) throw new BillingActionError('billing-off', 'Billing is not available.');
   const row = (await sql<{ customer_id: string | null }>`select customer_id from workspace_billing where workspace_id = ${opts.workspaceId}`.execute(db)).rows[0];
@@ -140,7 +146,7 @@ export interface CompOptions {
 
 export interface CompOutcome {
   ok: boolean;
-  error?: 'not-found';
+  error?: 'not-found' | 'demo';
   changed?: boolean;
   comped?: boolean;
   workspaceId?: string;
@@ -157,10 +163,11 @@ export async function setWorkspaceComp(
 ): Promise<CompOutcome> {
   return db.transaction().execute(async trx => {
     await lockBillingWorkspace(trx, workspaceId);
-    const workspace = (await sql<{ id: string; plan: string }>`
-      select id, plan from workspace where id::text = ${workspaceId} for update
+    const workspace = (await sql<{ id: string; plan: string; is_demo: boolean }>`
+      select id, plan, is_demo from workspace where id::text = ${workspaceId} for update
     `.execute(trx)).rows[0];
     if (!workspace) return { ok: false, error: 'not-found' };
+    if (workspace.is_demo) return { ok: false, error: 'demo' };
     const settings = await loadBillingSettings(trx);
     const owner = (await sql<{ user_id: string }>`
       select m.user_id from membership m join app_user u on u.id = m.user_id

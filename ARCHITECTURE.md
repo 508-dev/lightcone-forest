@@ -495,15 +495,20 @@ version 1).
 ### The demo workspace
 
 One workspace per instance can be marked as the demo (`workspace.is_demo`, unique when true). It is
-created by `lf demo init`, has the fixed slug `demo`, and is subscribed to Hacker News and one
-shared starter pack. It has a minimal non-login owner (`app_user` handle `demo`, owner membership)
-because `pipeline_run` records a user and the scheduler needs a member to run as; the user has no
-`login_identity`, email or password and cannot sign in.
+created by `lf demo init` with the first free slug (`demo`, `demo-2`, …; ordinary workspace
+creation picks the next free slug too), and is subscribed to Hacker News and one shared starter
+pack. It has a minimal non-login owner (`app_user` handle `demo`, owner membership) because
+`pipeline_run` records a user and the scheduler needs a member to run as; database triggers make
+the owner genuinely unable to sign in: `login_identity`, `user_session` and `setup_token` for the
+demo are refused, additional `app_user` or `membership` rows are refused, and `inviteUser` /
+`admin.createUser` / `lf users invite` refuse with "That is the demo workspace. It has no
+sign-in." The `is_demo` marker is immutable after creation.
 
 - **Only shared sources, ever.** Triggers in the database refuse what a real account may have and
   the demo never should, for every role including `lf_system`: personal `source` rows, personal
   `item` rows, subscriptions to anything but a shared source, `source_credential`, `social_feed`,
-  `newsletter_connection`, `forwarding_address` and `api_token` (devices and feed reader links).
+  `newsletter_connection`, `forwarding_address`, `api_token` (devices and feed reader links), and
+  reader content (`preference_event`, `interest`, `interest_proposal`, `interest_job`, `text_mute`).
   The refusals are data-layer constraints, not UI hiding.
 - **The public pages.** The instance setting `demo.workspace_id` names the demo workspace and turns
   the public pages on; absent or blank is off (the default) and `/demo` is a 404. `/demo` shows the
@@ -512,19 +517,27 @@ because `pipeline_run` records a user and the scheduler needs a member to run as
   POST (405). The edition page and design system are reused from §5; the only additions are a short
   demo banner with the `/signup` or `/waitlist` link, and read-only feedback disclosures that
   explain what each control would do in a reader's own edition.
-- **Caching and crawlers.** Each page is rendered once per process and cached in memory keyed by
-  the edition and its `updated_at` (with the query's "why" and sign-up target). Responses carry
-  `ETag`, `Last-Modified` and a short public `Cache-Control`, answer matching revalidation with
-  304, and cost one small query for the latest edition; anonymous bursts never reach the model or
-  the pipeline. The demo follows the one existing crawler setting (`search_indexing`, §8 and
-  `docs/self-hosting.md`); no new crawler switch is added.
+- **Caching and crawlers.** Each page is rendered once per process and cached in an LRU with a
+  32 MiB byte cap and 200-page cap, keyed by the edition's workspace, id, `updated_at` and sign-up
+  target. `?why=` never drives the cache: an id found in the cached page is patched open at send
+  time, and junk values are ignored. The hot-path query reads only edition metadata (`id`,
+  `workspace_id`, `period`, `updated_at` and the time zone); HTML and trace load only on a miss.
+  Responses carry `ETag`, `Last-Modified` and a short public `Cache-Control`, answer matching
+  revalidation with 304, and anonymous bursts never reach the model or the pipeline. The robots
+  meta tag is emitted at send time from the effective `search_indexing` value (§8 and
+  `docs/self-hosting.md`), so changing indexing or the first request after a cold start takes
+  effect without waiting for a new edition; no new crawler switch is added.
 - **Exemptions.** The demo is built for readers, not as an account: billing maintenance skips it
-  (it is never paused or deleted by the lapse path, and billing never blocks its runs); quota
-  limits never refuse its daily build or model calls; the operator console shows it as the demo
-  and leaves it out of reader account counts and pending-consent counts; the signup cap and the
-  unverified-account purge ignore it; plan workspace counts leave it out. Its sources are shared,
-  so the demo adds no per-workspace summaries; on a warm instance a full daily run adds no model
-  calls.
+  (it is never paused or deleted by the lapse path, and billing never blocks its runs); console
+  comp and plan actions refuse it; quota limits never refuse its daily build or model calls; the
+  operator console shows it as the demo and leaves it out of reader account counts and
+  pending-consent counts; the signup cap and the unverified-account purge ignore it; plan
+  workspace counts leave it out; account deletion never treats it as a sole workspace. Its sources
+  are shared: on a warm instance a full daily run adds no model calls. On a cold day the demo pays
+  the shared work for its sources: about one `article_summary` chat call per new pack article, one
+  `discussion_summary` chat call for each Hacker News story whose discussion is summarised, plus
+  batched embedding calls and the feed polls. Token use depends on article and discussion length
+  and appears as shared usage attributed to no workspace on the console's usage page.
 
 ### Signup, verification and the waitlist
 

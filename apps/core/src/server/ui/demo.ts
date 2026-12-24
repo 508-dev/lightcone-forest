@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom';
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../../db/types.ts';
 import { enabledDemoWorkspace, demoSignupTarget } from '../../instance/demo.ts';
+import { withLegacyEnv } from '../../env.ts';
 import { editionName, shortDayInWords, dayInWords, timeInZone } from '../../edition/day.ts';
 import { safeHref } from '../../edition/render.ts';
 import type { WhyStory } from './edition-why.ts';
@@ -18,7 +19,7 @@ import {
 } from './left-out.ts';
 import { type UiContext, type UiEnv } from './context.ts';
 import { formatDayShort } from './time.ts';
-import { html, join, raw, page, LOGO, type Html } from './html.ts';
+import { html, join, raw, page, LOGO, withSearchIndexing, searchIndexingAllowed, type Html } from './html.ts';
 
 /**
  * The public demo pages (/demo, /demo/:day and /demo/:day/left-out):
@@ -28,19 +29,28 @@ import { html, join, raw, page, LOGO, type Html } from './html.ts';
  *   matching revalidation;
  * - every feedback control is a read-only disclosure explaining what it would do in the reader's
  *   own edition; nothing in the demo votes or posts.
+ *
+ * Hot requests read only the edition's small metadata row (id, workspace, period, updated_at and
+ * time zone); the stored HTML and trace are read inside the render closure on a cache miss.
  */
 
-interface DemoEditionRow {
+interface DemoEditionMeta {
   id: string;
   workspace_id: string;
-  kind: string;
   period: string;
+  updated_at: Date;
+  timezone: string;
+  signup_mode?: unknown;
+}
+
+interface DemoEditionContent {
+  kind: string;
   title: string | null;
   html: string | null;
   trace: unknown;
-  updated_at: Date;
-  timezone: string;
 }
+
+type DemoEditionRow = DemoEditionMeta & DemoEditionContent;
 
 interface DemoDayRow { period: string }
 
@@ -49,16 +59,26 @@ interface DemoCacheEntry {
   etag: string;
   lastModified: string;
   updatedAtMs: number;
+  bytes: number;
 }
+
+// An edition page is a serialized edition plus the page shell, far below 1 MiB. 32 MiB holds many
+// editions while staying a negligible slice of the core's memory; LRU evicts the least-recently
+// requested page, so the latest page and recent days stay resident.
+const MAX_CACHE_BYTES = 32 * 1024 * 1024;
+const MAX_CACHE_ENTRIES = 200;
+const ROBOTS_META = '<meta name="robots" content="noindex, nofollow">';
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const cache = new Map<string, DemoCacheEntry>();
 const inFlight = new Map<string, Promise<DemoCacheEntry>>();
+let cacheBytes = 0;
 let renderCount = 0;
-const MAX_CACHE_ENTRIES = 200;
 
 export function resetDemoPageCache(): void {
   cache.clear();
   inFlight.clear();
+  cacheBytes = 0;
   renderCount = 0;
 }
 
@@ -71,47 +91,107 @@ export function demoPageCacheSize(): number {
   return cache.size;
 }
 
+export function demoPageCacheBytes(): number {
+  return cacheBytes;
+}
+
 function cacheKey(parts: Array<string | null | undefined>): string {
   return parts.map(part => part ?? '').join('|');
 }
 
+function evictToLimits(): void {
+  while (cache.size > MAX_CACHE_ENTRIES || cacheBytes > MAX_CACHE_BYTES) {
+    const oldest = cache.keys().next().value as string | undefined;
+    if (oldest === undefined) break;
+    const entry = cache.get(oldest)!;
+    cache.delete(oldest);
+    cacheBytes -= entry.bytes;
+  }
+}
+
+function touchCache(key: string, entry: DemoCacheEntry): void {
+  cache.delete(key);
+  cache.set(key, entry);
+}
+
 async function cached(key: string, render: () => Promise<string> | string, updatedAt: Date): Promise<DemoCacheEntry> {
   const hit = cache.get(key);
-  if (hit) return hit;
+  if (hit) {
+    touchCache(key, hit);
+    return hit;
+  }
   const pending = inFlight.get(key);
   if (pending) return pending;
   const promise = Promise.resolve().then(render).then(body => {
     const updatedAtMs = Math.floor(updatedAt.getTime() / 1000) * 1000;
+    const bytes = Buffer.byteLength(body, 'utf8');
     const entry: DemoCacheEntry = {
       html: body,
       etag: `"${createHash('sha256').update(`${key}\n${body}`).digest('hex').slice(0, 20)}"`,
       lastModified: updatedAt.toUTCString(),
       updatedAtMs,
+      bytes,
     };
     renderCount++;
+    const previous = cache.get(key);
+    if (previous) cacheBytes -= previous.bytes;
     cache.set(key, entry);
-    if (cache.size > MAX_CACHE_ENTRIES) {
-      const oldest = cache.keys().next().value as string | undefined;
-      if (oldest !== undefined) cache.delete(oldest);
-    }
+    cacheBytes += bytes;
+    evictToLimits();
     return entry;
   }).finally(() => { inFlight.delete(key); });
   inFlight.set(key, promise);
   return promise;
 }
 
-function notFound(c: Context<UiEnv>): Response | Promise<Response> {
-  return c.html(page('Not found', html`<p>This page is not available.</p>`, undefined, false, 'narrow'), 404);
+function notFound(c: Context<UiEnv>): Response {
+  return c.body(null, 404);
 }
 
-function sendCached(c: Context<UiEnv>, entry: DemoCacheEntry): Response | Promise<Response> {
-  c.header('ETag', entry.etag);
+function variantEtag(base: string, variant: string): string {
+  return `"${createHash('sha256').update(`${base}|${variant}`).digest('hex').slice(0, 20)}"`;
+}
+
+/** Patch the no-script `?why=` open state into the cached page for an id that is actually in it. */
+function openWhyInHtml(base: string, whyParam: string | undefined): string {
+  if (!whyParam || !UUID_RE.test(whyParam)) return '';
+  return base.includes(`<details class="entry" id="why-${whyParam}"`) ? whyParam : '';
+}
+
+function patchOpenWhy(base: string, why: string): string {
+  if (!why) return base;
+  const entryTag = `<details class="entry" id="why-${why}"`;
+  const entryAt = base.indexOf(entryTag);
+  if (entryAt < 0) return base;
+  let out = base.slice(0, entryAt) + `${entryTag} open` + base.slice(entryAt + entryTag.length);
+  const groupTag = '<details class="why-group"';
+  const groupAt = out.lastIndexOf(groupTag, entryAt);
+  if (groupAt >= 0) {
+    const tagEnd = out.indexOf('>', groupAt);
+    if (tagEnd >= 0 && !/\bopen\b/.test(out.slice(groupAt, tagEnd))) {
+      out = out.slice(0, groupAt) + `${groupTag} open` + out.slice(groupAt + groupTag.length);
+    }
+  }
+  return out;
+}
+
+function withRobotsMeta(body: string, indexable: boolean): string {
+  if (indexable) return body;
+  const marker = '<meta name="color-scheme" content="light dark">';
+  return body.includes(marker) ? body.replace(marker, `${marker}${ROBOTS_META}`) : body;
+}
+
+function sendCached(c: Context<UiEnv>, entry: DemoCacheEntry, opts: { whyParam?: string; indexable: boolean }): Response | Promise<Response> {
+  const openWhy = openWhyInHtml(entry.html, opts.whyParam);
+  const body = withRobotsMeta(patchOpenWhy(entry.html, openWhy), opts.indexable);
+  const etag = variantEtag(entry.etag, `${opts.indexable ? 'index' : 'noindex'}:${openWhy}`);
+  c.header('ETag', etag);
   c.header('Last-Modified', entry.lastModified);
   c.header('Cache-Control', 'public, max-age=60');
   const ifNoneMatch = c.req.header('if-none-match');
   if (ifNoneMatch) {
     const tags = ifNoneMatch.split(',').map(tag => tag.trim());
-    if (tags.includes('*') || tags.some(tag => tag === entry.etag || tag === `W/${entry.etag}`)) {
+    if (tags.includes('*') || tags.some(tag => tag === etag || tag === `W/${etag}`)) {
       return c.body(null, 304);
     }
   } else {
@@ -121,14 +201,15 @@ function sendCached(c: Context<UiEnv>, entry: DemoCacheEntry): Response | Promis
       if (Number.isFinite(since) && entry.updatedAtMs <= since) return c.body(null, 304);
     }
   }
-  return c.html(entry.html);
+  return c.html(body);
 }
 
-async function loadDemoEdition(db: Kysely<Database>, day?: string): Promise<DemoEditionRow | null> {
-  const rows = (await sql<DemoEditionRow>`
-    select e.id, e.workspace_id, e.kind, e.period, e.title, e.html, e.trace, e.updated_at,
+async function loadDemoEditionMeta(db: Kysely<Database>, day?: string): Promise<DemoEditionMeta | null> {
+  const rows = (await sql<DemoEditionMeta>`
+    select e.id, e.workspace_id, e.period, e.updated_at,
       coalesce((select ws.value #>> '{}' from workspace_setting ws
-        where ws.workspace_id = e.workspace_id and ws.key = 'edition.timezone'), 'UTC') as timezone
+        where ws.workspace_id = e.workspace_id and ws.key = 'edition.timezone'), 'UTC') as timezone,
+      (select setting.value from instance_setting setting where setting.key = 'feature.signup') as signup_mode
     from instance_setting s
     join workspace w on w.id::text = s.value #>> '{}' and w.is_demo
     join edition e on e.workspace_id = w.id
@@ -140,9 +221,23 @@ async function loadDemoEdition(db: Kysely<Database>, day?: string): Promise<Demo
   return rows[0] ?? null;
 }
 
+async function loadDemoEditionContent(db: Kysely<Database>, id: string): Promise<DemoEditionContent | null> {
+  const rows = (await sql<DemoEditionContent>`select kind, title, html, trace from edition where id = ${id}`.execute(db)).rows;
+  return rows[0] ?? null;
+}
+
 async function recentDemoDays(db: Kysely<Database>, workspaceId: string): Promise<DemoDayRow[]> {
   return (await sql<DemoDayRow>`select distinct on (period) period from edition
     where workspace_id = ${workspaceId} order by period desc limit 7`.execute(db)).rows;
+}
+
+function signupTargetOf(mode: unknown): string {
+  return mode === 'waitlist' ? '/waitlist' : '/signup';
+}
+
+function demoSignupTargetFor(meta: DemoEditionMeta): string {
+  const raw = withLegacyEnv(process.env).LF_SIGNUP;
+  return signupTargetOf(raw !== undefined ? raw : meta.signup_mode);
 }
 
 function demoBanner(signupTarget: string): Html {
@@ -217,14 +312,13 @@ const indexGroups = (stories: WhyStory[]): Array<[string, WhyStory[]]> => {
 };
 
 async function renderDemoEdition(row: DemoEditionRow, opts: {
-  publicBaseUrl: string; signupTarget: string; whyParam: string; latest: boolean; days?: DemoDayRow[];
+  publicBaseUrl: string; signupTarget: string; latest: boolean; days?: DemoDayRow[];
 }): Promise<string> {
   const stories = editionStories(row.trace) as unknown as WhyStory[];
   const why = whyContextOf(row.trace);
   const feedbackBase = new URL(opts.publicBaseUrl).href.replace(/\/+$/, '') + '/f/';
   const content = editionContent(row.html ?? '', feedbackBase, stories, why, sectionOrderOf(row.trace));
   const explained = explainDemoEditionHtml(content.html, row.period);
-  const openWhy = /^[0-9a-f-]{36}$/.test(opts.whyParam) ? opts.whyParam : '';
   const name = editionName(row.kind, row.period, row.title);
   const zone = row.timezone || 'UTC';
   const notes = html`${groupingSection(editionGrouping(row.trace))}${editionHasSocial(row.trace) ? socialSection(editionSocial(row.trace), zone) : html``}`;
@@ -245,10 +339,10 @@ async function renderDemoEdition(row: DemoEditionRow, opts: {
     <article class="edition${content.modern ? '' : ' edition--legacy'}" id="edition">${raw(explained)}</article>
     ${content.index.length ? html`<section id="why" class="why-index" aria-labelledby="why-h"><h2 id="why-h" class="section-title"><span>Why these stories?</span>
       <span class="label">${content.modern ? 'One entry for each story in brief. Lead stories carry theirs.' : 'One entry for each story shown.'}</span></h2>
-      ${join(indexGroups(content.index).map(([section, list]) => html`<details class="why-group"${openWhy && list.some(story => story.itemId === openWhy) ? raw(' open') : raw('')}><summary><span dir="auto">${section}</span> <span class="muted">(${list.length})</span></summary>${join(list.map(story => whyEntry(story, why, story.itemId === openWhy)))}</details>`))}</section>` : html``}
+      ${join(indexGroups(content.index).map(([section, list]) => html`<details class="why-group"><summary><span dir="auto">${section}</span> <span class="muted">(${list.length})</span></summary>${join(list.map(story => whyEntry(story, why, false)))}</details>`))}</section>` : html``}
     ${notes.value ? html`<details class="trace"><summary>How this edition was built</summary>${notes}</details>` : html``}
     <p class="edition-links">${content.modern && alreadyHasLeftOut ? html`` : html`<a href="${leftOutHref}">What was left out</a> `}<a href="/demo">Latest demo edition</a></p>`;
-  return page(name, body, undefined, false, 'edition');
+  return withSearchIndexing(true, () => page(name, body, undefined, false, 'edition'));
 }
 
 export function renderDemoLeftOut(row: DemoEditionRow, opts: { signupTarget: string }): string {
@@ -304,7 +398,7 @@ export function renderDemoLeftOut(row: DemoEditionRow, opts: { signupTarget: str
       : html`<div class="notice"><p>${trace.stories || trace.heldBack?.length ? 'Nothing was left out of this edition.' : 'This edition has no record of what it considered.'}</p><p class="actions"><a class="btn" href="${editionHref}">Back to the edition</a></p></div>`}
     ${muted.length ? html`<section class="section" id="muted-topics-left-out"><h2>Muted social topics (${muted.length})</h2><ul class="rows">${join(muted.map(m => html`<li><span>${m.title}: hidden by a mute “${m.mute}” (closeness ${fmt(m.similarity)})</span></li>`))}</ul></section>` : html``}
     ${entries.length || muted.length ? html`<p class="back"><a href="${editionHref}">Back to the edition</a></p>` : html``}`;
-  return page('What was left out', html`${body}`, undefined, false, 'wide', undefined, '/demo');
+  return withSearchIndexing(true, () => page('What was left out', html`${body}`, undefined, false, 'wide', undefined, '/demo'));
 }
 
 export function demoRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
@@ -312,46 +406,50 @@ export function demoRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
   const get = (path: string, handler: (c: Context<UiEnv>) => Response | Promise<Response>) => app.on(['GET', 'HEAD'], path, handler);
 
   get('/demo', async c => {
-    const row = await loadDemoEdition(db);
-    if (!row) {
+    const meta = await loadDemoEditionMeta(db);
+    if (!meta) {
       if (!await enabledDemoWorkspace(db)) return notFound(c);
       const signupTarget = await demoSignupTarget(db);
       return c.html(page('Demo edition', html`${demoBanner(signupTarget)}<div class="notice"><p>The first demo edition is being prepared.</p></div>`, undefined, false, 'wide', undefined, '/demo'));
     }
-    const signupTarget = await demoSignupTarget(db);
-    const whyParam = c.req.query('why') ?? '';
-    const dayKey = row.id + ':' + row.updated_at.toISOString();
-    const key = cacheKey(['demo', row.workspace_id, dayKey, whyParam, signupTarget]);
+    const signupTarget = demoSignupTargetFor(meta);
+    const key = cacheKey(['demo', meta.workspace_id, meta.id, meta.updated_at.toISOString(), signupTarget]);
     const entry = await cached(key, async () => {
-      const days = await recentDemoDays(db, row.workspace_id);
-      return renderDemoEdition(row, { publicBaseUrl: ctx.config.publicBaseUrl, signupTarget, whyParam, latest: true, days });
-    }, row.updated_at);
-    return sendCached(c, entry);
+      const [content, days] = await Promise.all([loadDemoEditionContent(db, meta.id), recentDemoDays(db, meta.workspace_id)]);
+      if (!content) throw new Error('Demo edition disappeared while rendering.');
+      return renderDemoEdition({ ...meta, ...content }, { publicBaseUrl: ctx.config.publicBaseUrl, signupTarget, latest: true, days });
+    }, meta.updated_at);
+    return sendCached(c, entry, { whyParam: c.req.query('why'), indexable: searchIndexingAllowed() });
   });
 
   get('/demo/:day/left-out', async c => {
     const day = c.req.param('day') ?? '';
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return notFound(c);
-    const row = await loadDemoEdition(db, day);
-    if (!row) return notFound(c);
-    const signupTarget = await demoSignupTarget(db);
-    const key = cacheKey(['demo-left-out', row.workspace_id, row.id, row.updated_at.toISOString(), signupTarget]);
-    const entry = await cached(key, () => renderDemoLeftOut(row, { signupTarget }), row.updated_at);
-    return sendCached(c, entry);
+    const meta = await loadDemoEditionMeta(db, day);
+    if (!meta) return notFound(c);
+    const signupTarget = demoSignupTargetFor(meta);
+    const key = cacheKey(['demo-left-out', meta.workspace_id, meta.id, meta.updated_at.toISOString(), signupTarget]);
+    const entry = await cached(key, async () => {
+      const content = await loadDemoEditionContent(db, meta.id);
+      if (!content) throw new Error('Demo edition disappeared while rendering.');
+      return renderDemoLeftOut({ ...meta, ...content }, { signupTarget });
+    }, meta.updated_at);
+    return sendCached(c, entry, { indexable: searchIndexingAllowed() });
   });
 
   get('/demo/:day', async c => {
     const day = c.req.param('day') ?? '';
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return notFound(c);
-    const row = await loadDemoEdition(db, day);
-    if (!row) return notFound(c);
-    const signupTarget = await demoSignupTarget(db);
-    const whyParam = c.req.query('why') ?? '';
-    const key = cacheKey(['demo-day', row.workspace_id, row.id, row.updated_at.toISOString(), whyParam, signupTarget]);
-    const entry = await cached(key, () => renderDemoEdition(row, {
-      publicBaseUrl: ctx.config.publicBaseUrl, signupTarget, whyParam, latest: false,
-    }), row.updated_at);
-    return sendCached(c, entry);
+    const meta = await loadDemoEditionMeta(db, day);
+    if (!meta) return notFound(c);
+    const signupTarget = demoSignupTargetFor(meta);
+    const key = cacheKey(['demo-day', meta.workspace_id, meta.id, meta.updated_at.toISOString(), signupTarget]);
+    const entry = await cached(key, async () => {
+      const content = await loadDemoEditionContent(db, meta.id);
+      if (!content) throw new Error('Demo edition disappeared while rendering.');
+      return renderDemoEdition({ ...meta, ...content }, { publicBaseUrl: ctx.config.publicBaseUrl, signupTarget, latest: false });
+    }, meta.updated_at);
+    return sendCached(c, entry, { whyParam: c.req.query('why'), indexable: searchIndexingAllowed() });
   });
 
   // Any other path under /demo is a 404, never a redirect to sign-in.
