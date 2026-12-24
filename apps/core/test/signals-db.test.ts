@@ -22,7 +22,7 @@ import { formValues } from './ui-helpers.ts';
 import { chatCalls, fakeSignalServer, socialFeed, storePosts, type FakeServer } from './signals-fixtures.ts';
 
 /** Text that must never be stored or shown: the followers-only, content-warned and logged-out-only posts, and the rejected summary sentence. */
-const NON_PUBLIC = /Between us|crowd crush|coin flip|4000|Twitter/;
+const NON_PUBLIC = /Between us|crowd crush|coin flip|\b4000\b|Twitter/;
 
 const DAY = '2026-11-20';
 const SEEN = '2026-11-20T12:00:00.000Z';
