@@ -65,6 +65,7 @@ cleanup() {
     [ -n "$file" ] && rm -f "$file"
   done
   TMP_FILES=()
+  s3_cleanup_temp
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
@@ -135,9 +136,10 @@ if [ -n "${LF_DELETION_LEDGER_FILE:-}" ]; then
   chmod 0600 "$BACKUP_DIR/ledger/$LEDGER_NAME"
 fi
 
-# Copy encrypted backups off-site without --delete: pruning happens on the backup target with
-# prune-offsite.sh (SSH target) or the bucket's lifecycle rules (S3 target), so a compromised or
-# misconfigured server cannot erase off-site history. This script never sends DELETE.
+# Copy encrypted backups off-site. For SSH/local targets rsync runs without --delete and
+# prune-offsite.sh runs on the target. For S3 targets the script never sends DELETE, but a
+# writeFiles key can still hide or overwrite objects, so retention and Object Lock live in the
+# bucket, not on this server.
 S3_MAX_SINGLE_PUT_BYTES=$((5 * 1024 * 1024 * 1024))
 
 s3_upload_file() {
@@ -147,6 +149,7 @@ s3_upload_file() {
     echo "Refusing to upload $(basename "$file"): file is over 5 GB and this script uses single-part PUT (multipart upload is not supported)." >&2
     return 1
   fi
+  md5=$(md5sum "$file" | awk '{print $1}')
   S3_KEY=$key
   url=$(s3_url)
   s3_head "$url" || return 1
@@ -154,7 +157,7 @@ s3_upload_file() {
     echo "skip existing: $key"
     return 0
   fi
-  s3_put "$url" "$file" || return 1
+  s3_put "$url" "$file" "$md5" || return 1
   # Confirm the object exists with the right size, and check its MD5 ETag where the endpoint
   # returns one (B2 does for single-part uploads).
   s3_head "$url" || return 1
@@ -166,7 +169,6 @@ s3_upload_file() {
     echo "S3 upload verification failed for $key: size mismatch (local $size, remote ${S3_SIZE:-missing})" >&2
     return 1
   fi
-  md5=$(md5sum "$file" | awk '{print $1}')
   if ! s3_etag_matches "$md5" "$S3_ETAG"; then
     echo "S3 upload verification failed for $key: ETag does not match the local MD5" >&2
     return 1
@@ -178,16 +180,51 @@ if [ "${OFFSITE#s3://}" != "$OFFSITE" ]; then
   s3_parse_uri "$OFFSITE" || exit 1
   s3_require_config || exit 1
   S3_PREFIX=${S3_KEY%/}
+  daily_offsite_ok=0
   for spec in 'daily lf-*.dump.gpg' 'weekly lf-*.dump.gpg' 'ledger lf-*.log.gpg'; do
     subdir=${spec%% *}
     pattern=${spec#* }
     [ -d "$BACKUP_DIR/$subdir" ] || continue
-    while IFS= read -r -d '' file; do
+    if ! file_list=$(find "$BACKUP_DIR/$subdir" -maxdepth 1 -type f -name "$pattern" -print | LC_ALL=C sort); then
+      echo "Failed to list local $subdir backups" >&2
+      exit 1
+    fi
+    files=()
+    while IFS= read -r file; do
+      [ -n "$file" ] || continue
+      files+=("$file")
+    done <<< "$file_list"
+    if [ "${#files[@]}" -eq 0 ]; then
+      if [ "$subdir" != "ledger" ]; then
+        echo "No local $subdir backups found to upload" >&2
+        exit 1
+      fi
+      continue
+    fi
+    for file in "${files[@]}"; do
       name=${file##*/}
       if [ -n "${S3_PREFIX:-}" ]; then key="${S3_PREFIX}/${subdir}/${name}"; else key="${subdir}/${name}"; fi
+      if [ "$subdir" = "weekly" ]; then
+        if [[ "$name" =~ ^lf-([0-9]{4}-W[0-9]{2})- ]]; then file_week=${BASH_REMATCH[1]}; else file_week=$WEEK; fi
+        if [ -n "${S3_PREFIX:-}" ]; then week_prefix="${S3_PREFIX}/weekly/lf-${file_week}-"; else week_prefix="weekly/lf-${file_week}-"; fi
+        list_rc=0
+        s3_object_prefix_exists "$week_prefix" || list_rc=$?
+        if [ "$list_rc" -eq 0 ]; then
+          echo "skip existing: $key"
+          continue
+        elif [ "$list_rc" -ne 1 ]; then
+          echo "S3 weekly list failed for $week_prefix" >&2
+          exit 1
+        fi
+      fi
       s3_upload_file "$file" "$key" || exit 1
-    done < <(find "$BACKUP_DIR/$subdir" -maxdepth 1 -type f -name "$pattern" -print0 | sort -z)
+      if [ "$subdir" = "daily" ] && [ "$name" = "$DAILY" ]; then daily_offsite_ok=1; fi
+    done
   done
+  if [ "$daily_offsite_ok" != "1" ]; then
+    echo "S3 backup did not upload or skip today's daily backup $DAILY" >&2
+    exit 1
+  fi
 else
   SSH_OPTS=(-o BatchMode=yes)
   if [ -n "${LF_BACKUP_SSH_PORT:-}" ]; then
