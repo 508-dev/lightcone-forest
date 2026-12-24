@@ -13,7 +13,7 @@ import { recordLimitHit, SIGNUP_CAP_HIT } from '../instance/limit-hits.ts';
 import { deleteAccount } from '../account/delete.ts';
 import { lockValidInvite, waitlistInviteInfo, WaitlistInviteError } from './waitlist.ts';
 import { activeLegalDocuments, isConsentActive, loadLegalSettings } from '../legal/settings.ts';
-import { recordConsents } from '../legal/consent.ts';
+import { ACCEPT_MESSAGE, CONSENT_CHANGED_MESSAGE, recordConsents, shownVersionsMatch } from '../legal/consent.ts';
 
 export const SIGNUP_RESPONSE = 'Check your inbox. We’ve sent a message to that address.';
 export const RESET_RESPONSE = "If that address has an account, we've sent a link.";
@@ -40,6 +40,8 @@ export interface SignupInput {
   password: string;
   inviteToken?: string;
   accept?: boolean;
+  termsVersion?: string;
+  privacyVersion?: string;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -53,8 +55,12 @@ export async function signUpAccount(db: Kysely<Database>, input: SignupInput): P
   const env = input.env ?? process.env;
   const rawEmail = input.email.trim();
   if (!validMailAddress(rawEmail)) throw new SignupFieldError('email', 'Enter a valid email address.');
+  const shown = { termsVersion: input.termsVersion, privacyVersion: input.privacyVersion };
   const legal = await loadLegalSettings(db);
-  if (isConsentActive(legal) && input.accept !== true) throw new SignupFieldError('accept', 'Please accept the terms and privacy policy.');
+  if (isConsentActive(legal)) {
+    if (input.accept !== true) throw new SignupFieldError('accept', ACCEPT_MESSAGE);
+    if (!shownVersionsMatch(legal, shown)) throw new SignupFieldError('accept', CONSENT_CHANGED_MESSAGE);
+  }
   const passwordProblem = passwordError(input.password, rawEmail);
   if (passwordProblem) throw new SignupFieldError('password', passwordProblem);
   const mail = await resolveMailSettings(db, env);
@@ -76,8 +82,9 @@ export async function signUpAccount(db: Kysely<Database>, input: SignupInput): P
       // Snapshot the published versions inside the creating transaction, so the record matches
       // the acceptance even if the operator publishes a new version at the same time.
       const txLegal = await loadLegalSettings(trx);
-      if (isConsentActive(txLegal) && input.accept !== true) {
-        throw new SignupFieldError('accept', 'Please accept the terms and privacy policy.');
+      if (isConsentActive(txLegal)) {
+        if (input.accept !== true) throw new SignupFieldError('accept', ACCEPT_MESSAGE);
+        if (!shownVersionsMatch(txLegal, shown)) throw new SignupFieldError('accept', CONSENT_CHANGED_MESSAGE);
       }
       let invite: { entryId: string; email: string } | null = null;
       if (inviteToken) {

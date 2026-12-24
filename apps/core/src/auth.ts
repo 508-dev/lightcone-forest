@@ -9,6 +9,7 @@ export interface AuthToken {
   scopes: string[];
   sourceId: string | null;
   name: string;
+  isAdmin: boolean;
 }
 
 export async function resolveToken(
@@ -25,9 +26,11 @@ export async function resolveToken(
     name: string;
     revoked_at: string | null;
     disabled_at: Date | null;
+    is_admin: boolean;
   }>`
-    select t.id, t.user_id, t.workspace_id, t.scopes, t.source_id, t.name, t.revoked_at, l.disabled_at
+    select t.id, t.user_id, t.workspace_id, t.scopes, t.source_id, t.name, t.revoked_at, l.disabled_at, u.is_admin
     from api_token t
+    join app_user u on u.id = t.user_id
     left join login_identity l on l.user_id = t.user_id
     where t.token_hash = ${hash}
   `.execute(systemDb);
@@ -46,6 +49,7 @@ export async function resolveToken(
     scopes: row.scopes,
     sourceId: row.source_id,
     name: row.name,
+    isAdmin: row.is_admin,
   };
 }
 

@@ -900,11 +900,14 @@ test('signup closed refuses pages and routes; mail not configured explains why; 
     assert.match(legalPage, /https:\/\/privacy\.example\.test\//);
     assert.match(legalPage, /name="accept"[^>]*required/);
     const legalCsrf = field(legalPage, 'csrf');
-    const noAccept = await legalBrowser.post('/signup', { email: `legal-${++seq}@example.test`, password: PASSWORD }, legalCsrf);
+    const shown = { terms_version: field(legalPage, 'terms_version'), privacy_version: field(legalPage, 'privacy_version') };
+    assert.equal(shown.terms_version, '2027-01-15');
+    assert.equal(shown.privacy_version, '2027-01-15');
+    const noAccept = await legalBrowser.post('/signup', { email: `legal-${++seq}@example.test`, password: PASSWORD, ...shown }, legalCsrf);
     assert.equal(noAccept.status, 200);
     assert.match(await noAccept.text(), /Please accept the terms and privacy policy/);
     const legalEmail = `legal-ok-${++seq}@example.test`;
-    const accepted = await legalBrowser.post('/signup', { email: legalEmail, password: PASSWORD, accept: '1' }, legalCsrf);
+    const accepted = await legalBrowser.post('/signup', { email: legalEmail, password: PASSWORD, accept: '1', ...shown }, legalCsrf);
     assert.equal(accepted.status, 303);
     assert.equal((await sql`select 1 from login_identity where normalized_email = ${legalEmail}`.execute(t.systemDb)).rows.length, 1);
   } finally {

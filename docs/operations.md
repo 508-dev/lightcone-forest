@@ -386,10 +386,11 @@ days and purged by maintenance.
 ## Legal documents and consent
 
 Publish the hosted terms of use and privacy policy under **Settings → Instance → Legal**. Enter a
-version string for each document (free text such as `2027-01-15`) and the HTTP(S) URL where the
+version string for each document (free text such as `2027-01-15`) and the HTTPS URL where the
 published document lives. Leave all four fields blank to turn consent off; a self-hosted install
 that leaves them blank never shows the checkbox, the notice or a console count, and records
-nothing.
+nothing. `LF_TERMS_URL` and `LF_PRIVACY_URL` are no longer read; the core logs one startup warning
+if either is still set in the environment.
 
 **Publishing a new version.**
 
@@ -409,6 +410,20 @@ Acceptance records one row per document in `consent_record`: the account, `terms
 the current version and the time. No IP address and no user agent are stored. Older records are
 kept as history, included in the reader's export (`consent.json`), and deleted with the account.
 The last 12 legal setting changes also appear in **Settings → Instance → Recent changes**.
+
+**What is refused while a reader owes acceptance, and what is exempt.** Web pages show the
+notice, POSTs are refused with 403, and `POST /api/v1/ingest` refuses a reader's personal or
+device tokens with `451 {"error":"consent_required"}`; the browser extension keeps its queue and
+shows "Accept the updated terms in Lightcone Forest" until the reader accepts. Service tokens for
+shared sources have no reader and are unaffected. These endpoints stay exempt:
+
+- `/feeds/:token/*` (read-only editions feed, the reader's own content);
+- `/unsubscribe/edition/:token` (turning edition mail off must always work);
+- `/f/:token` (signed feedback links in mail);
+- inbound mail (`/api/v1/inbound/*`), the Stripe webhook (`/api/v1/stripe/webhook`), health and
+  metrics (`/healthz`, `/readyz`, `/metrics`).
+
+Scheduled editions and edition mail keep running for a reader who has not accepted.
 
 ## First deploy
 

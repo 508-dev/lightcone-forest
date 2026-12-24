@@ -3,7 +3,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
-import { setupTestDb, teardownTestDb, createWorkspaceUser, type TestDb } from './helpers.ts';
+import { setupTestDb, teardownTestDb, createWorkspaceUser, makeToken, type TestDb } from './helpers.ts';
 import { FakeSmtp } from './fake-smtp.ts';
 import { Browser, field } from './ui-helpers.ts';
 import { createApp } from '../src/server/app.ts';
@@ -20,6 +20,8 @@ import { readZip } from '../src/archive/zip.ts';
 import { MAX_IMPORT_ZIP_BYTES } from '../src/account/import.ts';
 import { hashToken } from '../src/tokens.ts';
 import { issueFirstRunToken } from '../src/first-run.ts';
+import * as adminApi from '../src/admin.ts';
+import { legalEnvWarning } from '../src/legal/settings.ts';
 
 const PASSWORD = 'a synthetic consent password';
 const ZIP_LIMITS = { maxZipBytes: MAX_IMPORT_ZIP_BYTES, maxEntries: 5000, maxEntryBytes: 32 * 1024 * 1024, maxTotalBytes: 256 * 1024 * 1024 };
@@ -82,6 +84,10 @@ async function consentRows(t: TestDb, userId: string) {
   `.execute(t.systemDb)).rows;
 }
 
+function consentFields(body: string) {
+  return { terms_version: field(body, 'terms_version'), privacy_version: field(body, 'privacy_version') };
+}
+
 function zipConsent(zip: Buffer) {
   const files = readZip(zip, ZIP_LIMITS);
   assert.ok(files.has('consent.json'), 'export includes consent.json');
@@ -120,10 +126,12 @@ test('signup requires acceptance on the server and stores both document versions
     assert.match(page, /privacy policy/);
     assert.match(page, /2027-01-15/);
     assert.match(page, /name="accept"[^>]*required/);
+    assert.match(page, /name="terms_version" value="2027-01-15"/);
+    assert.match(page, /name="privacy_version" value="2027-01-15"/);
     const csrf = field(page, 'csrf');
 
     const refusedEmail = `refused-signup-${++seq}@example.test`;
-    const refused = await legalBrowser.post('/signup', { email: refusedEmail, password: PASSWORD }, csrf);
+    const refused = await legalBrowser.post('/signup', { email: refusedEmail, password: PASSWORD, ...consentFields(page) }, csrf);
     assert.equal(refused.status, 200);
     assert.match(await refused.text(), /Please accept the terms and privacy policy/);
     assert.equal((await sql`select 1 from login_identity where normalized_email = ${refusedEmail}`.execute(t.systemDb)).rows.length, 0);
@@ -134,7 +142,7 @@ test('signup requires acceptance on the server and stores both document versions
     );
 
     const acceptedEmail = `accepted-signup-${++seq}@example.test`;
-    const accepted = await legalBrowser.post('/signup', { email: acceptedEmail, password: PASSWORD, accept: '1' }, csrf);
+    const accepted = await legalBrowser.post('/signup', { email: acceptedEmail, password: PASSWORD, accept: '1', ...consentFields(page) }, csrf);
     assert.equal(accepted.status, 303);
     const created = (await sql<{ user_id: string }>`select user_id from login_identity where normalized_email = ${acceptedEmail}`.execute(t.systemDb)).rows[0]!;
     const rows = await consentRows(t, created.user_id);
@@ -158,11 +166,12 @@ test('signup requires acceptance on the server and stores both document versions
     const invitePage = await inviteBrowser.get(`/signup?invite=${encodeURIComponent(token)}`);
     assert.match(invitePage, /https:\/\/terms\.example\.test\//);
     assert.match(invitePage, /name="accept"[^>]*required/);
+    assert.match(invitePage, /name="terms_version" value="2027-01-15"/);
     const inviteCsrf = field(invitePage, 'csrf');
-    const inviteRefused = await inviteBrowser.post('/signup', { email: inviteEmail, password: PASSWORD, invite: token }, inviteCsrf);
+    const inviteRefused = await inviteBrowser.post('/signup', { email: inviteEmail, password: PASSWORD, invite: token, ...consentFields(invitePage) }, inviteCsrf);
     assert.equal(inviteRefused.status, 200);
     assert.equal((await sql`select 1 from login_identity where normalized_email = ${inviteEmail}`.execute(t.systemDb)).rows.length, 0);
-    const inviteAccepted = await inviteBrowser.post('/signup', { email: inviteEmail, password: PASSWORD, invite: token, accept: '1' }, inviteCsrf);
+    const inviteAccepted = await inviteBrowser.post('/signup', { email: inviteEmail, password: PASSWORD, invite: token, accept: '1', ...consentFields(invitePage) }, inviteCsrf);
     assert.equal(inviteAccepted.status, 303);
     const invited = (await sql<{ user_id: string }>`select user_id from login_identity where normalized_email = ${inviteEmail}`.execute(t.systemDb)).rows[0]!;
     assert.deepEqual((await consentRows(t, invited.user_id)).map(row => [row.document, row.version]), [['privacy', '2027-01-15'], ['terms', '2027-01-15']]);
@@ -182,15 +191,17 @@ test('first-run setup and an invited setup link require acceptance and record bo
     assert.match(page, /https:\/\/terms\.example\.test\//);
     assert.match(page, /https:\/\/privacy\.example\.test\//);
     assert.match(page, /name="accept"[^>]*required/);
+    assert.match(page, /name="terms_version" value="2027-01-15"/);
+    assert.match(page, /name="privacy_version" value="2027-01-15"/);
     const csrf = field(page, 'csrf');
     const values = { workspace: 'Consent setup', email: 'first-admin@example.test', password: PASSWORD, timezone: 'UTC' };
-    const refused = await browser.post('/setup', { ...values, token }, csrf);
+    const refused = await browser.post('/setup', { ...values, token, ...consentFields(page) }, csrf);
     assert.equal(refused.status, 303);
     assert.equal((await sql<{ n: number }>`select count(*)::int as n from app_user`.execute(t.systemDb)).rows[0]!.n, 0, 'no account without acceptance');
     assert.equal((await sql<{ n: number }>`select count(*)::int as n from consent_record`.execute(t.systemDb)).rows[0]!.n, 0);
     const settled = await browser.get(`/setup?token=${encodeURIComponent(token)}`);
     assert.match(settled, /Please accept the terms and privacy policy/);
-    const created = await browser.post('/setup', { ...values, token, accept: '1' }, field(settled, 'csrf'));
+    const created = await browser.post('/setup', { ...values, token, accept: '1', ...consentFields(settled) }, field(settled, 'csrf'));
     assert.equal(created.status, 303);
     assert.equal(created.headers.get('location'), '/today');
     const admin = (await sql<{ id: string }>`select id from app_user where is_admin`.execute(t.systemDb)).rows[0]!;
@@ -205,14 +216,15 @@ test('first-run setup and an invited setup link require acceptance and record bo
     const invitePage = await invitedBrowser.get(`/setup/${setupToken}`);
     assert.match(invitePage, /https:\/\/terms\.example\.test\//);
     assert.match(invitePage, /name="accept"[^>]*required/);
+    assert.match(invitePage, /name="terms_version" value="2027-01-15"/);
     const inviteCsrf = field(invitePage, 'csrf');
-    const refusedInvite = await invitedBrowser.post(`/setup/${setupToken}`, { password: PASSWORD }, inviteCsrf);
+    const refusedInvite = await invitedBrowser.post(`/setup/${setupToken}`, { password: PASSWORD, ...consentFields(invitePage) }, inviteCsrf);
     assert.equal(refusedInvite.status, 303);
     assert.ok(await createLoginAuth(t.systemDb).setupInfo(setupToken), 'the link stays usable');
     assert.equal((await consentRows(t, invitedUser.user_id)).length, 0);
     const settledInvite = await invitedBrowser.get(`/setup/${setupToken}`);
     assert.match(settledInvite, /Please accept the terms and privacy policy/);
-    const acceptedInvite = await invitedBrowser.post(`/setup/${setupToken}`, { password: PASSWORD, accept: '1' }, field(settledInvite, 'csrf'));
+    const acceptedInvite = await invitedBrowser.post(`/setup/${setupToken}`, { password: PASSWORD, accept: '1', ...consentFields(settledInvite) }, field(settledInvite, 'csrf'));
     assert.equal(acceptedInvite.status, 303);
     assert.equal(acceptedInvite.headers.get('location'), '/today');
     assert.deepEqual((await consentRows(t, invitedUser.user_id)).map(row => [row.document, row.version]), [['privacy', '2027-01-15'], ['terms', '2027-01-15']]);
@@ -243,9 +255,17 @@ test('a version bump blocks a reader, keeps export, deletion, sign-out and docum
     assert.match(notice, /2027-01-15/);
     assert.match(notice, /href="https:\/\/terms\.example\.test\/v2\/"/);
     assert.match(notice, /href="https:\/\/privacy\.example\.test\/v2\/"/);
+    assert.match(notice, /name="terms_version" value="2027-02-01"/);
+    assert.match(notice, /name="privacy_version" value="2027-02-01"/);
     assert.match(notice, /href="\/settings\/export"/);
     assert.match(notice, /href="\/settings\/account\/delete"/);
     assert.doesNotMatch(notice, /href="\/editions"/, 'the app navigation is not rendered on the notice');
+
+    // A blocked reader's POST is refused with 403 and creates nothing.
+    const blockedPost = await readerBrowser.post('/sources/add', { choice: '0', folder: '' }, field(notice, 'csrf'));
+    assert.equal(blockedPost.status, 403);
+    assert.match(await blockedPost.text(), /Accept and continue/);
+    assert.equal((await sql<{ n: number }>`select count(*)::int as n from source where owner_workspace_id = ${reader.workspaceId}`.execute(t.systemDb)).rows[0]!.n, 0);
 
     // Export still works while blocked and includes the older accepted versions.
     const exported = await readerBrowser.request('/settings/export');
@@ -271,7 +291,7 @@ test('a version bump blocks a reader, keeps export, deletion, sign-out and docum
     const noticeAgain = await acceptedBrowser.get('/today');
     assert.match(noticeAgain, /Accept and continue/);
     const acceptCsrf = field(noticeAgain, 'csrf');
-    const accepted = await acceptedBrowser.post('/consent', {}, acceptCsrf);
+    const accepted = await acceptedBrowser.post('/consent', { ...consentFields(noticeAgain) }, acceptCsrf);
     assert.equal(accepted.status, 303);
     assert.equal(accepted.headers.get('location'), '/today');
     const afterAccept = await acceptedBrowser.get('/today');
@@ -303,7 +323,7 @@ test('a version bump blocks a reader, keeps export, deletion, sign-out and docum
     assert.match(adminHtml, /href="\/editions"/, 'the admin can keep using the app');
     const adminConsentPage = await adminBrowser.get('/consent');
     assert.match(adminConsentPage, /Accept and continue/);
-    const adminAccepted = await adminBrowser.post('/consent', {}, field(adminConsentPage, 'csrf'));
+    const adminAccepted = await adminBrowser.post('/consent', { ...consentFields(adminConsentPage) }, field(adminConsentPage, 'csrf'));
     assert.equal(adminAccepted.status, 303);
     const adminAfter = await adminBrowser.get('/today');
     assert.doesNotMatch(adminAfter, /Review and accept/);
@@ -321,6 +341,7 @@ test('export includes only the member\'s consent records with their dates, and d
     const other = await makeAccount(t, 'Consent export other');
     await saveLegalSettings(t.systemDb, LEGAL_V1, admin.userId);
     await acceptCurrentLegal(t.systemDb, reader.userId, undefined, new Date('2027-01-20T10:00:00Z'));
+    await recordConsents(t.systemDb, reader.userId, activeLegalDocuments(await loadLegalSettings(t.systemDb)), new Date('2027-03-01T00:00:00Z'));
     const otherUser = other.userId;
     await sql`insert into consent_record(user_id, document, version, accepted_at)
       values (${otherUser}, 'terms', 'other-only-version', '2027-01-21T11:00:00Z')`.execute(t.systemDb);
@@ -385,10 +406,15 @@ test('Settings -> Instance -> Legal validates and saves versions and URLs, logs 
     assert.match(signupPage, /https:\/\/terms\.example\.test\//);
     assert.match(signupPage, /name="accept"[^>]*required/);
 
-    const badUrl = await adminBrowser.post('/settings/instance/legal', { ...LEGAL_V1, termsUrl: 'ftp://bad.example.test/' }, field(savedPage, 'csrf'));
+    const badUrl = await adminBrowser.post('/settings/instance/legal', { ...LEGAL_V1, termsUrl: 'http://bad.example.test/' }, field(savedPage, 'csrf'));
     assert.equal(badUrl.status, 303);
-    assert.match(await adminBrowser.get('/settings/instance'), /Enter an http or https URL without credentials/);
+    assert.match(await adminBrowser.get('/settings/instance'), /Enter an https URL without credentials/);
     assert.equal((await loadLegalSettings(t.systemDb)).terms.url, 'https://terms.example.test/', 'a rejected save leaves the previous values');
+
+    const bidi = await adminBrowser.post('/settings/instance/legal', { ...LEGAL_V1, termsVersion: '2027-01-15\u202e' }, field(savedPage, 'csrf'));
+    assert.equal(bidi.status, 303);
+    assert.match(await adminBrowser.get('/settings/instance'), /Enter the current terms version/);
+    assert.equal((await loadLegalSettings(t.systemDb)).terms.version, '2027-01-15');
 
     const cleared = await adminBrowser.post('/settings/instance/legal', { termsVersion: '', termsUrl: '', privacyVersion: '', privacyUrl: '' }, field(savedPage, 'csrf'));
     assert.equal(cleared.status, 303);
@@ -462,4 +488,175 @@ test('the console counts readers missing current versions, shows each account\'s
   } finally {
     await teardownTestDb(t);
   }
+});
+
+test('re-signup over an existing unverified account with an invitation records consent', { timeout: 60000 }, async () => {
+  const t = await setupTestDb();
+  try {
+    await configureMail(t);
+    const admin = await makeAccount(t, 'Consent re-signup admin', { admin: true });
+    await setSignup(t, 'open');
+    const email = `re-signup-${++seq}@example.test`;
+    await signUpAccount(t.systemDb, { email, password: PASSWORD, env: {} });
+    const existing = (await sql<{ user_id: string }>`select user_id from login_identity where normalized_email = ${email}`.execute(t.systemDb)).rows[0]!;
+    assert.equal((await consentRows(t, existing.user_id)).length, 0);
+    await saveLegalSettings(t.systemDb, LEGAL_V1, admin.userId);
+
+    const token = `re-signup-invite-${randomBytes(12).toString('hex')}`;
+    const entryId = randomUUID();
+    await sql`insert into waitlist_entry(id, email, removal_nonce, removal_token_hash, confirmed_at, created_at, updated_at)
+      values (${entryId}, ${email}, ${randomUUID()}, ${hashToken(`remove-${token}`)}, now(), now(), now())`.execute(t.systemDb);
+    await sql`insert into setup_token(waitlist_entry_id, token_hash, purpose, expires_at, created_at)
+      values (${entryId}, ${hashToken(token)}, 'waitlist_invite', now() + interval '7 days', now())`.execute(t.systemDb);
+
+    const app = appFor(t);
+    const browser = browserFor(app);
+    browser.address = '203.0.113.51';
+    const page = await browser.get(`/signup?invite=${encodeURIComponent(token)}`);
+    assert.match(page, /name="terms_version" value="2027-01-15"/);
+    const csrf = field(page, 'csrf');
+    const refused = await browser.post('/signup', { email, password: 'a new synthetic consent password', invite: token, ...consentFields(page) }, csrf);
+    assert.equal(refused.status, 200);
+    assert.equal((await consentRows(t, existing.user_id)).length, 0);
+    const accepted = await browser.post('/signup', { email, password: 'a new synthetic consent password', invite: token, accept: '1', ...consentFields(page) }, csrf);
+    assert.equal(accepted.status, 303);
+    assert.deepEqual((await consentRows(t, existing.user_id)).map(row => [row.document, row.version]), [
+      ['privacy', '2027-01-15'], ['terms', '2027-01-15'],
+    ]);
+    const identity = (await sql<{ email_verified_at: Date | null }>`select email_verified_at from login_identity where user_id = ${existing.user_id}`.execute(t.systemDb)).rows[0]!;
+    assert.ok(identity.email_verified_at);
+  } finally {
+    await teardownTestDb(t);
+  }
+});
+
+test('acceptance and signup are bound to the versions shown; a bump between render and POST records nothing', { timeout: 60000 }, async () => {
+  const t = await setupTestDb();
+  try {
+    await configureMail(t);
+    const admin = await makeAccount(t, 'Consent stale admin', { admin: true });
+    const reader = await makeAccount(t, 'Consent stale reader');
+    await saveLegalSettings(t.systemDb, LEGAL_V1, admin.userId);
+    await acceptCurrentLegal(t.systemDb, reader.userId, undefined, new Date('2027-01-10T00:00:00Z'));
+    await saveLegalSettings(t.systemDb, LEGAL_V2, admin.userId);
+    const app = appFor(t);
+    const readerBrowser = browserFor(app, reader.sessionToken);
+    const notice = await readerBrowser.get('/today');
+    assert.match(notice, /name="terms_version" value="2027-02-01"/);
+    assert.match(notice, /name="privacy_version" value="2027-02-01"/);
+    const shown = consentFields(notice);
+    const legalV3 = {
+      termsVersion: '2027-03-01', termsUrl: 'https://terms.example.test/v3/',
+      privacyVersion: '2027-03-01', privacyUrl: 'https://privacy.example.test/v3/',
+    };
+    await saveLegalSettings(t.systemDb, legalV3, admin.userId);
+    const stale = await readerBrowser.post('/consent', { ...shown }, field(notice, 'csrf'));
+    assert.equal(stale.status, 200);
+    const staleHtml = await stale.text();
+    assert.match(staleHtml, /The documents changed while you were reading\. Please review the new versions and accept them\./);
+    assert.match(staleHtml, /name="terms_version" value="2027-03-01"/);
+    assert.match(staleHtml, /href="https:\/\/terms\.example\.test\/v3\/"/);
+    assert.deepEqual((await consentRows(t, reader.userId)).map(row => [row.document, row.version]), [
+      ['privacy', '2027-01-15'], ['terms', '2027-01-15'],
+    ], 'a stale POST records nothing');
+    const accepted = await readerBrowser.post('/consent', { ...consentFields(staleHtml) }, field(staleHtml, 'csrf'));
+    assert.equal(accepted.status, 303);
+    const acceptedRows = await consentRows(t, reader.userId);
+    assert.deepEqual(acceptedRows.filter(row => row.version === '2027-03-01').map(row => row.document).sort(), ['privacy', 'terms']);
+    assert.equal(acceptedRows.some(row => row.version === '2027-02-01'), false, 'the version never shown was never accepted');
+
+    // Signup carries the same hidden versions and refuses a stale POST too.
+    await setSignup(t, 'open');
+    const signupBrowser = browserFor(app);
+    signupBrowser.address = '203.0.113.61';
+    const signupPage = await signupBrowser.get('/signup');
+    assert.match(signupPage, /name="terms_version" value="2027-03-01"/);
+    const oldSignupFields = consentFields(signupPage);
+    const legalV4 = {
+      termsVersion: '2027-04-01', termsUrl: 'https://terms.example.test/v4/',
+      privacyVersion: '2027-04-01', privacyUrl: 'https://privacy.example.test/v4/',
+    };
+    await saveLegalSettings(t.systemDb, legalV4, admin.userId);
+    const email = `stale-signup-${++seq}@example.test`;
+    const staleSignup = await signupBrowser.post('/signup', { email, password: PASSWORD, accept: '1', ...oldSignupFields }, field(signupPage, 'csrf'));
+    assert.equal(staleSignup.status, 200);
+    const staleSignupHtml = await staleSignup.text();
+    assert.match(staleSignupHtml, /The documents changed while you were reading\. Please review the new versions and accept them\./);
+    assert.match(staleSignupHtml, /name="terms_version" value="2027-04-01"/);
+    assert.equal((await sql`select 1 from login_identity where normalized_email = ${email}`.execute(t.systemDb)).rows.length, 0);
+    assert.equal((await sql<{ n: number }>`select count(*)::int as n from consent_record where version = '2027-04-01'`.execute(t.systemDb)).rows[0]!.n, 0);
+    const freshSignup = await signupBrowser.post('/signup', { email, password: PASSWORD, accept: '1', ...consentFields(staleSignupHtml) }, field(staleSignupHtml, 'csrf'));
+    assert.equal(freshSignup.status, 303);
+    const created = (await sql<{ user_id: string }>`select user_id from login_identity where normalized_email = ${email}`.execute(t.systemDb)).rows[0]!;
+    assert.deepEqual((await consentRows(t, created.user_id)).map(row => [row.document, row.version]), [
+      ['privacy', '2027-04-01'], ['terms', '2027-04-01'],
+    ]);
+  } finally {
+    await teardownTestDb(t);
+  }
+});
+
+test('personal and device ingest is refused with 451 while consent is owed and works after acceptance; service tokens and admins are exempt', { timeout: 60000 }, async () => {
+  const t = await setupTestDb();
+  try {
+    const admin = await makeAccount(t, 'Consent ingest admin', { admin: true });
+    const reader = await makeAccount(t, 'Consent ingest reader');
+    await withSystem(t.systemDb, async db => {
+      await adminApi.createSharedSource(db, { kind: 'hn', platform: 'hacker-news', key: 'hn:front' });
+      await adminApi.subscribe(db, reader.slug, 'hn:front');
+    });
+    const readerDevice = await makeToken(t.systemDb, { workspaceSlug: reader.slug, userHandle: reader.handle, name: 'consent-device', scopes: ['ingest'] });
+    const adminDevice = await makeToken(t.systemDb, { workspaceSlug: admin.slug, userHandle: admin.handle, name: 'consent-admin-device', scopes: ['ingest'] });
+    const service = await makeToken(t.systemDb, { workspaceSlug: reader.slug, userHandle: reader.handle, name: 'consent-service', scopes: ['ingest'], sourceKey: 'hn:front' });
+    await saveLegalSettings(t.systemDb, LEGAL_V1, admin.userId);
+
+    const app = appFor(t);
+    const capture = (id: string) => ({
+      sourcePlatform: 'reddit', sourceId: `t3_${id}`, type: 'note', content: 'hello', title: 'Synthetic capture',
+      url: `https://www.reddit.com/r/FixtureGarden/comments/${id}/`,
+      capture: { kind: 'post', subreddit: 'FixtureGarden', capturedAt: '2026-12-10T00:00:00.000Z' },
+      engagement: { score: 1, comments: 0 },
+    });
+    const hnItem = (id: string) => ({
+      sourcePlatform: 'hacker-news', sourceId: id, type: 'article', title: 'A shared story',
+      url: 'https://example.test/story', engagement: { points: 10, comments: 2, asOf: '2026-12-10T00:00:00.000Z' },
+    });
+    const send = (token: string, items: unknown[]) => app.request('/api/v1/ingest', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ items }),
+    });
+
+    const blocked = await send(readerDevice.token, [capture('consentgate')]);
+    assert.equal(blocked.status, 451);
+    assert.deepEqual(await blocked.json(), { error: 'consent_required' });
+    assert.equal((await sql`select 1 from item where source_item_id = 't3_consentgate'`.execute(t.systemDb)).rows.length, 0, 'a refused capture writes nothing');
+
+    const shared = await send(service.token, [hnItem('service-consent-gate')]);
+    assert.equal(shared.status, 200, 'a service token for a shared source is not a reader');
+    assert.equal(((await shared.json()) as { accepted: number }).accepted, 1);
+    const adminCapture = await send(adminDevice.token, [capture('adminconsentgate')]);
+    assert.equal(adminCapture.status, 200, 'an admin is exempt');
+
+    await acceptCurrentLegal(t.systemDb, reader.userId);
+    const accepted = await send(readerDevice.token, [capture('consentgate')]);
+    assert.equal(accepted.status, 200);
+    assert.equal(((await accepted.json()) as { accepted: number }).accepted, 1);
+    assert.equal((await sql`select 1 from item where source_item_id = 't3_consentgate'`.execute(t.systemDb)).rows.length, 1);
+  } finally {
+    await teardownTestDb(t);
+  }
+});
+
+test('retired LF_TERMS_URL and LF_PRIVACY_URL log one startup warning', () => {
+  const both = legalEnvWarning({
+    LF_TERMS_URL: 'https://terms.example.test/', LF_PRIVACY_URL: 'https://privacy.example.test/',
+  });
+  assert.ok(both);
+  assert.match(both, /^WARNING:/);
+  assert.match(both, /LF_TERMS_URL and LF_PRIVACY_URL are no longer read/);
+  assert.match(both, /Settings → Instance → Legal/);
+  assert.match(legalEnvWarning({ LF_TERMS_URL: 'https://terms.example.test/' })!, /LF_TERMS_URL is no longer read/);
+  assert.equal(legalEnvWarning({}), null);
+  assert.equal(legalEnvWarning({ LF_TERMS_URL: '   ', LF_PRIVACY_URL: '' }), null);
 });

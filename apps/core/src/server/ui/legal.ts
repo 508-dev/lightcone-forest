@@ -1,9 +1,15 @@
 import type { Hono } from 'hono';
 import type { Session } from '../../login-auth.ts';
-import { acceptCurrentLegal, missingConsents, type MissingConsent } from '../../legal/consent.ts';
+import { acceptCurrentLegalBound, missingConsents, type MissingConsent } from '../../legal/consent.ts';
 import { activeLegalDocuments, type LegalSettings } from '../../legal/settings.ts';
-import { hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
+import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
 import { callout, fieldError, html, invalid, join, page, withPageBanner, type Html } from './html.ts';
+
+/** The hidden versions bind an acceptance POST to the versions the reader was shown. */
+export function legalHiddenVersions(settings: LegalSettings): Html {
+  if (!activeLegalDocuments(settings).length) return html``;
+  return html`<input type="hidden" name="terms_version" value="${settings.terms.version}"><input type="hidden" name="privacy_version" value="${settings.privacy.version}">`;
+}
 
 /** The required checkbox on any form that creates or claims an account while consent is configured. */
 export function legalCheckbox(settings: LegalSettings, errors: Record<string, string> = {}, legend = 'Before you continue'): Html {
@@ -11,6 +17,7 @@ export function legalCheckbox(settings: LegalSettings, errors: Record<string, st
   if (!documents.length) return html``;
   const named = documents.map((document, index) => html`${index ? html` and ` : html``}<a href="${document.url}" rel="noopener">${document.noun}</a> (version ${document.version})`);
   return html`<fieldset id="legal"><legend>${legend}</legend>
+    ${legalHiddenVersions(settings)}
     <div class="choices"><label class="choice" for="accept"><input id="accept" name="accept" type="checkbox" value="1" required ${invalid('accept', errors)}><span class="choice__title">I accept the ${join(named)}</span></label></div>
     ${fieldError('accept', errors)}
   </fieldset>`;
@@ -32,18 +39,19 @@ function missingDescription(missing: readonly MissingConsent[]): Html {
 }
 
 /** Full-page notice that blocks an ordinary reader until the current versions are accepted. */
-export function renderConsentNotice(session: Session, missing: readonly MissingConsent[]): string {
+export function renderConsentNotice(
+  session: Session, settings: LegalSettings, missing: readonly MissingConsent[], options: { changed?: boolean } = {},
+): string {
   const title = missing.length === 1 ? `${missing[0]!.title} updated` : 'Updated terms and privacy policy';
   return page(title, html`<div class="confirm">
+    ${options.changed ? callout('warn', html`<p>The documents changed while you were reading. Please review the new versions and accept them.</p>`, 'alert') : html``}
     <p>${missingDescription(missing)}</p>
     ${documentLinks(missing)}
-    <form method="post" action="/consent">${hiddenCsrf(session)}
+    <form method="post" action="/consent">${hiddenCsrf(session)}${legalHiddenVersions(settings)}
       <button class="btn btn--primary">Accept and continue</button>
     </form>
     <p class="small muted">You can also <a href="/settings/export">export your data</a> or <a href="/settings/account/delete">delete your account</a> without accepting.</p>
-    <form method="post" action="/logout">${hiddenCsrf(session)}
-      <button class="btn btn--text">Sign out</button>
-    </form>
+    <form method="post" action="/logout">${hiddenCsrf(session)}<button class="btn btn--text">Sign out</button></form>
   </div>`, undefined, false, 'narrow');
 }
 
@@ -73,7 +81,7 @@ export function consentGuard(app: Hono<UiEnv>, ctx: UiContext): void {
     if (session.isAdmin) {
       return withPageBanner(adminConsentBanner(session, state.missing), () => next());
     }
-    const notice = renderConsentNotice(session, state.missing);
+    const notice = renderConsentNotice(session, state.settings, state.missing);
     return c.html(notice, c.req.method === 'POST' ? 403 : 200);
   });
 }
@@ -83,13 +91,22 @@ export function legalRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const session = c.get('session');
     const state = await missingConsents(ctx.systemDb, session.userId);
     if (!state.active || !state.missing.length) return c.redirect('/today', 303);
-    return c.html(renderConsentNotice(session, state.missing));
+    return c.html(renderConsentNotice(session, state.settings, state.missing));
   });
 
   app.post('/consent', async c => {
     const session = c.get('session');
-    const recorded = await acceptCurrentLegal(ctx.systemDb, session.userId);
-    if (recorded > 0) await ctx.auth.flash(session, { message: 'Terms and privacy policy accepted.' });
+    const form = c.get('form');
+    const outcome = await acceptCurrentLegalBound(ctx.systemDb, session.userId, {
+      termsVersion: formText(form, 'terms_version'), privacyVersion: formText(form, 'privacy_version'),
+    });
+    if (outcome.status === 'stale') {
+      if (!outcome.missing.length) return c.redirect('/today', 303);
+      return c.html(renderConsentNotice(session, outcome.settings, outcome.missing, { changed: true }));
+    }
+    if (outcome.status === 'accepted' && outcome.count > 0) {
+      await ctx.auth.flash(session, { message: 'Terms and privacy policy accepted.' });
+    }
     return c.redirect('/today', 303);
   });
 }

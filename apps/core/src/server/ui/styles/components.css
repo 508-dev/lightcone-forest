@@ -329,6 +329,7 @@ details[open] > summary::before { transform: translateY(-0.2em) rotate(45deg); }
 .confirm form[method="dialog"] { display: contents; }
 .confirm .btn--danger { color: var(--paper); background: var(--err); }
 .confirm .btn--danger:hover { background: color-mix(in srgb, var(--err) 86%, var(--ink)); }
+.confirm form > .btn--text { margin-inline-start: calc(var(--s-2) * -1); }
 
 dialog {
   max-inline-size: min(90vw, 36rem); max-block-size: 85dvh; overflow: auto;

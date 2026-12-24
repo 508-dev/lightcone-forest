@@ -20,10 +20,13 @@ import { recordError } from './operations/errors.ts';
 import { recordCrashAndExit } from './operations/crash.ts';
 import { billingEnabled } from './billing/config.ts';
 import { ensureBillingStarted } from './billing/state.ts';
+import { legalEnvWarning } from './legal/settings.ts';
 
 export async function main(): Promise<void> {
   applyLegacyEnv();
   const config = readConfig();
+  const legalWarning = legalEnvWarning(process.env);
+  if (legalWarning) console.warn(legalWarning);
   configureModelConcurrency({ chat: config.modelConcurrencyChat, embedding: config.modelConcurrencyEmbedding });
   assertSafeConfig(config, { superuser: false });
   const warning = checkBindAddress(config);
