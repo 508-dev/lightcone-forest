@@ -98,8 +98,8 @@ main:has(> #my-schedule) > :not(.page-title):not(.subnav) { max-inline-size: 48r
 .manage-subhead { font-family: var(--font-text); font-size: var(--fs-label); font-weight: 700; font-variant-caps: all-small-caps; letter-spacing: 0.14em; margin-block: var(--s-5) var(--s-2); }
 
 @media (max-width: 40em) {
-  .manage-subnav ul { flex-wrap: wrap; gap: 0 var(--s-3); overflow-x: visible; }
-  .manage-subnav a { min-block-size: var(--target-min); }
+  .subnav ul { flex-wrap: wrap; gap: 0 var(--s-3); overflow-x: visible; }
+  .subnav a { min-block-size: var(--target-min); }
 }
 
 /* Confirmation pages: a wider reading measure on desktop, short balanced heading and target row. */

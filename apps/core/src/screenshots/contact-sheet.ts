@@ -29,6 +29,8 @@ export interface ScreenshotManifest {
   shots: ScreenshotRecord[];
   /** What the in-page audit and the browser's error log found; empty when every page passes. */
   problems: Array<{ page: string; state: string; scheme: string; js: boolean; issue: string }>;
+  /** Known exceptions listed in the accessibility allowlist. */
+  allowlistedProblems?: Array<{ page: string; state: string; scheme: string; js: boolean; issue: string; check?: string }>;
 }
 
 /**
@@ -151,7 +153,7 @@ export function renderContactSheet(manifest: ScreenshotManifest): string {
 <header>
   <h1>Lightcone Forest — UI screenshots (${escapeHtml(manifest.run)})</h1>
   <p class="summary">
-    ${manifest.shots.length} shots across ${pages.length} pages · widths ${manifest.widths.join(', ')} px · schemes ${escapeHtml(manifest.schemes.join(', '))} · ${seconds}s · base <code>${escapeHtml(manifest.baseUrl)}</code>${overflowCount ? ` · <span class="badge warn">${overflowCount} horizontal overflow</span>` : ' · 0 horizontal overflows'}${manifest.problems.length ? ` · <a href="#problems"><span class="badge warn">${manifest.problems.length} problems</span></a>` : ' · 0 audit problems'}
+    ${manifest.shots.length} shots across ${pages.length} pages · widths ${manifest.widths.join(', ')} px · schemes ${escapeHtml(manifest.schemes.join(', '))} · ${seconds}s · base <code>${escapeHtml(manifest.baseUrl)}</code>${overflowCount ? ` · <span class="badge warn">${overflowCount} horizontal overflow</span>` : ' · 0 horizontal overflows'}${manifest.problems.length ? ` · <a href="#problems"><span class="badge warn">${manifest.problems.length} problems</span></a>` : ' · 0 audit problems'}${manifest.allowlistedProblems?.length ? ` · ${manifest.allowlistedProblems.length} allowlisted` : ''}
   </p>
   <nav aria-label="Jump to page">${navLinks}</nav>
 </header>

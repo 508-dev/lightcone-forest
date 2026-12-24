@@ -1,8 +1,7 @@
 import type { Hono } from 'hono';
-import { statfs } from 'node:fs/promises';
 import type { Session } from '../../login-auth.ts';
 import {
-  ACCOUNT_SORTS, accountConsentRecords, accountView, actionLog, billingCleanupFailures, consentCounts, databaseSize, errorSummary24h, feedHealthCounts,
+  ACCOUNT_SORTS, accountConsentRecords, accountView, actionLog, billingCleanupFailures, consentCounts, errorSummary24h, feedHealthCounts,
   getAccount, limitHits24h, listAccounts, listWaitlistEntries, modelErrors24h, queueDepth, runsLast24h, sharedFeedHosts,
   type AccountSort,
 } from '../../console/queries.ts';
@@ -77,14 +76,6 @@ function formatBytes(value: number | null): string {
   return `${value} bytes`;
 }
 
-async function diskFree(): Promise<{ freeBytes: number | null; totalBytes: number | null }> {
-  try {
-    const stats = await statfs('/');
-    return { freeBytes: Number(stats.bavail) * Number(stats.bsize), totalBytes: Number(stats.blocks) * Number(stats.bsize) };
-  } catch {
-    return { freeBytes: null, totalBytes: null };
-  }
-}
 
 async function requireAdmin(ctx: UiContext, session: Session): Promise<void> {
   if (!await ctx.actions.isAdmin(session)) throw new UiForbidden();
@@ -104,10 +95,11 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     await requireAdmin(ctx, session);
     const flash = await ctx.auth.takeFlash(session);
     const legalSettings = await loadLegalSettings(db);
+    const now = ctx.actions.now();
     const [queue, runs, feeds, hostRows, errors, errorGroups, dbBytes, actions, disk, limitHits, billingConfig, billingSettings, cleanupFailures, consents] = await Promise.all([
       queueDepth(db), runsLast24h(db), feedHealthCounts(db), sharedFeedHosts(db),
-      modelErrors24h(db), errorSummary24h(db), databaseSize(db), actionLog(db, { limit: 50 }), diskFree(),
-      limitHits24h(db), billingConfigSummary(db), loadBillingSettings(db), billingCleanupFailures(db), consentCounts(db, legalSettings),
+      modelErrors24h(db), errorSummary24h(db, now), ctx.actions.consoleDatabaseSize(), actionLog(db, { limit: 50 }), ctx.actions.consoleDiskFree(),
+      limitHits24h(db, now), billingConfigSummary(db), loadBillingSettings(db), billingCleanupFailures(db, now), consentCounts(db, legalSettings),
     ]);
     const blocked = blockedHosts();
     // A host is named only with shared-source evidence and either at least 3 workspaces following
@@ -225,7 +217,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     await requireAdmin(ctx, session);
     const flash = await ctx.auth.takeFlash(session);
     const q = parseListQuery(c.req.query());
-    const result = await listAccounts(db, { search: q.search, sort: q.sort, dir: q.dir, limit: PAGE_SIZE, offset: (q.page - 1) * PAGE_SIZE });
+    const result = await listAccounts(db, { search: q.search, sort: q.sort, dir: q.dir, limit: PAGE_SIZE, offset: (q.page - 1) * PAGE_SIZE, now: ctx.actions.now() });
     const totalPages = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
     const rows = result.rows.map(row => html`<tr>
       <th scope="row"><a href="/admin/accounts/${row.id}">${row.email}</a></th>
@@ -279,7 +271,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const q = parseListQuery({ q: formText(form, 'q'), sort: formText(form, 'sort'), dir: formText(form, 'dir') });
     const rows = [];
     for (let offset = 0; ; offset += 1000) {
-      const page = await listAccounts(db, { search: q.search, sort: q.sort, dir: q.dir, limit: 1000, offset });
+      const page = await listAccounts(db, { search: q.search, sort: q.sort, dir: q.dir, limit: 1000, offset, now: ctx.actions.now() });
       rows.push(...page.rows);
       if (!page.rows.length || rows.length >= page.total) break;
     }
@@ -299,7 +291,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const session = c.get('session');
     await requireAdmin(ctx, session);
     const flash = await ctx.auth.takeFlash(session);
-    const view = await accountView(db, c.req.param('id'));
+    const view = await accountView(db, c.req.param('id'), ctx.actions.now());
     if (!view) throw new UiNotFound('This account is not available.');
     const account = view.account;
     const plans = await listPlans(db);

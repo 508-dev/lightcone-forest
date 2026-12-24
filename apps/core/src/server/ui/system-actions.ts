@@ -12,6 +12,7 @@ import { runMailbox, pythonAvailable, type ImapDeps } from '../../newsletters/pr
 import { forwardingEnabled, inboundDomain } from '../../forwarding/config.ts';
 import { createAddress, currentAddress, disableAddress, formatAddress, rotateAddress } from '../../forwarding/address.ts';
 import { recentMessages } from '../../forwarding/messages.ts';
+import { databaseSize as currentDatabaseSize } from '../../console/queries.ts';
 import type { ForwardingView } from './forwarding.ts';
 /** The UI's only system-data boundary (auth queries stay in login-auth.ts).
  * Authorize withUserScope using the session, then reuse existing system code.
@@ -21,6 +22,7 @@ import type { ForwardingView } from './forwarding.ts';
  * workspace. Shared writes remain unavailable to lf_app.
  */
 import { sql, type Kysely } from 'kysely';
+import { statfs } from 'node:fs/promises';
 import type { Database } from '../../db/types.ts';
 import { withUserScope, withSystem } from '../../db/scope.ts';
 import type { Session } from '../../login-auth.ts';
@@ -92,7 +94,11 @@ export async function authorizeFeed(db: Kysely<Database>, session: Session, id: 
 }
 /** Test and startup injection only; never derived from a request. `jobsEnabled`
  * is whether this process's job runner actually started. */
-export interface UiOptions extends ImapDeps { enrich?:EnrichConfig; jobsEnabled?:boolean; jobsOff?:JobsOff; now?: () => Date }
+export interface UiOptions extends ImapDeps { enrich?:EnrichConfig; jobsEnabled?:boolean; jobsOff?:JobsOff; now?: () => Date;
+  /** Fixed storage figures for deterministic demos and tests; defaults to the real filesystem. */
+  diskFree?: () => Promise<{ freeBytes: number | null; totalBytes: number | null }>;
+  /** Fixed database size in bytes for deterministic demos and tests; defaults to the real size. */
+  databaseSize?: () => Promise<number> }
 /** Why the runner did not start: LF_JOBS=off, or migrations were pending at startup. */
 export type JobsOff = 'LF_JOBS'|'migrations';
 /** A model base URL for display: no user info, query or fragment. */
@@ -313,7 +319,7 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
     async billingView(session: Session) {
       await scoped(session, db => authorizeWorkspace(db, session));
       if (!await billingEnabled(systemDb)) return null;
-      const view = await loadWorkspaceBilling(systemDb, session.workspaceId);
+      const view = await loadWorkspaceBilling(systemDb, session.workspaceId, { now: now() });
       if (!view) return null;
       const config = stripeConfig(process.env).config;
       return { ...view, availablePrices: config ? availablePriceKeys(config) : [] };
@@ -321,7 +327,7 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
     async billingToday(session: Session) {
       if (!await billingEnabled(systemDb)) return null;
       await scoped(session, db => authorizeWorkspace(db, session));
-      const view = await loadWorkspaceBilling(systemDb, session.workspaceId);
+      const view = await loadWorkspaceBilling(systemDb, session.workspaceId, { now: now() });
       return view?.summary ?? null;
     },
     async startBillingCheckout(session: Session, priceKey: string, publicBaseUrl: string) {
@@ -359,7 +365,7 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       await requireAdmin(session);
       await saveFeatures(systemDb,input,session.userId);
       await syncPrefetchSchedule(systemDb);
-      await ensureBillingStarted(systemDb, new Date());
+      await ensureBillingStarted(systemDb, now());
     },
     async signupSettings(session:Session) {
       await requireAdmin(session);
@@ -475,16 +481,16 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
     async saveOwnSchedule(session:Session,input:{enabled:boolean;time:string}) {
       await scoped(session,db=>authorizeWorkspace(db,session));
       if (!(await features(systemDb)).values.reader_schedules) throw new UiForbidden();
-      await saveWorkspaceSchedule(systemDb,session.workspaceId,input,session.userId);
+      await saveWorkspaceSchedule(systemDb,session.workspaceId,input,session.userId,now());
     },
     async scheduleView(session:Session) {
       await requireAdmin(session);
-      const [hours,lead]=await Promise.all([catchUpHours(systemDb),leadMinutes(systemDb)]),now=new Date();
-      return {hours,lead,workspaces:(await listSchedules(systemDb)).map(s=>({...s,next:nextSlot(s,s.timezone,now,hours,lead)}))};
+      const [hours,lead]=await Promise.all([catchUpHours(systemDb),leadMinutes(systemDb)]),current=now();
+      return {hours,lead,workspaces:(await listSchedules(systemDb)).map(s=>({...s,next:nextSlot(s,s.timezone,current,hours,lead)}))};
     },
     async saveSchedule(session:Session,workspaceId:string,input:{enabled:boolean;time:string}) {
       await requireAdmin(session);
-      await saveWorkspaceSchedule(systemDb,workspaceId,input,session.userId);
+      await saveWorkspaceSchedule(systemDb,workspaceId,input,session.userId,now());
     },
     async saveCatchUp(session:Session,hours:number) {
       await requireAdmin(session);
@@ -595,7 +601,7 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
         await authorizeWorkspace(db,session);
         const address=await currentAddress(db,session.workspaceId);
         return {address:address?formatAddress(address.localPart,domain):null,
-          messages:address?await recentMessages(db,session.workspaceId):[]};
+          messages:address?await recentMessages(db,session.workspaceId,now()):[]};
       });
     },
     async createForwarding(session:Session):Promise<boolean> {
@@ -661,6 +667,19 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       await withSystem(systemDb,async db=> {
         if(!await resubscribeFeed(db,session.workspaceId,authorized.id))throw new UiNotFound();
       });
+    },
+    async consoleDiskFree() {
+      if (imapDeps.diskFree) return imapDeps.diskFree();
+      try {
+        const stats = await statfs('/');
+        return { freeBytes: Number(stats.bavail) * Number(stats.bsize), totalBytes: Number(stats.blocks) * Number(stats.bsize) };
+      } catch {
+        return { freeBytes: null, totalBytes: null };
+      }
+    },
+    async consoleDatabaseSize(): Promise<number> {
+      if (imapDeps.databaseSize) return imapDeps.databaseSize();
+      return currentDatabaseSize(systemDb);
     },
     async createFeedToken(session: Session, name: string): Promise<string> {
       if (!name.trim() || name.trim().length > 100) throw new Error('invalid name');
