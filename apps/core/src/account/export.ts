@@ -7,6 +7,7 @@ import { canonicalUrl } from '../feeds/canonical.ts';
 import { zipArchive, type ZipFileInput } from '../archive/zip.ts';
 import { EXPORT_FORMAT, EXPORT_VERSION } from './export-schema.ts';
 import { loadWorkspaceBilling } from '../billing/state.ts';
+import { consentRecordsForUser } from '../legal/consent.ts';
 
 const EDITION_PAGE = 20;
 
@@ -300,6 +301,16 @@ async function* exportEntries(db: Kysely<Database>, workspaceId: string, userId:
       history: history.map(row => ({
         key: row.key, oldValue: row.old_value, newValue: row.new_value,
         createdAt: iso(row.created_at), reason: row.reason,
+      })),
+    }),
+  };
+
+  const consents = await consentRecordsForUser(db, userId);
+  yield {
+    name: 'consent.json',
+    data: jsonFile({
+      records: consents.map(row => ({
+        document: row.document, version: row.version, acceptedAt: iso(row.accepted_at),
       })),
     }),
   };

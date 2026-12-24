@@ -46,7 +46,7 @@ export function accountDataRoutes(app: Hono<UiEnv>, ctx: UiContext, limiter: Add
       <dl class="kv" id="delete-account-target"><div><dt>Account</dt><dd>${profile.email}</dd></div><div><dt>Workspace</dt><dd>${profile.workspace}</dd></div></dl>
       <h2>What gets deleted</h2>
       <ul>
-        <li>Your account and sign-in.</li>
+        <li>Your account and sign-in, including which versions of the terms and privacy policy you accepted and when.</li>
         <li>Your sessions, connected devices, API tokens, and connected social and newsletter credentials.</li>
         <li>Your mail delivery records (recipient address, kind, status and time; no message content).</li>
         <li>Any workspace where you are the only member: its personal sources and items, newsletters, captures, votes,

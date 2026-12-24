@@ -57,7 +57,8 @@ import { fetchPolicy, saveFetchPolicy, type FetchPolicy } from '../../instance/f
 import { describeMailSettings, resolveMailSettings, saveMailSettings as saveSmtpSettings, type MailInput } from '../../mail/settings.ts';
 import { recentMailCounts, sendTestMessage } from '../../mail/send.ts';
 import { editionMailView, setEditionMailEnabled } from '../../mail/edition-state.ts';
-import { describeSignupGlobalLimit, saveSignupGlobalLimit, signupLegal } from '../../signup/settings.ts';
+import { describeSignupGlobalLimit, saveSignupGlobalLimit } from '../../signup/settings.ts';
+import { loadLegalSettings, saveLegalSettings, type LegalField } from '../../legal/settings.ts';
 import { deleteAccount as deleteAccountInDb, isLastInstanceAdmin } from '../../account/delete.ts';
 import { exportAccount } from '../../account/export.ts';
 import { importAccountExport } from '../../account/import.ts';
@@ -191,6 +192,7 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
         return await pending() ? 'invalid' as const : createFirstAdmin(systemDb,token,input);
       },
       async hasAccounts() { return hasAccounts(systemDb); },
+      async legalSettings() { return loadLegalSettings(systemDb); },
     },
     async previewFilter(session:Session,file:FilterFile,mode:ImportMode) {
       await scoped(session,db=>authorizeWorkspace(db,session));
@@ -303,7 +305,7 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       await requireAdmin(session);
       const view = await features(systemDb);
       const history = (await sql<{key:string;old_value:unknown;new_value:unknown;created_at:Date}>`
-        select key,old_value,new_value,created_at from instance_setting_change where key like 'feature.%' or key like 'prefetch.%' or key like 'mail.smtp.%'
+        select key,old_value,new_value,created_at from instance_setting_change where key like 'feature.%' or key like 'prefetch.%' or key like 'mail.smtp.%' or key like 'legal%' or key like 'billing.%'
         order by created_at desc,id desc limit 12`.execute(systemDb)).rows;
       const plans = view.values.quotas ? await listPlans(systemDb) : [];
       return {...view, history, plans};
@@ -361,8 +363,16 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
     },
     async signupSettings(session:Session) {
       await requireAdmin(session);
-      const [globalLimit, mail] = await Promise.all([describeSignupGlobalLimit(systemDb), resolveMailSettings(systemDb)]);
-      return { globalLimit, mailConfigured: mail.config !== null, legal: signupLegal() };
+      const [globalLimit, mail, legal] = await Promise.all([describeSignupGlobalLimit(systemDb), resolveMailSettings(systemDb), loadLegalSettings(systemDb)]);
+      return { globalLimit, mailConfigured: mail.config !== null, legal };
+    },
+    async legalSettings(session: Session) {
+      await requireAdmin(session);
+      return loadLegalSettings(systemDb);
+    },
+    async saveInstanceLegal(session: Session, input: Partial<Record<LegalField, unknown>>) {
+      await requireAdmin(session);
+      return saveLegalSettings(systemDb, input, session.userId);
     },
     async saveSignupGlobalLimit(session:Session, raw:unknown) {
       await requireAdmin(session);

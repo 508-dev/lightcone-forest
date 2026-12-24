@@ -17,6 +17,7 @@ export type DemoAccountKey =
   | 'hostedEmpty'
   | 'hostedBlocked'
   | 'thin'
+  | 'consentPending'
   | 'admin';
 
 export const DEFAULT_WIDTHS: readonly number[] = [360, 768, 1280];
@@ -43,6 +44,7 @@ export interface DynamicRoutes {
   signupInvitePath: string;
   resetPath: string;
   adminAccountPath: string;
+  consentAccountPath: string;
   editionUnsubscribeConfirmPath: string;
   editionUnsubscribeDonePath: string;
 }
@@ -112,6 +114,14 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     route: '/signup',
     account: 'anon',
     label: 'Create an account (invitation)',
+    resolvePath: (r) => r.signupInvitePath,
+  },
+  {
+    page: 'signup',
+    state: 'legal',
+    route: '/signup',
+    account: 'anon',
+    label: 'Create an account — terms and privacy policy linked',
     resolvePath: (r) => r.signupInvitePath,
   },
   {
@@ -672,6 +682,22 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     resolvePath: () => '/settings/instance',
   },
   {
+    page: 'settings-instance',
+    state: 'legal',
+    route: '/settings/instance',
+    account: 'admin',
+    label: 'Instance settings — Legal section',
+    resolvePath: () => '/settings/instance#legal',
+  },
+  {
+    page: 'consent-notice',
+    state: 'default',
+    route: '/consent',
+    account: 'consentPending',
+    label: 'Version-change notice — terms and privacy policy',
+    resolvePath: () => '/consent',
+  },
+  {
     page: 'admin-waitlist',
     state: 'admin',
     route: '/admin/waitlist',
@@ -838,8 +864,16 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     state: 'overview',
     route: '/admin',
     account: 'admin',
-    label: 'Operator console (overview)',
+    label: 'Operator console (overview, including the legal consent count)',
     resolvePath: () => '/admin',
+  },
+  {
+    page: 'console',
+    state: 'consent',
+    route: '/admin/accounts/:id',
+    account: 'admin',
+    label: 'Operator console — accepted legal versions and dates',
+    resolvePath: (r) => r.consentAccountPath,
   },
   {
     page: 'console',

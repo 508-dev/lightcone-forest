@@ -36,7 +36,7 @@ test('the inventory helpers default unknown tables to the safe side', () => {
   assert.equal(ACCOUNT_INVENTORY.instance_setting_change!.delete, 'anonymise');
   // Shared-workspace export scopes these tables to the exporting member.
   assert.deepEqual([...USER_OWNED_TABLES].sort(), [
-    'api_token', 'interest_job', 'login_identity', 'newsletter_connection',
+    'api_token', 'consent_record', 'interest_job', 'login_identity', 'newsletter_connection',
     'preference_event', 'setup_token', 'source_credential', 'user_session',
   ]);
   // Both interest and proposal anonymise their user link in a shared workspace.

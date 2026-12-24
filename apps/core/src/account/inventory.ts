@@ -53,6 +53,13 @@ export const ACCOUNT_INVENTORY: Readonly<Record<string, TableInventory>> = {
     delete: 'delete',
     note: 'Cascades from app_user; sessions and setup links follow.',
   },
+  consent_record: {
+    link: 'user',
+    ownedBy: 'user',
+    export: { mode: 'include', note: 'Accepted document versions and dates in consent.json; no IP address or user agent.' },
+    delete: 'delete',
+    note: 'Cascades from app_user; removed with the rest of the account.',
+  },
   user_session: {
     link: 'user and workspace',
     ownedBy: 'user',

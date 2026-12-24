@@ -21,9 +21,6 @@ export const DEFAULT_ADDRESS_HOURLY_LIMIT = 10;
 export const VERIFICATION_RESEND_COOLDOWN_MS = 60_000;
 export const UNVERIFIED_ACCOUNT_PURGE_DAYS = 7;
 
-export const TERMS_ENV = 'LF_TERMS_URL';
-export const PRIVACY_ENV = 'LF_PRIVACY_URL';
-
 function parseHourlyLimit(raw: string): number | null {
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) return null;
@@ -81,23 +78,6 @@ export function addressHourlyLimit(kind: AddressLimitKind, env: NodeJS.ProcessEn
   if (raw === undefined) return DEFAULT_ADDRESS_HOURLY_LIMIT;
   const parsed = parseHourlyLimit(raw);
   return parsed === null || parsed === 0 ? 0 : parsed;
-}
-
-function httpUrl(raw: string | undefined): string {
-  const value = raw?.trim() ?? '';
-  if (!value) return '';
-  try {
-    const url = new URL(value);
-    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : '';
-  } catch { return ''; }
-}
-
-export interface SignupLegal { termsUrl: string; privacyUrl: string }
-
-/** Operator-configured terms/privacy links (#32 will own the fuller configuration). */
-export function signupLegal(env: NodeJS.ProcessEnv = process.env): SignupLegal {
-  const merged = withLegacyEnv(env);
-  return { termsUrl: httpUrl(merged[TERMS_ENV]), privacyUrl: httpUrl(merged[PRIVACY_ENV]) };
 }
 
 export class InstanceNotSetUpError extends Error {

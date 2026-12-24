@@ -7,7 +7,9 @@ import { type AddressLimiter, anonymousCsrf, clientAddress, cookieName, csrfToke
 import { validMailAddress, resolveMailSettings } from '../../mail/settings.ts';
 import { quotasEnabled } from '../../quotas.ts';
 import { MailNotConfiguredError } from '../../mail/send.ts';
-import { instanceHasAdmin, InstanceNotSetUpError, signupAvailability, signupLegal, type SignupLegal } from '../../signup/settings.ts';
+import { instanceHasAdmin, InstanceNotSetUpError, signupAvailability } from '../../signup/settings.ts';
+import { loadLegalSettings, type LegalSettings } from '../../legal/settings.ts';
+import { legalCheckbox } from './legal.ts';
 import {
   RESET_RESPONSE, SIGNUP_RESPONSE, WAITLIST_RESPONSE, SignupFieldError, SignupLimitError,
   resendVerificationEmail, signUpAccount,
@@ -47,20 +49,8 @@ function tooMany(c: Context<UiEnv>, message: string, limiter: AddressLimiter): R
   return c.html(narrowPage('Too many requests', html`<p>${message}</p><p>${retryText(retry || 60_000)}</p>`), 429);
 }
 
-function legalBlock(legal: SignupLegal, errors: Record<string, string>) {
-  if (!legal.termsUrl && !legal.privacyUrl) return html``;
-  const terms = legal.termsUrl ? html`<a href="${legal.termsUrl}" rel="noopener">Terms of use</a>` : html``;
-  const privacy = legal.privacyUrl ? html`<a href="${legal.privacyUrl}" rel="noopener">Privacy policy</a>` : html``;
-  const joined = legal.termsUrl && legal.privacyUrl ? html`${terms} and ${privacy}` : html`${terms}${privacy}`;
-  // #32 owns the fuller terms/privacy configuration; this is the one marked place on the signup page.
-  return html`<fieldset id="legal"><legend>Before you sign up</legend>
-    <div class="choices"><label class="choice" for="accept"><input id="accept" name="accept" type="checkbox" value="1" required ${invalid('accept', errors)}><span class="choice__title">I accept the ${joined}</span></label></div>
-    ${fieldError('accept', errors)}
-  </fieldset>`;
-}
-
 function signupFormPage(opts: {
-  csrf: string; legal: SignupLegal; errors?: Record<string, string>; values?: Record<string, string>;
+  csrf: string; legal: LegalSettings; errors?: Record<string, string>; values?: Record<string, string>;
   message?: string; inviteToken?: string; title?: string;
 }) {
   const errors = opts.errors ?? {};
@@ -75,7 +65,7 @@ function signupFormPage(opts: {
       <div class="field"><label for="password">Password (12–256 characters)</label>
       <input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256" ${invalid('password', errors)}>
       ${fieldError('password', errors)}</div>
-      ${legalBlock(opts.legal, errors)}
+      ${legalCheckbox(opts.legal, errors, 'Before you sign up')}
       <button class="btn btn--primary">Create account</button>
     </form>
     <p>You can sign in right away. Editions start once your email address is verified.</p>
@@ -154,16 +144,17 @@ export function publicSignupRoutes(app: Hono<UiEnv>, ctx: UiContext, scryptLimit
     const invite = c.req.query('invite')?.trim() ?? '';
     const csrf = anonymousCsrf(c, config, true);
     const message = takeNotice(csrf);
+    const legal = await loadLegalSettings(db);
     if (invite) {
       const info = await waitlistInviteInfo(db, invite);
       if (!info) return c.html(linkUnavailable('Invitation unavailable', 'This invitation link is invalid, expired or already used.'), 400);
-      return c.html(signupFormPage({ csrf, legal: signupLegal(), inviteToken: invite,
+      return c.html(signupFormPage({ csrf, legal, inviteToken: invite,
         values: { email: info.email }, message }));
     }
     if (availability.mode === 'waitlist') {
       return c.html(waitlistFormPage({ csrf, message }));
     }
-    return c.html(signupFormPage({ csrf, legal: signupLegal(), message }));
+    return c.html(signupFormPage({ csrf, legal, message }));
   });
 
   app.get('/waitlist', async c => {
@@ -204,11 +195,11 @@ export function publicSignupRoutes(app: Hono<UiEnv>, ctx: UiContext, scryptLimit
       c.header('Retry-After', '60');
       return c.html(narrowPage('Too many requests', html`<p>Too many requests, try again in a minute.</p>`), 429);
     }
-    const legal = signupLegal();
+    const legal = await loadLegalSettings(db);
     try {
       await signUpAccount(db, {
         email: formText(form, 'email'), password: formText(form, 'password'), inviteToken,
-        accept: formText(form, 'accept') === '1', legalRequired: !!(legal.termsUrl || legal.privacyUrl),
+        accept: formText(form, 'accept') === '1',
       });
     } catch (error) {
       if (error instanceof InstanceNotSetUpError) return c.html(setupRequired(), 403);

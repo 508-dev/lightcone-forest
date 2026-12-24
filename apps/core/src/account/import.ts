@@ -14,7 +14,7 @@ import { QuotaError } from '../quotas.ts';
 import { getSetting, setSetting, validateSetting, SETTING_KEYS } from '../edition/settings.ts';
 import { readZip, ZipError } from '../archive/zip.ts';
 import {
-  billingFileSchema, capturesFileSchema, editionFileSchema, EXPORT_FORMAT, EXPORT_VERSION, interestsFileSchema, isHttpUrl, manifestSchema,
+  billingFileSchema, capturesFileSchema, consentFileSchema, editionFileSchema, EXPORT_FORMAT, EXPORT_VERSION, interestsFileSchema, isHttpUrl, manifestSchema,
   newslettersFileSchema, schedulesFileSchema, settingsFileSchema, socialFileSchema, sourcesFileSchema, usageFileSchema,
   votesFileSchema, type EditionFile,
 } from './export-schema.ts';
@@ -30,6 +30,7 @@ export class ExportImportError extends Error {}
 const KNOWN_FILES = new Set([
   'manifest.json', 'filter.json', 'subscriptions.opml', 'votes.json', 'interests.json', 'captures.json',
   'newsletters.json', 'social.json', 'settings.json', 'schedules.json', 'sources.json', 'usage.json', 'billing.json',
+  'consent.json',
 ]);
 
 const MAX_JSON_DEPTH = 24;
@@ -262,14 +263,15 @@ function validateArchive(zip: Buffer): ValidatedImport {
   const votesFile = take('votes.json');
   if (!votesFile) throw new ExportImportError('This is not a valid export archive: votes.json is missing.');
   const votes = parseWith(votesFileSchema, parseJson(votesFile, 'votes.json'), 'votes.json');
-  for (const name of ['interests.json', 'captures.json', 'newsletters.json', 'social.json', 'usage.json', 'billing.json']) {
+  for (const name of ['interests.json', 'captures.json', 'newsletters.json', 'social.json', 'usage.json', 'billing.json', 'consent.json']) {
     const file = take(name);
     if (!file) continue;
     const schema: z.ZodType<unknown> = name === 'interests.json' ? interestsFileSchema
       : name === 'captures.json' ? capturesFileSchema
       : name === 'newsletters.json' ? newslettersFileSchema
       : name === 'social.json' ? socialFileSchema
-      : name === 'billing.json' ? billingFileSchema : usageFileSchema;
+      : name === 'billing.json' ? billingFileSchema
+      : name === 'consent.json' ? consentFileSchema : usageFileSchema;
     parseWith(schema, parseJson(file, name), name);
   }
   const settingsFile = take('settings.json');

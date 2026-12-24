@@ -10,6 +10,8 @@ import { DUMMY_HASH, hashPassword, needsRehash, normalizeEmail, passwordError, v
 import { quotasFeatureValue } from './quotas.ts';
 import { billingEnabledFrom } from './billing/config.ts';
 import { suspendAccount } from './console/actions.ts';
+import { activeLegalDocuments, isConsentActive, loadLegalSettings } from './legal/settings.ts';
+import { recordConsents } from './legal/consent.ts';
 
 export const LOGIN_ERROR = 'Email or password is incorrect.';
 export const SUSPENDED_ERROR = 'This account is suspended. Contact the operator.';
@@ -123,7 +125,7 @@ export function createLoginAuth(systemDb: Kysely<Database>, verify = verifyPassw
         where t.token_hash=${hashToken(token)} and t.purpose='password_reset'
         and t.used_at is null and t.expires_at>now() and l.disabled_at is null`.execute(systemDb)).rows[0] ?? null;
     },
-    async finishSetup(token: string, password: string): Promise<NewSession | string> {
+    async finishSetup(token: string, password: string, opts: { accept?: boolean; now?: Date } = {}): Promise<NewSession | string> {
       return systemDb.transaction().execute(async db => {
         // All password/session operations lock identity first to serialize reset,
         // login and disable without letting a concurrent login escape revocation.
@@ -133,6 +135,8 @@ export function createLoginAuth(systemDb: Kysely<Database>, verify = verifyPassw
         const active = (await sql`select id from setup_token where token_hash=${hashToken(token)}
           and purpose in ('setup','reset') and used_at is null and expires_at>now() for update`.execute(db)).rows[0];
         if (!active) return 'This link is invalid, expired or already used.';
+        const legal = await loadLegalSettings(db);
+        if (isConsentActive(legal) && opts.accept !== true) return 'Please accept the terms and privacy policy.';
         const error = passwordError(password, row.email);
         if (error) return error;
         await sql`update login_identity set password_hash=${await hashPassword(password)},password_changed_at=now(),
@@ -140,6 +144,7 @@ export function createLoginAuth(systemDb: Kysely<Database>, verify = verifyPassw
         await sql`update setup_token set used_at=now() where user_id=${row.user_id} and used_at is null
           and purpose in ('setup','reset','password_reset')`.execute(db);
         await sql`update user_session set revoked_at=now() where user_id=${row.user_id} and revoked_at is null`.execute(db);
+        if (isConsentActive(legal)) await recordConsents(db, row.user_id, activeLegalDocuments(legal), opts.now);
         return newSession(db, row.user_id);
       });
     },

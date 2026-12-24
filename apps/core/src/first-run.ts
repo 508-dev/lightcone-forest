@@ -17,11 +17,13 @@ import { canonicalTimezone } from './edition/window.ts';
 import { newSession, type NewSession } from './login-auth.ts';
 import { initializeSchedule } from './instance/features.ts';
 import { initializeBilling } from './billing/state.ts';
+import { activeLegalDocuments, isConsentActive, loadLegalSettings } from './legal/settings.ts';
+import { recordConsents } from './legal/consent.ts';
 
 export const SETUP_KEY = 'setup.first_run';
 export const SETUP_HOURS = 24;
 interface Stored { hash: string; expiresAt: string }
-export interface FirstRunInput { workspace: string; email: string; password: string; timezone: string }
+export interface FirstRunInput { workspace: string; email: string; password: string; timezone: string; accept?: boolean }
 
 export function firstRunMessage(publicBaseUrl: string, token: string): string {
   return `No account exists yet. To set up this instance, open this one-time link within ${SETUP_HOURS} hours:\n\n` +
@@ -86,6 +88,8 @@ export async function createFirstAdmin(db: Kysely<Database>, token: string, inpu
   Promise<NewSession | Record<string, string> | 'invalid' | 'closed'> {
   const state = await firstRunState(db, token, now);
   if (state !== 'open') return state;
+  const legal = await loadLegalSettings(db);
+  if (isConsentActive(legal) && input.accept !== true) return { accept: 'Please accept the terms and privacy policy.' } as Record<string, string>;
   const errors = firstRunErrors(input);
   if (Object.keys(errors).length) return errors;
   const passwordHash = await hashPassword(input.password);
@@ -94,6 +98,8 @@ export async function createFirstAdmin(db: Kysely<Database>, token: string, inpu
     // Checked again under the lock: two people holding the same link can't both create an admin.
     const again = await firstRunState(trx, token, now);
     if (again !== 'open') return again;
+    const txLegal = await loadLegalSettings(trx);
+    if (isConsentActive(txLegal) && input.accept !== true) return { accept: 'Please accept the terms and privacy policy.' } as Record<string, string>;
     const name = input.workspace.trim();
     const timezone = canonicalTimezone(input.timezone.trim()) ?? input.timezone.trim();
     if ((await sql`select 1 from workspace where slug = ${slugify(name)}`.execute(trx)).rows.length)
@@ -105,6 +111,7 @@ export async function createFirstAdmin(db: Kysely<Database>, token: string, inpu
     const email = input.email.trim();
     await sql`insert into login_identity (user_id, email, normalized_email, password_hash, password_changed_at, email_verified_at)
       values (${user.id}, ${email}, ${normalizeEmail(email)}, ${passwordHash}, now(), now())`.execute(trx);
+    if (isConsentActive(txLegal)) await recordConsents(trx, user.id, activeLegalDocuments(txLegal));
     await sql`delete from waitlist_entry where email = ${normalizeEmail(email)}`.execute(trx);
     await sql`insert into workspace_setting (workspace_id, key, value)
       values (${ws.id}, 'edition.timezone', ${JSON.stringify(timezone)}::jsonb)`.execute(trx);
