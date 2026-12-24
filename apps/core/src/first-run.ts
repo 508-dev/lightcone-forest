@@ -18,12 +18,12 @@ import { newSession, type NewSession } from './login-auth.ts';
 import { initializeSchedule } from './instance/features.ts';
 import { initializeBilling } from './billing/state.ts';
 import { activeLegalDocuments, isConsentActive, loadLegalSettings } from './legal/settings.ts';
-import { recordConsents } from './legal/consent.ts';
+import { ACCEPT_MESSAGE, CONSENT_CHANGED_MESSAGE, recordConsents, shownVersionsMatch } from './legal/consent.ts';
 
 export const SETUP_KEY = 'setup.first_run';
 export const SETUP_HOURS = 24;
 interface Stored { hash: string; expiresAt: string }
-export interface FirstRunInput { workspace: string; email: string; password: string; timezone: string; accept?: boolean }
+export interface FirstRunInput { workspace: string; email: string; password: string; timezone: string; accept?: boolean; termsVersion?: string; privacyVersion?: string }
 
 export function firstRunMessage(publicBaseUrl: string, token: string): string {
   return `No account exists yet. To set up this instance, open this one-time link within ${SETUP_HOURS} hours:\n\n` +
@@ -88,8 +88,12 @@ export async function createFirstAdmin(db: Kysely<Database>, token: string, inpu
   Promise<NewSession | Record<string, string> | 'invalid' | 'closed'> {
   const state = await firstRunState(db, token, now);
   if (state !== 'open') return state;
+  const shown = { termsVersion: input.termsVersion, privacyVersion: input.privacyVersion };
   const legal = await loadLegalSettings(db);
-  if (isConsentActive(legal) && input.accept !== true) return { accept: 'Please accept the terms and privacy policy.' } as Record<string, string>;
+  if (isConsentActive(legal)) {
+    if (input.accept !== true) return { accept: ACCEPT_MESSAGE } as Record<string, string>;
+    if (!shownVersionsMatch(legal, shown)) return { accept: CONSENT_CHANGED_MESSAGE } as Record<string, string>;
+  }
   const errors = firstRunErrors(input);
   if (Object.keys(errors).length) return errors;
   const passwordHash = await hashPassword(input.password);
@@ -99,7 +103,10 @@ export async function createFirstAdmin(db: Kysely<Database>, token: string, inpu
     const again = await firstRunState(trx, token, now);
     if (again !== 'open') return again;
     const txLegal = await loadLegalSettings(trx);
-    if (isConsentActive(txLegal) && input.accept !== true) return { accept: 'Please accept the terms and privacy policy.' } as Record<string, string>;
+    if (isConsentActive(txLegal)) {
+      if (input.accept !== true) return { accept: ACCEPT_MESSAGE } as Record<string, string>;
+      if (!shownVersionsMatch(txLegal, shown)) return { accept: CONSENT_CHANGED_MESSAGE } as Record<string, string>;
+    }
     const name = input.workspace.trim();
     const timezone = canonicalTimezone(input.timezone.trim()) ?? input.timezone.trim();
     if ((await sql`select 1 from workspace where slug = ${slugify(name)}`.execute(trx)).rows.length)

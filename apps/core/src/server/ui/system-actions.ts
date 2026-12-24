@@ -305,7 +305,7 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       await requireAdmin(session);
       const view = await features(systemDb);
       const history = (await sql<{key:string;old_value:unknown;new_value:unknown;created_at:Date}>`
-        select key,old_value,new_value,created_at from instance_setting_change where key like 'feature.%' or key like 'prefetch.%' or key like 'mail.smtp.%' or key like 'legal%' or key like 'billing.%'
+        select key,old_value,new_value,created_at from instance_setting_change where key like 'feature.%' or key like 'prefetch.%' or key like 'mail.smtp.%' or key like 'legal%'
         order by created_at desc,id desc limit 12`.execute(systemDb)).rows;
       const plans = view.values.quotas ? await listPlans(systemDb) : [];
       return {...view, history, plans};

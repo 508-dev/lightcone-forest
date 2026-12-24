@@ -200,6 +200,7 @@ export function publicSignupRoutes(app: Hono<UiEnv>, ctx: UiContext, scryptLimit
       await signUpAccount(db, {
         email: formText(form, 'email'), password: formText(form, 'password'), inviteToken,
         accept: formText(form, 'accept') === '1',
+        termsVersion: formText(form, 'terms_version'), privacyVersion: formText(form, 'privacy_version'),
       });
     } catch (error) {
       if (error instanceof InstanceNotSetUpError) return c.html(setupRequired(), 403);
@@ -210,13 +211,14 @@ export function publicSignupRoutes(app: Hono<UiEnv>, ctx: UiContext, scryptLimit
       if (error instanceof SignupFieldError) {
         if (error.field === 'invite') return c.html(linkUnavailable('Invitation unavailable', error.message), 400);
         const fresh = anonymousCsrf(c, config, true);
+        const currentLegal = await loadLegalSettings(db);
         const errors = { [error.field]: error.message };
         const values = { email: formText(form, 'email').slice(0, 320) };
         if (inviteToken) {
           const info = await waitlistInviteInfo(db, inviteToken);
-          if (info) return c.html(signupFormPage({ csrf: fresh, legal, errors, values: { email: info.email }, inviteToken }));
+          if (info) return c.html(signupFormPage({ csrf: fresh, legal: currentLegal, errors, values: { email: info.email }, inviteToken }));
         }
-        return c.html(signupFormPage({ csrf: fresh, legal, errors, values }));
+        return c.html(signupFormPage({ csrf: fresh, legal: currentLegal, errors, values }));
       }
       if (error instanceof MailNotConfiguredError) return c.html(mailUnavailable(), 403);
       throw error;

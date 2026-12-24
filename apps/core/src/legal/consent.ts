@@ -40,7 +40,6 @@ export async function missingConsents(
   const records = await consentRecordsForUser(db, userId);
   const previous = new Map<LegalDocument, string>();
   for (const record of records) {
-    if (!previous.has(record.document) && record.document !== 'terms' && record.document !== 'privacy') continue;
     if (!previous.has(record.document)) previous.set(record.document, record.version);
   }
   const accepted = new Set(records.map(record => `${record.document}\u0000${record.version}`));
@@ -60,8 +59,43 @@ export async function recordConsents(
   for (const document of documents) {
     await sql`insert into consent_record(user_id, document, version, accepted_at)
       values (${userId}, ${document.document}, ${document.version}, ${now}::timestamptz)
-      on conflict (user_id, document, version) do update set accepted_at = excluded.accepted_at`.execute(db);
+      on conflict (user_id, document, version) do nothing`.execute(db);
   }
+}
+
+export const CONSENT_CHANGED_MESSAGE = 'The documents changed while you were reading. Please review the new versions and accept them.';
+export const ACCEPT_MESSAGE = 'Please accept the terms and privacy policy.';
+
+export interface ShownVersions {
+  termsVersion?: string;
+  privacyVersion?: string;
+}
+
+/** Whether the hidden version fields match the published versions in this snapshot. */
+export function shownVersionsMatch(settings: LegalSettings, shown: ShownVersions): boolean {
+  return shown.termsVersion === settings.terms.version && shown.privacyVersion === settings.privacy.version;
+}
+
+export type BoundAcceptOutcome =
+  | { status: 'accepted'; count: number }
+  | { status: 'stale'; settings: LegalSettings; missing: MissingConsent[] }
+  | { status: 'inactive' };
+
+/** Compare the submitted hidden versions with a transaction snapshot, record only if they match. */
+export async function acceptCurrentLegalBound(
+  db: Kysely<Database>, userId: string, shown: ShownVersions, now = new Date(),
+): Promise<BoundAcceptOutcome> {
+  return db.transaction().execute(async trx => {
+    const settings = await loadLegalSettings(trx);
+    if (!isConsentActive(settings)) return { status: 'inactive' as const };
+    if (!shownVersionsMatch(settings, shown)) {
+      const state = await missingConsents(trx, userId, settings);
+      return { status: 'stale' as const, settings, missing: state.missing };
+    }
+    const state = await missingConsents(trx, userId, settings);
+    if (state.missing.length) await recordConsents(trx, userId, state.missing, now);
+    return { status: 'accepted' as const, count: state.missing.length };
+  });
 }
 
 /** Accept every current version the account is missing; returns how many document records were touched. */

@@ -557,15 +557,17 @@ claims an account asks for a required checkbox that names and links both documen
 signup, an invitation, the first-run setup page and a setup link. The server checks acceptance
 itself and records one `consent_record` row per document with the account, `terms` or `privacy`,
 the published version and the acceptance time. Nothing else is stored: no IP address, no user
-agent and no document text. The rows belong to the account (they are exported in `consent.json`)
-and are deleted with it.
+agent and no document text. Older versions stay as history until the account is deleted; the rows
+belong to the account (they are exported in `consent.json`) and are deleted with it.
 
 When the operator changes a version, a signed-in reader who has not accepted the current versions
 sees a full-page notice on their next page load with a link to each document, one **Accept and
 continue** action and quiet alternatives. Export, account deletion, sign-out and the documents
 themselves stay reachable without accepting. Accepting records the current versions and clears the
-notice. Instance admins are exempt from the block but see the notice as a banner and can accept
-from `/consent`.
+notice. Personal and device `POST /api/v1/ingest` requests are refused with `451 consent_required`
+until acceptance; service tokens for shared sources are exempt, as are feeds, edition unsubscribe,
+feedback links, inbound mail, the Stripe webhook, health and metrics. Instance admins are exempt
+from the block but see the notice as a banner and can accept from `/consent`.
 
 ### Operator console
 
@@ -997,7 +999,7 @@ The schema lives in `apps/core/src/db/migrations/`. At a high level:
 - **Tenancy:** `workspace`, `app_user`, `membership`, `login_identity` (with verification state and
   the edition-mail opt-in flag), `user_session`, `setup_token` (user or waitlist one-time links),
   `waitlist_entry` (email, removal token hash/nonce and dates; only `lf_system` reads it),
-  `api_token`.
+  `consent_record` (user, document, version, accepted at; only `lf_system` reads it), `api_token`.
 - **Sources:** `source` (kind, platform, key, scope, owner if personal, config including feed
   health), `subscription` (workspace ↔ source, folder, ended), `source_credential` (encrypted),
   `social_feed`, `newsletter_connection`.

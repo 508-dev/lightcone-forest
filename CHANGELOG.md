@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Terms and privacy consent (#32 follow-up): instance admins set the current terms of use and
+  privacy policy versions and HTTPS URLs under Settings → Instance → Legal (all blank keeps the
+  old self-hosted behaviour and records nothing). Signup, invitations, first-run setup and setup
+  links show a required checkbox naming and linking both documents; the server checks acceptance
+  and stores one `consent_record` row per accepted document version and time, with no IP address
+  or user agent. After a version change, readers who have not accepted are shown a full-page notice
+  (web POSTs are refused, personal/device `/api/v1/ingest` returns 451 `consent_required`, exports,
+  deletion, sign-out and the documents stay open); admins see a banner. Exports include
+  `consent.json`, deletion removes the rows, and the operator console shows accepted versions,
+  dates and how many readers have not accepted current versions. `LF_TERMS_URL` and
+  `LF_PRIVACY_URL` are no longer read; the core logs a startup warning if either is set.
 - Today and self-hosted first run (#14): Today now leads with one focused card for the current
   state — Ready to read, Partial success (quiet warning), Latest edition when today’s edition is
   not built yet, Building, Failed, Stopped, Never run, or Unverified email — with "Make another

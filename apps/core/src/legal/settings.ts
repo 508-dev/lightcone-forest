@@ -43,7 +43,7 @@ export class LegalSettingsError extends Error {
 
 const MAX_VERSION_LENGTH = 100;
 const MAX_URL_LENGTH = 2000;
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f\p{Cf}]/u;
 
 export function emptyLegalSettings(): LegalSettings {
   return { terms: { version: '', url: '' }, privacy: { version: '', url: '' } };
@@ -97,11 +97,11 @@ export function activeLegalDocuments(settings: LegalSettings): LegalDocumentView
   }));
 }
 
-function httpUrl(raw: string): string | null {
+function httpsUrl(raw: string): string | null {
   if (!raw || raw.length > MAX_URL_LENGTH) return null;
   try {
     const url = new URL(raw);
-    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) return null;
+    if (url.protocol !== 'https:' || url.username || url.password) return null;
     return url.href.length <= MAX_URL_LENGTH ? url.href : null;
   } catch {
     return null;
@@ -127,10 +127,10 @@ export function validateLegalSettings(input: Partial<Record<LegalField, unknown>
     if (!termsUrlRaw) errors.termsUrl = 'Enter the terms document URL.';
     if (!privacyUrlRaw) errors.privacyUrl = 'Enter the privacy policy document URL.';
   }
-  const termsUrl = termsUrlRaw ? httpUrl(termsUrlRaw) : '';
-  const privacyUrl = privacyUrlRaw ? httpUrl(privacyUrlRaw) : '';
-  if (termsUrlRaw && !termsUrl) errors.termsUrl = 'Enter an http or https URL without credentials.';
-  if (privacyUrlRaw && !privacyUrl) errors.privacyUrl = 'Enter an http or https URL without credentials.';
+  const termsUrl = termsUrlRaw ? httpsUrl(termsUrlRaw) : '';
+  const privacyUrl = privacyUrlRaw ? httpsUrl(privacyUrlRaw) : '';
+  if (termsUrlRaw && !termsUrl) errors.termsUrl = 'Enter an https URL without credentials.';
+  if (privacyUrlRaw && !privacyUrl) errors.privacyUrl = 'Enter an https URL without credentials.';
   if (Object.keys(errors).length) throw new LegalSettingsError(errors);
   return { termsVersion, termsUrl: termsUrl ?? '', privacyVersion, privacyUrl: privacyUrl ?? '' };
 }
@@ -169,4 +169,12 @@ export async function saveLegalSettings(
       values (${actorUserId}, ${LEGAL_SETTING_KEY}, ${JSON.stringify(oldLog)}::jsonb, ${JSON.stringify(newLog)}::jsonb)`.execute(trx);
   });
   return next;
+}
+
+/** Retired environment variables still need one honest startup warning. */
+export function legalEnvWarning(env: NodeJS.ProcessEnv = process.env): string | null {
+  const set = ['LF_TERMS_URL', 'LF_PRIVACY_URL'].filter(name => (env[name] ?? '').trim() !== '');
+  if (!set.length) return null;
+  return `WARNING: ${set.join(' and ')} ${set.length === 1 ? 'is' : 'are'} no longer read. ` +
+    'Set the terms and privacy policy versions and URLs under Settings → Instance → Legal.';
 }

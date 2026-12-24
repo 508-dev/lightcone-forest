@@ -63,7 +63,7 @@ export function setupPages(auth: LoginAuth, config: Config, limiter: AddressLimi
       return c.html(page('Too many requests', html`<p>Too many requests, try again in a minute.</p>`), 429);
     }
     const token = text('token');
-    const input = { workspace: text('workspace'), email: text('email'), password: text('password'), timezone: text('timezone'), accept: text('accept') === '1' };
+    const input = { workspace: text('workspace'), email: text('email'), password: text('password'), timezone: text('timezone'), accept: text('accept') === '1', termsVersion: text('terms_version'), privacyVersion: text('privacy_version') };
     const result = await actions.firstRun.create(token, input);
     if (result === 'closed') return c.html(notFound(), 404);
     if (result === 'invalid') return c.html(unavailable(), 403);
@@ -91,7 +91,7 @@ export function setupPages(auth: LoginAuth, config: Config, limiter: AddressLimi
     const csrf = anonymousCsrf(c, config, true);
     const entry = errors.get(csrf); errors.delete(csrf);
     const message = entry && entry.expires > Date.now() ? entry.message : '';
-    const acceptError = /accept the terms/i.test(message);
+    const acceptError = /accept the terms|documents changed while you were reading/i.test(message);
     const legal = await actions.firstRun.legalSettings();
     const inviteSteps = firstRunSteps({ isAdmin: false, canSchedule: true, signedIn: false });
     return c.html(page('Set your password', html`
@@ -120,7 +120,10 @@ export function setupPages(auth: LoginAuth, config: Config, limiter: AddressLimi
       c.header('Retry-After', '60');
       return c.html(page('Too many requests', html`<p>Too many requests, try again in a minute.</p><p><a href="${c.req.path}">Back to the form</a></p>`), 429);
     }
-    const result = await auth.finishSetup(c.req.param('token'), String(form.password ?? ''), { accept: String(form.accept ?? '') === '1' });
+    const result = await auth.finishSetup(c.req.param('token'), String(form.password ?? ''), {
+      accept: String(form.accept ?? '') === '1',
+      termsVersion: String(form.terms_version ?? ''), privacyVersion: String(form.privacy_version ?? ''),
+    });
     if (typeof result === 'string') {
       for (const [key, value] of errors) if (value.expires <= Date.now()) errors.delete(key);
       if (errors.size < 1000) errors.set(csrf, {message: result, expires: Date.now() + 1800_000});

@@ -104,6 +104,7 @@
           // A malformed batch will never succeed; count it as rejected rather than block the queue.
           else if (response.status === 400 || response.status === 413) outcome = { rejected: job.entries.length };
           else if (response.status === 401 || response.status === 403) outcome = { error: 'The server refused the device token; pair again' };
+          else if (response.status === 451 || reply?.error === 'consent_required') outcome = { error: 'Accept the updated terms in Lightcone Forest' };
           else outcome = { error: `The server replied ${response.status}` };
         } catch {
           outcome = { error: 'Server unreachable' };
@@ -147,6 +148,7 @@
       if (response.status === 400 && /items/.test(String(reply?.error))) return { ok: true, message: 'Connected. The server accepted the device token.' };
       if (response.status === 401) return { ok: false, message: 'The server does not recognize this token. It may have been revoked.' };
       if (response.status === 403) return { ok: false, message: 'This token cannot send captures. Create a device token on Connected devices.' };
+      if (response.status === 451 || reply?.error === 'consent_required') return { ok: false, message: 'Accept the updated terms in Lightcone Forest before sending captures.' };
       return { ok: false, message: `Unexpected reply from the server (${response.status}).` };
     } catch {
       return { ok: false, message: 'Server unreachable. Check the address and that the server is running.' };
