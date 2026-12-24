@@ -25,7 +25,10 @@ waits for `/readyz` before it reports success.
   backups, set as `LF_BACKUP_OFFSITE` (`user@host:/path`), or a Backblaze B2 bucket, set as
   `LF_BACKUP_OFFSITE` (`s3://bucket/prefix`). SSH runs with `BatchMode=yes`, so install a key on the
   server with no prompt. For SSH, run `deploy/hosted/prune-offsite.sh <path>` on that backup target
-  from its own timer; the server never deletes off-site history. For B2, see
+  from its own timer; the backup script copies with rsync without `--delete`. On B2 the script never
+  sends DELETE, but its `writeFiles` key can still hide or overwrite objects; use Object Lock
+  (governance mode, 14-day bucket default retention) and lifecycle rules in the bucket to protect
+  and expire off-site history. See
   [Off-site backups on Backblaze B2](#off-site-backups-on-backblaze-b2).
 - **Backup encryption key.** Generate a GPG key pair offline. Copy only the public key file to the
   server and import it once, then put its full fingerprint in `LF_BACKUP_GPG_RECIPIENT`:
@@ -513,14 +516,17 @@ path; the example uses `/var/lib/lightcone-forest/backups`):
 Encrypted files are `0600`. The script prunes local files by age, removes `.tmp` files older than a
 day (its own partial files are cleaned by a trap on exit), then copies daily, weekly and ledger
 files off-site: with `rsync` **without `--delete`** for an SSH or local directory target, or with
-SigV4 signed `curl` PUTs for an `s3://bucket/prefix` target (daily, weekly and ledger files under
-those prefixes; existing files with the same size are skipped). It only then writes the time of the
-last good backup to `last-good` (mode `0644` in a `0755` directory, mounted read-only into the core
-as `/app/var/backups/last-good`). `lf check` reads that stamp. An upload failure leaves the stamp
-alone and exits non-zero.
+SigV4 signed `curl` PUTs for an `s3://bucket/prefix` target. For S3, daily and ledger files are
+uploaded under their prefixes and skipped when an existing object has the same size; weekly files
+are uploaded only when no object for that ISO week exists yet (checked with a signed ListObjectsV2
+GET). Each PUT sends `Content-MD5` and an explicit `x-amz-content-sha256`, then a HEAD confirms the
+size and MD5 ETag. It only then writes the time of the last good backup to `last-good` (mode `0644`
+in a `0755` directory, mounted read-only into the core as `/app/var/backups/last-good`). `lf check`
+reads that stamp. An upload failure leaves the stamp alone and exits non-zero.
 
-**Pruning off-site (SSH or local directory target).** Because the server does not delete off-site
-files, run the prune script on the backup target from its own timer, for example daily:
+**Pruning off-site (SSH or local directory target).** On an SSH or local directory target the backup
+script only copies (rsync without `--delete`), so run the prune script on the backup target from its
+own timer, for example daily:
 
 ```cron
 15 4 * * * /usr/local/bin/prune-offsite.sh /srv/lightcone-backups
@@ -534,8 +540,11 @@ removes temp files older than a day. For a B2 bucket, use the bucket lifecycle r
 **Retention and deleted accounts.** The 30-day deletion promise (#28) allows a deleted account to
 survive only until backups expire. Daily backups are kept 14 days and weekly backups 28 days, so a
 deleted account can survive in backups for at most **28 days**, provided the backup job keeps
-succeeding and `prune-offsite.sh` keeps running on the target. When backups fail, old files are not
-pruned; `lf check` warns after 26 hours without a good backup.
+succeeding and off-site retention stays in place: `prune-offsite.sh` running on an SSH/local target,
+or the B2 lifecycle rules configured below with Object Lock protecting the bucket's history. On B2
+without Object Lock, a compromised `writeFiles` key can hide objects and the lifecycle rules then
+delete the hidden versions; see the B2 section. When backups fail, old files are not pruned;
+`lf check` warns after 26 hours without a good backup.
 
 The hosted compose turns on the deletion ledger with `LF_DELETION_LEDGER_FILE=var/deletions.log`
 in the state volume; it is **off by default** for self-hosters (opt in by setting
@@ -581,39 +590,92 @@ permissions (`0644` in a `0755` directory).
 ### Off-site backups on Backblaze B2
 
 Backblaze B2 offers an S3-compatible API. The server uploads only GPG ciphertext, never plaintext
-or a database dump, so Backblaze holds only ciphertext. The server never deletes off-site files:
-the B2 key has no delete permission, and retention is enforced by bucket lifecycle rules (or Object
-Lock) in the B2 console.
+or a database dump, so Backblaze holds only ciphertext.
 
-The scripts use `curl --aws-sigv4`, which needs **curl 7.75 or newer**. Credentials are passed to
-curl on stdin, never on a process argument list, and are never logged. Every upload uses a short
-timeout and retries transient failures; files over **5 GB** are refused with a plain message because
-the scripts use single-part PUT (multipart upload is not implemented). Backblaze returns MD5 ETags
-for single-part uploads, and after each PUT the script confirms the object exists with the right
-size and matching MD5 ETag.
+The script never sends DELETE to B2, but that alone does not stop the server's `writeFiles` key from
+erasing history. A `writeFiles` key can hide an object (an S3 DELETE without a version id, or
+`b2_hide_file`) and can overwrite objects, which hides the old versions. Lifecycle rules then delete
+hidden versions; with the rules below (a 1-day delete delay), a compromised server can erase
+off-site history in about a day. Object Lock is therefore the **recommended** setup: enable it in
+**governance mode** with a bucket **default retention of 14 days**, and give the backup key **no**
+`bypassGovernance`, `writeFileRetentions` or `writeBucketRetentions` capability. The account's
+master key can still bypass governance in an emergency, for example to honour a deletion request.
+Object Lock cannot be disabled after it is enabled on a bucket.
 
-1. **Create the bucket.** In the Backblaze B2 console create a **private** bucket in an EU region
-   (for example `eu-central-003`), with **default encryption on** (the backups are already GPG
-   encrypted on top). Note the bucket name and the region in the endpoint, for example
-   `https://s3.eu-central-003.backblazeb2.com`. The endpoint must be `https://`.
+The scripts use `curl --aws-sigv4`; this was tested on **curl 8.23**, and the flag was introduced in
+**curl 7.75**. A preflight check refuses to run without `--aws-sigv4` and prints that it needs curl
+7.75 or newer. Credentials are passed to curl on stdin, never on a process argument list, and are
+never logged. Every upload uses a short timeout and retries transient failures; files over **5 GB**
+are refused with a plain message because the scripts use single-part PUT (multipart upload is not
+implemented). Every PUT sends `Content-MD5` (base64 of the file's binary MD5) and an explicit
+`x-amz-content-sha256: UNSIGNED-PAYLOAD`. B2 reportedly requires a checksum header on Object Lock
+buckets (a third-party report, not confirmed in Backblaze's own docs); `Content-MD5` also gives
+server-side integrity checking. Backblaze returns MD5 ETags for single-part uploads, and after each
+PUT the script confirms the object exists with the right size and matching MD5 ETag.
 
-2. **Set lifecycle rules.** In the bucket's **Lifecycle Settings**, add rules that delete objects
-   under these prefixes (these match local pruning and the privacy policy's 28-day promise for
-   database backups):
-   - `daily/` after **14 days**;
-   - `weekly/` after **28 days**;
-   - `ledger/` after **35 days**.
+1. **Create the bucket and enable Object Lock.** In the Backblaze B2 console create a **private**
+   bucket in an EU region (for example `eu-central-003`), with **default encryption on** (the
+   backups are already GPG encrypted on top). Note the bucket name and the region in the endpoint,
+   for example `https://s3.eu-central-003.backblazeb2.com`; the endpoint must be `https://`.
+   Enable **Object Lock** in **governance mode** with a **bucket default retention of 14 days**
+   (you can enable Object Lock on an existing bucket too, but not disable it later). Default
+   retention is one period for the **whole bucket**, not per prefix: it protects every object for
+   its first 14 days, including every daily, weekly and ledger object. A longer default (up to 26
+   days, still below the 28-day promise) protects weekly objects longer at the price of keeping
+   daily objects as long. The script sends no per-object retention headers; per-prefix periods
+   would need `x-amz-object-lock-mode` and `x-amz-object-lock-retain-until-date` headers and
+   `writeFileRetentions` on the key, which is a possible later change.
 
-   Optionally, also turn on **Object Lock** in **governance mode** for the same periods. Lifecycle
-   rules are the simple default; Object Lock adds protection against early deletion by someone who
-   later gets write access to the bucket, but governance mode can still be bypassed by an
-   account with the right permission.
+2. **Set lifecycle rules.** In the bucket's **Lifecycle Settings**, choose **Use custom lifecycle
+   rules** and add one rule for each prefix (replace `lightcone-backups/` with your configured
+   `s3://bucket/prefix` prefix). B2 uses `fileNamePrefix`, `daysFromUploadingToHiding` and
+   `daysFromHidingToDeleting`; set these exact values:
 
-3. **Create the restricted application key.** In the B2 console create an application key restricted
-   to **only this bucket**, with **List Files** (`listFiles`), **Read Files** (`readFiles`) and
-   **Write Files** (`writeFiles`), and **without Delete Files** (`deleteFiles`). For restoring on
-   another machine, a read-only key with only `listFiles` and `readFiles` is enough. Copy the key id
-   and application key once; they are not shown again.
+   ```json
+   [
+     {
+       "fileNamePrefix": "lightcone-backups/daily/",
+       "daysFromUploadingToHiding": 13,
+       "daysFromHidingToDeleting": 1
+     },
+     {
+       "fileNamePrefix": "lightcone-backups/weekly/",
+       "daysFromUploadingToHiding": 25,
+       "daysFromHidingToDeleting": 1
+     },
+     {
+       "fileNamePrefix": "lightcone-backups/ledger/",
+       "daysFromUploadingToHiding": 35,
+       "daysFromHidingToDeleting": 1
+     }
+   ]
+   ```
+   (The B2 CLI or native API accepts the same array as `lifecycleRules`.) One day is B2's minimum
+   delete delay, and lifecycle rules run about once a day. Weekly objects are hidden after 25 days
+   and deleted one day later (plus up to a day's lag at each daily run), so they are gone within
+   about 28 days, matching the privacy policy's 28-day promise for database backups. Daily objects
+   are similarly gone in about 14 to 16 days. The ledger deliberately outlives the backups: hidden
+   after 35 days and deleted after 1 more day. While an object version is locked by Object Lock,
+   B2 skips lifecycle deletion for it, which is what stops a hidden object from being erased during
+   its retention period.
+
+3. **Create the restricted application key.** The B2 web console's key page only offers **Read and
+   Write**, **Read Only** and **Write Only** access types, and **Read and Write** appears to
+   include `deleteFiles`. Create the backup key with the B2 CLI on your own machine, not on the
+   backup server, authorized with a master key:
+   ```sh
+   b2 key create --bucket <bucket> lightcone-backup-write listBuckets,listFiles,readFiles,writeFiles
+   ```
+   For restoring on another machine, create a read-only key with the CLI (or use the console's
+   **Read Only** access type):
+   ```sh
+   b2 key create --bucket <bucket> lightcone-restore-read listBuckets,listFiles,readFiles
+   ```
+   Check the key's capability list with `b2 key list` or the console's key detail page: it must
+   show no `deleteFiles`, `bypassGovernance`, `writeFileRetentions` or `writeBucketRetentions`.
+   Copy the key id and application key once; they are not shown again. It is unverified whether
+   uploads with bucket default retention need any extra capability; the first backup in step 5 will
+   show it.
 
 4. **Set the env keys.** In the env file outside the repository (see `deploy/hosted/env.example`):
    ```sh
@@ -629,11 +691,22 @@ size and matching MD5 ETag.
 5. **Run a first backup and check the objects.** Run `deploy/hosted/backup.sh` by hand (with
    `LF_ENV_FILE` exported). It prints `uploaded: …` or `skip existing: …` for each object and
    `backup ok: …` at the end, and writes the `last-good` stamp only after all uploads and
-   verifications pass. In the B2 console (or with a B2 CLI) check that the bucket has the dump under
+   verifications pass. In the B2 console (or with `b2 ls`) check that the bucket has the dump under
    `daily/` and `weekly/`, and the ledger under `ledger/` when the deletion ledger is enabled.
 
-6. **Do a restore drill.** On a machine or scratch host with the offline GPG private key (and a
-   read-only B2 key in its env file), fetch a named backup and restore it:
+   If the first run fails with **`ETag does not match the local MD5`**, B2 returned a 32-hex ETag
+   that is not the MD5 of the uploaded ciphertext (for example some bucket encryption or endpoint
+   behaviour). The upload may already be stored, but the script failed safe and left `last-good`
+   untouched. Check the object in the B2 console or with `b2 ls`, compare the local file's MD5
+   (`md5sum`) with the returned ETag, and confirm how your bucket computes ETags. Do not simply
+   ignore the mismatch: either change the bucket setting or update the script's verification (for
+   example accept a non-MD5 ETag only after the size check), then rerun `backup.sh` and confirm the
+   stamp updates.
+
+6. **Do a restore drill.** Find the exact object names under `daily/` and `ledger/` with `b2 ls` (for
+   example `b2 ls <bucket> daily/`) or in the B2 console. On a machine or scratch host with the
+   offline GPG private key and a read-only B2 key in its env file, fetch a named backup and restore
+   it:
    ```sh
    export LF_ENV_FILE=/etc/lightcone-forest/env
    export LF_RESTORE_PRIVATE_KEY_FILE=/root/lightcone-restore-key.asc   # chmod 600
@@ -788,7 +861,8 @@ staging before relying on it. Every hosted service uses Docker's `local` log dri
 promised; use a log shipper or rotate/clear logs if you need a time limit. Unexpected errors are
 stored in `error_event` for 14 days, grouped per minute by place, code and stack hash with a count,
 with no message text. With the ledger enabled, account deletion records only the time and account
-id, kept for 35 days (backups keep account data for at most 28 days while the backup job succeeds).
+id, kept for 35 days (backups keep account data for at most 28 days while the backup job succeeds and
+off-site retention rules, plus Object Lock on B2, stay in place).
 
 ## Rotate secrets
 

@@ -59,6 +59,7 @@ interface StoredObject {
 interface RecordedRequest {
   method: string;
   path: string;
+  query: string;
   validSignature: boolean;
   signatureError?: string;
 }
@@ -66,8 +67,12 @@ interface RecordedRequest {
 interface Behavior {
   failPutRemaining: number;
   failPutStatus: number;
+  failListRemaining: number;
+  failListStatus: number;
   corruptEtagNext: boolean;
   corruptSizeNext: boolean;
+  corruptGetEtagNext: boolean;
+  shortGetBodyRemaining: number;
 }
 
 class FakeS3 {
@@ -93,7 +98,16 @@ class FakeS3 {
   }
 
   static defaultBehavior(): Behavior {
-    return { failPutRemaining: 0, failPutStatus: 500, corruptEtagNext: false, corruptSizeNext: false };
+    return {
+      failPutRemaining: 0,
+      failPutStatus: 500,
+      failListRemaining: 0,
+      failListStatus: 500,
+      corruptEtagNext: false,
+      corruptSizeNext: false,
+      corruptGetEtagNext: false,
+      shortGetBodyRemaining: 0,
+    };
   }
 
   async listen(): Promise<void> {
@@ -139,10 +153,23 @@ class FakeS3 {
     if (!signedHeaders.includes('host') || !signedHeaders.includes('x-amz-date') || !signedHeaders.includes('x-amz-content-sha256')) {
       return { ok: false, reason: 'signed headers missing host/date/payload' };
     }
+    if (req.method === 'PUT' && !signedHeaders.includes('content-md5')) {
+      return { ok: false, reason: 'SignedHeaders missing content-md5 for PUT' };
+    }
     const raw = req.url ?? '/';
     const qIndex = raw.indexOf('?');
     const pathname = qIndex === -1 ? raw : raw.slice(0, qIndex);
-    const query = qIndex === -1 ? '' : raw.slice(qIndex + 1).split('&').filter(Boolean).sort().join('&');
+    const awsEncode = (part: string) => {
+      let decoded = part;
+      try { decoded = decodeURIComponent(part); } catch { /* keep raw */ }
+      return encodeURIComponent(decoded).replace(/[!'()*]/g, ch => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+    };
+    const query = qIndex === -1 ? '' : raw.slice(qIndex + 1).split('&').filter(Boolean).map(part => {
+      const eq = part.indexOf('=');
+      const key = eq === -1 ? part : part.slice(0, eq);
+      const value = eq === -1 ? '' : part.slice(eq + 1);
+      return `${awsEncode(key)}=${awsEncode(value)}`;
+    }).sort().join('&');
     let canonicalHeaders = '';
     for (const name of signedHeaders) {
       const value = req.headers[name];
@@ -176,10 +203,12 @@ class FakeS3 {
     const raw = req.url ?? '/';
     const qIndex = raw.indexOf('?');
     const path = qIndex === -1 ? raw : raw.slice(0, qIndex);
+    const query = qIndex === -1 ? '' : raw.slice(qIndex + 1);
     const verification = this.verify(req);
     const record = () => this.requests.push({
       method: req.method ?? '',
       path,
+      query,
       validSignature: verification.ok,
       signatureError: verification.reason,
     });
@@ -200,6 +229,12 @@ class FakeS3 {
         return;
       }
       const body = Buffer.concat(chunks);
+      const expectedMd5 = createHash('md5').update(body).digest('base64');
+      if (req.headers['content-md5'] !== expectedMd5) {
+        res.writeHead(400, { 'Content-Type': 'application/xml' });
+        res.end('<Error><Code>BadDigest</Code></Error>');
+        return;
+      }
       let etag = `"${createHash('md5').update(body).digest('hex')}"`;
       let sizeOverride: number | undefined;
       if (this.behavior.corruptEtagNext) {
@@ -222,6 +257,26 @@ class FakeS3 {
       res.end('<Error><Code>SignatureDoesNotMatch</Code></Error>');
       return;
     }
+    if (req.method === 'GET' && path === `/${BUCKET}` && new URLSearchParams(query).get('list-type') === '2') {
+      if (this.behavior.failListRemaining > 0) {
+        this.behavior.failListRemaining--;
+        res.writeHead(this.behavior.failListStatus, { 'Content-Type': 'application/xml' });
+        res.end('<Error><Code>InternalError</Code></Error>');
+        return;
+      }
+      const prefix = new URLSearchParams(query).get('prefix') ?? '';
+      const contents: string[] = [];
+      for (const objectPath of this.objects.keys()) {
+        const objectKey = objectPath.slice(`/${BUCKET}/`.length);
+        if (objectPath.startsWith(`/${BUCKET}/${prefix}`)) {
+          contents.push(`<Contents><Key>${objectKey}</Key></Contents>`);
+        }
+      }
+      const xml = `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>${BUCKET}</Name><Prefix>${prefix}</Prefix>${contents.join('')}</ListBucketResult>`;
+      res.writeHead(200, { 'Content-Type': 'application/xml', 'Content-Length': String(Buffer.byteLength(xml)) });
+      res.end(xml);
+      return;
+    }
     if (req.method === 'HEAD' || req.method === 'GET') {
       const entry = this.objects.get(path);
       if (!entry) {
@@ -235,6 +290,23 @@ class FakeS3 {
           ETag: entry.etag,
         });
         res.end();
+      } else if (this.behavior.shortGetBodyRemaining > 0) {
+        this.behavior.shortGetBodyRemaining--;
+        const truncated = entry.body.subarray(0, Math.max(0, entry.body.length - 16));
+        res.writeHead(200, {
+          'Content-Length': String(entry.body.length),
+          ETag: entry.etag,
+          Connection: 'close',
+        });
+        res.write(truncated);
+        res.end();
+      } else if (this.behavior.corruptGetEtagNext) {
+        this.behavior.corruptGetEtagNext = false;
+        res.writeHead(200, {
+          'Content-Length': String(entry.body.length),
+          ETag: '"0123456789abcdef0123456789abcdef"',
+        });
+        res.end(entry.body);
       } else {
         res.writeHead(200, { 'Content-Length': String(entry.body.length), ETag: entry.etag });
         res.end(entry.body);
@@ -338,6 +410,14 @@ function localBackupEnv(backupDir: string, offsite: string, overrides: NodeJS.Pr
   delete env.LF_BACKUP_S3_REGION;
   delete env.LF_BACKUP_S3_KEY_ID;
   delete env.LF_BACKUP_S3_SECRET;
+  delete env.HTTP_PROXY;
+  delete env.HTTPS_PROXY;
+  delete env.ALL_PROXY;
+  delete env.http_proxy;
+  delete env.https_proxy;
+  delete env.all_proxy;
+  env.NO_PROXY = '127.0.0.1';
+  env.no_proxy = '127.0.0.1';
   return { ...env, ...overrides };
 }
 
@@ -374,6 +454,18 @@ async function dropTarget(name: string): Promise<void> {
   await admin.connect();
   try { await admin.query(`drop database if exists "${name}" with (force)`); }
   finally { await admin.end(); }
+}
+
+async function lfTableCount(name: string): Promise<number> {
+  assert.ok(t);
+  const client = new Client({ host: t.config.host, port: t.config.port, user: t.config.admin.user, password: t.config.admin.password, database: name });
+  await client.connect();
+  try {
+    const result = await client.query<{ n: number }>("select count(*)::int as n from pg_tables where schemaname = 'lf'");
+    return result.rows[0]?.n ?? 0;
+  } finally {
+    await client.end();
+  }
 }
 
 async function listFilesRecursive(path: string): Promise<string[]> {
@@ -431,6 +523,14 @@ test('S3 upload uses signed PUTs under prefixes, skips existing files, verifies,
     await writeFile(join(backupDir, item.sub, item.name), item.body, { mode: 0o600 });
     fake.seed(`${prefix}/${item.sub}/${item.name}`, item.body);
   }
+  // A remote object with a different size must be uploaded again, not skipped.
+  const resized = {
+    sub: 'daily',
+    name: 'lf-2020-01-02T000000Z-2.dump.gpg',
+    body: Buffer.from('resized-local-daily-ciphertext'),
+  };
+  await writeFile(join(backupDir, resized.sub, resized.name), resized.body, { mode: 0o600 });
+  fake.seed(`${prefix}/${resized.sub}/${resized.name}`, Buffer.from('old'));
   const ledgerPath = join(dir, 's3-basic-deletions.log');
   await writeFile(ledgerPath, `${new Date(Date.now() - 40 * 86_400_000).toISOString()} ${randomUUID()}\n`);
 
@@ -481,6 +581,9 @@ test('S3 upload uses signed PUTs under prefixes, skips existing files, verifies,
   for (const item of seeded) {
     assert.equal(putPaths.includes(`/${BUCKET}/${prefix}/${item.sub}/${item.name}`), false, `seeded ${item.sub} file was re-uploaded`);
   }
+  const resizedPath = `/${BUCKET}/${prefix}/${resized.sub}/${resized.name}`;
+  assert.ok(putPaths.includes(resizedPath), 'different-size remote object was re-uploaded');
+  assert.equal(fake.objects.get(resizedPath)!.body.equals(resized.body), true, 'different-size object replaced with local bytes');
   for (const [sub, names] of [['daily', dailyNames], ['weekly', weeklyNames], ['ledger', ledgerNames]] as const) {
     for (const name of names) {
       if (seeded.some(item => item.sub === sub && item.name === name)) continue;
@@ -502,6 +605,41 @@ test('S3 upload uses signed PUTs under prefixes, skips existing files, verifies,
   assert.match(argv, /--aws-sigv4/);
   assert.match(argv, /-K/);
   await assertCredentialsHidden([backedUp.stdout, backedUp.stderr, argv], [backupDir, tmpDir, argvLog]);
+});
+
+test('weekly uploads once per ISO week, and a failed weekly list leaves the stamp untouched', { skip, timeout: 120_000 }, async () => {
+  fake.reset();
+  resetArgvLog();
+  const backupDir = join(dir, 's3-weekly-once');
+  const env = s3Env(backupDir, 'weekly-once');
+  const first = await exec('bash', [backupScript], env);
+  assert.match(first.stdout, /backup ok: /);
+  const firstWeeklyPuts = fake.requests.filter(r => r.method === 'PUT' && r.path.includes('/weekly/'));
+  assert.equal(firstWeeklyPuts.length, 1, 'first run uploads one weekly object');
+
+  fake.requests = [];
+  const second = await exec('bash', [backupScript], env);
+  assert.match(second.stdout, /backup ok: /);
+  const secondWeeklyPuts = fake.requests.filter(r => r.method === 'PUT' && r.path.includes('/weekly/'));
+  assert.equal(secondWeeklyPuts.length, 0, 'second run in the same ISO week does not PUT a weekly object');
+  assert.ok(fake.requests.some(r => r.method === 'GET' && r.path === `/${BUCKET}`
+    && r.query.includes('list-type=2') && r.query.includes('prefix=weekly-once/weekly/lf-')), 'weekly check uses ListObjectsV2');
+  assert.match(second.stdout, /skip existing: weekly-once\/weekly\/lf-/);
+  assert.ok(fake.requests.every(r => r.validSignature));
+  assert.equal(fake.requests.some(r => r.method === 'DELETE'), false);
+
+  // A list failure fails the run, not just the weekly copy, and the stamp stays old.
+  fake.reset();
+  resetArgvLog();
+  const failDir = join(dir, 's3-weekly-list-fail');
+  const oldStamp = '2000-01-01T00:00:00Z\n';
+  await mkdir(failDir, { recursive: true });
+  await writeFile(join(failDir, 'last-good'), oldStamp);
+  fake.behavior.failListRemaining = 99;
+  fake.behavior.failListStatus = 403;
+  await assert.rejects(exec('bash', [backupScript], s3Env(failDir, 'list-fail')), /weekly list failed|S3 GET failed \(HTTP 403\)/);
+  assert.equal(await readFile(join(failDir, 'last-good'), 'utf8'), oldStamp, 'stamp unchanged after failed weekly list');
+  assert.equal(fake.requests.some(r => r.method === 'DELETE'), false);
 });
 
 test('a failed PUT leaves the stamp untouched, and a transient failure is retried with backoff', { skip, timeout: 120_000 }, async () => {
@@ -551,6 +689,47 @@ test('a size or ETag mismatch fails the run and leaves the stamp untouched', { s
     assert.equal(await readFile(join(backupDir, 'last-good'), 'utf8'), oldStamp, `stamp unchanged after ${mode} mismatch`);
     assert.equal(fake.requests.some(r => r.method === 'DELETE'), false, 'no DELETE after verification failure');
   }
+});
+
+test('a secret with quotes, backslash, hash and space signs correctly and bash -x does not print it', { skip, timeout: 120_000 }, async () => {
+  assert.ok(t);
+  fake.reset();
+  resetArgvLog();
+  const specialSecret = 'a"b\\c#d e';
+  fake.expectedSecret = specialSecret;
+  const backupDir = join(dir, 's3-special-secret');
+  const envDir = join(dir, 's3-special-env');
+  await mkdir(envDir, { recursive: true });
+  const envFile = join(envDir, 'hosted.env');
+  await writeFile(envFile, [
+    `LF_DB_NAME=${t.name}`,
+    `LF_BACKUP_DIR=${backupDir}`,
+    `LF_BACKUP_GPG_RECIPIENT=${recipient}`,
+    `LF_BACKUP_OFFSITE=s3://${BUCKET}/special-secret`,
+    `LF_BACKUP_S3_ENDPOINT=${fake.url}`,
+    `LF_BACKUP_S3_REGION=${REGION}`,
+    `LF_BACKUP_S3_KEY_ID=${KEY_ID}`,
+    `LF_BACKUP_S3_SECRET=${specialSecret}`,
+    '',
+  ].join('\n'), { mode: 0o600 });
+  const env = s3Env(backupDir, 'special-secret', { LF_ENV_FILE: envFile });
+  delete env.LF_DB_NAME; delete env.LF_BACKUP_DIR; delete env.LF_BACKUP_STAMP_FILE;
+  delete env.LF_BACKUP_GPG_RECIPIENT; delete env.LF_BACKUP_OFFSITE;
+  delete env.LF_BACKUP_S3_ENDPOINT; delete env.LF_BACKUP_S3_REGION;
+  delete env.LF_BACKUP_S3_KEY_ID; delete env.LF_BACKUP_S3_SECRET;
+
+  const backedUp = await exec('bash', ['-x', backupScript], env);
+  assert.match(backedUp.stdout, /backup ok: /);
+  assert.ok(fake.requests.length > 0);
+  assert.ok(fake.requests.every(r => r.validSignature), 'special secret produced a valid signature');
+  assert.equal(fake.requests.some(r => r.method === 'DELETE'), false);
+  assert.equal(backedUp.stdout.includes(specialSecret), false, 'secret not in stdout');
+  assert.equal(backedUp.stderr.includes(specialSecret), false, 'bash -x must not print the secret');
+  assert.equal(backedUp.stdout.includes(KEY_ID), false, 'key id not in stdout');
+  assert.equal(backedUp.stderr.includes(KEY_ID), false, 'bash -x must not print the key id');
+  const argv = await readArgvLog();
+  assert.equal(argv.includes(specialSecret), false, 'secret not in argv');
+  assert.equal(argv.includes(KEY_ID), false, 'key id not in argv');
 });
 
 test('files over 5 GB are refused before any S3 request, using a stubbed stat', { skip, timeout: 120_000 }, async () => {
@@ -603,6 +782,33 @@ test('SigV4 signing validates against the fake server; wrong region or service a
   await assert.rejects(exec('bash', [backupScript], s3Env(httpDir, 'http-site', { LF_BACKUP_S3_ENDPOINT: 'http://127.0.0.1:1' })), /https:\/\/ endpoint/i);
   assert.equal(fake.requests.length, 0);
   assert.equal(await readFile(join(httpDir, 'last-good'), 'utf8'), httpStamp);
+});
+
+test('curl preflight rejects a curl without --aws-sigv4 before any S3 request', { skip, timeout: 120_000 }, async () => {
+  fake.reset();
+  resetArgvLog();
+  const oldCurlDir = join(dir, 'old-curl');
+  await mkdir(oldCurlDir, { recursive: true });
+  const oldCurl = join(oldCurlDir, 'curl');
+  await writeFile(oldCurl, `#!/bin/sh
+case " $* " in
+  *" --help "*) printf '%s\\n' 'Usage: curl [options...] <url>'; exit 0 ;;
+esac
+printf '%s\\n' "$*" >> "$OLD_CURL_LOG"
+exit 2
+`, { mode: 0o755 });
+  await chmod(oldCurl, 0o755);
+  const backupDir = join(dir, 's3-old-curl');
+  const oldStamp = '2000-01-01T00:00:00Z\n';
+  await mkdir(backupDir, { recursive: true });
+  await writeFile(join(backupDir, 'last-good'), oldStamp);
+  const env = s3Env(backupDir, 'old-curl-site', {
+    PATH: `${oldCurlDir}:${stubBin}:${process.env.PATH ?? ''}`,
+    OLD_CURL_LOG: join(dir, 'old-curl.log'),
+  });
+  await assert.rejects(exec('bash', [backupScript], env), /needs curl 7\.75 or newer with --aws-sigv4/);
+  assert.equal(fake.requests.length, 0, 'no S3 request before the curl preflight');
+  assert.equal(await readFile(join(backupDir, 'last-good'), 'utf8'), oldStamp, 'stamp untouched');
 });
 
 test('restore fetches and decrypts a backup and ledger from S3 into a fresh database', { skip, timeout: 120_000 }, async () => {
@@ -669,6 +875,58 @@ test('restore fetches and decrypts a backup and ledger from S3 into a fresh data
   assert.equal((await listFilesRecursive(restoreTmp)).length, 0, 'fetched ciphertext and temp dirs removed on exit');
   const argv = await readArgvLog();
   await assertCredentialsHidden([backedUp.stdout, backedUp.stderr, argv], [restoreTmp, argvLog]);
+});
+
+test('restore refuses an S3 download with a wrong ETag or a short body without decrypting', { skip, timeout: 120_000 }, async () => {
+  assert.ok(t);
+  fake.reset();
+  resetArgvLog();
+  const backupDir = join(dir, 's3-restore-bad-download');
+  const env = s3Env(backupDir, 'restore-bad');
+  const backedUp = await exec('bash', [backupScript], env);
+  const file = /backup ok: (lf-[^\s]+)/.exec(backedUp.stdout)![1]!;
+
+  for (const mode of ['etag', 'short'] as const) {
+    if (mode === 'etag') fake.behavior.corruptGetEtagNext = true;
+    else fake.behavior.shortGetBodyRemaining = 99;
+    const target = await freshTarget();
+    const restoreTmp = join(dir, `tmp-s3-bad-${mode}`);
+    await mkdir(restoreTmp, { recursive: true });
+    const restoreEnv = {
+      ...env,
+      TMPDIR: restoreTmp,
+      LF_RESTORE_LOCAL_PG: '1',
+      LF_RESTORE_DB: target.name,
+    };
+    let failed = false;
+    let stderr = '';
+    let stdout = '';
+    try {
+      const result = await exec('bash', [
+        restoreScript, '--yes', '--no-ledger',
+        `s3://${BUCKET}/restore-bad/daily/${file}`,
+      ], restoreEnv);
+      stdout = result.stdout;
+    } catch (error) {
+      failed = true;
+      stderr = (error as { stderr?: string }).stderr ?? '';
+      stdout = (error as { stdout?: string }).stdout ?? '';
+    }
+    try {
+      assert.equal(failed, true, `${mode}: restore unexpectedly succeeded`);
+      if (mode === 'etag') assert.match(stderr, /Downloaded object ETag mismatch/i);
+      else assert.match(stderr, /S3 GET failed|Downloaded object size mismatch|transfer closed/i);
+      assert.doesNotMatch(stdout, /restore ok/);
+      assert.equal(await lfTableCount(target.name), 0, `${mode}: target database was not restored or decrypted`);
+      assert.equal((await listFilesRecursive(restoreTmp)).length, 0, `${mode}: temp download removed on exit`);
+    } finally {
+      await target.admin.end();
+      await dropTarget(target.name);
+      targets.splice(targets.indexOf(target.name), 1);
+    }
+    fake.behavior.shortGetBodyRemaining = 0;
+  }
+  assert.equal(fake.requests.some(r => r.method === 'DELETE'), false);
 });
 
 test('the SSH target still uses ssh mkdir and rsync without --delete', { skip, timeout: 120_000 }, async () => {

@@ -38,7 +38,7 @@ root=$(CDPATH= cd -- "$here/../.." && pwd)
 if [ -n "${LF_ENV_FILE:-}" ]; then
   if [ ! -r "$LF_ENV_FILE" ]; then echo "Cannot read LF_ENV_FILE: $LF_ENV_FILE" >&2; exit 1; fi
   load_env_keys "$LF_ENV_FILE" LF_DB_NAME LF_COMPOSE_FILE LF_DELETION_LEDGER_FILE \
-    LF_BACKUP_OFFSITE LF_BACKUP_S3_ENDPOINT LF_BACKUP_S3_REGION LF_BACKUP_S3_KEY_ID LF_BACKUP_S3_SECRET
+    LF_BACKUP_S3_ENDPOINT LF_BACKUP_S3_REGION LF_BACKUP_S3_KEY_ID LF_BACKUP_S3_SECRET
 fi
 
 YES=0
@@ -172,6 +172,7 @@ cleanup() {
     rm -rf "$TMP_GNUPG"
   fi
   if [ -n "$WORK_TMP" ]; then rm -rf "$WORK_TMP"; fi
+  s3_cleanup_temp
   exit "$status"
 }
 trap cleanup EXIT

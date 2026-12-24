@@ -17,17 +17,29 @@ read_env_value() {
   printf '%s' "$value"
 }
 
+# Temporarily stop xtrace so `bash -x` cannot print credentials.
+_lf_trace_off() {
+  case $- in *x*) _LF_TRACE_WAS_ON=1 ;; *) _LF_TRACE_WAS_ON=0 ;; esac
+  { set +x; } 2>/dev/null
+}
+
+_lf_trace_on() {
+  if [ "${_LF_TRACE_WAS_ON:-0}" = "1" ]; then set -x; fi
+}
+
 # load_env_keys <file> KEY... : fill unset/empty shell variables from the env file.
 load_env_keys() {
   local file=$1
   shift
   local key value
+  _lf_trace_off
   for key in "$@"; do
     if [ -z "${!key:-}" ]; then
       value=$(read_env_value "$key" "$file")
       if [ -n "$value" ]; then printf -v "$key" '%s' "$value"; fi
     fi
   done
+  _lf_trace_on
 }
 
 # compose_file_args <files>: set COMPOSE_FILE_ARGS to the `-f` flags for a colon-separated list of compose
@@ -44,6 +56,23 @@ compose_file_args() {
 # --- S3-compatible off-site target (Backblaze B2), using curl --aws-sigv4 -------------------------
 # Credentials are passed to curl only through its config on stdin, never in argv or a file.
 
+S3_TEMP_DIRS=()
+
+_s3_make_tmp() {
+  local __var=$1 dir
+  dir=$(mktemp -d)
+  S3_TEMP_DIRS+=("$dir")
+  printf -v "$__var" '%s' "$dir"
+}
+
+s3_cleanup_temp() {
+  local dir
+  for dir in "${S3_TEMP_DIRS[@]:-}"; do
+    [ -n "$dir" ] && rm -rf "$dir"
+  done
+  S3_TEMP_DIRS=()
+}
+
 file_size() {
   stat -c %s "$1"
 }
@@ -54,9 +83,6 @@ s3_parse_uri() {
     s3://*) ;;
     *) echo "Expected an s3://bucket/prefix URI (got: $uri)" >&2; return 1 ;;
   esac
-  if [[ "$uri" == *[[:space:]]* ]]; then
-    echo "S3 URI must not contain whitespace" >&2; return 1
-  fi
   rest=${uri#s3://}
   S3_BUCKET=${rest%%/*}
   if [ -z "$S3_BUCKET" ] || [[ "$S3_BUCKET" == *[!A-Za-z0-9._-]* ]]; then
@@ -67,13 +93,27 @@ s3_parse_uri() {
   else
     S3_KEY=${rest#*/}
   fi
+  if [ -n "$S3_KEY" ] && [[ "$S3_KEY" == *[!A-Za-z0-9._/-]* ]]; then
+    echo "S3 URI key/prefix may contain only letters, digits, '.', '_', '-' and '/'" >&2; return 1
+  fi
+}
+
+s3_check_curl() {
+  local help=""
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "S3 backup needs curl 7.75 or newer with --aws-sigv4" >&2
+    return 1
+  fi
+  help=$(curl -q --help all 2>/dev/null || curl -q --help 2>/dev/null || true)
+  case "$help" in
+    *--aws-sigv4*) return 0 ;;
+    *) echo "S3 backup needs curl 7.75 or newer with --aws-sigv4" >&2; return 1 ;;
+  esac
 }
 
 s3_require_config() {
   local endpoint=${LF_BACKUP_S3_ENDPOINT:-}
   local region=${LF_BACKUP_S3_REGION:-}
-  local key_id=${LF_BACKUP_S3_KEY_ID:-}
-  local secret=${LF_BACKUP_S3_SECRET:-}
   case "$endpoint" in
     https://?*) ;;
     *) echo "Set LF_BACKUP_S3_ENDPOINT to an https:// endpoint (for example https://s3.eu-central-003.backblazeb2.com)" >&2; return 1 ;;
@@ -83,19 +123,33 @@ s3_require_config() {
   if [ -z "$region" ] || [[ "$region" == *[[:space:]/]* ]]; then
     echo "Set LF_BACKUP_S3_REGION (for example eu-central-003)" >&2; return 1
   fi
-  if [ -z "$key_id" ]; then echo "Set LF_BACKUP_S3_KEY_ID" >&2; return 1; fi
-  if [ -z "$secret" ]; then echo "Set LF_BACKUP_S3_SECRET" >&2; return 1; fi
-  if [[ "$key_id" == *$'\n'* || "$key_id" == *$'\r'* || "$secret" == *$'\n'* || "$secret" == *$'\r'* ]]; then
-    echo "LF_BACKUP_S3_KEY_ID and LF_BACKUP_S3_SECRET must be single-line values" >&2; return 1
+  local key_id secret error=""
+  _lf_trace_off
+  key_id=${LF_BACKUP_S3_KEY_ID:-}
+  secret=${LF_BACKUP_S3_SECRET:-}
+  if [ -z "$key_id" ]; then
+    error="Set LF_BACKUP_S3_KEY_ID"
+  elif [ -z "$secret" ]; then
+    error="Set LF_BACKUP_S3_SECRET"
+  elif [[ "$key_id" == *$'\n'* || "$key_id" == *$'\r'* || "$secret" == *$'\n'* || "$secret" == *$'\r'* ]]; then
+    error="LF_BACKUP_S3_KEY_ID and LF_BACKUP_S3_SECRET must be single-line values"
+  else
+    S3_ENDPOINT=$endpoint
+    S3_REGION=$region
+    S3_KEY_ID=$key_id
+    S3_SECRET=$secret
   fi
-  S3_ENDPOINT=$endpoint
-  S3_REGION=$region
-  S3_KEY_ID=$key_id
-  S3_SECRET=$secret
+  _lf_trace_on
+  if [ -n "$error" ]; then echo "$error" >&2; return 1; fi
+  s3_check_curl
 }
 
 s3_url() {
   printf '%s/%s/%s' "$S3_ENDPOINT" "$S3_BUCKET" "$S3_KEY"
+}
+
+s3_bucket_url() {
+  printf '%s/%s' "$S3_ENDPOINT" "$S3_BUCKET"
 }
 
 _curl_config_escape() {
@@ -105,14 +159,24 @@ _curl_config_escape() {
   printf '%s' "$value"
 }
 
+_md5_hex_to_base64() {
+  local hex=$1 i
+  for ((i = 0; i < ${#hex}; i += 2)); do
+    printf "\\x${hex:i:2}"
+  done | base64 -w0
+}
+
 # s3_curl <max-time-seconds> <curl args...>: signs with SigV4 and reads credentials from stdin config.
 s3_curl() {
-  local max_time=$1
+  local max_time=$1 rc=0
   shift
+  _lf_trace_off
   printf 'user = "%s:%s"\n' "$(_curl_config_escape "$S3_KEY_ID")" "$(_curl_config_escape "$S3_SECRET")" |
-    curl -K - --silent --show-error --globoff \
+    curl -q -K - --silent --show-error --globoff --proto '=https' \
       --aws-sigv4 "aws:amz:${S3_REGION}:s3" \
-      --connect-timeout 10 --max-time "$max_time" "$@"
+      --connect-timeout 10 --max-time "$max_time" "$@" || rc=$?
+  _lf_trace_on
+  return "$rc"
 }
 
 _s3_retryable_status() {
@@ -142,7 +206,7 @@ _header_value() {
 # s3_head <url>: sets S3_STATUS (200 or 404), S3_SIZE and S3_ETAG. Retries transient failures.
 s3_head() {
   local url=$1 tmp headers code rc attempt=1
-  tmp=$(mktemp -d)
+  _s3_make_tmp tmp
   while :; do
     headers="$tmp/headers"
     : > "$headers"
@@ -173,12 +237,17 @@ s3_head() {
   done
 }
 
-# s3_put <url> <file>: single-part PUT. Retries transient failures.
+# s3_put <url> <file> <md5-hex>: single-part PUT with Content-MD5 and an explicit payload hash.
+# Retries transient failures.
 s3_put() {
-  local url=$1 file=$2 code rc attempt=1
+  local url=$1 file=$2 md5_hex=$3 md5_b64 code rc attempt=1
+  md5_b64=$(_md5_hex_to_base64 "$md5_hex")
   while :; do
     set +e
-    code=$(s3_curl 1800 --request PUT --upload-file "$file" --output /dev/null --write-out '%{http_code}' "$url")
+    code=$(s3_curl 1800 --request PUT \
+      --header "Content-MD5: ${md5_b64}" \
+      --header 'x-amz-content-sha256: UNSIGNED-PAYLOAD' \
+      --upload-file "$file" --output /dev/null --write-out '%{http_code}' "$url")
     rc=$?
     set -e
     if [ "$rc" -eq 0 ] && [[ "$code" == 2[0-9][0-9] ]]; then
@@ -201,7 +270,7 @@ s3_put() {
 # s3_get <url> <output>: downloads the object. Sets S3_SIZE and S3_ETAG from the response.
 s3_get() {
   local url=$1 output=$2 tmp headers code rc attempt=1
-  tmp=$(mktemp -d)
+  _s3_make_tmp tmp
   while :; do
     headers="$tmp/headers"
     : > "$headers"
@@ -245,6 +314,24 @@ s3_etag_matches() {
     [ "${clean,,}" = "${md5,,}" ] || return 1
   fi
   return 0
+}
+
+# s3_object_prefix_exists <prefix>: 0 if a key starts with prefix, 1 if none, 2 if the list failed.
+s3_object_prefix_exists() {
+  local prefix=$1 url body tmp
+  url="$(s3_bucket_url)?list-type=2&prefix=${prefix}"
+  _s3_make_tmp tmp
+  body="$tmp/list.xml"
+  if ! s3_get "$url" "$body"; then
+    rm -rf "$tmp"
+    return 2
+  fi
+  if grep -q '<Key>' "$body"; then
+    rm -rf "$tmp"
+    return 0
+  fi
+  rm -rf "$tmp"
+  return 1
 }
 
 # s3_download_uri <s3://bucket/key> <destination>: fetch and verify a named object (restore).
