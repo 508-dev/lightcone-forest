@@ -163,6 +163,44 @@ describe('accessibility checks on fixture pages', () => {
     );
   });
 
+  it('does not count a static ancestor shadow or outline as a focus style', async () => {
+    await expectFailure(
+      page('<div class="card"><button class="control">Go</button></div>', {
+        css: '.card { box-shadow: 0 2px 8px #000; } *:focus { outline: none !important; box-shadow: none !important; }',
+      }),
+      page('<button class="control">Go</button>'),
+      /no visible focus style/,
+    );
+    await expectFailure(
+      page('<div class="card"><button class="control">Go</button></div>', {
+        css: '.card { outline: 3px solid #b00; } *:focus { outline: none !important; box-shadow: none !important; }',
+      }),
+      page('<button class="control">Go</button>'),
+      /no visible focus style/,
+    );
+  });
+
+  it('includes visually hidden controls such as skip links in the focus check', async () => {
+    await expectFailure(
+      page('<a class="skip control" href="#main">Skip to content</a>', {
+        css: '.skip { position: absolute; left: -9999px; } .skip:focus { left: 8px; } *:focus { outline: none !important; box-shadow: none !important; }',
+      }),
+      page('<a class="skip control" href="#main">Skip to content</a>', {
+        css: '.skip { position: absolute; left: -9999px; } .skip:focus { left: 8px; }',
+      }),
+      /no visible focus style/,
+    );
+    await expectFailure(
+      page('<label class="choice"><input class="hidden-input" type="checkbox" aria-label="Choice"><span>Choice</span></label>', {
+        css: '.hidden-input { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; } *:focus { outline: none !important; box-shadow: none !important; }',
+      }),
+      page('<label class="choice"><input class="hidden-input" type="checkbox" aria-label="Choice"><span>Choice</span></label>', {
+        css: '.hidden-input { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; } .hidden-input:focus-visible + span { outline: 3px solid #b00; outline-offset: 2px; }',
+      }),
+      /no visible focus style/,
+    );
+  });
+
   it('touch targets are at least 24 px, with the inline-link exception', async () => {
     await expectFailure(
       page('<button class="tiny">x</button>', { css: '.tiny { display: inline-block; width: 16px; height: 16px; min-width: 0; min-height: 0; padding: 0; }' }),

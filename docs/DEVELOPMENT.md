@@ -1161,53 +1161,66 @@ Hono app and fails if a route is neither in `SCREENSHOT_TARGETS` nor listed in
 
 ### Visual comparison and accessibility checks in CI
 
-The `visual` job in `.github/workflows/ci.yml` runs on every pull request alongside `test`. It
-checks out the pull request's head and finds the merge base with the pull request's base branch
-(`main` for normal pull requests), then builds the screenshot set twice from temporary git
-worktrees on the same runner: once at the merge base and once at the head. Both builds use the same
-demo seed, Firefox binary, self-hosted fonts, fixed demo date and `TZ=UTC`. Animations, transitions,
-smooth scrolling and the text caret are off, so an unchanged tree produces the same pixels.
-768 px is left out in CI to keep the job short; all states are captured at 360 and 1280 px in light
-and dark.
+The `visual` job lives in its own workflow, `.github/workflows/visual.yml`, and runs alongside
+`test` on pull requests. It checks out the pull request's merge commit (GitHub's default checkout
+ref for `pull_request`, which is what would land) and compares it against the event's base commit
+(`github.event.pull_request.base.sha`). That means a pull request branched before this workflow or
+its determinism fixes existed still runs the version of the scripts on the base branch once they are
+on `main`, and the diff shows exactly what merging would change. The workflow runs on `opened`,
+`synchronize`, `reopened`, `labeled` and `unlabeled`; label events run the job only when the label
+is `visual-change`, and a per-pull-request concurrency group cancels superseded runs.
+
+Both screenshots are built from temporary git worktrees on the same runner, with the same demo
+seed, Firefox binary, self-hosted fonts, fixed demo date and `TZ=UTC`. Animations, transitions,
+smooth scrolling, the text caret and scrollbars are off, so an unchanged tree produces the same
+pixels. 768 px is left out in CI to keep the job short; all states are captured at 360 and 1280 px
+in light and dark.
 
 The comparison decodes both PNGs with the small pure-Node decoder in
 `apps/core/src/screenshots/png.ts` (`zlib` only) and compares RGBA pixels directly. That needs no
 new dependency, no browser round-trip and no committed reference images. A pixel counts as changed
-when any colour channel differs by more than `channelTolerance` (8), and a shot fails when the share
-of changed pixels is above `maxChangedRatio` (0.0001, 0.01%) or the image dimensions differ. The
-thresholds live in `apps/core/src/screenshots/visual.ts` and are set from repeated runs of the same
-commit on the same runner.
+when any colour channel differs by more than `channelTolerance` (2). A shot fails when it has more
+than `maxChangedPixels` changed pixels (16, about one glyph) or when its image dimensions differ.
+The thresholds live in `apps/core/src/screenshots/visual.ts`, set from repeated runs of the same
+commit on the same runner (the measured CI noise is zero). The job summary also reports raw noise
+(the maximum channel delta and changed-pixel ratio over non-failing shots) and lists near misses
+(shots with changed pixels within the cap).
 
 A shot beyond the thresholds fails the job unless the pull request has the label `visual-change`.
-Only people with triage rights can add it, and adding or removing it re-runs the job (without
-re-running the tests). The label stays on the pull request until someone removes it, so later
-pushes are accepted too; remove it after reviewing the intended changes so later accidental
-changes fail again. New and removed shots are listed in the artifact and job summary but never
-fail on their own.
+Only people with triage rights can add it. The label accepts every visual change in the pull
+request, including later pushes, and it stays until merge: because the comparison is always against
+the base, removing the label makes the job fail again. Check the artifact after each push. Adding or
+removing the label starts a fresh run with the new label list; re-running an old run reuses its
+original event payload and labels, so toggle the label instead of re-running old runs. New and
+removed shots are listed in the artifact and job summary but never fail on their own.
 
 The job writes a short summary to the step summary (the count and names of changed shots, plus the
-run's maximum channel delta and maximum changed-pixel ratio across all shots so future noise is
-visible) and uploads the `visual-diff` workflow artifact. Open `index.html` from the artifact: each changed shot
-shows base, head and a highlighted diff (changed pixels in magenta over a faded base), with new
-shots and removed shots listed separately and any accessibility problems underneath. The
-`diff.json` file has the same counts in machine-readable form. If a shot changed because of an
-intended design update, a maintainer adds the `visual-change` label. If the shot changed
-accidentally, fix it instead.
+raw noise figures and near misses) and uploads the `visual-diff` workflow artifact. Open
+`index.html` from the artifact: each changed shot shows base, head and a highlighted diff (changed
+pixels in magenta over a faded base), with new shots and removed shots listed separately and any
+accessibility problems underneath. The `diff.json` file has the same counts and noise figures in
+machine-readable form. Maintainers should create the `visual-change` label and make `visual` a
+required check, alongside `test`; review changes to the workflows, `visual-diff.ts`, `decision.ts`
+and `a11y-allowlist.json` as security-relevant, and open an artifact from a fork pull request with
+care.
 
 Every page links a small self-hosted `/favicon.ico` served publicly (with the CSP's `img-src
 'self'`) without redirecting to sign-in. The harness ignores browser request errors that are only
-a cancelled or binding-aborted request from navigating to the next state, and still reports real
-connection failures and 4xx/5xx responses.
+a cancelled or binding-aborted request from navigating to the next state. It still reports real
+connection failures and every 4xx/5xx response (stricter than the old `/static/`-only rule; a
+future state that intentionally returns 403 or 404 would need an allowlist entry).
 
-The same job runs the accessibility checks on the head build, and they fail the job on their own
-whatever the label says. Known exceptions go in
-`apps/core/src/screenshots/a11y-allowlist.json`, an array of `{ "page", "state", "issue", "reason" }`
-entries. The page, state and issue must match exactly and every entry needs a one-line reason; CI
-fails on any problem not on the list. Prefer fixing a real problem to allowlisting it. The
-screenshot harness applies the allowlist too, so `pnpm screenshots` reports only blocking problems
-and lists allowlisted ones as `ALLOWLISTED` lines.
+The same job runs the accessibility checks on the merge result (what would land), and they fail
+the job on their own whatever the label says. The in-page audit runs at 320 and 360 px; focus and 24 px target checks run
+at 360 px. Known exceptions go in `apps/core/src/screenshots/a11y-allowlist.json`, an array of
+`{ "page", "state", "issue", "reason" }` entries. The page, state and issue must match exactly and
+every entry needs a one-line reason; CI fails on any problem not on the list. Prefer fixing a real
+problem to allowlisting it. The only state that skips the audit is `edition/plain`, which removes
+its stylesheets on purpose; its reason is listed in `AUDIT_EXCEPTIONS` in `plan.ts`. The screenshot
+harness applies the allowlist too, so `pnpm screenshots` reports only blocking problems and lists
+allowlisted ones as `ALLOWLISTED` lines.
 
-Run the same comparison locally:
+Run the same comparison locally (run `git fetch origin` first so `origin/main` is current):
 
 ```sh
 pnpm visual:diff --base origin/main
@@ -1217,10 +1230,11 @@ pnpm visual:diff --base origin/main --head HEAD --labels visual-change   # accep
 It creates temporary base and head worktrees under `var/visual-diff/.worktrees/`, builds both
 screenshot sets there (never in your main checkout), uses throwaway scratch databases on loopback
 ports, writes the same contact sheet to `var/visual-diff/<run>/index.html`, and removes the
-worktrees afterwards. `--keep-worktrees` keeps them for debugging, `--out <dir>` changes the output
-directory and `--widths 360,768,1280` includes 768 px. The command exits non-zero when the CI
-decision would fail. The workflow uses `pull_request` (never `pull_request_target`), a read-only
-`contents: read` token, no secrets, and the same GitHub-hosted runner sandbox as the test job.
+worktrees afterwards. `--out` must be under `var/`. `--keep-worktrees` keeps them for debugging,
+`--out <dir>` changes the output directory and `--widths 360,768,1280` includes 768 px. The command
+exits non-zero when the CI decision would fail. The workflow uses `pull_request` (never
+`pull_request_target`), a read-only `contents: read` token, no secrets, and the same GitHub-hosted
+runner sandbox as the test job.
 
 ## Environment
 

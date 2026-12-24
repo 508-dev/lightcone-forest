@@ -138,9 +138,20 @@ export function decodePng(input: Uint8Array): DecodedPng {
   return { width, height, rgba };
 }
 
-/** Encode RGBA pixels as an 8-bit RGBA PNG (filter 0 rows). */
-export function encodePng(width: number, height: number, rgba: Uint8Array): Buffer {
+export type PngFilter = 0 | 1 | 2 | 3 | 4;
+
+function paeth(left: number, up: number, upLeft: number): number {
+  const p = left + up - upLeft;
+  const pa = Math.abs(p - left);
+  const pb = Math.abs(p - up);
+  const pc = Math.abs(p - upLeft);
+  return pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft;
+}
+
+/** Encode RGBA pixels as an 8-bit RGBA PNG, optionally using one of the five row filters. */
+export function encodePng(width: number, height: number, rgba: Uint8Array, filter: PngFilter = 0): Buffer {
   if (rgba.length !== width * height * 4) throw new Error('RGBA data length does not match the image dimensions.');
+  if (![0, 1, 2, 3, 4].includes(filter)) throw new Error(`Unsupported PNG filter ${filter}.`);
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
@@ -149,11 +160,27 @@ export function encodePng(width: number, height: number, rgba: Uint8Array): Buff
   ihdr[10] = 0;
   ihdr[11] = 0;
   ihdr[12] = 0;
-  const stride = width * 4;
+  const channels = 4;
+  const stride = width * channels;
   const raw = Buffer.alloc(height * (stride + 1));
+  let previous = new Uint8Array(stride);
   for (let y = 0; y < height; y++) {
-    raw[y * (stride + 1)] = 0;
-    Buffer.from(rgba.buffer, rgba.byteOffset + y * stride, stride).copy(raw, y * (stride + 1) + 1);
+    const row = rgba.subarray(y * stride, (y + 1) * stride);
+    const out = y * (stride + 1);
+    raw[out] = filter;
+    for (let x = 0; x < stride; x++) {
+      const value = row[x]!;
+      const left = x >= channels ? row[x - channels]! : 0;
+      const up = previous[x]!;
+      const upLeft = x >= channels ? previous[x - channels]! : 0;
+      let predictor = 0;
+      if (filter === 1) predictor = left;
+      else if (filter === 2) predictor = up;
+      else if (filter === 3) predictor = (left + up) >> 1;
+      else if (filter === 4) predictor = paeth(left, up, upLeft);
+      raw[out + 1 + x] = (value - predictor) & 0xff;
+    }
+    previous = new Uint8Array(row);
   }
   return Buffer.concat([
     SIGNATURE,

@@ -944,6 +944,21 @@ export const EXCLUDED_ROUTES: Readonly<Record<string, string>> = {
   '/api/v1/stripe/webhook': 'Stripe webhook endpoint (POST only), not an HTML UI page.',
 };
 
+/** The only states that skip the in-page audit, each with its reason. */
+export const AUDIT_EXCEPTIONS: Readonly<Record<string, string>> = {
+  'edition/plain': 'The state removes every stylesheet on purpose, so layout and style checks do not apply.',
+};
+
+/** Whether the in-page audit runs for this target; JavaScript-off passes never run it. */
+export function shouldAudit(target: ScreenshotTarget, jsEnabled: boolean): boolean {
+  if (!jsEnabled) return false;
+  if (target.audit === false) {
+    if (!AUDIT_EXCEPTIONS[`${target.page}/${target.state}`]) throw new Error(`Missing audit exception reason for ${target.page}/${target.state}`);
+    return false;
+  }
+  return true;
+}
+
 /** Exact filename format required by #9: `page--state--width--scheme.png`. */
 export function screenshotFilename(page: string, state: string, width: number, scheme: ColorScheme): string {
   return `${page}--${state}--${width}--${scheme}.png`;

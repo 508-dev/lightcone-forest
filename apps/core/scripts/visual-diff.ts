@@ -9,7 +9,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { appendFile, copyFile, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { all, one, parseArgs } from '../src/args.ts';
 import { decodePng, encodePng } from '../src/screenshots/png.ts';
 import { loadAllowlist } from '../src/screenshots/allowlist.ts';
@@ -57,7 +57,7 @@ function parseList(values: string[]): string[] {
   return values.flatMap((value) => value.split(',')).map((value) => value.trim()).filter(Boolean);
 }
 
-function parseLabels(flags: Map<string, string[]>): string[] {
+export function parseLabels(flags: Map<string, string[]>): string[] {
   const labels = parseList(all(flags, 'labels'));
   const json = one(flags, 'labels-json');
   if (json) {
@@ -152,7 +152,7 @@ async function main(): Promise<void> {
   const baseArg = one(flags, 'base');
   if (!baseArg) throw new Error(USAGE);
   const headArg = one(flags, 'head') ?? 'HEAD';
-  const root = process.cwd();
+  const root = git(['rev-parse', '--show-toplevel'], process.cwd());
   const headSha = git(['rev-parse', '--verify', `${headArg}^{commit}`], root);
   const baseCommit = git(['rev-parse', '--verify', `${baseArg}^{commit}`], root);
   const baseSha = flags.has('no-merge-base') ? baseCommit : git(['merge-base', baseCommit, headSha], root);
@@ -165,6 +165,8 @@ async function main(): Promise<void> {
   const labels = parseLabels(flags);
   const runId = new Date().toISOString().replace(/[:.]/g, '-');
   const outDir = resolve(root, one(flags, 'out') ?? join('var', 'visual-diff', runId));
+  const varRoot = resolve(root, 'var') + sep;
+  if (!outDir.startsWith(varRoot)) throw new Error('--out must be under var/.');
   const worktreeRoot = resolve(root, 'var', 'visual-diff', '.worktrees', runId);
   const baseWorktree = join(worktreeRoot, 'base');
   const headWorktree = join(worktreeRoot, 'head');
@@ -225,7 +227,11 @@ async function main(): Promise<void> {
 
     const loadImage = async (shot: VisualShot, side: 'base' | 'head') => {
       const dir = side === 'base' ? baseRun.shotsDir : headRun.shotsDir;
-      return decodePng(await readFile(join(dir, shot.file)));
+      try {
+        return decodePng(await readFile(join(dir, shot.file)));
+      } catch (error) {
+        throw new Error(`Could not decode ${side} screenshot ${shot.file}: ${error instanceof Error ? error.message : String(error)}`);
+      }
     };
     const comparison = await compareShotSets(baseRun.manifest.shots, headRun.manifest.shots, loadImage, VISUAL_THRESHOLDS);
 
@@ -277,6 +283,7 @@ async function main(): Promise<void> {
       thresholds: comparison.thresholds,
       compared: comparison.compared,
       unchanged: comparison.unchanged,
+      nearMisses: comparison.nearMisses,
       maxChannelDelta: comparison.maxChannelDelta,
       maxChannelDeltaShot: comparison.maxChannelDeltaShot,
       maxChangedRatio: comparison.maxChangedRatio,
@@ -303,7 +310,6 @@ async function main(): Promise<void> {
     console.log(summary);
     console.log(`Contact sheet: ${join(outDir, 'index.html')}`);
     if (!decision.ok) process.exitCode = 1;
-    void baseScreenshotDuration;
   } finally {
     await cleanup();
   }

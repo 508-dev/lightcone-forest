@@ -6,11 +6,13 @@ import type { Database } from '../src/db/types.ts';
 import { readConfig } from '../src/config.ts';
 import { createApp } from '../src/server/app.ts';
 import {
+  AUDIT_EXCEPTIONS,
   checkRouteCoverage,
   EXCLUDED_ROUTES,
   extractGetCapableRoutes,
   SCREENSHOT_TARGETS,
   screenshotFilename,
+  shouldAudit,
 } from '../src/screenshots/plan.ts';
 import { renderContactSheet, type ScreenshotManifest } from '../src/screenshots/contact-sheet.ts';
 import { extractFeedbackPath } from '../scripts/screenshots.ts';
@@ -61,6 +63,18 @@ describe('screenshot harness route coverage (#9)', () => {
     assert.ok(jsOffPages.has('edition'), 'JS-off pass must cover edition');
     assert.ok(jsOffPages.has('today'), 'JS-off pass must cover today');
     assert.ok(jsOffPages.has('feedback'), 'JS-off pass must cover feedback confirmation');
+  });
+
+  it('audits every JavaScript-on state except edition/plain, which has a listed reason', () => {
+    const skipped = SCREENSHOT_TARGETS.filter((target) => !shouldAudit(target, true)).map((target) => `${target.page}/${target.state}`);
+    assert.deepEqual(skipped, ['edition/plain']);
+    assert.deepEqual(Object.keys(AUDIT_EXCEPTIONS), ['edition/plain']);
+    assert.ok(AUDIT_EXCEPTIONS['edition/plain']!.trim().length >= 20);
+    for (const target of SCREENSHOT_TARGETS) {
+      const key = `${target.page}/${target.state}`;
+      assert.equal(shouldAudit(target, true), key !== 'edition/plain', key);
+      assert.equal(shouldAudit(target, false), false, `${key}: JS-off passes are not audited`);
+    }
   });
 
   it('renders an escaped, grouped contact sheet with jump links', () => {
