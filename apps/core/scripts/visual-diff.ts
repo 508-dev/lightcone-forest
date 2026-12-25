@@ -13,7 +13,7 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { all, one, parseArgs } from '../src/args.ts';
 import { decodePng, encodePng } from '../src/screenshots/png.ts';
 import { loadAllowlist } from '../src/screenshots/allowlist.ts';
-import { decideVisualCi, type AccessibleProblem } from '../src/screenshots/decision.ts';
+import { decideVisualCiWithLabels, type AccessibleProblem } from '../src/screenshots/decision.ts';
 import {
   compareShotSets,
   renderDiffContactSheet,
@@ -117,6 +117,33 @@ function runProcess(command: string, args: string[], cwd: string, logPath: strin
   });
 }
 
+function runCapture(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => child.kill('SIGKILL'), 30_000);
+    child.stdout.on('data', (chunk: Buffer) => { stdout = (stdout + chunk.toString('utf8')).slice(-200_000); });
+    child.stderr.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString('utf8')).slice(-20_000); });
+    child.on('error', (error) => { clearTimeout(timer); reject(error); });
+    child.on('close', (code) => { clearTimeout(timer); resolvePromise({ code: code ?? 1, stdout, stderr }); });
+  });
+}
+
+/** Read the pull request's current labels from the GitHub API just before deciding. */
+function githubLabelsFetcher(root: string): (() => Promise<string[]>) | null {
+  const repo = process.env.GITHUB_REPOSITORY?.trim();
+  const prNumber = process.env.PR_NUMBER?.trim();
+  if (!repo || !prNumber) return null;
+  return async () => {
+    const result = await runCapture('gh', ['api', `repos/${repo}/issues/${prNumber}/labels`, '--jq', '.[].name'], root);
+    if (result.code !== 0) {
+      throw new Error(`gh api failed with exit ${result.code}${result.stderr.trim() ? `: ${result.stderr.trim().slice(-300)}` : ''}`);
+    }
+    return result.stdout.split(/\r?\n/).map((label) => label.trim()).filter(Boolean);
+  };
+}
+
 async function removeWorktree(root: string, path: string): Promise<void> {
   try {
     git(['worktree', 'remove', '--force', path], root);
@@ -162,7 +189,7 @@ async function main(): Promise<void> {
   const widths = parseList(all(flags, 'widths')).length ? parseList(all(flags, 'widths')) : ['360', '1280'];
   const schemes = parseList(all(flags, 'schemes')).length ? parseList(all(flags, 'schemes')) : ['light', 'dark'];
   const today = one(flags, 'today') ?? '2026-12-18';
-  const labels = parseLabels(flags);
+  const payloadLabels = parseLabels(flags);
   const runId = new Date().toISOString().replace(/[:.]/g, '-');
   const outDir = resolve(root, one(flags, 'out') ?? join('var', 'visual-diff', runId));
   const varRoot = resolve(root, 'var') + sep;
@@ -261,14 +288,16 @@ async function main(): Promise<void> {
       ...(headRun.manifest.problems ?? []),
       ...(headRun.manifest.allowlistedProblems ?? []),
     ] as AccessibleProblem[];
-    const decision = decideVisualCi({
+    const labelResult = await decideVisualCiWithLabels({
       changed: comparison.changed.map(({ shot }) => ({ file: shot.file })),
       added: comparison.added,
       removed: comparison.removed,
-      labels,
+      payloadLabels,
+      fetchLabels: githubLabelsFetcher(root),
       accessibilityProblems: headProblems,
       allowlist,
     });
+    const decision = labelResult.decision;
     const a11y = {
       blocking: decision.blockingA11y,
       allowlisted: decision.allowlistedA11y,
@@ -276,7 +305,10 @@ async function main(): Promise<void> {
     const meta = { base: baseRef, head: headRef, baseSha, headSha };
     const html = renderDiffContactSheet(comparison, decision, a11y, meta);
     await writeFile(join(outDir, 'index.html'), html);
-    const summary = renderStepSummary(comparison, decision, meta);
+    const summary = renderStepSummary(comparison, decision, meta, {
+      source: labelResult.labelSource,
+      warning: labelResult.labelWarning,
+    });
     await writeFile(join(outDir, 'summary.md'), summary);
     const resultJson = {
       base: baseRef, head: headRef, baseSha, headSha,
@@ -294,7 +326,10 @@ async function main(): Promise<void> {
       })),
       added: comparison.added.map(({ file }) => file),
       removed: comparison.removed.map(({ file }) => file),
-      labels,
+      labels: labelResult.labels,
+      payloadLabels,
+      labelSource: labelResult.labelSource,
+      labelWarning: labelResult.labelWarning,
       decision: {
         ok: decision.ok,
         labelAccepted: decision.labelAccepted,

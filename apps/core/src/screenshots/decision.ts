@@ -36,6 +36,60 @@ export interface VisualDecision {
   reasons: string[];
 }
 
+export interface LabelResolution {
+  labels: string[];
+  source: 'api' | 'payload';
+  warning: string | null;
+}
+
+function normalizeLabels(labels: readonly string[]): string[] {
+  return [...new Set(labels.map((label) => label.trim()).filter(Boolean))];
+}
+
+/**
+ * Read labels from the pull request at decision time through an injected source, falling back to the
+ * event payload labels if that read fails. A failed read never drops a problem on the floor: the
+ * fallback labels still decide the result, and the warning goes into the summary.
+ */
+export async function resolveLabels(
+  payloadLabels: readonly string[],
+  fetchLabels?: (() => Promise<readonly string[]>) | null,
+): Promise<LabelResolution> {
+  const fallback = normalizeLabels(payloadLabels);
+  if (!fetchLabels) return { labels: fallback, source: 'payload', warning: null };
+  try {
+    const live = await fetchLabels();
+    if (!Array.isArray(live) || live.some((label) => typeof label !== 'string')) {
+      throw new Error('label response was not a list of names');
+    }
+    return { labels: normalizeLabels(live), source: 'api', warning: null };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      labels: fallback,
+      source: 'payload',
+      warning: `Could not read live pull request labels; using the event payload labels instead (${message}).`,
+    };
+  }
+}
+
+export interface VisualDecisionWithLabelsInput extends Omit<VisualDecisionInput, 'labels'> {
+  payloadLabels: readonly string[];
+  fetchLabels?: (() => Promise<readonly string[]>) | null;
+}
+
+/** Resolve the labels through the injected source and apply the pure visual decision. */
+export async function decideVisualCiWithLabels(input: VisualDecisionWithLabelsInput): Promise<{
+  decision: VisualDecision;
+  labels: string[];
+  labelSource: 'api' | 'payload';
+  labelWarning: string | null;
+}> {
+  const resolved = await resolveLabels(input.payloadLabels, input.fetchLabels);
+  const decision = decideVisualCi({ ...input, labels: resolved.labels });
+  return { decision, labels: resolved.labels, labelSource: resolved.source, labelWarning: resolved.warning };
+}
+
 const problemKey = (problem: { page: string; state: string; issue: string }) =>
   `${problem.page}\u0000${problem.state}\u0000${problem.issue}`;
 
