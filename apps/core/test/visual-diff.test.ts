@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { decodePng, encodePng, type DecodedPng, type PngFilter } from '../src/screenshots/png.ts';
 import { compareImages, compareShotSets, renderStepSummary, VISUAL_THRESHOLDS, type VisualShot } from '../src/screenshots/visual.ts';
-import { decideVisualCi, filterAllowlisted } from '../src/screenshots/decision.ts';
+import { decideVisualCi, decideVisualCiWithLabels, filterAllowlisted, resolveLabels } from '../src/screenshots/decision.ts';
 import { loadAllowlist } from '../src/screenshots/allowlist.ts';
 import { parseLabels } from '../scripts/visual-diff.ts';
 
@@ -326,6 +326,66 @@ describe('visual shot-set comparison and CI decision', () => {
     assert.match(summary, /Near misses \(0 < changed pixels <= 16\):/);
     assert.match(summary, /- `today--done--360--light\.png`: 1 changed px/);
     assert.match(summary, /changed-pixel cap > 16/);
+  });
+
+  it('reads labels from the injected live source, falling back to payload labels on failure', async () => {
+    const changed = [{ file: 'edition--default--360--light.png' }];
+    const base = { changed, added: [], removed: [], accessibilityProblems: [] };
+
+    // The API has the label even though the surviving event payload did not.
+    const fromApi = await decideVisualCiWithLabels({ ...base, payloadLabels: [], fetchLabels: async () => ['visual-change'] });
+    assert.equal(fromApi.decision.ok, true);
+    assert.equal(fromApi.decision.labelAccepted, true);
+    assert.deepEqual(fromApi.labels, ['visual-change']);
+    assert.equal(fromApi.labelSource, 'api');
+    assert.equal(fromApi.labelWarning, null);
+
+    // The API removed the label even though the old event payload still had it.
+    const removedFromApi = await decideVisualCiWithLabels({ ...base, payloadLabels: ['visual-change'], fetchLabels: async () => [] });
+    assert.equal(removedFromApi.decision.ok, false);
+    assert.equal(removedFromApi.decision.labelAccepted, false);
+    assert.equal(removedFromApi.labelSource, 'api');
+    assert.equal(removedFromApi.labelWarning, null);
+
+    // API failure falls back to the payload labels and records a warning in the summary.
+    const failedWithLabel = await decideVisualCiWithLabels({
+      ...base, payloadLabels: ['visual-change'], fetchLabels: async () => { throw new Error('rate limited'); },
+    });
+    assert.equal(failedWithLabel.decision.ok, true);
+    assert.equal(failedWithLabel.labelSource, 'payload');
+    assert.match(failedWithLabel.labelWarning ?? '', /Could not read live pull request labels/);
+    assert.match(failedWithLabel.labelWarning ?? '', /rate limited/);
+
+    // API failure without a payload label still fails; it never fails open.
+    const failedWithoutLabel = await decideVisualCiWithLabels({
+      ...base, payloadLabels: [], fetchLabels: async () => { throw new Error('offline'); },
+    });
+    assert.equal(failedWithoutLabel.decision.ok, false);
+    assert.equal(failedWithoutLabel.labelSource, 'payload');
+    assert.match(failedWithoutLabel.labelWarning ?? '', /offline/);
+
+    // Malformed API data is also a fallback, not an empty authoritative list.
+    const malformed = await resolveLabels(['visual-change'], async () => null as unknown as string[]);
+    assert.deepEqual(malformed.labels, ['visual-change']);
+    assert.equal(malformed.source, 'payload');
+    assert.match(malformed.warning ?? '', /not a list/);
+
+    // Local use has no API source and keeps the payload/CLI labels without a warning.
+    const local = await decideVisualCiWithLabels({ ...base, payloadLabels: [' visual-change ', ''], fetchLabels: null });
+    assert.equal(local.decision.ok, true);
+    assert.equal(local.labelSource, 'payload');
+    assert.equal(local.labelWarning, null);
+
+    const comparison = await compareShotSets(
+      [shot('today--done--360--light.png')],
+      [shot('today--done--360--light.png')],
+      async () => solid(10, 10, 1, 2, 3),
+    );
+    const summary = renderStepSummary(comparison, failedWithLabel.decision, {
+      base: 'origin/main', head: 'HEAD', baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40),
+    }, { source: failedWithLabel.labelSource, warning: failedWithLabel.labelWarning });
+    assert.match(summary, /\*\*Labels:\*\* Could not read live pull request labels/);
+    assert.match(summary, /rate limited/);
   });
 
   it('fails changed shots without the visual-change label and passes with it', () => {

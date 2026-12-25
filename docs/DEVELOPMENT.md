@@ -1191,10 +1191,13 @@ commit on the same runner (the measured CI noise is zero). The job summary also 
 A shot beyond the thresholds fails the job unless the pull request has the label `visual-change`.
 Only people with triage rights can add it. The label accepts every visual change in the pull
 request, including later pushes, and it stays until merge: because the comparison is always against
-the base, removing the label makes the job fail again. Check the artifact after each push. Adding or
-removing the label starts a fresh run with the new label list; re-running an old run reuses its
-original event payload and labels, so toggle the label instead of re-running old runs. New and
-removed shots are listed in the artifact and job summary but never fail on their own.
+the base, removing the label makes the job fail again. Check the artifact after each push. Just
+before deciding, the job reads the pull request's current labels from GitHub (the workflow grants
+`pull-requests: read`), falling back to the labels from the event payload if that read fails and
+noting the fallback in the summary. Re-running a failed run therefore picks up a label added since,
+and a push adding the label in the same second cannot leave the surviving run with stale labels.
+Adding or removing the label also starts a fresh run. New and removed shots are listed in the
+artifact and job summary but never fail on their own.
 
 The job writes a short summary to the step summary (the count and names of changed shots, plus the
 raw noise figures and near misses) and uploads the `visual-diff` workflow artifact. Open
@@ -1235,8 +1238,8 @@ ports, writes the same contact sheet to `var/visual-diff/<run>/index.html`, and 
 worktrees afterwards. `--out` must be under `var/`. `--keep-worktrees` keeps them for debugging,
 `--out <dir>` changes the output directory and `--widths 360,768,1280` includes 768 px. The command
 exits non-zero when the CI decision would fail. The workflow uses `pull_request` (never
-`pull_request_target`), a read-only `contents: read` token, no secrets, and the same GitHub-hosted
-runner sandbox as the test job.
+`pull_request_target`), a read-only `contents: read` and `pull-requests: read` token, no secrets, and the
+same GitHub-hosted runner sandbox as the test job.
 
 ## Environment
 

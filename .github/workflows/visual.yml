@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: visual-${{ github.event.pull_request.number }}
@@ -22,6 +23,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      pull-requests: read
     services:
       postgres:
         image: postgres:17
@@ -52,6 +54,8 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: node apps/core/scripts/visual-diff.ts --base "$BASE_SHA" --head HEAD --no-merge-base --out var/visual-diff/result --labels-json "$PR_LABELS"
       - name: Upload visual diff contact sheet
         if: always()

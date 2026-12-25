@@ -339,10 +339,18 @@ export function renderStepSummary(
   comparison: VisualComparison,
   decision: VisualDecision,
   meta: DiffSheetMeta,
+  labelInfo?: { source: 'api' | 'payload'; warning: string | null },
 ): string {
   const lines: string[] = [];
   lines.push('## Visual and accessibility checks');
   lines.push(`**Result:** ${decision.ok ? 'PASS' : 'FAIL'} · base \`${meta.baseSha.slice(0, 12)}\` → head \`${meta.headSha.slice(0, 12)}\``);
+  if (labelInfo?.warning) {
+    lines.push(`**Labels:** ${labelInfo.warning}`);
+  } else if (labelInfo?.source === 'api') {
+    lines.push('**Labels:** read live from the pull request.');
+  } else if (labelInfo?.source === 'payload') {
+    lines.push('**Labels:** from the event payload / local options.');
+  }
   lines.push(`${comparison.compared} shots compared: **${comparison.changed.length} changed**, ${comparison.added.length} new, ${comparison.removed.length} removed.`);
   if (comparison.changed.length) {
     lines.push(decision.labelAccepted
