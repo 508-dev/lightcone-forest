@@ -279,15 +279,23 @@ function warningSummaryLine(steps: Step[], canConfigureModels: boolean): string 
   return `${warned.length} steps finished with warnings (${names}). See the build log below for details.`;
 }
 
-function stepListHtml(steps: Step[], canConfigureModels: boolean, showWarnings: boolean, opts: { failureSummary?: boolean } = {}): Html {
+function stepListHtml(
+  steps: Step[],
+  canConfigureModels: boolean,
+  showWarnings: boolean,
+  opts: { failureSummary?: boolean; notRunLabel?: string } = {},
+): Html {
   const failureSummary = opts.failureSummary === true;
+  const stopIndex = failureSummary
+    ? steps.findIndex(step => step.status === 'failed' || step.status === 'cancelled')
+    : -1;
+  const notRunLabel = opts.notRunLabel ?? 'Not run after the failure';
   const rows: Html[] = [];
-  const skipped: Step[] = [];
-  let skippedRowAt: number | null = null;
+  const notRun: Step[] = [];
+  let notRunRowAt: number | null = null;
   steps.forEach((step, i) => {
-    if (failureSummary && step.status === 'skipped') {
-      if (skippedRowAt === null) skippedRowAt = rows.length;
-      skipped.push(step);
+    if (failureSummary && stopIndex >= 0 && i > stopIndex && step.status === 'skipped') {
+      notRun.push(step);
       return;
     }
     const warned = showWarnings && step.status === 'done' && stepHasWarning(step);
@@ -296,10 +304,11 @@ function stepListHtml(steps: Step[], canConfigureModels: boolean, showWarnings: 
     const note = failureSummary && step.status === 'failed' ? '' : stepMessageFor(step, canConfigureModels);
     const counts = Object.keys(step.counts).length ? stepCounts(step) : '';
     rows.push(html`<li class="step step--${cls}"><p class="step__name"><span>${i + 1}. ${labels[step.name] ?? step.name}<span class="sr">:</span></span> ${badge}</p>${note ? html`<p class="step__note">${note}</p>` : html``}${counts ? html`<p class="step__stats">${counts}</p>` : html``}</li>`);
+    if (failureSummary && i === stopIndex) notRunRowAt = rows.length;
   });
-  if (skipped.length) {
-    const names = skipped.map(step => labels[step.name] ?? step.name).join(', ');
-    rows.splice(skippedRowAt ?? rows.length, 0, html`<li class="step step--skipped step--grouped"><p class="step__name"><span>Skipped: ${names}</span></p></li>`);
+  if (notRun.length) {
+    const names = notRun.map(step => labels[step.name] ?? step.name).join(', ');
+    rows.splice(notRunRowAt ?? rows.length, 0, html`<li class="step step--skipped step--grouped"><p class="step__name"><span>${notRunLabel}: ${names}</span></p></li>`);
   }
   return html`<ol class="run-steps">${join(rows)}</ol>`;
 }
@@ -507,10 +516,13 @@ function renderStoppedHero(opts: { session: Session; run: Run; steps: Step[]; zo
         <button class="btn btn--primary btn--big" ${disabled}>Try again</button>
       </form>
     </div>
-    <div class="today-failed-log">
-      ${times.value ? html`<p class="run-log__meta">${times}</p>` : html``}
-      ${stepListHtml(steps, isAdmin, false)}
-    </div>
+    <details class="disclosure today-failed-log">
+      <summary>Build log <span class="muted">${steps.length} ${steps.length === 1 ? 'step' : 'steps'}</span></summary>
+      <div class="today-failed-log__body">
+        ${times.value ? html`<p class="run-log__meta">${times}</p>` : html``}
+        ${stepListHtml(steps, isAdmin, false, { failureSummary: true, notRunLabel: 'Not run after it stopped' })}
+      </div>
+    </details>
   </section>`;
 }
 
@@ -696,7 +708,7 @@ function nextEditionLine(opts: {
   }
   const change = manageHref ? html` · <a href="${manageHref}">Change</a>` : html``;
   if (!jobsEnabled) {
-    return html`<p class="today-next" id="next-edition">Next edition: paused while jobs are off on this server.${change}</p>`;
+    return html`<p class="today-next" id="next-edition">Next edition: paused while jobs are off on this server${manageHref ? change : html`.`}</p>`;
   }
   if (!schedule.next) {
     return html`<p class="today-next" id="next-edition">Next edition: daily at ${schedule.local_time}${change}</p>`;
@@ -898,13 +910,14 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     let hero: Html;
     let secondary: Html = html``;
     let heroIsEdition = false;
-    const nextLine = nextEditionLine({ schedule, jobsEnabled: enabled, isAdmin, readerSchedules, now });
-    let nextLineAfterHero = true;
-    let secondaryAfterHero = false;
     // When viewing a specific finished run (?run=...), show the edition that run built (even if it is an older day).
     const requestedDoneEdition = Boolean(runId) && data.run?.status === 'done' && data.runEdition ? data.runEdition : null;
     const displayEdition = requestedDoneEdition ?? data.latest;
     const displayBuildRun = requestedDoneEdition ? data.run : data.latestBuildRun;
+    const showNextLine = !active && (hasSources || Boolean(displayEdition));
+    const nextLine = showNextLine ? nextEditionLine({ schedule, jobsEnabled: enabled, isAdmin, readerSchedules, now }) : html``;
+    let nextLineAfterHero = true;
+    let secondaryAfterHero = false;
 
     if (active && data.run) {
       // STATE: RUNNING
@@ -990,7 +1003,6 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
                 <button class="btn btn--primary btn--big" ${disabled}>Make your first edition</button>
               </form>
               <a class="btn" href="/start/sources">Adjust sources</a>`}
-          ${isAdmin || readerSchedules ? html`<a class="btn btn--text" href="${hostedReader ? '/start/timezone' : '/start/schedule'}">Set schedule</a>` : html``}
         </div>
         ${packsPointer ? html`<p class="small muted" id="starter-packs-empty">No feeds yet. <a href="/sources#starter-packs">Choose a starter pack</a> to add a set of feeds in one click.</p>` : html``}
       </section>`;

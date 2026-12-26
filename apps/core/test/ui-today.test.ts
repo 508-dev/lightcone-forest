@@ -64,18 +64,22 @@ test('sign-in lands on Today; never-run without sources leads with first run and
   assert.ok(!body.includes(down), 'no internal model URL leaked on Today');
   assert.doesNotMatch(body, /id="make"|id="day"|name="step"/, 'no Make another edition or advanced step controls before an edition exists');
   assert.doesNotMatch(words, /Make another edition/);
-  assert.match(words, /No edition arrives by itself while the schedule is off\./);
-  assert.match(body, /<a href="\/settings\/schedule">Turn it on<\/a>/);
+  assert.doesNotMatch(words, /No edition arrives by itself|schedule is off/, 'no schedule-off status before there are sources');
+  assert.doesNotMatch(body, />Turn it on</);
 
   // Subscribing to HN with dead models: admin MUST be told to connect models instead of offered "Make your first edition" (S5).
   process.env.LF_SECRETS_KEY = generateSecretsKey();
   const subscribe = await a.browser.post('/sources/hn/subscribe', {}, a.csrf);
   assert.equal(subscribe.status, 303);
   await a.browser.post('/sources/hn/subscribe', {}, a.csrf); // idempotent
-  const afterDown = parse(await a.browser.get('/today'));
+  const afterDownHtml = await a.browser.get('/today');
+  const afterDown = parse(afterDownHtml);
   assert.deepEqual(afterDown.primaries, ['Open model settings'], 'admin with dead models is not offered Make your first edition');
   assert.match(afterDown.words, /Hacker News connected/);
   assert.match(afterDown.words, /Models needed/);
+  assert.match(afterDown.words, /No edition arrives by itself while the schedule is off\./);
+  assert.match(afterDownHtml, /<a href="\/settings\/schedule">Turn it on<\/a>/);
+  assert.doesNotMatch(afterDownHtml, /Set schedule/, 'the card does not repeat the schedule link');
   assert.equal((await sql`select 1 from subscription sub join source s on s.id=sub.source_id where s.key='hn:front' and sub.workspace_id=${a.workspaceId}`.execute(t.systemDb)).rows.length, 1);
 
   // With working models + sources, primary action becomes "Make your first edition".
@@ -111,6 +115,13 @@ test('next-edition line uses the configured time and time zone, and Make another
   assert.match(onHtml, /href="\/settings\/schedule">Change<\/a>/);
   assert.doesNotMatch(on.words, /Make another edition/, 'no second way to start before the first edition');
 
+  // UTC: 06:30 later today is "today"; 05:00 is due now.
+  await setSetting(t.systemDb, a.workspaceId, 'edition.timezone', 'UTC');
+  await sql`update edition_schedule set local_time='06:30', last_day='2026-12-18' where workspace_id=${a.workspaceId}`.execute(t.systemDb);
+  assert.match(parse(await a.browser.get('/today')).words, /Next edition: today at 06:30 · Change/);
+  await sql`update edition_schedule set local_time='05:00', last_day='2026-12-18' where workspace_id=${a.workspaceId}`.execute(t.systemDb);
+  assert.match(parse(await a.browser.get('/today')).words, /Next edition: due now · Change/);
+
   await sql`insert into edition(workspace_id, kind, period, title, html, trace, updated_at)
     values (${a.workspaceId}, 'daily', '2026-12-18', 'Daily edition', '<p>x</p>', '{"stories":[],"minutes":1}'::jsonb, '2026-12-18T22:00:00Z')`.execute(t.systemDb);
   const withEdition = parse(await a.browser.get('/today'));
@@ -120,6 +131,48 @@ test('next-edition line uses the configured time and time zone, and Make another
   const offAgain = parse(await a.browser.get('/today'));
   assert.match(offAgain.words, /No edition arrives by itself while the schedule is off\./);
   assert.doesNotMatch(offAgain.words, /Next edition:/);
+});
+
+test('jobs-off next-edition line has no stray punctuation, and reader schedule links and non-admin wording are correct', async () => {
+  const pinnedNow = () => new Date('2026-12-19T06:00:00.000Z');
+  const jobsOff = await signedIn(t, 'Next edition jobs off', { enrich: enrichFor(models.url), jobsEnabled: false, now: pinnedNow });
+  await sql`update app_user set is_admin=true where id=${jobsOff.session.userId}`.execute(t.systemDb);
+  await jobsOff.browser.post('/sources/hn/subscribe', {}, jobsOff.csrf);
+  await sql`insert into edition_schedule(workspace_id, enabled, local_time, last_day, updated_by, updated_at)
+    values (${jobsOff.workspaceId}, true, '06:00', '2026-12-18', ${jobsOff.session.userId}, '2026-12-18T00:00:00Z')`.execute(t.systemDb);
+  const jobsOffHtml = await jobsOff.browser.get('/today');
+  const jobsOffWords = parse(jobsOffHtml).words;
+  assert.match(jobsOffWords, /Next edition: paused while jobs are off on this server · Change/);
+  assert.doesNotMatch(jobsOffHtml, /server\. · Change/);
+
+  const admin = await signedIn(t, 'Reader schedule feature admin', { enrich: enrichFor(models.url), jobsEnabled: true, now: pinnedNow });
+  await sql`update app_user set is_admin=true where id=${admin.session.userId}`.execute(t.systemDb);
+  await saveFeatures(t.systemDb, {
+    signup: 'closed', billing: false, quotas: false, reader_schedules: true, packs: true, shared_prefetch: false, search_indexing: false, edition_mail: false,
+  }, admin.session.userId);
+  try {
+    const reader = await signedIn(t, 'Reader schedule reader', { enrich: enrichFor(models.url), jobsEnabled: true, now: pinnedNow });
+    await reader.browser.post('/sources/hn/subscribe', {}, reader.csrf);
+    await sql`update edition_schedule set enabled=true, local_time='06:30', last_day='2026-12-18' where workspace_id=${reader.workspaceId}`.execute(t.systemDb);
+    const readerHtml = await reader.browser.get('/today');
+    assert.match(readerHtml, /href="\/settings\/delivery#my-schedule"/);
+    assert.match(parse(readerHtml).words, /Next edition: today at 06:30 · Change/);
+    assert.doesNotMatch(readerHtml, /href="\/settings\/schedule"/);
+    await sql`update edition_schedule set enabled=false where workspace_id=${reader.workspaceId}`.execute(t.systemDb);
+    const readerOffHtml = await reader.browser.get('/today');
+    assert.match(readerOffHtml, /href="\/settings\/delivery#my-schedule">Turn it on<\/a>/);
+    assert.match(parse(readerOffHtml).words, /No edition arrives by itself while the schedule is off\. Turn it on/);
+  } finally {
+    await saveFeatures(t.systemDb, {
+      signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: false, edition_mail: false,
+    }, admin.session.userId);
+  }
+
+  const plain = await signedIn(t, 'No schedule reader', { enrich: enrichFor(models.url), jobsEnabled: true, now: pinnedNow });
+  await plain.browser.post('/sources/hn/subscribe', {}, plain.csrf);
+  const plainHtml = await plain.browser.get('/today');
+  assert.match(parse(plainHtml).words, /No edition arrives by itself while the schedule is off\. Ask whoever runs this instance to turn it on\./);
+  assert.doesNotMatch(plainHtml, /href="\/settings\/schedule"|href="\/settings\/delivery#my-schedule"/);
 });
 
 test('non-blocking notices sit below the main card, not between the reader and the primary action', async () => {
@@ -164,13 +217,47 @@ test('failed build collapses the log, shows the error once, and groups all skipp
     assert.ok(log);
     assert.equal(log.hasAttribute('open'), false);
     assert.ok(doc.querySelector('.today-hero--failed')!.nextElementSibling?.classList.contains('today-previous'));
-    assert.equal(doc.querySelectorAll('li.step--skipped').length, 1, 'all skipped steps are grouped into one row');
-    assert.match(doc.querySelector('li.step--skipped')!.textContent!,
-      /Skipped: Fetch Bluesky and Mastodon, Fetch newsletters, Social signals, Build the edition/);
+    const skippedOwn = doc.querySelectorAll('li.step--skipped:not(.step--grouped)');
+    assert.equal(skippedOwn.length, 2, 'steps skipped on purpose stay their own rows');
+    assert.match(doc.querySelectorAll('li.step--skipped:not(.step--grouped)')[0]!.textContent!, /Fetch Bluesky and Mastodon[\s\S]*No connected social accounts\./);
+    assert.match(doc.querySelectorAll('li.step--skipped:not(.step--grouped)')[1]!.textContent!, /Fetch newsletters[\s\S]*No mailbox connected\./);
+    const grouped = doc.querySelectorAll('li.step--grouped');
+    assert.equal(grouped.length, 1, 'steps never reached after the failure are grouped into one row');
+    assert.match(grouped[0]!.textContent!, /Not run after the failure: Social signals, Build the edition/);
     assert.equal(doc.querySelector('li.step--failed .step__note'), null);
+    const items = [...doc.querySelectorAll('.run-steps > li')].map(li => li.textContent!.replace(/\s+/g, ' ').trim());
+    const failedIndex = items.findIndex(text => /Enrich the day/.test(text));
+    const groupIndex = items.findIndex(text => /Not run after the failure/.test(text));
+    assert.ok(failedIndex >= 0 && groupIndex === failedIndex + 1, 'the failed step stays in place and the grouped row comes right after it');
+    assert.ok(items.findIndex(text => /Fetch newsletters/.test(text)) < failedIndex, 'earlier skipped steps stay before the failure');
     assert.ok(!words.includes('Skipped because the run could not continue.'));
   } finally { dom.window.close(); }
   assert.equal((words.match(/Story summarization could not finish/g) ?? []).length, 1);
+});
+
+test('a failed first build hides Make another edition and folds the log on Today and the progress page', async () => {
+  const a = await signedIn(t, 'Failed first build reader', { enrich: enrichFor(models.url), jobsEnabled: true });
+  await a.browser.post('/sources/hn/subscribe', {}, a.csrf);
+  const runId = (await sql<{ id: string }>`insert into pipeline_run(workspace_id, user_id, day, requested_steps, status, created_at, started_at, finished_at)
+    values (${a.workspaceId}, ${a.userId}, '2026-12-19', array['hn', 'enrich', 'build']::text[], 'failed',
+      '2026-12-19T06:10:00Z', '2026-12-19T06:10:00Z', '2026-12-19T06:15:00Z') returning id`.execute(t.systemDb)).rows[0]!.id;
+  await sql`insert into pipeline_step(run_id, workspace_id, name, position, status, counts, message) values
+    (${runId}, ${a.workspaceId}, 'hn', 0, 'done', '{"fetched":18}'::jsonb, 'Fetched Hacker News front page.'),
+    (${runId}, ${a.workspaceId}, 'enrich', 1, 'failed', '{"total":26}'::jsonb, 'Story summarization could not finish. Try again in a moment.'),
+    (${runId}, ${a.workspaceId}, 'build', 2, 'skipped', '{}'::jsonb, 'Skipped because the run could not continue.')`.execute(t.systemDb);
+  for (const path of ['/today', `/runs/${runId}/progress`]) {
+    const html = await a.browser.get(path);
+    assert.doesNotMatch(html, /id="make"|Make another edition/, `${path} hides Make another edition with no earlier edition`);
+    assert.doesNotMatch(html, /class="today-previous"/, `${path} has no earlier edition block`);
+    const dom = new JSDOM(html);
+    try {
+      const log = dom.window.document.querySelector('details.today-failed-log');
+      assert.ok(log, `${path} folds the failed log`);
+      assert.equal(log!.hasAttribute('open'), false, `${path} log is collapsed by default`);
+      assert.match(log!.textContent!, /Not run after the failure: Build the edition/);
+    } finally { dom.window.close(); }
+    assert.equal((parse(html).words.match(/Story summarization could not finish/g) ?? []).length, 1, `${path} shows the error once`);
+  }
 });
 
 test('non-admin readers never see model settings links, model names, endpoints, or /start/models (even with sources and dead models)', async () => {
@@ -448,7 +535,7 @@ test('Ready, Partial success, Stale, Failed (with earlier edition), and Unverifi
     assert.equal(failedStep.querySelector('.step__note'), null, 'the error is not repeated inside the step list');
     assert.match(failedStep.textContent!, /Failed/);
     assert.equal(doc.querySelectorAll('li.step--skipped').length, 1);
-    assert.match(doc.querySelector('li.step--skipped')!.textContent!, /Skipped: Build the edition/);
+    assert.match(doc.querySelector('li.step--skipped')!.textContent!, /Not run after the failure: Build the edition/);
   } finally { failedDom.window.close(); }
   assert.equal((failedReader.words.match(/Story summarization could not finish/g) ?? []).length, 1, 'the error text appears once, in the card');
 
@@ -605,6 +692,13 @@ test('a run: the refresh tag only while active, a second press shows it, Stop, a
   assert.doesNotMatch(body, anyRefresh);
   assert.match(parse(body).words, /Stopped building Wednesday’s edition/);
   assert.deepEqual(parse(body).primaries, ['Try again']);
+  assert.doesNotMatch(body, /id="make"|Make another edition/, 'stopped without an earlier edition hides Make another edition');
+  const stoppedDom = new JSDOM(body);
+  try {
+    const log = stoppedDom.window.document.querySelector('details.today-failed-log');
+    assert.ok(log, 'stopped log is a disclosure');
+    assert.equal(log!.hasAttribute('open'), false, 'stopped log is collapsed by default');
+  } finally { stoppedDom.window.close(); }
 
   // One step for a chosen day.
   const single = await a.browser.post('/runs', { day: '2026-03-06', step: 'enrich', refreshHn: '1' }, a.csrf);
@@ -849,6 +943,7 @@ test('editorial date/time helper and onboarding-components accessibility markup 
     assert.ok(bar, 'compact stepper has a thin progress bar');
     assert.equal(bar!.getAttribute('value'), '3');
     assert.equal(bar!.getAttribute('max'), '5');
+    assert.equal(bar!.getAttribute('aria-hidden'), 'true', 'the text line carries the step for screen readers');
     assert.equal(doc.querySelectorAll('ol.flow-steps > li').length, 5);
   } finally { compactDom.window.close(); }
 

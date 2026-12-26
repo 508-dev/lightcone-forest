@@ -64,7 +64,7 @@ export function flowProgress(steps: readonly FlowStep[], currentIndex: number, a
   return html`<nav class="flow-progress" aria-label="${ariaLabel}">
     <div class="flow-progress__compact">
       <p class="flow-progress__line">Step ${stepNumber} of ${steps.length}${current ? ` · ${current.label}` : ''}</p>
-      <progress class="flow-progress__bar" value="${stepNumber}" max="${steps.length}" aria-label="Step ${stepNumber} of ${steps.length}">${stepNumber} of ${steps.length}</progress>
+      <progress class="flow-progress__bar" value="${stepNumber}" max="${steps.length}" aria-hidden="true">${stepNumber} of ${steps.length}</progress>
     </div>
     <ol class="flow-steps">${join(steps.map((step, i) => {
     const isCurrent = i === currentIndex;

@@ -83,16 +83,19 @@
   MIME messages with more than 200 parts, nesting deeper than 8 or header blocks over 500 lines are refused
   (`554`) before they are parsed, and only two messages are parsed at a time. The ingest schema now refuses text containing a NUL character per item (it used to fail the whole
   request with a 500).
-- Today and onboarding flow (#42): a failed build folds its step log by default, shows the
-  error once in the failure card with the earlier edition directly under it, and groups skipped
-  steps into one line; Today's next-edition line uses the configured time and time zone under
-  the main card, says plainly when the schedule is off, and "Make another edition" waits until
-  an edition exists; blocked onboarding makes Subscribe the primary action with one sentence of
-  reason and one secondary link; phone onboarding shows "Step 2 of 4 · Time zone" with a thin
-  progress bar while wide layouts keep the labelled stepper, without printing the step twice;
-  optional extras gain a one-line reason under each title and place Skip and Back in one row;
-  unverified readers get one slim banner with non-blocking notices below the main card; and the
-  public site says Like and Less like this steer ranking without training a model.
+- Today and onboarding flow (#42): a failed or stopped build folds its step log by default,
+  shows the error once in the failure card with the earlier edition directly under it, keeps
+  steps skipped on purpose with their own reasons, and groups only steps never reached after the
+  failure into one line after it; Today's next-edition line uses the configured time and time
+  zone under the main card once sources exist, says plainly when the schedule is off, and
+  "Make another edition" waits until an edition exists; blocked onboarding makes Subscribe (or
+  Update payment for a lapsed account) the primary action above What's ready with one sentence
+  of reason, one secondary link, and a matching lede; non-blocking billing notices sit below the
+  first-edition card; phone onboarding shows "Step 2 of 4 · Time zone" with a thin progress bar
+  while wide layouts keep the labelled stepper, without printing the step twice; optional extras
+  gain a one-line reason under each title and place Skip and Back in one row; unverified readers
+  get one slim banner with non-blocking notices below the main card; and the public site says
+  Like and Less like this steer ranking without training a model.
 - **IMAP newsletters, deliberate changes** (the IMAP bridge and the new one share one parser,
   `bridges/lfmail.py`, with one size policy): a subject over 4096 characters and text over 1,000,000
   characters are cut instead of being refused by the core; a message with a character set Python does

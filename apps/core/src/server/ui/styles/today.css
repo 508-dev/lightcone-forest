@@ -94,8 +94,8 @@
 .flow-progress { inline-size: 100%; }
 .flow-progress__compact { display: none; gap: var(--s-2); }
 .flow-progress__line { margin: 0; font-size: var(--fs-small); font-weight: 600; line-height: var(--lh-meta); color: var(--ink-2); }
-.flow-progress__bar { inline-size: 100%; block-size: 0.25rem; appearance: none; border: 0; border-radius: 99px; background: var(--hairline); overflow: hidden; display: block; }
-.flow-progress__bar::-webkit-progress-bar { background: var(--hairline); }
+.flow-progress__bar { inline-size: 100%; block-size: 0.25rem; appearance: none; border: 0; border-radius: 99px; background: color-mix(in srgb, var(--muted) 35%, var(--paper)); overflow: hidden; display: block; }
+.flow-progress__bar::-webkit-progress-bar { background: color-mix(in srgb, var(--muted) 35%, var(--paper)); }
 .flow-progress__bar::-webkit-progress-value { background: var(--accent); }
 .flow-progress__bar::-moz-progress-bar { background: var(--accent); }
 .flow-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(6.5rem, 1fr)); gap: var(--s-2) var(--s-3); }

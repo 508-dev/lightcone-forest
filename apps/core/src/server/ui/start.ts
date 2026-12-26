@@ -167,8 +167,14 @@ export function nextHostedStep(data: Pick<StartWorkspaceData, 'hasSources' | 'ti
 
 function billingBlockSentence(state: string | undefined): string {
   if (state === 'paused') return 'Your subscription has lapsed, so new editions are paused until you update payment.';
-  if (state === 'deletion_warning' || state === 'deletion_due') return 'This workspace is scheduled for deletion because payment stopped, so new editions are paused.';
+  if (state === 'deletion_warning' || state === 'deletion_due') return 'This workspace is scheduled for deletion unless payment resumes, so update payment to make new editions.';
   return 'This workspace has no active subscription yet, so your first edition can’t start until you subscribe.';
+}
+
+function billingBlockActionLabel(state: string | undefined): string {
+  return state === 'paused' || state === 'deletion_warning' || state === 'deletion_due'
+    ? 'Update payment'
+    : 'Subscribe';
 }
 
 function modelStateBadge(set: boolean, ready: boolean): Html {
@@ -943,17 +949,33 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         ? { run: activeRun, steps: data.activeSteps, edition: undefined as LatestEditionRow | undefined }
         : inspectedRun;
       const isRunning = Boolean(showRun && ACTIVE_STATUSES.includes(showRun.run.status));
-      const blockedFirst = billingBlocksRuns(billing) && data.hasSources && !isRunning;
+      const billingBlocked = billingBlocksRuns(billing);
+      const blockedFirst = billingBlocked && data.hasSources && !isRunning;
       const extrasSummary = [
         data.hasSocial ? 'Social' : '',
         data.hasNewsletters ? 'Newsletters' : '',
         data.hasDevice ? 'Firefox add-on' : '',
       ].filter(Boolean);
+      const readySection = html`<section class="section" aria-labelledby="setup-summary-h">
+        <h2 id="setup-summary-h">What’s ready</h2>
+        <dl class="kv">
+          <div><dt>Sources</dt><dd>${data.hasSources ? html`<span class="badge badge--done">${sourceCount} ${sourceCount === 1 ? 'source' : 'sources'} ready</span>` : html`<span class="badge badge--wait">None added yet</span>`}</dd><dd><a href="/start/sources">${data.hasSources ? 'Adjust' : 'Add sources'}</a></dd></div>
+          <div><dt>Time zone</dt><dd><span class="badge ${data.timezoneSet ? 'badge--done' : 'badge--wait'}">${data.zone}${data.schedule?.enabled ? ` · Daily at ${data.schedule.local_time}` : ''}</span></dd><dd><a href="/start/timezone">Change</a></dd></div>
+          <div><dt>Extras</dt><dd>${extrasSummary.length ? html`<span class="badge badge--done">${extrasSummary.join(', ')}</span>` : html`<span class="badge badge--skip">Skipped</span>`}</dd><dd><a href="/start/extras">Review</a></dd></div>
+        </dl>
+      </section>`;
+      const blockedActions = flowActions({
+        primaryLabel: billingBlockActionLabel(billing?.state),
+        primaryHref: '/settings/billing',
+        skipLabel: 'Go to Today',
+        skipHref: '/today',
+      });
+      const billingNotice = renderBillingNotice(billing);
 
       return c.html(page('Your first edition', html`
         <div class="flow">
           ${notices(flash)}
-          ${blockedFirst ? html`` : renderBillingNotice(billing)}
+          ${billingBlocked && !blockedFirst ? billingNotice : html``}
           ${enabled ? html`` : callout('warn', html`<p>${jobsMessage(ctx.actions.jobsOff(), { isAdmin: false, hosted: true })}</p>`, 'status')}
           ${flowHeader({
             stepNumber: idx + 1,
@@ -963,6 +985,8 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
             navLabel: 'Onboarding progress',
             lede: isRunning
               ? 'Your first edition is on its way.'
+              : blockedFirst
+              ? 'Your sources and time zone are set. One step left.'
               : 'Build your first edition right now. Each edition covers the previous day, so yours will gather stories from yesterday. Sources other readers already follow are ready in seconds; new ones take a minute or two.',
           })}
           ${isRunning && showRun
@@ -1006,30 +1030,16 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
                 primaryHref: `/editions/${data.latestEditionId}`,
                 secondary: html`<a class="btn btn--text" href="/today">Go to Today</a>`,
               })
-            : html`${blockedFirst
-                ? callout('warn', html`<p>${billingBlockSentence(billing?.state)}</p>`, 'status')
-                : data.hasSources
+            : blockedFirst
+            ? html`${callout('warn', html`<p>${billingBlockSentence(billing?.state)}</p>`, 'status')}${blockedActions}${readySection}`
+            : html`${data.hasSources
                 ? flowComplete({
                     heading: 'Ready for your first edition',
                     body: html`<p>Everything needed for your first edition is in place.</p><p class="today-hero__dateline">${formatDayLong(yesterday)}</p>`,
                   })
                 : callout('warn', html`<p>Add at least one source before building your first edition.</p>`)}
-              <section class="section" aria-labelledby="setup-summary-h">
-                <h2 id="setup-summary-h">What’s ready</h2>
-                <dl class="kv">
-                  <div><dt>Sources</dt><dd>${data.hasSources ? html`<span class="badge badge--done">${sourceCount} ${sourceCount === 1 ? 'source' : 'sources'} ready</span>` : html`<span class="badge badge--wait">None added yet</span>`}</dd><dd><a href="/start/sources">${data.hasSources ? 'Adjust' : 'Add sources'}</a></dd></div>
-                  <div><dt>Time zone</dt><dd><span class="badge ${data.timezoneSet ? 'badge--done' : 'badge--wait'}">${data.zone}${data.schedule?.enabled ? ` · Daily at ${data.schedule.local_time}` : ''}</span></dd><dd><a href="/start/timezone">Change</a></dd></div>
-                  <div><dt>Extras</dt><dd>${extrasSummary.length ? html`<span class="badge badge--done">${extrasSummary.join(', ')}</span>` : html`<span class="badge badge--skip">Skipped</span>`}</dd><dd><a href="/start/extras">Review</a></dd></div>
-                </dl>
-              </section>
-              ${blockedFirst
-                ? flowActions({
-                    primaryLabel: 'Subscribe',
-                    primaryHref: '/settings/billing',
-                    skipLabel: 'Go to Today',
-                    skipHref: '/today',
-                  })
-                : data.hasSources
+              ${readySection}
+              ${data.hasSources
                 ? html`<form method="post" action="/start/first-edition">
                     ${hiddenCsrf(session)}
                     <input type="hidden" name="day" value="${yesterday}">
@@ -1048,6 +1058,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
                     skipHref: '/today',
                     backHref: '/start/extras',
                   })}`}
+          ${billingBlocked ? html`` : billingNotice}
         </div>`, session, isRunning));
     }
 
@@ -1064,19 +1075,37 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const backHref = isAdmin || data.canSchedule ? '/start/schedule' : '/start/sources';
     const needsModels = isAdmin && !data.modelsReady;
     const readyToBuild = data.hasSources && !needsModels;
-    const blockedFirst = billingBlocksRuns(billing) && readyToBuild && !data.hasEdition && !data.hasActiveRun;
+    const billingBlocked = billingBlocksRuns(billing);
+    const blockedFirst = billingBlocked && readyToBuild && !data.hasEdition && !data.hasActiveRun;
+    const readySection = html`<section class="section" aria-labelledby="setup-summary-h">
+      <h2 id="setup-summary-h">What’s ready</h2>
+      <dl class="kv">
+        ${isAdmin ? html`<div><dt>Models</dt><dd>${data.modelsReady ? html`<span class="badge badge--done">Answering</span>` : html`<span class="badge badge--warn">Needs setup</span>`}</dd><dd><a href="/start/models">${data.modelsReady ? 'Review' : 'Connect models'}</a></dd></div>` : html``}
+        <div><dt>Sources</dt><dd>${data.hasSources ? html`<span class="badge badge--done">${sourceCount} ${sourceCount === 1 ? 'source' : 'sources'} ready</span>` : html`<span class="badge badge--wait">None added yet</span>`}</dd><dd><a href="/start/sources">${data.hasSources ? 'Adjust' : 'Add sources'}</a></dd></div>
+        <div><dt>Schedule</dt><dd>${data.schedule?.enabled ? html`<span class="badge badge--done">Daily at ${data.schedule.local_time} (${data.zone})</span>` : html`<span class="badge badge--skip">Manual</span>`}</dd><dd>${isAdmin || data.canSchedule ? html`<a href="/start/schedule">Change</a>` : html``}</dd></div>
+      </dl>
+    </section>`;
+    const blockedActions = flowActions({
+      primaryLabel: billingBlockActionLabel(billing?.state),
+      primaryHref: '/settings/billing',
+      skipLabel: 'Go to Today',
+      skipHref: '/today',
+    });
+    const billingNotice = renderBillingNotice(billing);
     return c.html(page('Make your first edition', html`
       <div class="flow">
         ${verifyBanner(session)}
         ${notices(flash)}
-        ${blockedFirst ? html`` : renderBillingNotice(billing)}
+        ${billingBlocked && !blockedFirst ? billingNotice : html``}
         ${enabled ? html`` : callout('warn', html`<p>${jobsMessage(ctx.actions.jobsOff(), { isAdmin, hosted: data.hosted })}</p>`, 'status')}
         ${flowHeader({
           stepNumber: idx + 1,
           totalSteps: steps.length,
           steps,
           currentIndex: idx,
-          lede: 'Your first edition fetches your sources, summarizes new stories, and builds one calm daily page. Each edition covers the previous day. The first run takes a little longer while stories are summarized for the first time.',
+          lede: blockedFirst
+            ? 'Your sources are set. One step left.'
+            : 'Your first edition fetches your sources, summarizes new stories, and builds one calm daily page. Each edition covers the previous day. The first run takes a little longer while stories are summarized for the first time.',
         })}
         ${data.hasEdition && data.latestEditionId
           ? flowComplete({
@@ -1093,9 +1122,9 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
               primaryLabel: 'Watch progress on Today',
               primaryHref: '/today',
             })
-          : html`${blockedFirst
-              ? callout('warn', html`<p>${billingBlockSentence(billing?.state)}</p>`, 'status')
-              : readyToBuild
+          : blockedFirst
+          ? html`${callout('warn', html`<p>${billingBlockSentence(billing?.state)}</p>`, 'status')}${blockedActions}${readySection}`
+          : html`${readyToBuild
               ? flowComplete({
                   heading: 'Ready for your first edition',
                   body: html`<p>Everything needed for your first edition is in place.</p><p class="today-hero__dateline">${formatDayLong(yesterday)}</p>`,
@@ -1103,22 +1132,8 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
               : callout('warn', html`<p>${needsModels
                   ? 'Connect your language and embedding models first so stories can be summarized.'
                   : 'Add at least one source before building your first edition.'}</p>`)}
-            <section class="section" aria-labelledby="setup-summary-h">
-              <h2 id="setup-summary-h">What’s ready</h2>
-              <dl class="kv">
-                ${isAdmin ? html`<div><dt>Models</dt><dd>${data.modelsReady ? html`<span class="badge badge--done">Answering</span>` : html`<span class="badge badge--warn">Needs setup</span>`}</dd><dd><a href="/start/models">${data.modelsReady ? 'Review' : 'Connect models'}</a></dd></div>` : html``}
-                <div><dt>Sources</dt><dd>${data.hasSources ? html`<span class="badge badge--done">${sourceCount} ${sourceCount === 1 ? 'source' : 'sources'} ready</span>` : html`<span class="badge badge--wait">None added yet</span>`}</dd><dd><a href="/start/sources">${data.hasSources ? 'Adjust' : 'Add sources'}</a></dd></div>
-                <div><dt>Schedule</dt><dd>${data.schedule?.enabled ? html`<span class="badge badge--done">Daily at ${data.schedule.local_time} (${data.zone})</span>` : html`<span class="badge badge--skip">Manual</span>`}</dd><dd>${isAdmin || data.canSchedule ? html`<a href="/start/schedule">Change</a>` : html``}</dd></div>
-              </dl>
-            </section>
-            ${blockedFirst
-              ? flowActions({
-                  primaryLabel: 'Subscribe',
-                  primaryHref: '/settings/billing',
-                  skipLabel: 'Go to Today',
-                  skipHref: '/today',
-                })
-              : readyToBuild
+            ${readySection}
+            ${readyToBuild
               ? html`<form method="post" action="/runs">
                   ${hiddenCsrf(session)}
                   <input type="hidden" name="day" value="${yesterday}">
@@ -1137,6 +1152,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
                   skipHref: '/today',
                   backHref,
                 })}`}
+        ${billingBlocked ? html`` : billingNotice}
       </div>`, session));
   });
 
