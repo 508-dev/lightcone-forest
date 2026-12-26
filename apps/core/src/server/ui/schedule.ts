@@ -30,9 +30,10 @@ export function scheduleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const jobs = ctx.actions.jobsEnabled();
     const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
     const usage = await ctx.actions.usageView(session);
-    return c.html(page('Schedule', html`${settingsSubnav(session, 'schedule', { readerSchedules, usage: !!usage })}${notices(flash)}
-      <p>When a workspace’s schedule is on, it builds a new edition every day at the time below, in the workspace’s
-        time zone (set under Settings → Edition), by the same steps as Today’s button. Schedules are off until you turn them on.</p>
+    return c.html(page('Instance schedule', html`${settingsSubnav(session, 'schedule', { readerSchedules, usage: !!usage })}${notices(flash)}
+      <p>This is the instance-wide schedule: one row per workspace, showing when its edition is built. Each workspace builds
+        a new edition every day at the time shown, in its own time zone (set under Settings → Edition), by the same steps as
+        Today’s button. Schedules are off until you turn them on.${readerSchedules ? html` To change when your own edition is built, open <a href="/settings/delivery#my-schedule">Delivery</a>.` : html``}</p>
       ${jobs ? html`` : html`<p class="notice" role="status">Jobs are off on this server, so nothing runs on a schedule until they are on again.</p>`}
       <section class="section" aria-labelledby="workspace-schedules"><h2 id="workspace-schedules">Workspace schedules</h2>
       ${view.workspaces.length ? html`<ul class="manage-list">${join(view.workspaces.map((w) => html`<li class="manage-row" id="schedule-${w.workspace_id}">
@@ -40,7 +41,7 @@ export function scheduleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <div class="manage-row__value"><span>${w.timezone}</span>${w.enabled ? html`<span>${nextEditionText(w, jobs)}</span>` : html``}${w.last_day ? html`<span>Last: ${OUTCOME[w.last_outcome ?? ''] ?? 'Handled'} on ${dayInWords(w.last_day)}. ${w.last_message ?? ''}</span>` : html``}</div></div>
         <form class="manage-row__actions schedule-form" method="post" action="/settings/schedule">${hiddenCsrf(session)}<input type="hidden" name="workspace" value="${w.workspace_id}">
         <label class="choice choice--plain" for="enabled-${w.workspace_id}"><input type="checkbox" id="enabled-${w.workspace_id}" name="enabled" value="1" ${w.enabled ? html`checked` : html``}>
-          <span class="choice__title">Build every day</span></label>
+          <span class="choice__title">Build a new edition every day</span></label>
         <div class="field"><label for="time-${w.workspace_id}">Time (${w.timezone})</label>
         <input type="time" id="time-${w.workspace_id}" name="time" required value="${w.local_time || DEFAULT_TIME}" ${invalid(`time-${w.workspace_id}`, errors)}>${fieldError(`time-${w.workspace_id}`, errors)}</div>
         <button class="btn btn--text btn--sm" aria-label="Save schedule for ${w.name}">Save</button></form>

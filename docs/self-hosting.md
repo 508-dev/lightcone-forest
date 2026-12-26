@@ -420,7 +420,7 @@ through the outbound mail provider, which is a sub-processor listed in the priva
 
 ## Deleting and exporting an account
 
-A reader can delete their own account under **Settings → Delete account** (`/account` links to it).
+A reader can delete their own account under **Account → Delete account** (`/account` links to it).
 They confirm with their password and a CSRF token, and every session is signed out when it finishes.
 The last instance admin cannot delete their account because the instance would have no admin; make
 another account the instance admin first with
@@ -448,7 +448,7 @@ docker compose exec core lf-entrypoint lf account delete reader@example.org
 docker compose exec core lf-entrypoint lf account delete reader@example.org --yes
 ```
 
-A reader can download everything as a zip from **Settings → Export your data**
+A reader can download everything as a zip from **Account → Export your data**
 (`/settings/export`). It is generated while streaming and no copy is kept on the server. The
 operator can export or import the same archive:
 

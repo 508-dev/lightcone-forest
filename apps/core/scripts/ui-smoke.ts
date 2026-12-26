@@ -166,9 +166,9 @@ try {
       await b.click('form[action="/settings/edition"] button:not([name])');
       await until(()=>b.evaluate('!!document.querySelector(".notice--ok")'));
       assert.equal(await b.evaluate('window.smokeDocument'),2);
-      await b.navigate(base+'/sources/devices');await b.evaluate('window.smokeDocument=3');
+      await b.navigate(base+'/account/devices');await b.evaluate('window.smokeDocument=3');
       await b.evaluate(`(()=>{document.querySelector('#name').value='Smoke device';return true})()`);
-      await b.click('form[action="/sources/devices"] button');
+      await b.click('form[action="/account/devices"] button');
       await until(()=>b.evaluate('!!document.querySelector("#device-token")'));
       assert.equal(await b.evaluate('window.smokeDocument'),3);
       await b.click('a[data-confirm]');await until(()=>b.evaluate('!!document.querySelector("dialog[open]")'));
