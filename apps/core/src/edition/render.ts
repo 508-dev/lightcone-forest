@@ -104,7 +104,9 @@ export interface LeftOutTally { lowered: number; notReady: number; grouped: numb
  * below (story articles, sections with ids); one without it is older plain markup, which the web
  * reader still shows, styled by the same stylesheet.
  */
-export const EDITION_MARKUP = '<!--lf:edition:2-->';
+export const EDITION_MARKUP = '<!--lf:edition:3-->';
+/** The marker carried by editions stored before the phone iteration (h2n). */
+export const LEGACY_EDITION_MARKUP = '<!--lf:edition:2-->';
 /**
  * Web-only slots. Feed readers see HTML comments as nothing; the web reader replaces each one with
  * the story's "Why is this here?" (from the edition's trace), a link to the index entry, or the
@@ -120,6 +122,44 @@ export const HOW_MARKER = '<!--lf:how-->';
 
 const dirAuto = ' dir="auto"';
 const SEP = '<span class="sep"> · </span>';
+
+const CONTENTS_LINK = '<p class="contents-link"><a href="#inside-h">Contents</a></p>';
+
+/** About three lines at the phone body size: split at a sentence or clause boundary, never mid-word. */
+export const OPENING_FOLD_CHARS = 120;
+export interface OpeningFold { preview: string; full: string }
+
+/**
+ * Where to cut a long opening summary for the phone preview. The preview and the full sentence end
+ * at the same text, so the full summary stays intact in the stored edition; only the browser shows
+ * one or the other.
+ */
+export function splitOpeningSummary(summary: string): OpeningFold | null {
+  if (summary.length <= OPENING_FOLD_CHARS) return null;
+  let cut = 0;
+  const consider = (end: number) => { if (end <= OPENING_FOLD_CHARS && end > cut) cut = end; };
+  for (const match of summary.matchAll(/[.!?](?=\s|$)/g)) consider((match.index ?? 0) + 1);
+  for (const match of summary.matchAll(/[,;:](?=\s|$)|[—–](?=\s)/g)) consider(match.index ?? 0);
+  if (!cut) {
+    for (let i = Math.min(OPENING_FOLD_CHARS, summary.length - 1); i > 0; i--) {
+      if (/\s/.test(summary[i]!)) { cut = i; break; }
+    }
+  }
+  if (cut <= 0 || cut >= summary.length) return null;
+  const preview = summary.slice(0, cut);
+  if (!preview.trim() || !summary.slice(cut).trim()) return null;
+  return { preview, full: summary };
+}
+
+export interface LeadFoldSummary { label: string; count: number }
+
+/** What a lead's phone disclosure holds: its reactions and any quotes folded out of Discussion. */
+export function leadFoldSummary(extraQuotes: number, reactionQuotes: number, networks: number): LeadFoldSummary {
+  if (extraQuotes > 0) {
+    return { label: extraQuotes === 1 ? 'Reactions and a quote' : `Reactions and ${extraQuotes} quotes`, count: extraQuotes + reactionQuotes };
+  }
+  return { label: 'Reactions', count: reactionQuotes > 0 ? reactionQuotes : Math.max(1, networks) };
+}
 
 function renderArticle(lead: LeadStory, style: 'editorial' | 'bullets'): string {
   if (style === 'bullets' && lead.keyPoints.length > 0) {
@@ -238,12 +278,27 @@ export function renderLead(lead: LeadStory, style: 'editorial' | 'bullets', show
   out.push('</div>');
 
   const main: string[] = [renderArticle(lead, style)];
+  const hasReactions = variant !== 'short' && !!lead.reactions?.length;
+  let discussionRest = '';
   if (variant !== 'short' && hasDiscussion(lead)) {
     const quotes = lead.quotes.map(q => discussionQuote(lead, q));
-    main.push(`<section class="discussion"><h4>Discussion</h4>${lead.narrative ? `<p${dirAuto}>${escapeHtml(lead.narrative)}</p>` : ''}${foldedRest(quotes, 'quote')}</section>`);
+    if (hasReactions) {
+      // On a phone the first quote stays in Discussion with the narrative; the rest of the quotes
+      // move into the lead's one disclosure with the reactions rail. From 56em both sit as before.
+      const rest = quotes.slice(1);
+      if (rest.length) discussionRest = `<details class="more discussion-rest"><summary>${rest.length === 1 ? 'One more quote' : `${rest.length} more quotes`}</summary>${rest.join('')}</details>`;
+      main.push(`<section class="discussion"><h4>Discussion</h4>${lead.narrative ? `<p${dirAuto}>${escapeHtml(lead.narrative)}</p>` : ''}${quotes[0] ?? ''}</section>`);
+    } else {
+      main.push(`<section class="discussion"><h4>Discussion</h4>${lead.narrative ? `<p${dirAuto}>${escapeHtml(lead.narrative)}</p>` : ''}${foldedRest(quotes, 'quote')}</section>`);
+    }
   }
   out.push(`<div class="story__main">${main.join('')}</div>`);
-  if (variant !== 'short' && lead.reactions?.length) out.push(renderReactions(lead.reactions, 'story__rail'));
+  if (hasReactions) {
+    const extraQuotes = discussionRest ? lead.quotes.length - 1 : 0;
+    const reactionQuotes = lead.reactions!.reduce((n, r) => n + r.quotes.length, 0);
+    const label = leadFoldSummary(extraQuotes, reactionQuotes, lead.reactions!.length);
+    out.push(`<details class="lead-more"><summary>${escapeHtml(label.label)} <span class="count">(${label.count})</span></summary>${discussionRest}${renderReactions(lead.reactions!, 'story__rail')}</details>`);
+  }
 
   const foot = [votes([['Like', lead.likeHref], ['Less like this', lead.lessHref, 'less']], lead.title)];
   if (showThemeLinks && lead.isHn !== false) foot.push(tuneThemes(lead));
@@ -288,7 +343,7 @@ export function renderTopics(topics: RenderTopic[]): string {
     if (posts.length) out.push(`<ul class="posts">${posts[0]}</ul>${posts.length > 1 ? `<details class="more"><summary>${posts.length === 2 ? 'One more post' : `${posts.length - 1} more posts`}</summary><ul class="posts">${posts.slice(1).join('')}</ul></details>` : ''}`);
     out.push(`<footer class="story__foot">${votes([['Like', t.likeHref], ['Less like this', t.lessHref, 'less'], ...(t.muteHref ? [['Mute this topic', t.muteHref, 'mute'] as Vote] : [])], t.title)}</footer></article>`);
   }
-  out.push('</div></section>');
+  out.push(`</div>${CONTENTS_LINK}</section>`);
   return out.join('\n');
 }
 
@@ -308,11 +363,18 @@ export function renderBrief(brief: BriefStory): string {
 
 /** Counts only generated, escaped HTML; never used to sanitize source HTML. */
 export function renderedWords(html: string): number {
-  // The contents box, the colophon (the tally, the models), the empty-edition note and the labels of folded
-  // briefs ("3 more stories in Science") are furniture, not reading: they don't count against the word budget
-  // or the reading time. (The folded briefs themselves do.)
+  // The contents box, the colophon (the tally, the models), the empty-edition note, back-to-contents links,
+  // the phone preview of the opening (the full summary inside stays), and the labels of folded briefs
+  // ("3 more stories in Science") and lead extras are furniture, not reading: they don't count against the
+  // word budget or the reading time. (The folded briefs and summaries themselves do.)
   return countWords(html.replace(/<nav class="inside"[\s\S]*?<\/nav>/g, ' ').replace(/<section class="colophon"[\s\S]*?<\/section>/g, ' ')
-    .replace(/<div class="edition__empty">[\s\S]*?<\/div>/g, ' ').replace(/<details class="more-briefs"><summary>[\s\S]*?<\/summary>/g, ' ').replace(/<[^>]*>/g, ' '));
+    .replace(/<div class="edition__empty">[\s\S]*?<\/div>/g, ' ').replace(/<p class="contents-link">[\s\S]*?<\/p>/g, ' ')
+    .replace(/<p class="opening__text opening__text--peek"[^>]*>[\s\S]*?<\/p>/g, ' ')
+    .replace(/<details class="more-briefs"><summary>[\s\S]*?<\/summary>/g, ' ').replace(/<details class="lead-more"><summary>[\s\S]*?<\/summary>/g, ' ')
+    // The old "and N more" (and "· left out here") counted a fixed few words; keep the budget and reading
+    // time unchanged while the reader-facing label says "N left out of Science".
+    .replace(/<p class="more-line[^"]*">[\s\S]*?<\/p>/g, (line) => line.includes('more-line--hn') && line.includes('more-line--left') ? ' and 1 more · left out here ' : ' and 1 more ')
+    .replace(/<[^>]*>/g, ' '));
 }
 
 const slug = (name: string) => name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'section';
@@ -329,7 +391,7 @@ function renderLeads(leads: LeadStory[], input: EditionRenderInput): string {
     out.push(renderLead(lead, input.style, input.showThemeLinks, i === 0 ? 'splash' : 'full'));
   });
   flush();
-  out.push('</section>');
+  out.push(`${CONTENTS_LINK}</section>`);
   return out.join('\n');
 }
 
@@ -350,14 +412,16 @@ function renderBriefs(groups: BriefGroup[], input: EditionRenderInput, headed: b
   const day = encodeURIComponent(input.day);
   const leftOut = input.leftOut?.href ?? '';
   for (const g of groups) {
-    const more = g.omittedCount ? `<p class="more-line">${g.isHn
-      ? `${linked(`and ${g.omittedCount} more`, `https://news.ycombinator.com/front?day=${day}`)}${leftOut ? ` · ${linked('left out here', leftOut)}` : ''}`
-      : leftOut ? linked(`and ${g.omittedCount} more`, leftOut) : `and ${g.omittedCount} more`}</p>` : '';
+    const leftLabel = `${g.omittedCount} left out of ${g.name}`;
+    const leftTarget = safeHref(leftOut, '');
+    const moreClass = `more-line${g.isHn ? ' more-line--hn' : ''}${leftTarget ? ' more-line--left' : ''}`;
+    const more = g.omittedCount ? `<p class="${moreClass}">${leftTarget ? linked(leftLabel, leftTarget)
+      : g.isHn ? linked(leftLabel, `https://news.ycombinator.com/front?day=${day}`) : escapeHtml(leftLabel)}</p>` : '';
     const shown = g.briefs.length > BRIEFS_FOLDED_ABOVE ? g.briefs.slice(0, BRIEFS_SHOWN) : g.briefs;
     const folded = g.briefs.slice(shown.length);
     out.push(`<section class="brief-section" id="${g.id}" aria-labelledby="h-${g.id}"><h3 id="h-${g.id}"><span dir="auto">${escapeHtml(g.name)}</span> <span class="label">${plural(g.briefs.length, 'story', 'stories')}</span></h3>` +
       `${shown.length ? `<ul class="briefs">${shown.map(renderBrief).join('')}</ul>` : ''}` +
-      `${folded.length ? `<details class="more-briefs"><summary><span>${folded.length} more ${folded.length === 1 ? 'story' : 'stories'} in <span dir="auto">${escapeHtml(g.name)}</span></span></summary><ul class="briefs">${folded.map(renderBrief).join('')}</ul></details>` : ''}${more}</section>`);
+      `${folded.length ? `<details class="more-briefs"><summary><span>${folded.length} more ${folded.length === 1 ? 'story' : 'stories'} in <span dir="auto">${escapeHtml(g.name)}</span></span></summary><ul class="briefs">${folded.map(renderBrief).join('')}</ul></details>` : ''}${more}${CONTENTS_LINK}</section>`);
   }
   out.push('</section>');
   return out.join('\n');
@@ -423,8 +487,14 @@ export function renderEdition(input: EditionRenderInput): string {
   const summary = input.social?.summary;
   const hasAnything = input.leads.length || groups.length || topics;
   // The opening is named by "At a glance" when there is one; without a summary it is only the contents box.
-  if (summary) out.push(`<section class="opening" aria-labelledby="open-h"><div><h2 id="open-h" class="label">At a glance</h2><p class="opening__text"${dirAuto}>${escapeHtml(summary)}</p></div>` +
-    `${hasAnything ? renderContents(input, groups, topics) : ''}</section>`);
+  if (summary) {
+    const fold = splitOpeningSummary(summary);
+    const openingText = fold
+      ? `<p class="opening__text opening__text--peek"${dirAuto}>${escapeHtml(fold.preview)}</p><details class="opening__full"><summary>Read the full summary</summary><p class="opening__text"${dirAuto}>${escapeHtml(fold.full)}</p></details>`
+      : `<p class="opening__text"${dirAuto}>${escapeHtml(summary)}</p>`;
+    out.push(`<section class="opening" aria-labelledby="open-h"><div><h2 id="open-h" class="label">At a glance</h2>${openingText}</div>` +
+      `${hasAnything ? renderContents(input, groups, topics) : ''}</section>`);
+  }
   else if (hasAnything) out.push(`<div class="opening">${renderContents(input, groups, topics)}</div>`);
   if (!hasAnything) out.push(`<div class="edition__empty"><p>No stories made this edition. Nothing was ready to show.</p>${TODAY_MARKER}</div>`);
 

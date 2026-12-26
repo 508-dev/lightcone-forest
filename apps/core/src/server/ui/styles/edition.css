@@ -53,6 +53,7 @@
 /* ── Opening summary and the "In this edition" box ────────────────────── */
 .opening { display: grid; gap: var(--s-5) var(--s-6); padding-block: var(--s-5) var(--s-5); }
 .opening:empty { display: none; }
+@media (max-width: 40em) { .opening { gap: var(--s-3) var(--s-6); padding-block: var(--s-3) var(--s-4); } }
 @media (min-width: 56em) {
   .opening { grid-template-columns: minmax(0, 1fr) 17rem; padding-block: var(--s-6); }
   .opening:not(:has(.opening__text)) { grid-template-columns: minmax(0, 24rem); justify-content: center; }
@@ -61,6 +62,20 @@
 }
 .opening__text { font-size: 1.3125rem; line-height: 1.55; color: var(--ink); max-inline-size: 42rem; }
 .opening > div > .label { display: block; margin-block-end: var(--s-2); }
+/* On a phone the opening previews about three lines; the full summary sits one tap away in a native disclosure. */
+.opening__text--peek:has(+ .opening__full[open]) { display: none; }
+.opening__full { margin-block-start: var(--s-1); }
+.opening__full > summary { display: inline-flex; align-items: center; min-block-size: var(--target); font-size: var(--fs-meta); font-weight: 500; color: var(--ink-2); }
+.opening__full > summary:hover { color: var(--accent); }
+.opening__full > .opening__text { margin-block-start: var(--s-3); }
+@media (min-width: 56em) {
+  @supports selector(::details-content) {
+    .opening__full { margin-block-start: var(--s-3); }
+    .opening__text--peek { display: none; }
+    .opening__full > summary { display: none; }
+    .opening__full::details-content { content-visibility: visible; }
+  }
+}
 .inside h2 { margin-block-end: var(--s-2); }
 nav.inside ul { display: grid; gap: 0; list-style: none; padding: 0; }
 /* One column on a phone, two from 36em to 56em (the box sits beside the summary from 56em on). Specificity matches the rule above. */
@@ -121,6 +136,37 @@ nav.inside ul ul { display: flex; list-style: none; flex-wrap: wrap; gap: 0 var(
 .rquote footer { font-size: var(--fs-meta); color: var(--muted); overflow-wrap: anywhere; }
 .rquote footer a { color: var(--link); }
 
+/* The lead's phone disclosure: Reactions and any quotes beyond the first in Discussion. From 56em the
+ * disclosure is laid out as the ordinary rail and discussion quote fold, exactly as before. */
+.lead-more { margin-block-start: var(--s-5); }
+.lead-more > summary { display: inline-flex; align-items: center; min-block-size: var(--target-min); font-size: var(--fs-meta); font-weight: 500; color: var(--ink-2); }
+.lead-more > summary:hover { color: var(--accent); }
+.lead-more > summary .count { color: var(--muted); margin-inline-start: 0.35em; }
+@media (max-width: 40em), (pointer: coarse) { .lead-more > summary { min-block-size: var(--target); } }
+.lead-more[open] > summary { margin-block-end: var(--s-2); }
+.lead-more > .discussion-rest { margin-block-start: 0; }
+.lead-more > .story__rail { margin-block-start: var(--s-5); }
+@supports selector(::details-content) {
+  @media (max-width: 55.99em) {
+    .lead-more .more > summary { display: none; }
+    .lead-more .more::details-content { content-visibility: visible; }
+  }
+}
+@media (min-width: 56em) {
+  .lead > .story__main { grid-column: 1; grid-row: 2; }
+  .lead > .story__foot { grid-row: 4; }
+  @supports selector(::details-content) {
+    .lead > .lead-more { display: contents; }
+    .lead > .lead-more > summary { display: none; }
+    .lead > .lead-more::details-content { display: contents; content-visibility: visible; }
+    .lead > .lead-more > .discussion-rest { grid-column: 1; grid-row: 3; margin-block-start: var(--s-1); }
+    .lead > .lead-more > .story__rail { grid-column: 2; grid-row: 2 / span 2; margin-block-start: var(--s-4); border-inline-start: 1px solid var(--hairline); padding-inline-start: var(--s-5); }
+  }
+  @supports not selector(::details-content) {
+    .lead > .lead-more { grid-column: 1 / -1; }
+  }
+}
+
 /* Folded extras: the first quote shows; the others are one line away. */
 .more { margin-block-start: var(--s-1); }
 .more > summary { display: inline-flex; align-items: center; min-block-size: var(--target-min); font-size: var(--fs-meta); font-weight: 500; color: var(--ink-2); }
@@ -155,11 +201,11 @@ nav.inside ul ul { display: flex; list-style: none; flex-wrap: wrap; gap: 0 var(
 .story__foot > * { margin-block: 0; }
 .story__foot > .votes { margin-inline-start: calc(var(--s-3) * -1); }
 .story__foot .votes .vote { min-block-size: var(--target-min); }
-@media (max-width: 40em), (pointer: coarse) { .story__foot .vote, .story__foot summary { min-block-size: var(--target); } }
 .story__foot > details { display: block; }
 .story__foot summary { display: inline-flex; align-items: center; min-block-size: var(--target-min); font-size: var(--fs-meta); color: var(--ink-2); font-weight: 500; }
 .story__foot summary:hover { color: var(--accent); }
 .story__foot summary .count { color: var(--muted); margin-inline-start: 0.35em; }
+@media (max-width: 40em), (pointer: coarse) { .story__foot .votes .vote, .story__foot > details > summary { min-block-size: var(--target); } }
 .tune ul { max-inline-size: 34rem; }
 .tune .pair { margin-inline-end: calc(var(--s-3) * -1); }
 .tune .sep { display: none; }
@@ -258,7 +304,7 @@ pre.raw { margin: var(--s-2) 0 0; padding: var(--s-3); background: var(--paper);
   text-decoration: none; border-radius: var(--radius); border: 1px solid transparent; white-space: nowrap;
 }
 .why-link:hover { background: var(--paper-2); border-color: var(--control-border); text-decoration: none; }
-@media (max-width: 40em), (pointer: coarse) { .brief__acts .vote, .why-link { min-block-size: 2.5rem; } }
+@media (max-width: 40em), (pointer: coarse) { .brief__acts .vote, .why-link { min-block-size: var(--target); } }
 /* The tail of a long section folds behind one line. */
 .more-briefs { margin-block-start: var(--s-1); }
 .more-briefs > summary { display: flex; align-items: center; min-block-size: var(--target); font-size: var(--fs-meta); font-weight: 600; color: var(--ink-2); border-block-end: 1px solid var(--hairline); }
@@ -274,6 +320,13 @@ pre.raw { margin: var(--s-2) 0 0; padding: var(--s-3); background: var(--paper);
 }
 .more-line { margin-block-start: var(--s-3); color: var(--muted); font-size: var(--fs-meta); }
 .more-line a { color: var(--ink-2); display: inline-flex; align-items: center; min-block-size: var(--target-min); }
+@media (max-width: 40em), (pointer: coarse) { .more-line a { min-block-size: var(--target); } }
+/* A quiet way back to "In this edition" from deep in a phone edition; no bar, just a small link. */
+.contents-link { margin-block-start: var(--s-3); }
+.contents-link a { display: inline-flex; align-items: center; min-block-size: var(--target-min); font-size: var(--fs-meta); color: var(--muted); text-decoration: none; }
+.contents-link a:hover { color: var(--accent); text-decoration: underline; }
+@media (max-width: 40em), (pointer: coarse) { .contents-link a { min-block-size: var(--target); } }
+@media (min-width: 56em) { .contents-link { display: none; } }
 
 /* ── Colophon: how this edition was made ──────────────────────────────── */
 .colophon { margin-block-start: var(--s-7); border-block-start: 4px double var(--rule); padding-block: var(--s-6) 0; display: grid; gap: var(--s-6); }
