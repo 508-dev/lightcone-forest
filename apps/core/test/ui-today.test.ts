@@ -14,6 +14,7 @@ import { setSetting } from '../src/edition/settings.ts';
 import { formatClock, formatDayLong, formatDayWeekdayDate, formatEditorialTime } from '../src/server/ui/time.ts';
 import { flowActions, flowComplete, flowHeader, flowProgress, stepIndex } from '../src/server/ui/onboarding-components.ts';
 import { firstRunSteps } from '../src/server/ui/first-run-steps.ts';
+import { editionMeta } from '../src/server/ui/today.ts';
 
 let t: TestDb;
 let models: Awaited<ReturnType<typeof fakeModels>>;
@@ -411,6 +412,8 @@ test('self-hosted first-run guided flow: steps, skip/continue, completion notice
   const scheduleStep = await admin.browser.get('/start/schedule');
   assert.match(parse(scheduleStep).words, /Step 4 of 5/);
   assert.match(scheduleStep, /Skip for now/);
+  assert.match(scheduleStep, /Build a new edition every day/);
+  assert.doesNotMatch(parse(scheduleStep).words, /every morning/i);
   const savedSchedule = await admin.browser.post('/start/schedule', { enabled: '1', time: '06:45' }, admin.csrf);
   assert.equal(savedSchedule.status, 303);
   assert.equal(savedSchedule.headers.get('location'), '/start/first-edition');
@@ -670,6 +673,32 @@ test('when the runner did not start, admins see operator copy while non-admins s
     assert.match(readerFlash, /Editions can’t be made right now\. Ask whoever runs this instance\./);
     assert.doesNotMatch(readerFlash, /LF_JOBS|pnpm core|pnpm lf/);
   }
+});
+
+test('edition teaser fallback: first titled lead, then brief, then a summary cut only at a sentence end, then nothing', () => {
+  const meta = (trace: unknown, html?: string) => editionMeta({ trace, html });
+  // First lead with a non-blank title, skipping a blank first lead (N3).
+  assert.equal(meta({ stories: [
+    { decision: 'lead', title: '   ' },
+    { decision: 'lead', title: 'Second lead headline' },
+    { decision: 'brief', title: 'A brief' },
+  ] }).teaser, 'Second lead headline');
+  // Briefs-only edition falls back to the first brief headline.
+  assert.equal(meta({ stories: [
+    { decision: 'brief', title: '  ' },
+    { decision: 'brief', title: 'Brief headline one' },
+    { decision: 'brief', title: 'Brief headline two' },
+  ] }).teaser, 'Brief headline one');
+  // Opening summary is cut only at a sentence end, never mid-clause.
+  assert.equal(meta({ stories: [], social: { summaryCheck: { text: 'First complete sentence. Second sentence follows.' } } }).teaser,
+    'First complete sentence.');
+  assert.equal(meta({ stories: [], social: { summaryCheck: { text: 'No sentence end here, only a clause' } } }).teaser, null);
+  // No stories and no summary: no teaser.
+  assert.equal(meta({ stories: [] }).teaser, null);
+  // N6: trace stories [] does not hide stories the stored HTML still reports.
+  assert.equal(meta({ stories: [] }, '<p class="edition__stats">2 stories · about 3 minutes</p>').storyCount, 2);
+  // N5/N6: legacy stats HTML and single-story wording are read too.
+  assert.equal(meta({ stories: [] }, '<p>2 stories · about 2 minutes</p>').minutes, 2);
 });
 
 test('editorial date/time helper and onboarding-components accessibility markup (B3, M14, M15, N10)', () => {

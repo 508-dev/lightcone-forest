@@ -155,7 +155,7 @@ export function leftOutRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const entryRow = (e: Entry, heading: boolean) => {
       const kind = KIND[e.kind];
       const title = safeUrl(e) ? html`<a href="${safeUrl(e)}" rel="noopener noreferrer" dir="auto">${e.title}</a>` : html`<span dir="auto">${e.title}</span>`;
-      const titled = html`${title}${e.source ? html` <span class="out__src-wrap">· <span class="out__src">${e.source}</span></span>` : html``}`;
+      const titled = html`${title}${e.source ? html` <span class="out__src-wrap"><span class="out__sep" aria-hidden="true">· </span><span class="out__src">${e.source}</span></span>` : html``}`;
       return html`<li class="out out--${e.kind.replace('_', '-')}" id="left-${e.itemId}">
         <div class="out__tag"><span class="tag tag--${kind.tone}">${kind.tag}</span>${(heading ? e.place : e.placeShort) ? html`<span class="out__rank">${heading ? e.place : e.placeShort}</span>` : html``}</div>
         <div class="out__body">${heading ? html`<h3 class="out__title">${titled}</h3>` : html`<p class="out__title">${titled}</p>`}${e.gist && e.gist !== e.title ? html`<p class="out__sum" dir="auto">${e.gist}</p>` : html``}

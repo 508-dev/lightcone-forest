@@ -16,6 +16,7 @@
 .today-hero > h2 { font-size: clamp(1.5rem, 1.2rem + 1.4vw, 2.25rem); line-height: 1.12; font-weight: 700; letter-spacing: -0.015em; }
 .today-hero__meta, .today-hero__dateline { color: var(--muted); font-size: var(--fs-meta); line-height: var(--lh-meta); font-variant-numeric: lining-nums tabular-nums; }
 .today-hero__teaser { font-size: var(--fs-body); color: var(--ink-2); max-inline-size: var(--measure); line-height: var(--lh-body); }
+.today-hero--ready .today-hero__teaser, .today-hero--partial .today-hero__teaser, .today-hero--stale .today-hero__teaser { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .today-hero__safe { font-size: var(--fs-small); color: var(--ink-2); max-inline-size: var(--measure); line-height: var(--lh-body); }
 .today-hero__next, .today-hero__warning { padding: var(--s-2) var(--s-3); border-radius: var(--radius); font-size: var(--fs-small); line-height: var(--lh-meta); max-inline-size: 40rem; }
 .today-hero__next { background: var(--paper-2); border-inline-start: 3px solid var(--rule); color: var(--ink); }
@@ -24,7 +25,6 @@
 
 @media (max-width: 40em) {
   .today-hero { padding: var(--s-4); }
-  .today-hero--ready .today-hero__teaser, .today-hero--partial .today-hero__teaser, .today-hero--stale .today-hero__teaser { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 }
 @media (max-width: 30em) {
   .today-hero > .actions, .flow-actions { flex-direction: column; align-items: stretch; }

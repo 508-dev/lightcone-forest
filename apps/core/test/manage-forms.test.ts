@@ -95,6 +95,28 @@ test('a saved confirmation is announced through the live region, and several err
   assert.equal(errors.querySelector('#edition\\.word_budget-error') !== null || errors.querySelector('[aria-invalid="true"]') !== null, true);
 });
 
+test('schedule wording uses the configured time at 18:30, never says morning, and the first-run label is time-free', async () => {
+  await sql`insert into instance_setting(key,value) values ('feature.reader_schedules','true'::jsonb)
+    on conflict (key) do update set value=excluded.value`.execute(t.systemDb);
+  const reader = await signedIn(t, 'Manage schedule wording', { jobsEnabled: true });
+  const saved = await reader.browser.post('/settings/delivery/schedule', { enabled: '1', time: '18:30' }, reader.csrf);
+  assert.equal(saved.status, 303);
+  const delivery = new JSDOM(await reader.browser.get('/settings/delivery')).window.document;
+  const deliveryText = (delivery.body.textContent ?? '').replace(/\s+/g, ' ');
+  assert.match(deliveryText, /Build a new edition every day at 18:30 in your workspace’s time zone\./);
+  assert.match(delivery.querySelector('label[for="enabled"] .choice__title')?.textContent ?? '', /Use the daily schedule/);
+  assert.doesNotMatch(deliveryText, /every morning|morning at/i);
+  const firstRun = new JSDOM(await reader.browser.get('/start/schedule')).window.document;
+  assert.equal((firstRun.querySelector('#start-time') as HTMLInputElement | null)?.value, '18:30');
+  assert.equal(firstRun.querySelector('label[for="start-enabled"] .choice__title')?.textContent, 'Build a new edition every day');
+  assert.doesNotMatch((firstRun.body.textContent ?? '').replace(/\s+/g, ' '), /every morning|morning at/i);
+  await sql`update app_user set is_admin=true where id=${reader.userId}`.execute(t.systemDb);
+  const adminSchedule = new JSDOM(await reader.browser.get('/settings/schedule')).window.document;
+  assert.ok([...adminSchedule.querySelectorAll<HTMLInputElement>('input[name="time"]')].some(input => input.value === '18:30'), 'the schedule page shows the configured 18:30 time');
+  assert.doesNotMatch((adminSchedule.body.textContent ?? '').replace(/\s+/g, ' '), /every morning|morning at/i);
+  await sql`update app_user set is_admin=false where id=${reader.userId}`.execute(t.systemDb);
+});
+
 test('the Account page Sign out form carries its own CSRF token', async () => {
   const reader = await signedIn(t, 'Manage sign out csrf', { jobsEnabled: false });
   const account = new JSDOM(await reader.browser.get('/account')).window.document;

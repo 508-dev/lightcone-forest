@@ -576,7 +576,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           steps,
           currentIndex: idx,
           navLabel: 'Onboarding progress',
-          lede: 'Your time zone sets which day’s stories belong in each edition and when your morning schedule runs.',
+          lede: 'Your time zone sets which day’s stories belong in each edition and when your daily schedule runs.',
         })}
         <form class="stack" method="post" action="/start/timezone">
           ${hiddenCsrf(session)}
@@ -586,7 +586,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
               ${join(zones.map(z => html`<option value="${z}"${z === selected ? html` selected` : html``}>${z}</option>`))}
             </select>
             ${fieldError('timezone', flash.errors)}
-            <p class="hint" id="timezone-hint">Your time zone sets each edition’s day${data.canSchedule ? ` and schedules your morning edition for ${DEFAULT_TIME} local time (adjustable anytime under Settings → Delivery)` : ''}. We use your browser’s time zone if we can. Otherwise pick one.</p>
+            <p class="hint" id="timezone-hint">Your time zone sets each edition’s day${data.canSchedule ? ` and schedules your daily edition for ${DEFAULT_TIME} local time (adjustable anytime under Settings → Delivery)` : ''}. We use your browser’s time zone if we can. Otherwise pick one.</p>
           </div>
           ${flowActions({
             primaryLabel: 'Save and continue',
@@ -821,7 +821,6 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       hasEdition: data.hasEdition,
     });
     const idx = stepIndex(steps, 'schedule');
-    const scheduleTime = data.schedule?.local_time ?? DEFAULT_TIME;
     return c.html(page('Set your schedule', html`
       <div class="flow">
         ${unverifiedNotice(session)}
@@ -831,14 +830,14 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           totalSteps: steps.length,
           steps,
           currentIndex: idx,
-          lede: 'One edition a day, built overnight and waiting in the morning. You can also leave the schedule off and make editions by hand whenever you like.',
+          lede: 'One edition a day, built at the time below. You can also leave the schedule off and make editions by hand whenever you like.',
         })}
         ${editable
           ? html`<form class="stack" method="post" action="/start/schedule">
               ${hiddenCsrf(session)}
               <label class="choice" for="start-enabled">
                 <input id="start-enabled" name="enabled" type="checkbox" value="1"${data.schedule?.enabled ? html` checked` : html``}>
-                <span class="choice__title">Build a new edition every morning at ${scheduleTime}</span>
+                <span class="choice__title">Build a new edition every day</span>
                 <span class="choice__body">Runs automatically in your workspace’s time zone (${data.zone}).</span>
               </label>
               <div class="field">

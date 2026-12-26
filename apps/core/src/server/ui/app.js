@@ -247,7 +247,7 @@ if (current && current.closest('.nav').scrollWidth > current.closest('.nav').cli
   nav.scrollLeft = current.offsetLeft - (nav.clientWidth - current.offsetWidth) / 2;
 }
 
-// A link to a story or to a "Why?" entry may land inside a closed disclosure ("5 more in Science"). A browser does not
+// A link to a story or to a "Why is this here?" entry may land inside a closed disclosure ("5 more in Science"). A browser does not
 // scroll to what is hidden, so open the entry and its parents, then scroll to it.
 function openTargetEntry() {
   let id = '';
@@ -262,7 +262,7 @@ function openTargetEntry() {
 }
 addEventListener('hashchange', openTargetEntry);
 openTargetEntry();
-// "Why?" on an in-brief story: open its entry in place. Without scripts the link reloads the page with that entry open (?why=).
+// "Why is this here?" on an in-brief story: open its entry in place. Without scripts the link reloads the page with that entry open (?why=).
 document.addEventListener('click', event => {
   const link = event.target instanceof Element ? event.target.closest('a.why-link') : null;
   if (!(link instanceof HTMLAnchorElement) || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;

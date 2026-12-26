@@ -117,7 +117,7 @@ test('a story shows two controls; theme votes sit behind "Tune themes (n)"; name
   assert.doesNotMatch(renderLead(lead(1), 'editorial', false), /Tune themes/);
 });
 
-test('in brief: a headline, one line, and the controls on the meta line; long sections fold their tail; each has a Why? slot', () => {
+test('in brief: a headline, one line, and the controls on the meta line; long sections fold their tail; each has a Why is this here? slot', () => {
   const html = renderEdition(input());
   dom(html, doc => {
     const science = doc.querySelector('section.brief-section#brief-science')!;
@@ -217,7 +217,7 @@ test('the edition page: a masthead with the date in words, "Why is this here?" i
     outside.querySelector('.why__raw')!.remove();
     assert.doesNotMatch(outside.textContent!, /[0-9a-f]{8}-[0-9a-f]{4}|\d\.\d{4,}/);
     assert.match(why.querySelector('pre.raw')!.textContent!, new RegExp(id(900)), 'the trace itself keeps the id');
-    // The "Why?" link of every brief goes to its entry in the index, and the entry exists once.
+    // The "Why is this here?" link of every brief goes to its entry in the index, and the entry exists once.
     const links = [...doc.querySelectorAll('a.why-link')];
     assert.equal(links.length, 7);
     for (const link of links) {
@@ -283,6 +283,36 @@ test('an edition stored by the older renderer still shows: one column, its day h
     assert.match(doc.querySelector('#why details.entry .why__lede')!.textContent!, /^Shown as a lead in Hacker News\./);
     assert.match(doc.querySelector('#why details.entry .group-list')!.textContent!, /coverage 1 source/);
   });
+  dom(await a.browser.get('/editions'), doc => {
+    const row = doc.querySelector('.editions-list > li')!;
+    assert.match(row.textContent!, /1 story/);
+    assert.match(row.textContent!, /about 2 minutes/, 'legacy reading time is extracted from the stored HTML');
+  });
+});
+
+test('build details fall back into an older stored colophon, and stand alone for a legacy edition without one (S4)', async () => {
+  const a = await signedIn(t, 'Edition colophon fallback', { enrich: enrichFor(models.url) });
+  const trace = { ...traceOf, social: { builtAt: '2026-12-18T22:30:00.000Z', counts: { posts: 0 }, clusters: [], topics: [], feeds: [], errors: [], settings: {}, usage: {} } };
+  const oldHtml = renderEdition(input()).replace('<!--lf:how-->', '');
+  const oldRow = await storeEdition(a.workspaceId, '2026-12-17', oldHtml, trace);
+  dom(await a.browser.get(`/editions/${oldRow}`), doc => {
+    const colophon = doc.querySelector('.colophon')!;
+    assert.ok(colophon);
+    const traceEl = colophon.querySelector('details.trace')!;
+    assert.ok(traceEl, 'old stored modern edition gets build details inside its colophon');
+    assert.equal(traceEl.querySelector('summary')!.textContent, 'Build details');
+    assert.match(traceEl.textContent!, /Social signals/);
+    assert.equal(doc.querySelectorAll('details.trace').length, 1);
+  });
+  const legacy = `<h2>Hacker News — 2026-01-07</h2>\n<p>2 stories · about 2 minutes</p>\n<h2><a rel="noopener noreferrer" href="https://old.example.test/b">An old lead</a></h2>\n<p>old.example.test · 1 points</p>\n<p>Old summary.</p>`;
+  const legacyRow = await storeEdition(a.workspaceId, '2026-01-07', legacy, trace);
+  dom(await a.browser.get(`/editions/${legacyRow}`), doc => {
+    assert.equal(doc.querySelector('.colophon'), null);
+    const traceEl = doc.querySelector('details.trace')!;
+    assert.ok(traceEl, 'legacy edition without a colophon keeps a standalone Build details disclosure');
+    assert.equal(traceEl.querySelector('summary')!.textContent, 'Build details');
+    assert.match(traceEl.textContent!, /Social signals/);
+  });
 });
 
 test('feeds carry the date in words, no web-only slots, and stay well formed', async () => {
@@ -326,13 +356,14 @@ test('an imported edition keeps today\'s markup and its slots, and still drops e
   const normal = (s: string) => dom(s, d => d.body.innerHTML);
   // The sanitiser rewrites hrefs and adds rel; everything the renderer emits otherwise survives.
   assert.equal(kept.startsWith('<!--lf:edition:2-->'), true);
-  for (const part of ['article class="story lead story--splash"', 'dir="auto"', 'aside class="story__rail"', 'class="tune"', '<!--lf:why:', '<!--lf:why-link:', '<!--lf:why-index-->', 'href="#brief-science"', 'aria-labelledby="inside-h"'])
+  for (const part of ['article class="story lead story--splash"', 'dir="auto"', 'aside class="story__rail"', 'class="tune"', '<!--lf:why:', '<!--lf:why-link:', '<!--lf:why-index-->', '<!--lf:how-->', 'href="#brief-science"', 'aria-labelledby="inside-h"'])
     assert.ok(kept.includes(part) || normal(html).includes(part), part);
+  assert.ok(kept.includes('<!--lf:how-->'), 'the build-details slot survives import');
   assert.equal(dom(kept, d => d.querySelectorAll('article.story').length), dom(html, d => d.querySelectorAll('article.story').length));
   assert.equal(sanitizeEditionHtml('<div dir="rtl" style="x" onclick="y()" id="main">t</div><!--x--><!--lf:why:not-an-id--><a href="#a b">z</a>'), '<div>t</div><a>z</a>');
 });
 
-test('"Why?" without scripts: ?why= renders that entry and its group open, and nothing else', async () => {
+test('"Why is this here?" without scripts: ?why= renders that entry and its group open, and nothing else', async () => {
   const a = await signedIn(t, 'Edition why open', { enrich: enrichFor(models.url) });
   const row = await storeEdition(a.workspaceId, '2026-12-18', renderEdition(input()), traceOf);
   const body = await a.browser.get(`/editions/${row}?why=${id(4)}`);

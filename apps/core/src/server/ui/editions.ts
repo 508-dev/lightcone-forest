@@ -37,6 +37,7 @@ interface GroupingTrace {settings?:Record<string,number>;widelyCovered?:number;e
   stats?:{items:number;atoms:number;vectors:number;centred:boolean;groups:number;grouped:number;ms:number;pairs:Record<string,number>};
   questions?:Array<{a:string;b:string;titleA?:string;titleB?:string;similarity:number;answer:boolean|null;cached:boolean}>}
 interface EditionRow {id:string;kind:string;period:string;title:string;html:string;updated_at:Date;trace:unknown}
+interface EditionListRow {id:string;kind:string;period:string;title:string;updated_at:Date;trace:unknown;stats:string[]|null}
 const objectOf=(value:unknown):Record<string,unknown>|null=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:null;
 const editionStories=(trace:unknown):StoryTrace[]=>{
   const stories=objectOf(trace)?.stories;
@@ -123,7 +124,7 @@ const LEGACY_DAY=/^\s*<h2>(?:Hacker News — )?\d{4}-\d{2}-\d{2}<\/h2>\s*/;
 /**
  * The stored edition, ready for the page. Stored editions carry absolute feedback links; they are made relative.
  * An edition from the current renderer has web-only slots (HTML comments) that are filled from the trace:
- * each lead's "Why is this here?", the "Why?" link on each brief, and the index entry in the contents.
+ * each lead's "Why is this here?", the "Why is this here?" link on each brief, and the index entry in the contents.
  * One from the older renderer has no slots: it loses its repeated day heading, and every story shown gets an index entry instead.
  */
 export function editionContent(stored:string,feedbackBase:string,stories:WhyStory[],why:WhyContext,sectionOrder:string[]=[],notes?:Html):{html:string;modern:boolean;index:WhyStory[];notesPlaced:boolean} {
@@ -155,10 +156,11 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
   const scoped=<T>(s:Session,fn:Parameters<typeof withUserScope<T>>[3])=>withUserScope(ctx.appDb,s.userId,s.workspaceId,fn);
   app.get('/editions',async c=> {
     const session=c.get('session');
-    const rows=(await scoped(session,db=>sql<EditionRow>`select id,kind,period,title,html,updated_at,trace from edition
-      where workspace_id=${session.workspaceId} order by period desc,updated_at desc`.execute(db))).rows;
+    const rows=(await scoped(session,db=>sql<EditionListRow>`select id,kind,period,title,updated_at,trace,
+      regexp_match(html, '<p(?: class="edition__stats")?>([0-9]+) stor(?:y|ies) · about ([0-9]+) minutes?</p>') as stats
+      from edition where workspace_id=${session.workspaceId} order by period desc,updated_at desc`.execute(db))).rows;
     const listRows = rows.map(row=>{
-      const meta=editionMeta(row);
+      const meta=editionMeta({trace:row.trace,stats:row.stats});
       const title=row.kind==='daily'?dayInWords(row.period):editionName(row.kind,row.period,row.title);
       const noStories=meta.storyCount===0;
       const facts=noStories?html`<span>No stories</span>`:html`${meta.storyCount!==null?html`<span class="num">${plural(meta.storyCount,'story','stories')}</span>`:html``}${meta.minutes!==null?html`<span class="num">about ${plural(meta.minutes,'minute','minutes')}</span>`:html``}`;

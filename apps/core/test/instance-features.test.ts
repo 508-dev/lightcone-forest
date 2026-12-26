@@ -92,7 +92,7 @@ test('new workspace defaults, reader schedule isolation, and model privacy', asy
       }
     }
     finally { dom.window.close(); }
-    for (const key of Object.keys(overrides)) assert.ok(html.includes(`Set by the environment (${key})`));
+    for (const key of Object.keys(overrides)) assert.ok(html.includes(`Set by the environment (${key}). Change it there and restart the core.`));
     await admin.browser.post('/settings/instance', { signup: 'closed', billing: 'off', quotas: 'off', reader_schedules: 'off', packs: 'on', shared_prefetch: 'off', search_indexing: 'off' }, admin.csrf);
     assert.deepEqual((await features(t.systemDb, {})).values, { signup: 'closed', billing: false, quotas: false, reader_schedules: true, packs: true, shared_prefetch: false, search_indexing: false, edition_mail: true });
   } finally {

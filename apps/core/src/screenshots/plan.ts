@@ -29,7 +29,7 @@ export interface DynamicRoutes {
   emptyEditionId: string;
   legacyEditionId: string;
   thinEditionId: string;
-  /** The `?why=…#why-…` href of the first "Why?" link in the latest edition. */
+  /** The `?why=…#why-…` href of the first "Why is this here?" link in the latest edition. */
   whyHref: string;
   feedbackPath: string;
   runningRunProgressPath: string;
@@ -394,7 +394,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     state: 'why-target',
     route: '/editions/:id',
     account: 'reader',
-    label: 'Daily edition — a "Why?" link followed to its index entry',
+    label: 'Daily edition — a "Why is this here?" link followed to its index entry',
     resolvePath: (r) => `/editions/${r.latestEditionId}`,
     expectInView: 'details.entry:target',
     prepareJs: `(() => {
@@ -408,7 +408,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     state: 'why-link',
     route: '/editions/:id',
     account: 'reader',
-    label: 'Daily edition — a "Why?" link without scripts: the entry is rendered open',
+    label: 'Daily edition — a "Why is this here?" link without scripts: the entry is rendered open',
     resolvePath: (r) => `/editions/${r.latestEditionId}${r.whyHref}`,
     expectInView: 'details.entry:target',
     jsOff: true,
