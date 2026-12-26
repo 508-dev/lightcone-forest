@@ -173,7 +173,7 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
         <p class="small muted">These settings apply to every workspace on this server.</p>
         <ul class="rows manage-settings">
           <li><span class="rows__name"><a href="/settings/models">Models</a></span><span class="rows__facts">Model endpoints and usage</span></li>
-          <li><span class="rows__name"><a href="/settings/schedule">Schedule</a></span><span class="rows__facts">Every workspace on this instance</span></li>
+          <li><span class="rows__name"><a href="/settings/schedule">Instance schedule</a></span><span class="rows__facts">Every workspace on this instance</span></li>
           <li><span class="rows__name"><a href="/settings/instance">Instance</a></span><span class="rows__facts">Instance settings and administration</span></li>
           <li><span class="rows__name"><a href="/admin">Operator console</a></span><span class="rows__facts">Accounts, waitlist and operations</span></li>
         </ul>
@@ -199,11 +199,11 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
       </section>
       ${session.billing === true ? html`<section class="section" id="billing" aria-labelledby="billing-heading"><h2 id="billing-heading">Billing</h2>
         <ul class="rows">
-        <li><span class="rows__name"><a href="/settings/billing">Billing</a></span><span class="rows__facts"><span>Manage your workspace subscription and payment details.</span></span></li></ul>
+        <li><span class="rows__name"><a href="/settings/billing">Manage billing</a></span><span class="rows__facts"><span>Manage your workspace subscription and payment details.</span></span></li></ul>
       </section>` : html``}
       <section class="section" id="devices" aria-labelledby="devices-heading"><h2 id="devices-heading">Devices</h2>
         <ul class="rows">
-        <li><span class="rows__name"><a href="/account/devices">Devices</a></span><span class="rows__facts"><span>Pair the browser extension and manage device tokens.</span></span></li></ul>
+        <li><span class="rows__name"><a href="/account/devices">Manage devices</a></span><span class="rows__facts"><span>Pair the browser extension and manage device tokens.</span></span></li></ul>
       </section>
       <section class="section" aria-labelledby="account-data-heading"><h2 id="account-data-heading">Your data</h2>
         <ul class="rows">

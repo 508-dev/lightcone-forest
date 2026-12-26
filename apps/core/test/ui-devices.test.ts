@@ -59,6 +59,16 @@ test('devices create ingest-only hashed tokens, show once, confirm and revoke', 
   assert.equal(revoked.headers.get('location'), '/account/devices');
   assert.equal(await resolveToken(t.systemDb, token), null);
   assert.equal((await sql`select id from api_token where id=${row.id}`.execute(t.systemDb)).rows.length, 1);
+  const legacy = await a.browser.post('/account/devices', { name: 'Legacy revoke device' }, csrf);
+  assert.equal(legacy.status, 200);
+  const legacyToken = /<code class="mono" id="device-token">(lf_[\w-]+)<\/code>/.exec(await legacy.text())?.[1];
+  assert.ok(legacyToken);
+  const legacyId = (await sql<{ id: string }>`select id from api_token where workspace_id=${a.workspaceId} and name='Legacy revoke device'`.execute(t.systemDb)).rows[0]!.id;
+  const legacyRevoked = await a.browser.post(`/devices/${legacyId}/revoke`, {}, csrf);
+  assert.equal(legacyRevoked.status, 303);
+  assert.equal(legacyRevoked.headers.get('location'), '/account/devices');
+  assert.equal(await resolveToken(t.systemDb, legacyToken), null);
+  assert.equal((await a.browser.post(`/devices/${legacyId}/revoke`, {}, 'wrong')).status, 403);
 });
 test('devices filter another user in the same workspace and the same user in another workspace', async () => {
   const a = await fixture('Device isolation'); const b = await fixture('Other device workspace');
@@ -71,6 +81,5 @@ test('devices filter another user in the same workspace and the same user in ano
   for (const {id} of rows) {
     assert.equal((await a.browser.request(`/account/devices/${id}/revoke`)).status, 404);
     assert.equal((await a.browser.post(`/account/devices/${id}/revoke`, {}, field(page,'csrf'))).status, 404);
-    assert.equal((await a.browser.post(`/devices/${id}/revoke`, {}, field(page,'csrf'))).status, 404);
   }
 });

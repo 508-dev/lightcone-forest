@@ -508,6 +508,7 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
     const deliverySignatures = new Map<string, string>();
     for (const target of targets) {
       signal.throwIfAborted();
+      const targetWidths = target.widths ? [...target.widths] : widths;
       const path = target.resolvePath(routes);
       if (!path) {
         throw new Error(`Could not resolve dynamic URL for ${target.page}/${target.state} (${target.route})`);
@@ -530,7 +531,7 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
           body: new URLSearchParams({ ...target.preparePost.values, csrf }) });
         if (posted.status !== 303) throw new Error(`preparePost for ${target.page}/${target.state} returned ${posted.status}`);
       }
-      await ff.setViewport(context, widths[0]!, 900, 1);
+      await ff.setViewport(context, targetWidths[0]!, 900, 1);
       const [pathOnly, fragment] = path.split('#');
       // Always navigate to the document path (not just a fragment) so a different account or flash state reloads;
       // then set the hash so :target and the page's own hash handling still work.
@@ -567,7 +568,7 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
       }
 
       if (jsEnabled && target.expectInView) {
-        await ff.setViewport(context, widths[0]!, 900, 1);
+        await ff.setViewport(context, targetWidths[0]!, 900, 1);
         // Scripts get a moment to open and scroll; the page without scripts is already where it will be.
         await new Promise(resolve => setTimeout(resolve, 300));
         const inView = await ff.value<boolean | string>(context, `(() => { const el = document.querySelector(${JSON.stringify(target.expectInView)});
@@ -591,7 +592,7 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
         }
       }
 
-      for (const width of widths) {
+      for (const width of targetWidths) {
         signal.throwIfAborted();
         const shotStart = performance.now();
         await ff.setViewport(context, width, 900, 1);
@@ -1022,13 +1023,17 @@ async function main(): Promise<void> {
     const finishedAt = new Date();
     const allProblems = dedupeProblems(problems);
     const { blocking: blockingProblems, allowlisted: allowlistedProblems } = filterAllowlisted(allProblems, loadAllowlist());
+    const manifestWidths = [...new Set([
+      ...widths,
+      ...selectedTargets.flatMap(t => t.widths ?? []),
+    ])].sort((a, b) => a - b);
     const manifest: ScreenshotManifest = {
       run: runName,
       startedAt: startedAt.toISOString(),
       finishedAt: finishedAt.toISOString(),
       durationMs: Math.round(performance.now() - t0),
       baseUrl,
-      widths,
+      widths: manifestWidths,
       schemes,
       firefoxBin: process.env.FIREFOX_BIN || '/usr/bin/firefox',
       shots,

@@ -35,7 +35,7 @@ workspace, Today guides you through connecting models (for the instance admin),
 adding sources, setting a schedule and making your first edition. Once built,
 Today leads with the latest edition and folds "Make another edition" and the
 build log underneath. Nothing runs on its own unless the instance admin turns on
-a workspace's schedule (Settings → Schedule). `LF_JOBS=off` starts the core
+a workspace's schedule (Settings → Instance schedule). `LF_JOBS=off` starts the core
 read-only, with no schedule.
 
 The sections below are the CLI for reference: everything Today does can still
@@ -226,10 +226,12 @@ changing it under Account, signs out every other session.
   second-level navigation is split into **Your edition** (Edition at `/settings/edition`,
   Interests at `/settings/interests`, Delivery at `/settings/delivery`: when your edition is
   built, editions by email and feed reader links, and Usage when quotas are on) and, for the
-  instance admin only, a separate **This instance** group (Models, Schedule, Instance and the
-  operator console). On a phone the Settings navigation is one compact menu showing the current
-  page. The old `/settings/my-schedule`, `/sources/feed-reader` and `/feed-reader` addresses
-  redirect into Delivery. Readers never see model settings, hosted or self-hosted.
+  instance admin only, a separate **This instance** group (Models, Instance schedule, Instance and
+  the operator console). Readers keep one row of tabs at every width; for the instance admin the
+  navigation is a native menu on phones (showing the current page) and two labelled tab groups
+  from 40em up, without needing JavaScript. The old `/settings/my-schedule`,
+  `/sources/feed-reader` and `/feed-reader` addresses redirect into Delivery. Readers never see
+  model settings, hosted or self-hosted.
 - **Account → Devices** (`/account/devices`): pairing the browser extension and other API
   tokens belongs with the account, not with sources. It lists your tokens (name, scopes, created,
   last used, revoked). "Add a device" creates an ingest-only token for the browser extension and
@@ -1064,7 +1066,7 @@ All active accounts share the fixed demo password `demo-lightcone-2026`:
 | `fresh@demo.example` | Blank Slate | Today with no sources, runs or editions. |
 | `running@demo.example` | Live Build | Today with a run in progress. |
 | `failed@demo.example` | Broken Step | Today with a failed enrichment step. |
-| `admin@demo.example` | Admin Desk | Instance admin, with Settings → Models and Settings → Schedule. |
+| `admin@demo.example` | Admin Desk | Instance admin, with Settings → Models and Settings → Instance schedule. |
 
 Seeding also creates a pending invite for `invited@demo.example` with a valid
 one-time setup link at `/setup/demo-setup-lightcone-forest-2026` (opening the

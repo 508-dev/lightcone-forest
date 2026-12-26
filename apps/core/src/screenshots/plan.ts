@@ -22,6 +22,8 @@ export type DemoAccountKey =
 
 export const DEFAULT_WIDTHS: readonly number[] = [360, 768, 1280];
 export const DEFAULT_SCHEMES: readonly ColorScheme[] = ['light', 'dark'];
+/** The wide tablet width the Settings pages are also captured at. */
+const SETTINGS_WIDTHS: readonly number[] = [360, 768, 1280];
 
 export interface DynamicRoutes {
   latestEditionId: string;
@@ -74,6 +76,8 @@ export interface ScreenshotTarget {
   expectInView?: string;
   /** Optional form POST made before navigating, so a flash error or saved confirmation is visible. */
   preparePost?: { path?: (routes: DynamicRoutes) => string; values: Record<string, string> };
+  /** Exact widths for this target, overriding the run's widths (used to always cover 768 px Settings and one 1280 no-JS state). */
+  widths?: readonly number[];
 }
 
 /**
@@ -81,8 +85,8 @@ export interface ScreenshotTarget {
  * Order here is the order shown on the contact sheet.
  */
 export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
-  { page: 'settings-index', state: 'reader', route: '/settings', account: 'reader', label: 'Settings index — reader', resolvePath: () => '/settings' },
-  { page: 'settings-index', state: 'admin', route: '/settings', account: 'admin', label: 'Settings index — admin', resolvePath: () => '/settings' },
+    { page: 'settings-index', state: 'reader', route: '/settings', account: 'reader', label: 'Settings index — reader', resolvePath: () => '/settings', widths: SETTINGS_WIDTHS },
+    { page: 'settings-index', state: 'admin', route: '/settings', account: 'admin', label: 'Settings index — admin', resolvePath: () => '/settings', widths: SETTINGS_WIDTHS },
   {
     page: 'login',
     state: 'default',
@@ -631,15 +635,17 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     account: 'reader',
     label: 'Edition',
     resolvePath: () => '/settings/edition',
+    widths: SETTINGS_WIDTHS,
   },
   {
     page: 'settings-edition',
     state: 'menu-open',
     route: '/settings/edition',
-    account: 'reader',
-    label: 'Edition — Settings menu open',
+    account: 'admin',
+    label: 'Settings — admin menu open on phones',
     resolvePath: () => '/settings/edition',
-    prepareJs: `(()=>{const m=document.querySelector('.subnav-menu'); if(m) m.open=true; return true})()`,
+    prepareJs: `(()=>{const m=document.querySelector('.subnav--menu .subnav-menu'); if(m) m.open=true; return true})()`,
+    widths: [360],
   },
   {
     page: 'settings-edition',
@@ -649,6 +655,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     label: 'Edition — preview open',
     resolvePath: () => '/settings/edition',
     prepareJs: `(()=>{const d=[...document.querySelectorAll('details.disclosure')].find(x=>x.querySelector('summary')?.textContent?.includes('Preview an edition')); if(d) d.open=true; return true})()`,
+    widths: SETTINGS_WIDTHS,
   },
   {
     page: 'settings-edition',
@@ -658,6 +665,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     label: 'Edition — preview result',
     resolvePath: () => '/settings/edition',
     preparePost: { path: () => '/settings/edition/preview', values: { day: '2026-12-18' } },
+    widths: SETTINGS_WIDTHS,
   },
   {
     page: 'settings-edition',
@@ -666,15 +674,26 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     account: 'fresh',
     label: 'Edition (empty workspace)',
     resolvePath: () => '/settings/edition',
+    widths: SETTINGS_WIDTHS,
   },
   {
     page: 'settings-edition',
     state: 'admin',
     route: '/settings/edition',
     account: 'admin',
-    label: 'Settings — admin sees both groups',
+    label: 'Settings — admin sees both groups (menu closed on phones)',
     resolvePath: () => '/settings/edition',
-    prepareJs: `(()=>{const m=document.querySelector('.subnav-menu'); if(m) m.open=true; return true})()`,
+    widths: SETTINGS_WIDTHS,
+  },
+  {
+    page: 'settings-edition',
+    state: 'tabs',
+    route: '/settings/edition',
+    account: 'admin',
+    label: 'Settings — admin tabs at 1280 px',
+    resolvePath: () => '/settings/edition',
+    jsOff: true,
+    widths: [1280],
   },
   {
     page: 'settings-interests',
@@ -683,6 +702,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     account: 'reader',
     label: 'Interests & filter file',
     resolvePath: () => '/settings/interests',
+    widths: SETTINGS_WIDTHS,
   },
   {
     page: 'settings-interests',
@@ -691,6 +711,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     account: 'fresh',
     label: 'Interests & filter file (empty)',
     resolvePath: () => '/settings/interests',
+    widths: SETTINGS_WIDTHS,
   },
   {
     page: 'settings-models',
@@ -699,6 +720,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     account: 'admin',
     label: 'Models (instance admin)',
     resolvePath: () => '/settings/models',
+    widths: SETTINGS_WIDTHS,
   },
   {
     page: 'settings-instance',
@@ -707,6 +729,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     account: 'admin',
     label: 'Instance settings (instance admin)',
     resolvePath: () => '/settings/instance',
+    widths: SETTINGS_WIDTHS,
   },
   {
     page: 'settings-instance',
@@ -715,6 +738,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     account: 'admin',
     label: 'Instance settings — Legal section',
     resolvePath: () => '/settings/instance#legal',
+    widths: SETTINGS_WIDTHS,
   },
   {
     page: 'consent-notice',
@@ -737,8 +761,9 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     state: 'default',
     route: '/settings/delivery',
     account: 'reader',
-    label: 'Delivery: my schedule, editions by email and feed reader',
+    label: 'Delivery: when your edition is built, editions by email and feed reader',
     resolvePath: () => '/settings/delivery',
+    widths: SETTINGS_WIDTHS,
   },
   {
     page: 'settings-delivery',
@@ -747,6 +772,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     account: 'running',
     label: 'Delivery — editions by email on',
     resolvePath: () => '/settings/delivery#edition-mail',
+    widths: SETTINGS_WIDTHS,
   },
   {
     page: 'settings-delivery',
@@ -755,6 +781,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     account: 'unverified',
     label: 'Delivery — editions by email unavailable with reason',
     resolvePath: () => '/settings/delivery#edition-mail',
+    widths: SETTINGS_WIDTHS,
   },
   {
     page: 'settings-delivery',
@@ -763,6 +790,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     account: 'failed',
     label: 'Delivery — edition email turned off notice',
     resolvePath: () => '/settings/delivery#edition-mail',
+    widths: SETTINGS_WIDTHS,
   },
   {
     page: 'settings-delivery',
@@ -771,6 +799,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     account: 'fresh',
     label: 'Delivery (fresh workspace)',
     resolvePath: () => '/settings/delivery',
+    widths: SETTINGS_WIDTHS,
   },
   {
     page: 'settings-delivery',
@@ -780,6 +809,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     label: 'Delivery — schedule form with an error',
     resolvePath: () => '/settings/delivery#my-schedule',
     preparePost: { path: () => '/settings/delivery/schedule', values: { enabled: '1', time: '25:99' } },
+    widths: SETTINGS_WIDTHS,
   },
   {
     page: 'settings-delivery',
@@ -789,6 +819,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     label: 'Delivery — saved confirmation',
     resolvePath: () => '/settings/delivery#my-schedule',
     preparePost: { path: () => '/settings/delivery/schedule', values: { enabled: '1', time: '06:30' } },
+    widths: SETTINGS_WIDTHS,
   },
   {
     page: 'settings-usage',
@@ -797,6 +828,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     account: 'reader',
     label: 'Usage (hosted plan limits)',
     resolvePath: () => '/settings/usage',
+    widths: SETTINGS_WIDTHS,
   },
   {
     page: 'settings-usage',
@@ -805,14 +837,16 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     account: 'fresh',
     label: 'Usage (fresh workspace)',
     resolvePath: () => '/settings/usage',
+    widths: SETTINGS_WIDTHS,
   },
   {
     page: 'settings-schedule',
     state: 'admin',
     route: '/settings/schedule',
     account: 'admin',
-    label: 'Schedule (instance admin)',
+    label: 'Instance schedule (instance admin)',
     resolvePath: () => '/settings/schedule',
+    widths: SETTINGS_WIDTHS,
   },
   {
     page: 'devices',

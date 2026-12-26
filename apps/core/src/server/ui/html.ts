@@ -60,24 +60,28 @@ export function settingsSubnav(session: Session, current: 'settings' | 'edition'
   if (options.usage) readerItems.push({ href: '/settings/usage', label: 'Usage', current: current === 'usage' });
   const adminItems: SubnavItem[] = session.isAdmin ? [
     { href: '/settings/models', label: 'Models', current: current === 'models' },
-    { href: '/settings/schedule', label: 'Schedule', current: current === 'schedule' },
+    { href: '/settings/schedule', label: 'Instance schedule', current: current === 'schedule' },
     { href: '/settings/instance', label: 'Instance', current: current === 'instance' },
     { href: '/admin', label: 'Operator console', current: false },
   ] : [];
-  const currentItem = [...readerItems, ...adminItems].find(item => item.current);
-  const currentLabel = currentItem?.label ?? 'Settings';
-  const group = (id: string, label: string, items: SubnavItem[], extra = ''): Html => html`<div class="subnav__group${extra}">
-    <p class="subnav__group-label" id="${id}">${label}</p>
-    <ul class="subnav__group-list" aria-labelledby="${id}">${join(items.map(item =>
-      html`<li><a href="${item.href}"${item.current ? raw(' aria-current="page"') : raw('')}>${item.label}</a></li>`))}</ul>
+  const link = (item: SubnavItem): Html => html`<li><a href="${item.href}"${item.current ? raw(' aria-current="page"') : raw('')}>${item.label}</a></li>`;
+  const group = (label: string, items: SubnavItem[], extra = ''): Html => html`<div class="subnav__group${extra}">
+    <p class="subnav__group-label">${label}</p>
+    <ul class="subnav__group-list" aria-label="${label}">${join(items.map(link))}</ul>
   </div>`;
-  return html`<nav class="subnav manage-subnav subnav--grouped" aria-label="Settings">
+  if (!adminItems.length) {
+    return html`<nav class="subnav manage-subnav subnav--inline" aria-label="Settings"><ul>${join(readerItems.map(link))}</ul></nav>`;
+  }
+  const currentLabel = [...readerItems, ...adminItems].find(item => item.current)?.label;
+  const summary = currentLabel
+    ? html`<span class="subnav-menu__title">Settings:</span> <span class="subnav-menu__current">${currentLabel}</span>`
+    : html`<span class="subnav-menu__title">Settings</span>`;
+  return html`<nav class="subnav manage-subnav subnav--grouped subnav--tabs" aria-label="Settings">
+    <div class="subnav-menu__panel">${group('Your edition', readerItems)}${group('This instance', adminItems, ' subnav__group--instance')}</div>
+  </nav><nav class="subnav manage-subnav subnav--grouped subnav--menu" aria-label="Settings">
     <details class="subnav-menu">
-      <summary class="subnav-menu__summary"${currentItem ? raw(' aria-current="page"') : raw('')}><span class="subnav-menu__title">Settings</span><span class="subnav-menu__current">${currentLabel}</span></summary>
-      <div class="subnav-menu__panel">
-        ${group('settings-group-edition', 'Your edition', readerItems)}
-        ${adminItems.length ? group('settings-group-instance', 'This instance', adminItems, ' subnav__group--instance') : html``}
-      </div>
+      <summary class="subnav-menu__summary">${summary}</summary>
+      <div class="subnav-menu__panel">${group('Your edition', readerItems)}${group('This instance', adminItems, ' subnav__group--instance')}</div>
     </details>
   </nav>`;
 }

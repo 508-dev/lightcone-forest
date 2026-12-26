@@ -44,16 +44,19 @@ test('second-level navigation marks one current page and lists destinations in o
   const admin = { ...reader, isAdmin: true };
   const settings = new JSDOM(`${settingsSubnav(admin, 'models', { readerSchedules: true, usage: true })}`).window.document;
   assert.deepEqual([...settings.querySelectorAll('nav[aria-label="Settings"] a')].map(a => a.textContent),
-    ['Edition', 'Interests', 'Delivery', 'Usage', 'Models', 'Schedule', 'Instance', 'Operator console']);
-  assert.deepEqual([...settings.querySelectorAll('.subnav__group a[aria-current="page"]')].map(a => a.textContent), ['Models']);
-  assert.deepEqual([...settings.querySelectorAll('.subnav__group-label')].map(p => p.textContent), ['Your edition', 'This instance']);
-  assert.ok(settings.querySelector('.subnav__group--instance'), 'the instance group is visibly separate');
-  assert.equal(settings.querySelector('.subnav-menu__current')?.textContent, 'Models');
-  assert.equal(settings.querySelector('summary.subnav-menu__summary')?.getAttribute('aria-current'), 'page', 'the compact phone menu marks the current page with aria-current');
+    ['Edition', 'Interests', 'Delivery', 'Usage', 'Models', 'Instance schedule', 'Instance', 'Operator console', 'Edition', 'Interests', 'Delivery', 'Usage', 'Models', 'Instance schedule', 'Instance', 'Operator console']);
+  assert.deepEqual([...settings.querySelectorAll('.subnav--tabs .subnav__group-list a[aria-current="page"]')].map(a => a.textContent), ['Models']);
+  assert.deepEqual([...settings.querySelectorAll('.subnav--menu .subnav__group-list a[aria-current="page"]')].map(a => a.textContent), ['Models']);
+  assert.deepEqual([...settings.querySelectorAll('.subnav--tabs .subnav__group-label')].map(p => p.textContent), ['Your edition', 'This instance']);
+  assert.ok(settings.querySelector('.subnav--tabs .subnav__group--instance'), 'the instance group is visibly separate');
+  const summary = settings.querySelector('summary.subnav-menu__summary');
+  assert.equal(summary?.getAttribute('aria-current'), null, 'aria-current stays on the current link, not the summary');
+  assert.equal(summary?.textContent?.replace(/\s+/g, ' ').trim(), 'Settings: Models');
   const readerSettings = new JSDOM(`${settingsSubnav(reader, 'edition', { readerSchedules: false, usage: false })}`).window.document;
   assert.deepEqual([...readerSettings.querySelectorAll('nav[aria-label="Settings"] a')].map(a => a.textContent), ['Edition', 'Interests', 'Delivery']);
-  assert.deepEqual([...readerSettings.querySelectorAll('.subnav__group a[aria-current="page"]')].map(a => a.textContent), ['Edition']);
-  assert.deepEqual([...readerSettings.querySelectorAll('.subnav__group-label')].map(p => p.textContent), ['Your edition']);
+  assert.deepEqual([...readerSettings.querySelectorAll('nav.subnav--inline [aria-current="page"]')].map(a => a.textContent), ['Edition']);
+  assert.equal(readerSettings.querySelector('.subnav-menu'), null, 'readers get one row of tabs, not a phone menu');
+  assert.equal(readerSettings.querySelector('.subnav__group-label'), null);
   assert.equal(readerSettings.querySelector('.subnav__group--instance'), null);
   assert.doesNotMatch(readerSettings.body.innerHTML, /This instance|Operator console|settings\/models|\/admin/);
   assert.equal(subnav('Empty', []).value, '<nav class="subnav manage-subnav" aria-label="Empty"><ul></ul></nav>');

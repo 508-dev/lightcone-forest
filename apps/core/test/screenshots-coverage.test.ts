@@ -77,6 +77,23 @@ describe('screenshot harness route coverage (#9)', () => {
     }
   });
 
+  it('covers Settings at 768 px, an admin menu closed on phones, and one no-JS Settings state at 1280 px', () => {
+    const settings = SCREENSHOT_TARGETS.filter(t => t.page.startsWith('settings-'));
+    for (const target of settings) {
+      if (target.state === 'menu-open' || target.state === 'tabs') continue;
+      assert.ok(target.widths?.includes(768), `${target.page}/${target.state} covers 768 px`);
+    }
+    const admin = SCREENSHOT_TARGETS.find(t => t.page === 'settings-edition' && t.state === 'admin');
+    assert.ok(admin, 'admin Settings state');
+    assert.equal(admin.account, 'admin');
+    assert.equal(admin.prepareJs, undefined, 'the admin state starts with the phone menu closed');
+    assert.ok(admin.widths?.includes(360));
+    const menuOpen = SCREENSHOT_TARGETS.find(t => t.page === 'settings-edition' && t.state === 'menu-open');
+    assert.deepEqual(menuOpen?.widths, [360], 'the open admin menu is captured at phone width');
+    const noJs = settings.filter(t => t.jsOff);
+    assert.deepEqual(noJs.map(t => [t.page, t.state, t.account, t.widths]), [['settings-edition', 'tabs', 'admin', [1280]]]);
+  });
+
   it('renders an escaped, grouped contact sheet with jump links', () => {
     const manifest: ScreenshotManifest = {
       run: '2026-12-20T18-00-00Z',
