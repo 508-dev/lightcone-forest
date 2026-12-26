@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
 import { sql } from 'kysely';
 import { withUserScope } from '../../db/scope.ts';
-import { safeHref } from '../../edition/render.ts';
+import { safeHref, sectionSlug } from '../../edition/render.ts';
 import type { LeftOutReason } from '../../edition/build.ts';
 import { createLinkToken, LINK_TTL_SECONDS, type FeedbackAction } from '../../links.ts';
 import type { Session } from '../../login-auth.ts';
@@ -152,13 +152,15 @@ export function leftOutRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       { workspace: session.workspaceId, user: session.userId, action, target, edition: row.period, exp, origin: 'left_out' })}`;
     const entries = entriesOf(trace, row.id);
     const safeUrl = (e: Entry) => safeHref(e.url, '');
+    const worthAnchors = new Map<string, string>();
     const entryRow = (e: Entry, heading: boolean) => {
       const kind = KIND[e.kind];
       const title = safeUrl(e) ? html`<a href="${safeUrl(e)}" rel="noopener noreferrer" dir="auto">${e.title}</a>` : html`<span dir="auto">${e.title}</span>`;
       const titled = html`${title}${e.source ? html` <span class="out__src-wrap"><span class="out__sep" aria-hidden="true">· </span><span class="out__src">${e.source}</span></span>` : html``}`;
+      const anchor = heading && worthAnchors.get(e.section) === e.itemId ? ` id="left-out-${sectionSlug(e.section)}"` : '';
       return html`<li class="out out--${e.kind.replace('_', '-')}" id="left-${e.itemId}">
         <div class="out__tag"><span class="tag tag--${kind.tone}">${kind.tag}</span>${(heading ? e.place : e.placeShort) ? html`<span class="out__rank">${heading ? e.place : e.placeShort}</span>` : html``}</div>
-        <div class="out__body">${heading ? html`<h3 class="out__title">${titled}</h3>` : html`<p class="out__title">${titled}</p>`}${e.gist && e.gist !== e.title ? html`<p class="out__sum" dir="auto">${e.gist}</p>` : html``}
+        <div class="out__body"${raw(anchor)}>${heading ? html`<h3 class="out__title">${titled}</h3>` : html`<p class="out__title">${titled}</p>`}${e.gist && e.gist !== e.title ? html`<p class="out__sum" dir="auto">${e.gist}</p>` : html``}
           ${e.why.value ? html`<p class="out__why">${e.why}</p>` : html``}${e.effect ? html`<p class="out__effect">${e.effect}</p>` : html``}</div>
         ${e.held ? html`` : html`<div class="out__votes"><span class="votes"><a class="vote" aria-label="Like: ${e.title}" href="${vote('like_story', e.itemId)}">Like</a><span class="sep"> · </span><a class="vote vote--less" aria-label="Less like this: ${e.title}" href="${vote('less_story', e.itemId)}">Less like this</a></span></div>`}</li>`;
     };
@@ -168,6 +170,7 @@ export function leftOutRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const byScore = (a: Entry, b: Entry) => (b.score ?? -Infinity) - (a.score ?? -Infinity) || (a.title < b.title ? -1 : a.title > b.title ? 1 : 0);
     const worth = entries.filter(e => WORTH_A_LOOK.includes(e.kind)).sort((a, b) => WORTH_A_LOOK.indexOf(a.kind) - WORTH_A_LOOK.indexOf(b.kind) || byScore(a, b));
     const worthShown = worth.slice(0, LEFT_OUT_PER_SECTION);
+    for (const e of worthShown) if (!worthAnchors.has(e.section)) worthAnchors.set(e.section, e.itemId);
     // Everything else, by section, in the edition's own order.
     const sections = new Map<string, Entry[]>();
     const rest = entries.filter(e => !WORTH_A_LOOK.includes(e.kind));
@@ -198,7 +201,8 @@ export function leftOutRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
             const cutNote = cuts.length
               ? html`<p class="lo-note">Didn’t fit: the last story shown here scored ${cuts.map(cut => num(cut)).join(', ')}.</p>`
               : html``;
-            return html`<details class="disclosure left-out__section" ${list.length <= OPEN_UP_TO ? html`open` : html``}>
+            const anchor = worthAnchors.has(name) ? '' : ` id="left-out-${sectionSlug(name)}"`;
+            return html`<details class="disclosure left-out__section"${raw(anchor)} ${list.length <= OPEN_UP_TO ? html`open` : html``}>
               <summary>${name} <span class="muted">(${list.length})</span></summary>${cutNote}<ul class="out-list">${join(shown.map(e => entryRow(e, false)))}</ul>
               ${remaining > 0 ? html`<p class="small muted">and ${remaining} more with lower scores, not listed here.</p>` : html``}</details>`;
           }))}</section>` : html``}</div>`

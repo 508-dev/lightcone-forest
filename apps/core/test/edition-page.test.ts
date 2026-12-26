@@ -133,7 +133,7 @@ test('in brief: a headline, one line, and the controls on the meta line; long se
     assert.equal(science.querySelector('li.brief p.brief__sum')!.querySelector('a'), null);
     assert.match(html, new RegExp(`<!--lf:why-link:${id(3)}-->`));
   });
-  assert.match(html, /2 left out of Science/);
+  assert.match(html, /2 left out of <span dir="auto">Science<\/span>/);
   assert.doesNotMatch(html, /and 2 more|left out here/);
 });
 
@@ -252,7 +252,8 @@ test('In brief labels its folded stories and its left-out link separately, with 
     const line = science.querySelector(':scope > p.more-line')!;
     const link = line.querySelector('a')!;
     assert.equal(link.textContent, '2 left out of Science');
-    assert.match(link.getAttribute('href')!, /\/left-out$/);
+    assert.match(link.getAttribute('href')!, /\/left-out#left-out-science$/);
+    assert.equal(link.querySelector('span')!.getAttribute('dir'), 'auto', 'the section name is isolated for RTL');
     assert.equal(fold.contains(line), false, 'the left-out label is separate from the disclosure');
     assert.doesNotMatch(science.textContent!, /and \d+ more|left out here/);
     const hn = doc.querySelector('#brief-hacker-news')!;
@@ -271,6 +272,43 @@ test('In brief labels its folded stories and its left-out link separately, with 
   noOmitted.sections = noOmitted.sections!.map(s => s.name === 'Science' ? { ...s, omittedCount: 0 } : s);
   dom(renderEdition(noOmitted), doc => {
     assert.equal(doc.querySelector('#brief-science p.more-line'), null, 'a section with nothing left out gets no left-out label');
+  });
+});
+
+test('renderedWords does not count the opening fold summary, so the word budget is unchanged (B1)', () => {
+  const summary = 'A long opening summary that crosses the phone preview limit, with a comma in the middle so the fold can cut there. It keeps going with another sentence and a few more words.';
+  const folded = renderEdition(input({ social: { summary, topics: [] } }));
+  const oldMarkup = folded.replace(
+    /<p class="opening__text opening__text--peek"[^>]*>[\s\S]*?<\/p><details class="opening__full"><summary>[\s\S]*?<\/summary>([\s\S]*?)<\/details>/,
+    '$1',
+  );
+  assert.notEqual(oldMarkup, folded);
+  assert.equal(renderedWords(folded), renderedWords(oldMarkup), 'the long summary fold counts the same as the old plain paragraph');
+  const oldOnly = '<p class="edition__stats">1 story · about 1 minute</p><section class="opening" aria-labelledby="open-h"><div><h2 id="open-h" class="label">At a glance</h2><p class="opening__text" dir="auto">One two three, four.</p></div></section>';
+  const foldedOnly = oldOnly.replace(
+    '<p class="opening__text" dir="auto">One two three, four.</p>',
+    '<p class="opening__text opening__text--peek" dir="auto">One two</p><details class="opening__full"><summary>Read the full summary</summary><p class="opening__text" dir="auto">One two three, four.</p></details>',
+  );
+  assert.equal(renderedWords(oldOnly), 13, 'hand-count of the old markup');
+  assert.equal(renderedWords(foldedOnly), 13, 'the summary control adds no words');
+});
+
+test('feed output unwraps the phone folds, drops the preview and Contents links, and keeps the whole story (S4)', () => {
+  const summary = 'A long opening summary that crosses the phone preview limit, with a comma in the middle so the fold can cut there. It keeps going with another sentence and a few more words.';
+  const html = renderEdition(input({ social: { summary, topics: [] } }));
+  const feed = forFeed(html);
+  assert.doesNotMatch(feed, /opening__full|opening__text--peek|lead-more|contents-link|Read the full summary|#inside-h/);
+  assert.doesNotMatch(feed, /<summary>One more quote<\/summary><\/details><\/details>/, 'the lead fold is not closed around its content');
+  assert.equal((feed.match(new RegExp(summary.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) ?? []).length, 1, 'the opening appears once');
+  assert.match(feed, /Bluesky liked it\./);
+  assert.match(feed, /First quote\./);
+  assert.match(feed, /Second quote\./);
+  assert.match(feed, /class="story__rail"/);
+  dom(feed, doc => {
+    assert.ok(doc.querySelector('section.discussion'));
+    assert.ok(doc.querySelector('aside.story__rail'));
+    assert.equal(doc.querySelector('details.lead-more'), null);
+    assert.equal(doc.querySelector('details.opening__full'), null);
   });
 });
 
@@ -441,8 +479,9 @@ test('an older stored edition gets the same phone folds and In brief labels at s
     assert.equal(doc.querySelectorAll('details.lead-more').length, 1);
     const line = doc.querySelector('#brief-science > p.more-line')!;
     assert.equal(line.querySelector('a')!.textContent, '2 left out of Science');
-    assert.match(line.querySelector('a')!.getAttribute('href')!, /\/editions\/[0-9a-f-]{36}\/left-out$/);
-    assert.ok(doc.querySelector('#brief-science > p.contents-link a[href="#inside-h"]'), 'the old edition gets the quiet Contents link too');
+    assert.match(line.querySelector('a')!.getAttribute('href')!, /\/editions\/[0-9a-f-]{36}\/left-out#left-out-science$/);
+    assert.ok(doc.querySelector('#in-brief > p.contents-link a[href="#inside-h"]'), 'the old edition gets the quiet Contents link too');
+    assert.equal(doc.querySelectorAll('#edition p.contents-link').length, 2, 'front page and end of In brief');
     assert.doesNotMatch(body, /and 2 more|left out here/);
     assert.doesNotMatch(doc.querySelector('#edition')!.innerHTML, /<script|\son[a-z]+=/i, 'nothing needs JavaScript');
   });

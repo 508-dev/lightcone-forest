@@ -370,6 +370,7 @@ export function renderedWords(html: string): number {
   return countWords(html.replace(/<nav class="inside"[\s\S]*?<\/nav>/g, ' ').replace(/<section class="colophon"[\s\S]*?<\/section>/g, ' ')
     .replace(/<div class="edition__empty">[\s\S]*?<\/div>/g, ' ').replace(/<p class="contents-link">[\s\S]*?<\/p>/g, ' ')
     .replace(/<p class="opening__text opening__text--peek"[^>]*>[\s\S]*?<\/p>/g, ' ')
+    .replace(/<details class="opening__full"><summary>[\s\S]*?<\/summary>/g, ' ')
     .replace(/<details class="more-briefs"><summary>[\s\S]*?<\/summary>/g, ' ').replace(/<details class="lead-more"><summary>[\s\S]*?<\/summary>/g, ' ')
     // The old "and N more" (and "· left out here") counted a fixed few words; keep the budget and reading
     // time unchanged while the reader-facing label says "N left out of Science".
@@ -377,7 +378,8 @@ export function renderedWords(html: string): number {
     .replace(/<[^>]*>/g, ' '));
 }
 
-const slug = (name: string) => name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'section';
+export const sectionSlug = (name: string) => name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'section';
+const slug = sectionSlug;
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 function renderLeads(leads: LeadStory[], input: EditionRenderInput): string {
@@ -412,18 +414,21 @@ function renderBriefs(groups: BriefGroup[], input: EditionRenderInput, headed: b
   const day = encodeURIComponent(input.day);
   const leftOut = input.leftOut?.href ?? '';
   for (const g of groups) {
-    const leftLabel = `${g.omittedCount} left out of ${g.name}`;
+    const leftName = `<span dir="auto">${escapeHtml(g.name)}</span>`;
+    const leftLabel = `${g.omittedCount} left out of ${leftName}`;
     const leftTarget = safeHref(leftOut, '');
+    const leftHref = leftTarget ? `${leftTarget}#left-out-${sectionSlug(g.name)}` : '';
+    const leftAnchor = (href: string) => `<a rel="noopener noreferrer" href="${escapeHtml(href)}">${leftLabel}</a>`;
     const moreClass = `more-line${g.isHn ? ' more-line--hn' : ''}${leftTarget ? ' more-line--left' : ''}`;
-    const more = g.omittedCount ? `<p class="${moreClass}">${leftTarget ? linked(leftLabel, leftTarget)
-      : g.isHn ? linked(leftLabel, `https://news.ycombinator.com/front?day=${day}`) : escapeHtml(leftLabel)}</p>` : '';
+    const more = g.omittedCount ? `<p class="${moreClass}">${leftHref ? leftAnchor(leftHref)
+      : g.isHn ? leftAnchor(`https://news.ycombinator.com/front?day=${day}`) : leftLabel}</p>` : '';
     const shown = g.briefs.length > BRIEFS_FOLDED_ABOVE ? g.briefs.slice(0, BRIEFS_SHOWN) : g.briefs;
     const folded = g.briefs.slice(shown.length);
     out.push(`<section class="brief-section" id="${g.id}" aria-labelledby="h-${g.id}"><h3 id="h-${g.id}"><span dir="auto">${escapeHtml(g.name)}</span> <span class="label">${plural(g.briefs.length, 'story', 'stories')}</span></h3>` +
       `${shown.length ? `<ul class="briefs">${shown.map(renderBrief).join('')}</ul>` : ''}` +
-      `${folded.length ? `<details class="more-briefs"><summary><span>${folded.length} more ${folded.length === 1 ? 'story' : 'stories'} in <span dir="auto">${escapeHtml(g.name)}</span></span></summary><ul class="briefs">${folded.map(renderBrief).join('')}</ul></details>` : ''}${more}${CONTENTS_LINK}</section>`);
+      `${folded.length ? `<details class="more-briefs"><summary><span>${folded.length} more ${folded.length === 1 ? 'story' : 'stories'} in <span dir="auto">${escapeHtml(g.name)}</span></span></summary><ul class="briefs">${folded.map(renderBrief).join('')}</ul></details>` : ''}${more}</section>`);
   }
-  out.push('</section>');
+  out.push(`${CONTENTS_LINK}</section>`);
   return out.join('\n');
 }
 

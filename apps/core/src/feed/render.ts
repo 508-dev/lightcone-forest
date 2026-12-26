@@ -17,10 +17,51 @@ export function editionUrn(workspaceId: string, kind: string, period: string): s
   return `urn:great-filter:edition:${workspaceId}:${kind}:${period}`;
 }
 
+/** Unwrap one generated details fold, keeping its body and dropping its summary. */
+function unwrapDetailsFold(html: string, className: string): string {
+  const open = `<details class="${className}">`;
+  let out = '';
+  let index = 0;
+  for (;;) {
+    const start = html.indexOf(open, index);
+    if (start < 0) return out + html.slice(index);
+    out += html.slice(index, start);
+    let pos = start + open.length;
+    if (html.startsWith('<summary>', pos)) {
+      const end = html.indexOf('</summary>', pos);
+      if (end < 0) { out += html.slice(start); return out; }
+      pos = end + '</summary>'.length;
+    }
+    let depth = 1;
+    const tags = /<\/?details\b[^>]*>/g;
+    tags.lastIndex = pos;
+    let bodyEnd = -1;
+    let closeEnd = -1;
+    for (let match = tags.exec(html); match; match = tags.exec(html)) {
+      if (match[0].startsWith('</')) {
+        depth--;
+        if (depth === 0) { bodyEnd = match.index; closeEnd = match.index + match[0].length; break; }
+      } else {
+        depth++;
+      }
+    }
+    if (bodyEnd < 0) return out + html.slice(start);
+    out += html.slice(pos, bodyEnd);
+    index = closeEnd;
+  }
+}
+
 // Feed readers get the edition without its web-only slots: the "Why is this here?" notes and index are
-// filled in from the trace on our own page, and as comments they would only be noise.
+// filled in from the trace on our own page, and as comments they would only be noise. The phone folds
+// are opened for feeds: the whole opening and each lead's reactions and quotes stay plain content, and
+// the back-to-contents links and preview paragraph are for the web page only.
 export function forFeed(html: string | null): string {
-  return (html ?? '').replace(/<!--lf:[^>]*-->/g, '');
+  let out = (html ?? '').replace(/<!--lf:[^>]*-->/g, '');
+  out = out.replace(/<p class="contents-link">[\s\S]*?<\/p>/g, '');
+  out = out.replace(/<p class="opening__text opening__text--peek"[^>]*>[\s\S]*?<\/p>/g, '');
+  out = unwrapDetailsFold(out, 'opening__full');
+  out = unwrapDetailsFold(out, 'lead-more');
+  return out;
 }
 
 export function xmlEscape(value: string): string {
