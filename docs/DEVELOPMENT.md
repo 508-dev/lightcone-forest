@@ -142,17 +142,18 @@ With the opt-out the server logs a warning at start-up, and a louder one if
 The core serves a small server-rendered admin UI next to the API. The main
 navigation has five destinations: **Today** (`/today`), **Editions**
 (`/editions`), **Sources** (`/sources`), **Settings** (`/settings`) and
-**Account** (`/account`, change password and sign out). When hosted Stripe
-billing is configured, **Billing** (`/settings/billing`) is reachable from
-Account, marks Account in the navigation and links back to Account; see
-[operations.md](operations.md#billing-with-stripe) and `ARCHITECTURE.md` §8.
-There is no JavaScript, no build step and nothing loaded from other sites.
-Signup is closed: the first account comes from the one-time `/setup?token=…`
-link the core prints while there are no accounts, and later ones from the CLI,
-which prints a one-time link, so a password never passes through the shell.
-The first account is the instance admin and alone sees **Models**
-(`/settings/models`) and **Schedule**
-(`/settings/schedule`).
+**Account** (`/account`, sign out, password, devices, export and deletion).
+When hosted Stripe billing is configured, **Billing** (`/settings/billing`) is
+reachable from Account, marks Account in the navigation and links back to
+Account; see [operations.md](operations.md#billing-with-stripe) and
+`ARCHITECTURE.md` §8. There is no JavaScript required, no build step and
+nothing loaded from other sites. Signup is closed: the first account comes
+from the one-time `/setup?token=…` link the core prints while there are no
+accounts, and later ones from the CLI, which prints a one-time link, so a
+password never passes through the shell. The first account is the instance
+admin and alone sees the **This instance** group in Settings: **Models**
+(`/settings/models`), **Schedule** (`/settings/schedule`), **Instance**
+(`/settings/instance`) and the operator console (`/admin`).
 
 ### Sign in for the first time
 
@@ -190,8 +191,8 @@ pnpm lf account import   file.zip --email E [--workspace W]  # import into that 
 pnpm lf mail test        <address>                 # send a test message with the saved mail settings
 ```
 
-Readers delete their own account under **Settings → Delete account** (`/settings/account/delete`), and
-export their workspace from **Settings → Export your data** (`/settings/export`). The instance admin
+Readers delete their own account under **Account → Delete account** (`/settings/account/delete`), and
+export their workspace from **Account → Export your data** (`/settings/export`). The instance admin
 can import an archive under **Settings → Instance**. See [export-format.md](export-format.md) for the
 version 1 format and import limits.
 
@@ -216,18 +217,25 @@ changing it under Account, signs out every other session.
 ### Using the pages
 
 - The main navigation groups reading under **Today** and **Editions**, sources under **Sources**,
-  and reader and instance preferences under **Settings**. **Account** contains sign out, password,
-  export and deletion. Under **Sources**, the second-level navigation opens feeds (`/sources`),
-  social accounts (`/sources/social`), email newsletters and forwarding
-  (`/sources/newsletters`) and connected devices (`/sources/devices`). The old `/social`,
-  `/newsletters` and `/devices` addresses redirect to those pages, so the extension, old
-  bookmarks and links in past editions continue to work. Under **Settings**, the index at
-  `/settings` and the second-level navigation list Edition (`/settings/edition`), Interests
-  (`/settings/interests`), **Delivery** (`/settings/delivery`: schedule, editions by email
-  and feed reader links), Usage when quotas are on, and the administrator pages Models,
-  Schedule, Instance and the operator console. The old `/settings/my-schedule`,
-  `/sources/feed-reader` and `/feed-reader` addresses redirect into Delivery. Readers never see
-  model settings, hosted or self-hosted.
+  and reader and instance preferences under **Settings**. **Account** contains sign out at the
+  top, then password, billing when on, devices and data export and deletion. Under **Sources**,
+  the second-level navigation opens feeds (`/sources`, titled **Sources** with **Feeds** as its
+  section), social accounts (`/sources/social`) and email newsletters and forwarding
+  (`/sources/newsletters`). The old `/social` and `/newsletters` addresses redirect to those
+  pages, so old bookmarks and links in past editions continue to work. Under **Settings**, the
+  second-level navigation is split into **Your edition** (Edition at `/settings/edition`,
+  Interests at `/settings/interests`, Delivery at `/settings/delivery`: when your edition is
+  built, editions by email and feed reader links, and Usage when quotas are on) and, for the
+  instance admin only, a separate **This instance** group (Models, Schedule, Instance and the
+  operator console). On a phone the Settings navigation is one compact menu showing the current
+  page. The old `/settings/my-schedule`, `/sources/feed-reader` and `/feed-reader` addresses
+  redirect into Delivery. Readers never see model settings, hosted or self-hosted.
+- **Account → Devices** (`/account/devices`): pairing the browser extension and other API
+  tokens belongs with the account, not with sources. It lists your tokens (name, scopes, created,
+  last used, revoked). "Add a device" creates an ingest-only token for the browser extension and
+  shows it once; only its hash is stored. "Revoke" asks for confirmation, then the token stops
+  working (nothing is deleted). The old `/sources/devices` and `/devices` addresses redirect
+  here, and the old create and revoke POST paths still work so old forms and docs stay valid.
 - **Sources → Feeds:** **Add a feed** at the top takes a feed or website URL
   and offers the feeds the site advertises; pick or type a folder; personal is
   forced on when the address looks like it carries a secret. The feed is
@@ -255,14 +263,17 @@ changing it under Account, signs out every other session.
   forms folded under "Connect an account". `Newsletters` holds the forwarding
   address and its recent messages, and the mailbox connection under "Connect a
   mailbox". Both pages show their own saved notices and errors.
-- **Sources → Devices:** under **Sources**, `Devices` lists your API tokens
+- **Delivery:** under **Settings**, `Delivery` holds "When your edition is
+  built" when reader schedules are on, the editions-by-email setting, and feed
+  reader links. Feed reader links create and revoke Atom and JSON Feed links;
+  each is shown once. The admin **Schedule** page is the instance-wide view,
+  one row per workspace, and links back to Delivery for the admin's own
+  setting.
+- **Account → Devices:** under **Account**, `Devices` lists your API tokens
   (name, scopes, created, last used, revoked). "Add a device" creates an
   ingest-only token for the browser extension and shows it once; only its hash
   is stored. "Revoke" asks for confirmation, then the token stops working
   (nothing is deleted).
- - **Delivery:** under **Settings**, `Delivery` holds the schedule when reader
-  schedules are on, the editions-by-email setting, and feed reader links. Feed
-  reader links create and revoke Atom and JSON Feed links; each is shown once.
 - **Forms:** every field has a visible label. Help text and inline errors are
   tied to their field with `aria-describedby`, a form with errors starts with a
   summary that links to each field, and a redirected successful save renders a
@@ -504,7 +515,7 @@ temporary add-on, so nothing is uploaded to Mozilla.
 ### Install and pair
 
 1. Start the core (`pnpm lf migrate` first if the database is behind, then
-   `pnpm core`), sign in, open **Sources → Devices** and add a device, for
+   `pnpm core`), sign in, open **Account → Devices** and add a device, for
    example "Firefox on desktop". Copy the token now; it is shown only once.
 2. In Firefox 140 or newer, open `about:debugging#/runtime/this-firefox`,
    choose **Load Temporary Add-on** and pick `apps/browser-extension/manifest.json`.
@@ -553,7 +564,7 @@ author data.
 - **Pause** (options page or popup) stops capturing and syncing; queued
   items wait. **Clear queue** discards items not yet sent.
 - **Unpair** removes the token and the queue from the browser. Also revoke
-  the device on **Sources → Devices**, which stops the token at the server.
+  the device on **Account → Devices**, which stops the token at the server.
   Unpair before removing the add-on in `about:debugging` so the token is
   certainly gone from the browser.
 

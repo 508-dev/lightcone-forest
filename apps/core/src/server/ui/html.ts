@@ -33,9 +33,9 @@ interface NavItem { href: string; label: string; admin?: boolean; match: RegExp 
 const NAV: readonly NavItem[] = [
   { href: '/today', label: 'Today', match: /^\/(today|runs|start)(\/|$)/ },
   { href: '/editions', label: 'Editions', match: /^\/editions(\/|$)/ },
-  { href: '/sources', label: 'Sources', match: /^\/(sources|social|newsletters|devices)(\/|$)/ },
+  { href: '/sources', label: 'Sources', match: /^\/(sources|social|newsletters)(\/|$)/ },
   { href: '/settings', label: 'Settings', match: /^(?:\/admin(?:\/|$)|\/settings(?!\/(account|export|billing)(?:\/|$))(?:\/|$)|\/feed-reader(?:\/|$))/ },
-  { href: '/account', label: 'Account', match: /^\/(account|settings\/(export|account|billing))(\/|$)/ },
+  { href: '/account', label: 'Account', match: /^\/(account|devices|settings\/(export|account|billing))(\/|$)/ },
 ];
 
 /** A second-level index of the pages inside one top-level destination. */
@@ -44,28 +44,42 @@ export function subnav(label: string, items: readonly SubnavItem[]): Html {
   return html`<nav class="subnav manage-subnav" aria-label="${label}"><ul>${join(items.map(item =>
     html`<li><a href="${item.href}"${item.current ? raw(' aria-current="page"') : raw('')}>${item.label}</a></li>`))}</ul></nav>`;
 }
-export function sourcesSubnav(current: 'sources' | 'social' | 'newsletters' | 'devices'): Html {
+export function sourcesSubnav(current: 'sources' | 'social' | 'newsletters'): Html {
   return subnav('Sources', [
     { href: '/sources', label: 'Feeds', current: current === 'sources' },
     { href: '/sources/social', label: 'Social', current: current === 'social' },
     { href: '/sources/newsletters', label: 'Newsletters', current: current === 'newsletters' },
-    { href: '/sources/devices', label: 'Devices', current: current === 'devices' },
   ]);
 }
 export function settingsSubnav(session: Session, current: 'settings' | 'edition' | 'interests' | 'delivery' | 'usage' | 'models' | 'schedule' | 'instance', options: { readerSchedules?: boolean; usage?: boolean } = {}): Html {
-  const items: SubnavItem[] = [
+  const readerItems: SubnavItem[] = [
     { href: '/settings/edition', label: 'Edition', current: current === 'edition' },
     { href: '/settings/interests', label: 'Interests', current: current === 'interests' },
     { href: '/settings/delivery', label: 'Delivery', current: current === 'delivery' },
   ];
-  if (options.usage) items.push({ href: '/settings/usage', label: 'Usage', current: current === 'usage' });
-  if (session.isAdmin) items.push(
+  if (options.usage) readerItems.push({ href: '/settings/usage', label: 'Usage', current: current === 'usage' });
+  const adminItems: SubnavItem[] = session.isAdmin ? [
     { href: '/settings/models', label: 'Models', current: current === 'models' },
     { href: '/settings/schedule', label: 'Schedule', current: current === 'schedule' },
     { href: '/settings/instance', label: 'Instance', current: current === 'instance' },
     { href: '/admin', label: 'Operator console', current: false },
-  );
-  return subnav('Settings', items);
+  ] : [];
+  const currentItem = [...readerItems, ...adminItems].find(item => item.current);
+  const currentLabel = currentItem?.label ?? 'Settings';
+  const group = (id: string, label: string, items: SubnavItem[], extra = ''): Html => html`<div class="subnav__group${extra}">
+    <p class="subnav__group-label" id="${id}">${label}</p>
+    <ul class="subnav__group-list" aria-labelledby="${id}">${join(items.map(item =>
+      html`<li><a href="${item.href}"${item.current ? raw(' aria-current="page"') : raw('')}>${item.label}</a></li>`))}</ul>
+  </div>`;
+  return html`<nav class="subnav manage-subnav subnav--grouped" aria-label="Settings">
+    <details class="subnav-menu">
+      <summary class="subnav-menu__summary"${currentItem ? raw(' aria-current="page"') : raw('')}><span class="subnav-menu__title">Settings</span><span class="subnav-menu__current">${currentLabel}</span></summary>
+      <div class="subnav-menu__panel">
+        ${group('settings-group-edition', 'Your edition', readerItems)}
+        ${adminItems.length ? group('settings-group-instance', 'This instance', adminItems, ' subnav__group--instance') : html``}
+      </div>
+    </details>
+  </nav>`;
 }
 
 function nav(session: Session): Html {
@@ -85,7 +99,7 @@ export function page(title: string, body: Html, session?: Session, refresh = fal
   const own = layout === 'edition';
   const robots = searchIndexing.getStore() === true ? '' : '<meta name="robots" content="noindex, nofollow">';
   const path = requestPath.getStore() ?? '';
-  const back = path === '/settings/billing' && session
+  const back = session && (path === '/settings/billing' || path === '/account/devices')
     ? html`<nav aria-label="Account"><a href="/account">Back to Account</a></nav>`
     : session && /^\/settings\/(?!account(?:\/|$)|export(?:\/|$)|billing(?:\/|$))[^/]+\/.+/.test(path)
       ? html`<nav aria-label="Settings"><a href="/settings">All settings</a></nav>`

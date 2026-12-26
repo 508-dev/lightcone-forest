@@ -10,14 +10,15 @@ const reader: Session = { id: 'session', userId: 'user', workspaceId: 'workspace
 test('the main navigation groups management pages and marks the current destination', () => {
   for (const [path, destination] of [
     ['/today', '/today'], ['/runs/one', '/today'], ['/start', '/today'], ['/start/sources', '/today'], ['/editions/one', '/editions'], ['/sources', '/sources'],
-    ['/social/one/disconnect', '/sources'], ['/devices', '/sources'], ['/settings/delivery', '/settings'],
-    ['/sources/social', '/sources'], ['/sources/newsletters', '/sources'], ['/sources/devices', '/sources'], ['/sources/feed-reader', '/sources'],
+    ['/social/one/disconnect', '/sources'], ['/settings/delivery', '/settings'],
+    ['/sources/social', '/sources'], ['/sources/newsletters', '/sources'], ['/sources/feed-reader', '/sources'],
     ['/newsletters/forwarding/rotate', '/sources'], ['/newsletters/forwarding/disable', '/sources'],
-    ['/sources/one/unsubscribe', '/sources'], ['/devices/one/revoke', '/sources'], ['/feed-reader/one/revoke', '/settings'],
+    ['/sources/one/unsubscribe', '/sources'], ['/feed-reader/one/revoke', '/settings'],
     ['/settings', '/settings'], ['/settings/edition', '/settings'], ['/settings/interests', '/settings'], ['/settings/models', '/settings'],
     ['/settings/usage', '/settings'], ['/settings/schedule', '/settings'], ['/settings/instance', '/settings'],
     ['/admin', '/settings'], ['/admin/accounts', '/settings'], ['/admin/waitlist', '/settings'], ['/admin/components', '/settings'],
-    ['/account', '/account'], ['/settings/export', '/account'], ['/settings/account/delete', '/account'], ['/settings/billing', '/account'],
+    ['/account', '/account'], ['/account/devices', '/account'], ['/devices', '/account'], ['/devices/one/revoke', '/account'],
+    ['/settings/export', '/account'], ['/settings/account/delete', '/account'], ['/settings/billing', '/account'],
   ]) {
     const result = withRequestPath(path!, () => page('Test', html``, reader));
     const nav = result.match(/<nav class="nav"[\s\S]*?<\/nav>/)?.[0] ?? '';
@@ -38,15 +39,23 @@ test('interest editors use distinct explicit labels', () => {
 
 test('second-level navigation marks one current page and lists destinations in order', () => {
   const sources = new JSDOM(`${sourcesSubnav('newsletters')}`).window.document;
-  assert.deepEqual([...sources.querySelectorAll('nav[aria-label="Sources"] a')].map(a => a.textContent), ['Feeds', 'Social', 'Newsletters', 'Devices']);
+  assert.deepEqual([...sources.querySelectorAll('nav[aria-label="Sources"] a')].map(a => a.textContent), ['Feeds', 'Social', 'Newsletters']);
   assert.deepEqual([...sources.querySelectorAll('[aria-current="page"]')].map(a => a.textContent), ['Newsletters']);
   const admin = { ...reader, isAdmin: true };
   const settings = new JSDOM(`${settingsSubnav(admin, 'models', { readerSchedules: true, usage: true })}`).window.document;
   assert.deepEqual([...settings.querySelectorAll('nav[aria-label="Settings"] a')].map(a => a.textContent),
     ['Edition', 'Interests', 'Delivery', 'Usage', 'Models', 'Schedule', 'Instance', 'Operator console']);
-  assert.deepEqual([...settings.querySelectorAll('[aria-current="page"]')].map(a => a.textContent), ['Models']);
+  assert.deepEqual([...settings.querySelectorAll('.subnav__group a[aria-current="page"]')].map(a => a.textContent), ['Models']);
+  assert.deepEqual([...settings.querySelectorAll('.subnav__group-label')].map(p => p.textContent), ['Your edition', 'This instance']);
+  assert.ok(settings.querySelector('.subnav__group--instance'), 'the instance group is visibly separate');
+  assert.equal(settings.querySelector('.subnav-menu__current')?.textContent, 'Models');
+  assert.equal(settings.querySelector('summary.subnav-menu__summary')?.getAttribute('aria-current'), 'page', 'the compact phone menu marks the current page with aria-current');
   const readerSettings = new JSDOM(`${settingsSubnav(reader, 'edition', { readerSchedules: false, usage: false })}`).window.document;
   assert.deepEqual([...readerSettings.querySelectorAll('nav[aria-label="Settings"] a')].map(a => a.textContent), ['Edition', 'Interests', 'Delivery']);
+  assert.deepEqual([...readerSettings.querySelectorAll('.subnav__group a[aria-current="page"]')].map(a => a.textContent), ['Edition']);
+  assert.deepEqual([...readerSettings.querySelectorAll('.subnav__group-label')].map(p => p.textContent), ['Your edition']);
+  assert.equal(readerSettings.querySelector('.subnav__group--instance'), null);
+  assert.doesNotMatch(readerSettings.body.innerHTML, /This instance|Operator console|settings\/models|\/admin/);
   assert.equal(subnav('Empty', []).value, '<nav class="subnav manage-subnav" aria-label="Empty"><ul></ul></nav>');
 });
 

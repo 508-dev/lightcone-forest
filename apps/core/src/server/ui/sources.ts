@@ -116,23 +116,33 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const folders = folderNames(rows);
     const packs = await ctx.actions.listPacks(session);
     const attention = rows.filter(feedNeedsAttention);
-    const groups = folders.map((folder,index) => html`<section class="section" aria-labelledby="folder-heading-${index}"><h2 id="folder-heading-${index}">${folder || 'Feeds'}</h2>
-      <details class="disclosure folder-disclosure" ${flash.errors?.[`rename-${index}`]?html`open`:html``}><summary>Manage folder</summary><form data-swap="#main" method="post" action="/sources/folders/order">${hiddenCsrf(session)}<input type="hidden" name="folder" value="${folder}">
-      <button class="btn btn--text btn--sm" name="direction" value="up" ${index===0?html`disabled`:html``} aria-label="↑ Up: ${folder || 'Feeds'}">↑ Up</button>
-      <button class="btn btn--text btn--sm" name="direction" value="down" ${index===folders.length-1?html`disabled`:html``} aria-label="↓ Down: ${folder || 'Feeds'}">↓ Down</button></form>
-      <form data-swap="#main" method="post" action="/sources/folders/rename">${hiddenCsrf(session)}<input type="hidden" name="folder" value="${folder}">
-      <input type="hidden" name="errorField" value="rename-${index}"><div class="field"><label for="rename-${index}">Rename folder</label><input id="rename-${index}" name="name" value="${folder}" maxlength="200" ${invalid(`rename-${index}`,flash.errors)}>${fieldError(`rename-${index}`,flash.errors)}</div><button class="btn btn--sm">Rename</button></form></details>
+    const groups = folders.map((folder,index) => html`<section class="feed-group"${folder ? html` aria-labelledby="folder-heading-${index}"` : html` aria-label="Feeds"`}>
+      ${folder ? html`<h3 id="folder-heading-${index}">${folder}</h3>` : html``}
       ${feedTable(rows.filter(r=>r.kind==='rss'&&!r.ended_at&&(r.folder ?? '')===folder).map(r=>feedRow(r,session,settings.timezone,folders,flash.errors)))}</section>`);
     const feedList = (items: SourceRow[]) => feedTable(items.map(r => feedRow(r, session, settings.timezone, folders, flash.errors)));
     const opmlErrors = Object.keys(flash.errors ?? {}).some(key => key === 'url' || key === 'opml');
     const hnSubscribed = rows.some(r => r.kind === 'hn' && !r.ended_at);
     const canExport = rows.some(r => r.kind === 'rss' && r.platform === 'rss' && !r.ended_at);
-    const packsTitle = rows.length
-      ? html`<h3 id="starter-packs-heading">Starter packs</h3>`
-      : html`<h2 id="starter-packs-heading">Starter packs</h2>`;
+    const folderManager = folders.length ? html`<details class="disclosure folder-manager" ${Object.keys(flash.errors ?? {}).some(key => key.startsWith('rename-')) ? html`open` : html``}>
+      <summary>Manage folders</summary>
+      <p class="small muted">Rename a folder, or move it up or down. Feeds stay in their folder.</p>
+      <ul class="folder-manager__list">
+        ${join(folders.map((folder,index) => html`<li class="folder-manager__item">
+          <div class="folder-manager__head">
+            <p class="folder-manager__name">${folder || 'Feeds'}</p>
+            <form class="folder-manager__order" data-swap="#main" method="post" action="/sources/folders/order">${hiddenCsrf(session)}<input type="hidden" name="folder" value="${folder}">
+              <button class="btn btn--text btn--sm" name="direction" value="up" ${index===0?html`disabled`:html``} aria-label="↑ Up: ${folder || 'Feeds'}">↑ Up</button>
+              <button class="btn btn--text btn--sm" name="direction" value="down" ${index===folders.length-1?html`disabled`:html``} aria-label="↓ Down: ${folder || 'Feeds'}">↓ Down</button></form>
+          </div>
+          <form class="manage-inline-form" data-swap="#main" method="post" action="/sources/folders/rename">${hiddenCsrf(session)}<input type="hidden" name="folder" value="${folder}">
+            <input type="hidden" name="errorField" value="rename-${index}"><div class="field"><label for="rename-${index}">Rename folder</label><input id="rename-${index}" name="name" value="${folder}" maxlength="200" ${invalid(`rename-${index}`,flash.errors)}>${fieldError(`rename-${index}`,flash.errors)}</div><button class="btn btn--sm">Rename</button></form>
+        </li>`))}
+      </ul>
+    </details>` : html``;
+    const packsTitle = html`<h3 id="starter-packs-heading">Starter packs</h3>`;
     const packsHtml = packs.length ? html`<section class="source-packs" id="starter-packs" aria-labelledby="starter-packs-heading">${packsTitle}${notices(flash, 'starter-packs')}<details class="disclosure" ${flash.message && /starter pack|Tech news|Science|Open source|AI policy|Climate|Cybersecurity|World news/i.test(flash.message) && /feeds (to|from)|Removed|Added/i.test(flash.message) ? html`open` : html``}><summary>Browse starter packs</summary>
           <p>Add a set of good feeds in one click. Each pack subscribes its public feeds in folders, and shared sources are reused.</p>
-          ${join(packs.map(pack => html`<article class="manage-row__more-item stack">${rows.length ? html`<h4>${pack.name}</h4>` : html`<h3>${pack.name}</h3>`}
+          ${join(packs.map(pack => html`<article class="manage-row__more-item stack"><h4>${pack.name}</h4>
             <p>${pack.description}</p>
             <p>${pack.feedCount} ${pack.feedCount===1?'feed':'feeds'} · ${pack.added?'Added':pack.presentCount>0?`Partly added (${pack.presentCount} of ${pack.feedCount} feeds)`:'Not added'}</p>
             <div class="actions">
@@ -149,22 +159,28 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           </div>
         </section>`;
     const hnHtml = !hnSubscribed ? html`<div class="source-hn-subscribe" id="hacker-news"><h3>Hacker News</h3><p>Add the Hacker News front page with discussions as a source.</p><form data-swap="#main" method="post" action="/sources/hn/subscribe">${hiddenCsrf(session)}<button class="btn btn--sm">Subscribe to Hacker News</button></form></div>` : html``;
-    const addFeed = html`<section class="section source-quick-add" id="add-feed" aria-labelledby="add-feed-heading"><h2 id="add-feed-heading">Add a feed</h2>
+    const addFeed = html`<section class="source-quick-add" id="add-feed" aria-labelledby="add-feed-heading"><h3 id="add-feed-heading">Add a feed</h3>
       <form class="manage-inline-form" method="post" action="/sources/discover">${hiddenCsrf(session)}
       <div class="field"><label for="url">Feed or website URL</label><input id="url" name="url" type="url" required maxlength="4096" placeholder="https://example.com/feed" ${invalid('url',flash.errors)}>${fieldError('url',flash.errors)}</div><button class="btn btn--primary">Find feeds</button></form>
       <p class="source-quick-links"><a href="#starter-packs">Starter packs</a> · <a href="#opml-panel">Import OPML</a></p></section>`;
-    const emptySetup = html`${packsHtml ? html`<div class="section">${packsHtml}</div>` : html``}${addFeed}<div class="section">${opmlHtml}${hnHtml}</div>`;
+    const emptySetup = html`${packsHtml ? html`<div class="source-empty-block">${packsHtml}</div>` : html``}${addFeed}<div class="source-empty-block">${opmlHtml}${hnHtml}</div>`;
     const populated = html`${addFeed}
       ${join(groups)}
-      ${rows.some(r=>r.kind==='hn'&&!r.ended_at)?html`<section class="section" id="hacker-news"><h2>Hacker News</h2>${feedList(rows.filter(r=>r.kind==='hn'&&!r.ended_at))}</section>`:html``}
-      ${rows.some(r=>r.platform==='email'&&!r.ended_at)?html`<section class="section"><h2>Newsletters</h2>${feedList(rows.filter(r=>r.platform==='email'&&!r.ended_at))}</section>`:html``}
-      ${rows.some(r=>r.platform==='reddit')?html`<section class="section"><h2>Reddit</h2>${feedList(rows.filter(r=>r.platform==='reddit'))}</section>`:html``}
-      ${rows.some(r=>r.kind==='rss'&&r.ended_at)?html`<section class="section"><h2>Unsubscribed</h2>${feedList(rows.filter(r=>r.kind==='rss'&&r.ended_at))}</section>`:html``}
-      <section class="section source-add-more" id="add-more" aria-labelledby="add-more-heading"><h2 id="add-more-heading">Add more sources</h2>${packsHtml}${opmlHtml}${hnHtml}</section>`;
-    return c.html(page('Feeds', html`${notices(flash)}${sourcesSubnav('sources')}
+      ${rows.some(r=>r.kind==='hn'&&!r.ended_at)?html`<section class="feed-group" id="hacker-news" aria-labelledby="hacker-news-heading"><h3 id="hacker-news-heading">Hacker News</h3>${feedList(rows.filter(r=>r.kind==='hn'&&!r.ended_at))}</section>`:html``}
+      ${rows.some(r=>r.platform==='email'&&!r.ended_at)?html`<section class="feed-group" aria-labelledby="newsletters-heading"><h3 id="newsletters-heading">Newsletters</h3>${feedList(rows.filter(r=>r.platform==='email'&&!r.ended_at))}</section>`:html``}
+      ${rows.some(r=>r.platform==='reddit')?html`<section class="feed-group" aria-labelledby="reddit-heading"><h3 id="reddit-heading">Reddit</h3>${feedList(rows.filter(r=>r.platform==='reddit'))}</section>`:html``}
+      ${rows.some(r=>r.kind==='rss'&&r.ended_at)?html`<section class="feed-group" aria-labelledby="unsubscribed-heading"><h3 id="unsubscribed-heading">Unsubscribed</h3>${feedList(rows.filter(r=>r.kind==='rss'&&r.ended_at))}</section>`:html``}
+      ${folderManager}`;
+    const addMore = rows.length ? html`<section class="section source-add-more" id="add-more" aria-labelledby="add-more-heading"><h2 id="add-more-heading">Add more sources</h2>${packsHtml}${opmlHtml}${hnHtml}</section>` : html``;
+    return c.html(page('Sources', html`${notices(flash)}${sourcesSubnav('sources')}
+      <section class="section" id="feeds" aria-labelledby="feeds-heading">
+      <h2 id="feeds-heading">Feeds</h2>
+      <p class="source-scope-note">Shared feeds are fetched once for every reader, personal ones only for you.</p>
       ${!rows.length?html`<div class="notice"><p>No feeds yet. Add a feed to start your edition, or import an OPML file.</p><p class="actions"><a class="btn btn--text btn--sm" href="#add-feed">Add a feed</a></p></div>`:html``}
-      ${attention.length?html`<div class="notice notice--warn source-attention" role="status"><h2>${attention.length} ${attention.length===1?'feed needs':'feeds need'} attention</h2><ul>${join(attention.map(r=>html`<li><a href="#feed-${r.id}">${sourceTitle(r)}</a>: ${attentionReason(r.config)}</li>`))}</ul></div>`:html``}
-      ${rows.length ? populated : emptySetup}`, session));
+      ${attention.length?html`<div class="notice notice--warn source-attention" role="status"><h3>${attention.length} ${attention.length===1?'feed needs':'feeds need'} attention</h3><ul>${join(attention.map(r=>html`<li><a href="#feed-${r.id}">${sourceTitle(r)}</a>: ${attentionReason(r.config)}</li>`))}</ul></div>`:html``}
+      ${rows.length ? populated : emptySetup}
+      </section>
+      ${addMore}`, session));
   });
   app.post('/sources/hn/subscribe',async c=> {
     await ctx.actions.subscribeHn(c.get('session'));

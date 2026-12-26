@@ -82,7 +82,7 @@ test('every management, Today and harness page shows editorial dates without ISO
       ['sources', await get('/sources', 'reader')],
       ['social', await get('/sources/social', 'reader')],
       ['newsletters', await get('/sources/newsletters', 'reader')],
-      ['devices', await get('/sources/devices', 'reader')],
+      ['devices', await get('/account/devices', 'reader')],
       ['account', await get('/account', 'reader')],
       ['delete account', await get('/settings/account/delete', 'reader')],
       ['models', await get('/settings/models', 'admin')],

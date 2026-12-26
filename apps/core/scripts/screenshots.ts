@@ -197,8 +197,8 @@ async function discoverDynamicRoutes(
     const socialHtml = await fetchPageHtml(baseUrl, '/sources/social', reader);
     socialDisconnectPath = /href="(\/social\/[0-9a-f-]{36}\/disconnect)"/.exec(socialHtml)?.[1] ?? '';
 
-    const devicesHtml = await fetchPageHtml(baseUrl, '/sources/devices', reader);
-    deviceRevokePath = /href="(\/devices\/[0-9a-f-]{36}\/revoke)"/.exec(devicesHtml)?.[1] ?? '';
+    const devicesHtml = await fetchPageHtml(baseUrl, '/account/devices', reader);
+    deviceRevokePath = /href="(\/account\/devices\/[0-9a-f-]{36}\/revoke)"/.exec(devicesHtml)?.[1] ?? '';
 
     const feedReaderHtml = await fetchPageHtml(baseUrl, '/settings/delivery', reader);
     feedReaderRevokePath = /href="(\/feed-reader\/[0-9a-f-]{36}\/revoke)"/.exec(feedReaderHtml)?.[1] ?? '';

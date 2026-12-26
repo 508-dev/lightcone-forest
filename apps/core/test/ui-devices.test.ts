@@ -24,12 +24,15 @@ async function fixture(name: string) {
 }
 test('devices create ingest-only hashed tokens, show once, confirm and revoke', async () => {
   const a = await fixture('Device A'); const b = await fixture('Device B');
-  const oldUrl = await a.browser.request('/devices');
-  assert.equal(oldUrl.status, 303);
-  assert.equal(oldUrl.headers.get('location'), '/sources/devices');
-  assert.match(await a.browser.get('/sources/devices'), /<h1 class="page-title">Devices<\/h1>/);
-  const csrf = field(await a.browser.get('/devices'), 'csrf');
-  const response = await a.browser.post('/devices', {name:'Firefox <desktop>', scopes:'admin', user_id:b.userId, workspace_id:b.workspaceId}, csrf);
+  for (const old of ['/devices', '/sources/devices']) {
+    const oldUrl = await a.browser.request(old);
+    assert.equal(oldUrl.status, 303, old);
+    assert.equal(oldUrl.headers.get('location'), '/account/devices', old);
+  }
+  assert.match(await a.browser.get('/account/devices'), /<h1 class="page-title">Devices<\/h1>/);
+  assert.match(await a.browser.get('/account/devices'), /<nav aria-label="Account"><a href="\/account">Back to Account<\/a><\/nav>/);
+  const csrf = field(await a.browser.get('/account/devices'), 'csrf');
+  const response = await a.browser.post('/account/devices', {name:'Firefox <desktop>', scopes:'admin', user_id:b.userId, workspace_id:b.workspaceId}, csrf);
   assert.equal(response.status, 200); assert.equal(response.headers.get('cache-control'), 'no-store');
   const body = await response.text(); const token = /<code class="mono" id="device-token">(lf_[\w-]+)<\/code>/.exec(body)?.[1];
   assert.ok(token); assert.match(body, /Firefox &lt;desktop&gt;/);
@@ -38,17 +41,22 @@ test('devices create ingest-only hashed tokens, show once, confirm and revoke', 
   assert.equal(row.token_hash, hashToken(token)); assert.deepEqual(row.scopes, ['ingest']);
   assert.equal(row.workspace_id, a.workspaceId); assert.equal(row.user_id, a.userId);
   assert.ok(await resolveToken(t.systemDb, token));
-  assert.ok(!(await a.browser.get('/devices')).includes(token));
-  assert.ok(!(await b.browser.get('/devices')).includes('Firefox &lt;desktop&gt;'));
-  const path = `/devices/${row.id}/revoke`;
+  assert.ok(!(await a.browser.get('/account/devices')).includes(token));
+  assert.ok(!(await b.browser.get('/account/devices')).includes('Firefox &lt;desktop&gt;'));
+  const oldRevoke = await a.browser.request(`/devices/${row.id}/revoke`);
+  assert.equal(oldRevoke.status, 303);
+  assert.equal(oldRevoke.headers.get('location'), `/account/devices/${row.id}/revoke`);
+  const path = `/account/devices/${row.id}/revoke`;
   assert.equal((await b.browser.request(path)).status, 404);
-  assert.equal((await b.browser.post(path, {}, field(await b.browser.get('/devices'), 'csrf'))).status, 404);
+  assert.equal((await b.browser.post(path, {}, field(await b.browser.get('/account/devices'), 'csrf'))).status, 404);
   assert.equal((await a.browser.post(path, {}, 'wrong')).status, 403);
   const confirm = await a.browser.get(path);
   assert.match(confirm, /<h1 class="page-title">Revoke this device\?<\/h1>/);
   assert.match(confirm, /<dt>Device<\/dt><dd>Firefox &lt;desktop&gt;<\/dd>/);
   assert.match(confirm, /Confirm revoke/); assert.ok(await resolveToken(t.systemDb, token));
-  assert.equal((await a.browser.post(path, {}, csrf)).status, 303);
+  const revoked = await a.browser.post(path, {}, csrf);
+  assert.equal(revoked.status, 303);
+  assert.equal(revoked.headers.get('location'), '/account/devices');
   assert.equal(await resolveToken(t.systemDb, token), null);
   assert.equal((await sql`select id from api_token where id=${row.id}`.execute(t.systemDb)).rows.length, 1);
 });
@@ -59,9 +67,10 @@ test('devices filter another user in the same workspace and the same user in ano
   const rows = (await sql<{id:string}>`insert into api_token(user_id,workspace_id,name,scopes,token_hash) values
     (${a.userId},${b.workspaceId},'Other workspace secret',array['ingest'],'synthetic-other-workspace'),
     (${b.userId},${a.workspaceId},'Other user secret',array['ingest'],'synthetic-other-user') returning id`.execute(t.systemDb)).rows;
-  const page = await a.browser.get('/devices'); assert.doesNotMatch(page, /Other workspace secret|Other user secret/);
+  const page = await a.browser.get('/account/devices'); assert.doesNotMatch(page, /Other workspace secret|Other user secret/);
   for (const {id} of rows) {
-    assert.equal((await a.browser.request(`/devices/${id}/revoke`)).status, 404);
+    assert.equal((await a.browser.request(`/account/devices/${id}/revoke`)).status, 404);
+    assert.equal((await a.browser.post(`/account/devices/${id}/revoke`, {}, field(page,'csrf'))).status, 404);
     assert.equal((await a.browser.post(`/devices/${id}/revoke`, {}, field(page,'csrf'))).status, 404);
   }
 });

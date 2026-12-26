@@ -1050,7 +1050,7 @@ Each client gets its own token, tied to one user. Tokens are scoped:
 The inbound SMTP bridge's token is not one of these. It is one instance-level secret in the
 environment (`LF_INBOUND_TOKEN`), never a stored row, and opens only the two inbound endpoints (§8).
 
-Tokens are created and revoked in the web UI (**Connected devices**, and the feed-reader page)
+Tokens are created and revoked in the web UI (**Account → Devices**, and the feed-reader page)
 and stored hashed.
 
 ### The Firefox extension
@@ -1063,7 +1063,7 @@ and stored hashed.
 - Each post sends its title, text, subreddit, permalink, outbound link, time, score and comment
   count, plus the visible comments on a post page. It never sends usernames.
 - It skips NSFW, promoted, spoiler, crossposted and quarantined posts, and blocklisted subreddits.
-- **Pairing:** the reader pastes the server URL and a token from Connected devices. The extension
+- **Pairing:** the reader pastes the server URL and a token from Account → Devices. The extension
   requests host permission for that one origin at runtime.
 - Captures queue in extension storage and sync in batches, retrying until the server is
   reachable. The server validates every item again.

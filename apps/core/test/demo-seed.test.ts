@@ -243,7 +243,7 @@ describe('demo seed (#8)', () => {
         '/settings/delivery',
         '/sources/social',
         '/sources/newsletters',
-        '/sources/devices',
+        '/account/devices',
         '/account',
       ]) {
         const res = await reader.request(path);
@@ -258,6 +258,11 @@ describe('demo seed (#8)', () => {
           assert.match(body, /Build a new edition every day at 06:30/);
           assert.doesNotMatch(body, /every morning/i);
           assert.match(body, /value="06:30"/);
+        }
+        if (path === '/sources') {
+          const body = await res.text();
+          assert.match(body, /<h1 class="page-title">Sources<\/h1>/);
+          assert.match(body, /Shared feeds are fetched once for every reader, personal ones only for you\./);
         }
       }
       assert.equal((await reader.request(`/feeds/${second.feedToken}/editions.atom`)).status, 200);
