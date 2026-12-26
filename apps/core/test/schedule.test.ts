@@ -185,7 +185,7 @@ test('Settings → Schedule is admin-only; Today shows the next edition or "Sche
   const reader = await signedIn(t, 'Schedule reader', { enrich: enrichFor(await deadUrl()), jobsEnabled: true });
   assert.equal((await reader.browser.request('/settings/schedule')).status, 403);
   assert.equal((await reader.browser.post('/settings/schedule', { workspace: reader.workspaceId, enabled: '1', time: '06:00' }, reader.csrf)).status, 403);
-  assert.match(await reader.browser.get('/today'), /Schedule off\./);
+  assert.match(await reader.browser.get('/today'), /No edition arrives by itself while the schedule is off\./);
   assert.doesNotMatch(await reader.browser.get('/today'), /href="\/settings\/schedule"/);
 
   const page = await admin.browser.get('/settings/schedule');
@@ -196,7 +196,7 @@ test('Settings → Schedule is admin-only; Today shows the next edition or "Sche
   const saved = await admin.browser.post('/settings/schedule', { ...values, enabled: '1', time: '07:15' }, values.csrf!);
   assert.equal(saved.status, 303);
   assert.match(await admin.browser.get('/settings/schedule'), /Schedule saved: every day at 07:15\./);
-  assert.match(await reader.browser.get('/today'), /Next edition: <time datetime="[^"]+">[A-Z][a-z]+ \d{1,2} [A-Z][a-z]+ at 07:15<\/time>, the edition of [A-Z][a-z]+ \d{1,2} [A-Z][a-z]+ \d{4}\./);
+  assert.match(await reader.browser.get('/today'), /Next edition: (today|tomorrow|[A-Z][a-z]+ \d{1,2} [A-Z][a-z]+) at 07:15/);
   const bad = await admin.browser.post('/settings/schedule', { ...values, enabled: '1', time: '25:00' }, values.csrf!);
   assert.equal(bad.status, 303);
   assert.match(await admin.browser.get('/settings/schedule'), /Enter a time such as 06:00\./);

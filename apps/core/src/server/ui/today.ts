@@ -1,4 +1,3 @@
-import { nextEditionText } from './schedule.ts';
 import { addDays } from '../../schedule.ts';
 import {
   calendarDayInZone,
@@ -27,6 +26,7 @@ import { billingBlocksRuns, renderBillingNotice } from './billing-notice.ts';
 import { flowProgress, stepIndex } from './onboarding-components.ts';
 import { firstRunSteps } from './first-run-steps.ts';
 import { hostedOnboardingSteps } from './hosted-onboarding-steps.ts';
+import { verifyBanner } from './verify-banner.ts';
 
 const labels: Record<StepName, string> = {
   hn: 'Fetch Hacker News',
@@ -279,15 +279,29 @@ function warningSummaryLine(steps: Step[], canConfigureModels: boolean): string 
   return `${warned.length} steps finished with warnings (${names}). See the build log below for details.`;
 }
 
-function stepListHtml(steps: Step[], canConfigureModels: boolean, showWarnings: boolean): Html {
-  return html`<ol class="run-steps">${join(steps.map((step, i) => {
+function stepListHtml(steps: Step[], canConfigureModels: boolean, showWarnings: boolean, opts: { failureSummary?: boolean } = {}): Html {
+  const failureSummary = opts.failureSummary === true;
+  const rows: Html[] = [];
+  const skipped: Step[] = [];
+  let skippedRowAt: number | null = null;
+  steps.forEach((step, i) => {
+    if (failureSummary && step.status === 'skipped') {
+      if (skippedRowAt === null) skippedRowAt = rows.length;
+      skipped.push(step);
+      return;
+    }
     const warned = showWarnings && step.status === 'done' && stepHasWarning(step);
     const cls = warned ? 'warn' : step.status;
     const badge = warned ? statusBadge('warn') : statusBadge(step.status);
-    const note = stepMessageFor(step, canConfigureModels);
+    const note = failureSummary && step.status === 'failed' ? '' : stepMessageFor(step, canConfigureModels);
     const counts = Object.keys(step.counts).length ? stepCounts(step) : '';
-    return html`<li class="step step--${cls}"><p class="step__name"><span>${i + 1}. ${labels[step.name] ?? step.name}<span class="sr">:</span></span> ${badge}</p>${note ? html`<p class="step__note">${note}</p>` : html``}${counts ? html`<p class="step__stats">${counts}</p>` : html``}</li>`;
-  }))}</ol>`;
+    rows.push(html`<li class="step step--${cls}"><p class="step__name"><span>${i + 1}. ${labels[step.name] ?? step.name}<span class="sr">:</span></span> ${badge}</p>${note ? html`<p class="step__note">${note}</p>` : html``}${counts ? html`<p class="step__stats">${counts}</p>` : html``}</li>`);
+  });
+  if (skipped.length) {
+    const names = skipped.map(step => labels[step.name] ?? step.name).join(', ');
+    rows.splice(skippedRowAt ?? rows.length, 0, html`<li class="step step--skipped step--grouped"><p class="step__name"><span>Skipped: ${names}</span></p></li>`);
+  }
+  return html`<ol class="run-steps">${join(rows)}</ol>`;
 }
 
 function activeStepIndex(steps: Step[]): number {
@@ -465,10 +479,13 @@ function renderFailedHero(opts: FailedHeroOptions): Html {
       </form>
       ${isAdmin ? html`<a class="btn" href="/settings/models">Open model settings</a>` : html``}
     </div>
-    <div class="today-failed-log">
-      ${times.value ? html`<p class="run-log__meta">${times}</p>` : html``}
-      ${stepListHtml(steps, isAdmin, false)}
-    </div>
+    <details class="disclosure today-failed-log">
+      <summary>Build log <span class="muted">${steps.length} ${steps.length === 1 ? 'step' : 'steps'}</span></summary>
+      <div class="today-failed-log__body">
+        ${times.value ? html`<p class="run-log__meta">${times}</p>` : html``}
+        ${stepListHtml(steps, isAdmin, false, { failureSummary: true })}
+      </div>
+    </details>
   </section>`;
 }
 
@@ -663,42 +680,40 @@ export function runSection(
   </section>`;
 }
 
-function scheduleSummaryBadge(
-  schedule: { enabled: boolean; timezone: string; next: { day: string; at: Date; due: boolean } | null } | null,
-  jobsEnabled: boolean,
-  now: Date,
-): Html {
-  if (!schedule?.enabled) return html`<span class="tag tag--muted">Schedule off</span>`;
-  if (!jobsEnabled) return html`<span class="tag tag--warn">Schedule paused</span>`;
-  if (!schedule.next) return html`<span class="tag tag--ok">Schedule on</span>`;
-  if (schedule.next.due) return html`<span class="tag tag--ok">Schedule on · next due now</span>`;
-  const nowDay = calendarDayInZone(now, schedule.timezone);
-  const nextDay = calendarDayInZone(schedule.next.at, schedule.timezone);
-  if (nextDay === nowDay) {
-    return html`<span class="tag tag--ok">Schedule on · next ${formatClock(schedule.next.at, schedule.timezone)}</span>`;
-  }
-  if (nextDay === addDays(nowDay, 1)) {
-    return html`<span class="tag tag--ok">Schedule on · tomorrow ${formatClock(schedule.next.at, schedule.timezone)}</span>`;
-  }
-  return html`<span class="tag tag--ok">Schedule on · ${formatDayWeekdayDate(nextDay)} at ${formatClock(schedule.next.at, schedule.timezone)}</span>`;
-}
-
-function makeAnotherDisclosure(opts: {
-  session: Session;
-  zone: string;
-  day: string;
-  now: Date;
-  disabled: Html;
+function nextEditionLine(opts: {
   schedule: Awaited<ReturnType<UiContext['actions']['scheduleFor']>>;
-  enabled: boolean;
+  jobsEnabled: boolean;
   isAdmin: boolean;
   readerSchedules: boolean;
-  hasUsage: boolean;
-  summaryTitle?: string;
+  now: Date;
 }): Html {
-  const { session, zone, day, now, disabled, schedule, enabled, isAdmin, readerSchedules, hasUsage } = opts;
+  const { schedule, jobsEnabled, isAdmin, readerSchedules, now } = opts;
+  const manageHref = isAdmin ? '/settings/schedule' : readerSchedules ? '/settings/delivery#my-schedule' : null;
+  if (!schedule?.enabled) {
+    return html`<p class="today-next" id="next-edition">No edition arrives by itself while the schedule is off. ${manageHref
+      ? html`<a href="${manageHref}">Turn it on</a>`
+      : html`Ask whoever runs this instance to turn it on.`}</p>`;
+  }
+  const change = manageHref ? html` · <a href="${manageHref}">Change</a>` : html``;
+  if (!jobsEnabled) {
+    return html`<p class="today-next" id="next-edition">Next edition: paused while jobs are off on this server.${change}</p>`;
+  }
+  if (!schedule.next) {
+    return html`<p class="today-next" id="next-edition">Next edition: daily at ${schedule.local_time}${change}</p>`;
+  }
+  if (schedule.next.due) {
+    return html`<p class="today-next" id="next-edition">Next edition: due now${change}</p>`;
+  }
+  const nowDay = calendarDayInZone(now, schedule.timezone);
+  const nextDay = schedule.next.day;
+  const when = nextDay === nowDay ? 'today' : nextDay === addDays(nowDay, 1) ? 'tomorrow' : formatDayWeekdayDate(nextDay);
+  return html`<p class="today-next" id="next-edition">Next edition: ${when} at ${schedule.local_time}${change}</p>`;
+}
+
+function makeAnotherDisclosure(opts: { session: Session; zone: string; day: string; disabled: Html }): Html {
+  const { session, zone, day, disabled } = opts;
   return html`<details class="disclosure today-fold" id="make">
-    <summary><span class="today-fold__title">${opts.summaryTitle ?? 'Make another edition'}</span> <span class="today-fold__meta">${scheduleSummaryBadge(schedule, enabled, now)}</span></summary>
+    <summary><span class="today-fold__title">Make another edition</span></summary>
     <div class="today-fold__body">
       <form class="stack" data-swap="#main" method="post" action="/runs">
         ${hiddenCsrf(session)}
@@ -708,7 +723,6 @@ function makeAnotherDisclosure(opts: {
           <p class="hint" id="day-hint">Yesterday is filled in. Pick another day to build that day’s edition instead. This fetches every source, summarizes new stories and builds the edition.</p>
         </div>
         <div class="actions"><button class="btn" ${disabled}>Make edition</button></div>
-        <p class="small muted" id="schedule-status">${nextEditionText(schedule, enabled)}${isAdmin ? html` <a href="/settings/schedule">Change the schedule</a>` : readerSchedules ? html` <a href="/settings/delivery#my-schedule">Change the schedule</a>` : html``}${hasUsage ? html` · <a href="/settings/usage">Usage</a>` : html``}</p>
         <details class="disclosure">
           <summary>Advanced</summary>
           <p>Run one step on its own for the day above.</p>
@@ -884,6 +898,9 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     let hero: Html;
     let secondary: Html = html``;
     let heroIsEdition = false;
+    const nextLine = nextEditionLine({ schedule, jobsEnabled: enabled, isAdmin, readerSchedules, now });
+    let nextLineAfterHero = true;
+    let secondaryAfterHero = false;
     // When viewing a specific finished run (?run=...), show the edition that run built (even if it is an older day).
     const requestedDoneEdition = Boolean(runId) && data.run?.status === 'done' && data.runEdition ? data.runEdition : null;
     const displayEdition = requestedDoneEdition ?? data.latest;
@@ -900,13 +917,23 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     } else if (failedLeads && data.run) {
       // STATE: FAILED
       hero = renderFailedHero({ session, run: data.run, steps: data.steps, zone, isAdmin, hosted, disabled });
-      secondary = html`${data.latest ? earlierEditionBlock(data.latest) : html``}
-        ${makeAnotherDisclosure({ session, zone, day, now, disabled, schedule, enabled, isAdmin, readerSchedules, hasUsage: Boolean(usage) })}`;
+      if (data.latest) {
+        nextLineAfterHero = false;
+        secondaryAfterHero = true;
+        secondary = html`${earlierEditionBlock(data.latest)}
+          ${nextLine}
+          ${makeAnotherDisclosure({ session, zone, day, disabled })}`;
+      }
     } else if (stoppedLeads && data.run) {
       // STATE: STOPPED (cancelled)
       hero = renderStoppedHero({ session, run: data.run, steps: data.steps, zone, isAdmin, disabled });
-      secondary = html`${data.latest ? earlierEditionBlock(data.latest) : html``}
-        ${makeAnotherDisclosure({ session, zone, day, now, disabled, schedule, enabled, isAdmin, readerSchedules, hasUsage: Boolean(usage) })}`;
+      if (data.latest) {
+        nextLineAfterHero = false;
+        secondaryAfterHero = true;
+        secondary = html`${earlierEditionBlock(data.latest)}
+          ${nextLine}
+          ${makeAnotherDisclosure({ session, zone, day, disabled })}`;
+      }
     } else if (displayEdition) {
       // STATE: READY, PARTIAL SUCCESS, or STALE EDITION
       heroIsEdition = true;
@@ -922,7 +949,7 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         zone,
         disabled,
       });
-      secondary = html`${makeAnotherDisclosure({ session, zone, day, now, disabled, schedule, enabled, isAdmin, readerSchedules, hasUsage: Boolean(usage) })}
+      secondary = html`${makeAnotherDisclosure({ session, zone, day, disabled })}
         ${data.run ? buildLogDisclosure(session, data.run, data.steps, data.runEdition, zone, isAdmin) : html``}`;
     } else if (hasSources && data.run?.status === 'done' && data.run.requested_steps.includes('build') && !data.runEdition) {
       // STATE: EMPTY BUILD (finished run found no stories for the day)
@@ -935,7 +962,7 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         sourceCount,
         hasPacks: packs.length > 0,
       });
-      secondary = html`${makeAnotherDisclosure({ session, zone, day, now, disabled, schedule, enabled, isAdmin, readerSchedules, hasUsage: Boolean(usage), summaryTitle: 'Make another edition' })}`;
+      secondary = html``;
     } else if (hasSources) {
       // STATE: NEVER RUN (WITH SOURCES)
       const sourceBits: string[] = [];
@@ -967,8 +994,7 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         </div>
         ${packsPointer ? html`<p class="small muted" id="starter-packs-empty">No feeds yet. <a href="/sources#starter-packs">Choose a starter pack</a> to add a set of feeds in one click.</p>` : html``}
       </section>`;
-      secondary = html`${makeAnotherDisclosure({ session, zone, day, now, disabled, schedule, enabled, isAdmin, readerSchedules, hasUsage: Boolean(usage), summaryTitle: 'Make another edition' })}
-        ${data.run ? buildLogDisclosure(session, data.run, data.steps, data.runEdition, zone, isAdmin) : html``}`;
+      secondary = html`${data.run ? buildLogDisclosure(session, data.run, data.steps, data.runEdition, zone, isAdmin) : html``}`;
     } else {
       // STATE: NEVER RUN (WITHOUT SOURCES) — guided onboarding leads the page
       const steps = hostedReader
@@ -984,7 +1010,6 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       const currentStepId = isAdmin && !modelsReady ? 'models' : 'sources';
       const idx = stepIndex(steps, currentStepId);
       hero = html`<section class="today-hero today-hero--onboarding" aria-labelledby="first-run-h">
-        <p class="kicker">Step ${idx + 1} of ${steps.length}</p>
         ${flowProgress(steps, idx, hostedReader ? 'Onboarding progress' : 'First-run progress')}
         <h2 id="first-run-h">${currentStepId === 'models' ? 'Finish setting up your instance' : 'Choose what goes into your edition'}</h2>
         <p class="today-hero__teaser">${currentStepId === 'models'
@@ -1000,10 +1025,7 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         </div>
         ${currentStepId === 'models' && packsPointer ? html`<p class="small muted" id="starter-packs-empty">No feeds yet. <a href="/sources#starter-packs">Choose a starter pack</a> to add a set of feeds in one click.</p>` : html``}
       </section>`;
-      secondary = html`${isAdmin || Boolean(data.run)
-        ? makeAnotherDisclosure({ session, zone, day, now, disabled, schedule, enabled, isAdmin, readerSchedules, hasUsage: Boolean(usage), summaryTitle: 'Make an edition' })
-        : html`<p class="small muted" id="schedule-status">${nextEditionText(schedule, enabled)}${readerSchedules ? html` <a href="/settings/delivery#my-schedule">Change the schedule</a>` : html``}${usage ? html` · <a href="/settings/usage">Usage</a>` : html``}</p>`}
-        ${data.run ? buildLogDisclosure(session, data.run, data.steps, data.runEdition, zone, isAdmin) : html``}`;
+      secondary = html`${data.run ? buildLogDisclosure(session, data.run, data.steps, data.runEdition, zone, isAdmin) : html``}`;
     }
 
     const builtFooter = displayEdition
@@ -1012,20 +1034,20 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       ? html`<p class="today-built">Times in ${zone}</p>`
       : html``;
 
+    const billingNotice = renderBillingNotice(billing);
     return c.html(page('Today', html`
       <div class="today-main">
-        ${unverified ? html`<section class="notice notice--warn" id="verify-email" role="status" aria-labelledby="verify-email-h">
-          <h2 id="verify-email-h">Verify your email address</h2>
-          <p>Editions start once your email address is verified. Check your inbox for the link we sent, or ask for another one.</p>
-          <form method="post" action="/verify/resend">${hiddenCsrf(session)}<button class="btn">Resend verification email</button></form>
-        </section>` : html``}
-        ${notices(flash)}
-        ${renderBillingNotice(billing)}
-        ${notice ? callout('warn', html`<p>${notice.text} ${join(notice.keys.map((k, i) => html`${i ? ', ' : ''}${settingLabels[k] ?? k}`))}${notice.keys.length ? '.' : ''}</p>`, 'status') : html``}
-        ${near.length ? callout('warn', html`<p>${quotaNotice} <a href="/settings/usage">See your usage</a>.</p>`, 'status') : html``}
+        ${verifyBanner(session)}
+        ${billingBlocked ? billingNotice : html``}
         ${enabled ? html`` : callout('warn', html`<p>${jobsMessage(ctx.actions.jobsOff(), { isAdmin, hosted })}</p>`, 'status')}
         ${hero}
-        ${secondary}
+        ${nextLineAfterHero ? nextLine : html``}
+        ${secondaryAfterHero ? secondary : html``}
+        ${billingBlocked ? html`` : billingNotice}
+        ${notices(flash)}
+        ${notice ? callout('warn', html`<p>${notice.text} ${join(notice.keys.map((k, i) => html`${i ? ', ' : ''}${settingLabels[k] ?? k}`))}${notice.keys.length ? '.' : ''}</p>`, 'status') : html``}
+        ${near.length ? callout('warn', html`<p>${quotaNotice} <a href="/settings/usage">See your usage</a>.</p>`, 'status') : html``}
+        ${secondaryAfterHero ? html`` : secondary}
         ${builtFooter}
       </div>`, session, active));
   });
