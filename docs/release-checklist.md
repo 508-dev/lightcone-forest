@@ -1,6 +1,7 @@
 # Release checklist (maintainer)
 
-For v0.1.0. Each step is manual and is done once.
+For v0.1.0. Each step is manual and is done once. Later releases follow
+[Releasing 0.2.0 and later](#releasing-020-and-later) at the end.
 
 ## 1. The name
 
@@ -77,3 +78,15 @@ For v0.1.0. Each step is manual and is done once.
       pull request that pinned the actions.
 - [x] `image.yml` needs `packages: write`, which the workflow requests; no other secret.
 - [x] Add the CI check (`test`) as required on `main`.
+
+## Releasing 0.2.0 and later
+
+1. In a pull request: change "Unreleased" in `CHANGELOG.md` to the version and date; set the
+   version in `package.json` and `packages/schema/src/version.ts`; change the default image tag in
+   `deploy/hosted/` (`compose.yaml`, `compose.inbound.yaml`, `env.example`, `sync-mx-cert.sh`),
+   `.env.example`, `docs/operations.md` and `docs/self-hosting.md`. The extension keeps its own
+   version.
+2. After it merges with CI green: `git tag -a vX.Y.Z -m "Lightcone Forest X.Y.Z"` on that commit
+   and push the tag. The tag is annotated and unsigned until a signing key is set up.
+3. The tag runs `image.yml`, which publishes `:X.Y.Z` and `:X.Y`. Check that both tags pull.
+4. Create a GitHub release from the tag with the changelog entry.
