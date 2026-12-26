@@ -316,12 +316,12 @@ async function renderDemoEdition(row: DemoEditionRow, opts: {
 }): Promise<string> {
   const stories = editionStories(row.trace) as unknown as WhyStory[];
   const why = whyContextOf(row.trace);
-  const feedbackBase = new URL(opts.publicBaseUrl).href.replace(/\/+$/, '') + '/f/';
-  const content = editionContent(row.html ?? '', feedbackBase, stories, why, sectionOrderOf(row.trace));
-  const explained = explainDemoEditionHtml(content.html, row.period);
-  const name = editionName(row.kind, row.period, row.title);
   const zone = row.timezone || 'UTC';
   const notes = html`${groupingSection(editionGrouping(row.trace))}${editionHasSocial(row.trace) ? socialSection(editionSocial(row.trace), zone) : html``}`;
+  const feedbackBase = new URL(opts.publicBaseUrl).href.replace(/\/+$/, '') + '/f/';
+  const content = editionContent(row.html ?? '', feedbackBase, stories, why, sectionOrderOf(row.trace), notes);
+  const explained = explainDemoEditionHtml(content.html, row.period);
+  const name = editionName(row.kind, row.period, row.title);
   const days = opts.days ?? [];
   const prev = opts.latest ? days[1] : undefined;
   const masthead = html`<div class="masthead"><div class="nameplate"><a class="nameplate__title" href="/demo">${raw(LOGO)}<span>Lightcone Forest</span></a></div>
@@ -337,10 +337,10 @@ async function renderDemoEdition(row: DemoEditionRow, opts: {
   const alreadyHasLeftOut = explained.includes(`href="${leftOutHref}"`);
   const body = html`${masthead}${demoBanner(opts.signupTarget)}${daysNav}
     <article class="edition${content.modern ? '' : ' edition--legacy'}" id="edition">${raw(explained)}</article>
-    ${content.index.length ? html`<section id="why" class="why-index" aria-labelledby="why-h"><h2 id="why-h" class="section-title"><span>Why these stories?</span>
-      <span class="label">${content.modern ? 'One entry for each story in brief. Lead stories carry theirs.' : 'One entry for each story shown.'}</span></h2>
+    ${content.index.length ? html`<section id="why" class="why-index" aria-labelledby="why-h"><h2 id="why-h">Why these stories?</h2>
+      <p class="label">${content.modern ? 'One entry for each story in brief. Lead stories carry theirs.' : 'One entry for each story shown.'}</p>
       ${join(indexGroups(content.index).map(([section, list]) => html`<details class="why-group"><summary><span dir="auto">${section}</span> <span class="muted">(${list.length})</span></summary>${join(list.map(story => whyEntry(story, why, false)))}</details>`))}</section>` : html``}
-    ${notes.value ? html`<details class="trace"><summary>How this edition was built</summary>${notes}</details>` : html``}
+    ${notes.value && !content.notesPlaced ? html`<details class="trace"><summary>Build details</summary>${notes}</details>` : html``}
     <p class="edition-links">${content.modern && alreadyHasLeftOut ? html`` : html`<a href="${leftOutHref}">What was left out</a> `}<a href="/demo">Latest demo edition</a></p>`;
   return withSearchIndexing(true, () => page(name, body, undefined, false, 'edition'));
 }
@@ -355,11 +355,11 @@ export function renderDemoLeftOut(row: DemoEditionRow, opts: { signupTarget: str
   const entryRow = (entry: LeftOutEntry, heading: boolean) => {
     const kind = KIND[entry.kind];
     const title = safeUrl(entry) ? html`<a href="${safeUrl(entry)}" rel="noopener noreferrer" dir="auto">${entry.title}</a>` : html`<span dir="auto">${entry.title}</span>`;
-    const titled = html`${title}${entry.source ? html`&nbsp;· <span class="out__src">${entry.source}</span>` : html``}`;
+    const titled = html`${title}${entry.source ? html` <span class="out__src-wrap"><span class="out__sep" aria-hidden="true">· </span><span class="out__src">${entry.source}</span></span>` : html``}`;
     return html`<li class="out out--${entry.kind.replace('_', '-')}" id="left-${entry.itemId}">
       <div class="out__tag"><span class="tag tag--${kind.tone}">${kind.tag}</span>${(heading ? entry.place : entry.placeShort) ? html`<span class="out__rank">${heading ? entry.place : entry.placeShort}</span>` : html``}</div>
       <div class="out__body">${heading ? html`<h3 class="out__title">${titled}</h3>` : html`<p class="out__title">${titled}</p>`}${entry.gist && entry.gist !== entry.title ? html`<p class="out__sum" dir="auto">${entry.gist}</p>` : html``}
-        <p class="out__why">${entry.why}</p>${entry.effect ? html`<p class="out__effect">${entry.effect}</p>` : html``}</div>
+        ${entry.why.value ? html`<p class="out__why">${entry.why}</p>` : html``}${entry.effect ? html`<p class="out__effect">${entry.effect}</p>` : html``}</div>
       ${entry.held ? html`` : html`<div class="out__votes"><div class="votes">${explain('Like', 'vote', entry.title)}${explain('Less like this', 'vote vote--less', entry.title)}</div></div>`}</li>`;
   };
   const counts = new Map<string, number>();
@@ -391,8 +391,12 @@ export function renderDemoLeftOut(row: DemoEditionRow, opts: { signupTarget: str
           const others = list.filter(entry => !entry.held);
           const shown = [...held, ...others.slice(0, LEFT_OUT_PER_SECTION)];
           const remaining = others.length - Math.min(others.length, LEFT_OUT_PER_SECTION);
+          const cuts = [...new Set(list.filter(entry => entry.kind === 'didnt_fit' && entry.standardCut && entry.cut != null).map(entry => entry.cut!))];
+          const cutNote = cuts.length
+            ? html`<p class="lo-note">Didn’t fit: the last story shown here scored ${cuts.map(cut => fmt(cut)).join(', ')}.</p>`
+            : html``;
           return html`<details class="disclosure left-out__section" ${list.length <= OPEN_UP_TO ? html`open` : html``}>
-            <summary>${name} <span class="muted">(${list.length})</span></summary><ul class="out-list">${join(shown.map(entry => entryRow(entry, false)))}</ul>
+            <summary>${name} <span class="muted">(${list.length})</span></summary>${cutNote}<ul class="out-list">${join(shown.map(entry => entryRow(entry, false)))}</ul>
             ${remaining > 0 ? html`<p class="small muted">and ${remaining} more with lower scores, not listed here.</p>` : html``}</details>`;
         }))}</section>` : html``}</div>`
       : html`<div class="notice"><p>${trace.stories || trace.heldBack?.length ? 'Nothing was left out of this edition.' : 'This edition has no record of what it considered.'}</p><p class="actions"><a class="btn" href="${editionHref}">Back to the edition</a></p></div>`}

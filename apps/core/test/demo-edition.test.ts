@@ -174,13 +174,20 @@ test('with the demo on, /demo, a past day, why and left out render without a ses
     assert.deepEqual(days, ['/demo/2026-12-18', '/demo/2026-12-17', '/demo/2026-12-16']);
     assert.ok(document.querySelector(`#story-${latest.leadId} details.why`), 'lead has Why is this here?');
     assert.ok(document.querySelector(`details.entry#why-${latest.briefId}`), 'brief has a Why entry');
-    assert.ok(document.querySelector('a.why-link'), 'brief has a Why link');
+    const whyLink = document.querySelector('a.why-link')!;
+    assert.equal(whyLink.textContent, 'Why is this here?', 'brief carries the full Why is this here? label');
+    assert.equal(document.querySelector('#why > h2')?.textContent, 'Why these stories?');
+    assert.doesNotMatch(document.body.textContent!, /How this edition was built/);
+    const buildDetails = document.querySelector('.colophon details.trace')!;
+    assert.ok(buildDetails, 'Build details live inside the colophon');
+    assert.equal(buildDetails.querySelector('summary')!.textContent, 'Build details');
     const explanations = [...document.querySelectorAll('details.vote-explain')];
     assert.ok(explanations.length >= 4, 'feedback controls are disclosures');
     const text = document.body.textContent!.replace(/\s+/g, ' ');
-    assert.match(text, /In your own edition, this tells the ranker you want more stories like this\./);
-    assert.match(text, /In your own edition, this tells the ranker you want fewer stories like this\./);
-    assert.match(text, /In your own edition, this tells the ranker you want more stories with this theme\./);
+    assert.match(text, /In your own edition, Like shows you more stories like this\./);
+    assert.match(text, /In your own edition, Less like this shows you fewer stories like this\./);
+    assert.match(text, /In your own edition, More shows you more stories with this theme\./);
+    assert.doesNotMatch(text, /ranker/i);
     const leftOut = [...document.querySelectorAll('a[href]')].filter(a => a.textContent?.includes('What was left out'));
     assert.ok(leftOut.length >= 1 && leftOut.every(a => a.getAttribute('href') === `/demo/${latest.period}/left-out`));
   });
@@ -209,6 +216,7 @@ test('with the demo on, /demo, a past day, why and left out render without a ses
     assert.ok(document.querySelector('#left-out details.vote-explain'));
     assert.match(document.querySelector('p.lede')!.textContent!, /In your own edition, Like and Less like this/);
     assert.equal(document.querySelectorAll('form').length, 0);
+    assert.doesNotMatch(document.body.textContent!, /ranker/i);
   });
 
   // Nothing under /demo accepts a POST, with or without a session cookie.
