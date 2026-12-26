@@ -101,7 +101,10 @@ export function localFeedbackHref(attrs:string,feedbackBase:string):string {
   return attrs.replace(/(\shref=")([^"]*)"/,(whole,prefix:string,href:string)=>{
     // M8: the edition's own "What was left out" page, on the same terms.
     const pageBase=feedbackBase.replace(/\/f\/$/,'/editions/');
-    if(href.startsWith(pageBase)&&/^[0-9a-f-]{36}\/left-out$/.test(href.slice(pageBase.length)))return `${prefix}/editions/${href.slice(pageBase.length)}"`;
+    if(href.startsWith(pageBase)){
+      const page=/^([0-9a-f-]{36}\/left-out)(#[A-Za-z0-9_-]+)?$/.exec(href.slice(pageBase.length));
+      if(page)return `${prefix}/editions/${page[1]}${page[2]??''}"`;
+    }
     if(!href.startsWith(feedbackBase))return whole;
     const token=href.slice(feedbackBase.length);
     return /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?$/.test(token)?`${prefix}/f/${token}"`:whole;

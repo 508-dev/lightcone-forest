@@ -131,11 +131,11 @@ test('showThemeLinks=false hides theme links', () => {
 
 test('the omitted footer says how many were left out and links to the left-out page or the HN front page', () => {
   const html = renderEdition(input());
-  assert.match(html, /4 left out of In brief/);
+  assert.match(html, /4 left out of <span dir="auto">In brief<\/span>/);
   assert.ok(html.includes('https://news.ycombinator.com/front?day=2026-12-09'));
   assert.doesNotMatch(html, /and 4 more|left out here/);
   const left = renderEdition(input({ leftOut: { count: 4, href: 'http://127.0.0.1:47801/editions/e1/left-out' } }));
-  assert.match(left, /href="http:\/\/127\.0\.0\.1:47801\/editions\/e1\/left-out">4 left out of In brief<\/a>/);
+  assert.match(left, /href="http:\/\/127\.0\.0\.1:47801\/editions\/e1\/left-out#left-out-in-brief">4 left out of <span dir="auto">In brief<\/span><\/a>/);
   assert.doesNotMatch(left, /and 4 more|left out here|news\.ycombinator\.com\/front/);
   const none = renderEdition(input({ omittedCount: 0 }));
   assert.equal(none.includes('left out of'), false);

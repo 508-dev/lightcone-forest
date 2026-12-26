@@ -1,5 +1,5 @@
 import { JSDOM } from 'jsdom';
-import { leadFoldSummary, splitOpeningSummary } from '../../edition/render.ts';
+import { leadFoldSummary, sectionSlug, splitOpeningSummary } from '../../edition/render.ts';
 
 /**
  * Editions stored before the phone iteration carry the v2 markup: a plain opening paragraph, the
@@ -74,17 +74,26 @@ export function adaptStoredEdition(stored: string): string {
       const count = numLink ? /^and (\d+) more$/.exec(numLink.textContent?.trim() ?? '')?.[1] : plain?.[1];
       if (!count) continue;
       const name = section.querySelector(':scope > h3 > span:not(.label)')?.textContent?.trim() || section.querySelector(':scope > h3')?.textContent?.trim() || '';
-      const label = `${count} left out of ${name}`.trim();
-      const href = leftLink?.getAttribute('href') || numLink?.getAttribute('href') || '';
+      const rawHref = leftLink?.getAttribute('href') || numLink?.getAttribute('href') || '';
+      const isHn = !!numLink && /news\.ycombinator\.com\/front\?day=/.test(numLink.getAttribute('href') ?? '');
+      const isLeft = !!leftLink || /\/left-out(?:#|$)/.test(rawHref);
+      const href = isLeft && rawHref ? `${rawHref.replace(/#.*$/, '')}#left-out-${sectionSlug(name)}` : rawHref;
+      line.className = `more-line${isHn ? ' more-line--hn' : ''}${isLeft ? ' more-line--left' : ''}`;
       line.textContent = '';
+      const label = () => {
+        const span = doc.createElement('span');
+        span.setAttribute('dir', 'auto');
+        span.textContent = name;
+        return [doc.createTextNode(`${count} left out of `), span];
+      };
       if (href) {
         const a = doc.createElement('a');
-        a.setAttribute('href', href);
         a.setAttribute('rel', 'noopener noreferrer');
-        a.textContent = label;
+        a.setAttribute('href', href);
+        a.append(...label());
         line.append(a);
       } else {
-        line.textContent = label;
+        line.append(...label());
       }
     }
     const addContents = (section: Element) => {
@@ -93,11 +102,12 @@ export function adaptStoredEdition(stored: string): string {
       p.className = 'contents-link';
       const a = doc.createElement('a');
       a.setAttribute('href', '#inside-h');
+      a.setAttribute('rel', 'noopener noreferrer');
       a.textContent = 'Contents';
       p.append(a);
       section.append(p);
     };
-    for (const section of doc.querySelectorAll('#front, #among, section.brief-section')) addContents(section);
+    for (const section of doc.querySelectorAll('#front, #among, #in-brief')) addContents(section);
     return doc.body.innerHTML;
   } finally {
     dom.window.close();
