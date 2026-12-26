@@ -17,7 +17,7 @@ export function editionUrn(workspaceId: string, kind: string, period: string): s
   return `urn:great-filter:edition:${workspaceId}:${kind}:${period}`;
 }
 
-// Feed readers get the edition without its web-only slots: the "Why?" notes and index are
+// Feed readers get the edition without its web-only slots: the "Why is this here?" notes and index are
 // filled in from the trace on our own page, and as comments they would only be noise.
 export function forFeed(html: string | null): string {
   return (html ?? '').replace(/<!--lf:[^>]*-->/g, '');

@@ -189,7 +189,7 @@ nav.inside ul ul { display: flex; list-style: none; flex-wrap: wrap; gap: 0 var(
 .match { font-variant-numeric: tabular-nums; color: var(--muted); }
 pre.raw { margin: var(--s-2) 0 0; padding: var(--s-3); background: var(--paper); font-size: 0.8125rem; overflow-x: auto; white-space: pre; overflow-wrap: normal; }
 
-/* The "Why?" link on an in-brief story goes to its entry in the index; the entry is highlighted. */
+/* The "Why is this here?" link on an in-brief story goes to its entry in the index; the entry is highlighted. */
 .why-index { margin-block-start: var(--s-7); }
 .why-index > h2 { font-size: var(--fs-h3); margin-block-end: var(--s-1); }
 .why-index > .label { display: block; margin-block-end: var(--s-3); }
@@ -303,6 +303,10 @@ main > .tally { margin-block: var(--s-4) var(--s-7); }
 .out__title a:hover { color: var(--accent); text-decoration: underline; }
 .out__src { white-space: nowrap; font-weight: 400; color: var(--muted); font-size: var(--fs-meta); }
 .out__src-wrap { white-space: nowrap; }
+@media (max-width: 40em) {
+  .out__src-wrap { display: block; white-space: normal; }
+  .out__src-wrap .out__sep { display: none; }
+}
 .out__sum { color: var(--ink-2); font-size: var(--fs-small); line-height: 1.5; max-inline-size: var(--measure); margin-block-start: var(--s-1); }
 .out__why { color: var(--ink); font-size: var(--fs-small); line-height: 1.5; max-inline-size: var(--measure); margin-block-start: var(--s-2); }
 .out__effect { color: var(--ink-2); font-size: var(--fs-small); line-height: 1.5; max-inline-size: var(--measure); margin-block-start: var(--s-1); font-weight: 600; }

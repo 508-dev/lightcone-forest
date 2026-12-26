@@ -99,7 +99,7 @@ main:has(> #my-schedule) > :not(.page-title):not(.subnav) { max-inline-size: 48r
 
 /* Editions list: title, facts, and the lead headline. */
 .editions-list > li { align-items: start; }
-.edition-row__lead { grid-column: 1; color: var(--ink-2); font-size: var(--fs-small); line-height: var(--lh-meta); overflow-wrap: anywhere; max-inline-size: 42rem; }
+.edition-row__lead { grid-column: 1; color: var(--ink-2); font-size: var(--fs-small); line-height: var(--lh-meta); overflow-wrap: anywhere; max-inline-size: 42rem; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .edition-row--empty .rows__name { color: var(--muted); text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); }
 .edition-row--empty .rows__facts { color: var(--muted); }
 .editions-foot { margin-block-start: var(--s-5); padding-block-start: var(--s-4); border-block-start: 1px dotted var(--hairline); max-inline-size: none; }

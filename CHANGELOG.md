@@ -46,7 +46,7 @@
   disclosures, and every lead's headline and summary stay visible. "Why is this here?" is one line
   until opened, then a reasons paragraph, a "How it scored" ledger that adds up, who carried it and
   what people said, and a "Technical trace" holding every id and raw number. Each brief has a
-  "Why?" link to its entry in "Why these stories?". "What was left out" opens with a tally, then
+  "Why is this here?" link to its entry in "Why these stories?". "What was left out" opens with a tally, then
   "Worth a look" with what each story would have scored without the feedback, and the rest by section.
   Stored editions keep their markup and are shown in one column; the web page fills in the new
   parts from the stored trace. Atom and JSON titles use the date in words. Imported editions keep

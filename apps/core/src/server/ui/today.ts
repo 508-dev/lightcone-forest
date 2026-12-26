@@ -145,24 +145,76 @@ export interface EditionSummaryMeta {
   leadTitle: string | null;
 }
 
-/** Story count, reading time, left-out count and the first lead's headline, from the trace (or stored HTML). */
-export function editionMeta(row: { html: string; trace: unknown }): EditionSummaryMeta {
+const ABBREVIATIONS = new Set([
+  'mr', 'mrs', 'ms', 'dr', 'prof', 'sr', 'jr', 'st', 'vs', 'etc',
+  'eg', 'ie', 'inc', 'ltd', 'co', 'corp', 'no', 'nos', 'vol', 'fig',
+  'approx', 'est', 'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
+]);
+
+/** Scan from `start` for the exclusive end index of the next sentence, avoiding abbreviations, initialisms, and decimals. */
+function nextSentenceEnd(text: string, start: number): number {
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '。' || ch === '！' || ch === '？') return i + 1;
+    if (ch !== '.' && ch !== '!' && ch !== '?') continue;
+    let end = i + 1;
+    while (end < text.length && (text[end] === '.' || text[end] === '!' || text[end] === '?')) end++;
+    while (end < text.length && /["'”’)\]]/.test(text[end]!)) end++;
+    if (end < text.length && !/\s/.test(text[end]!)) { i = end - 1; continue; }
+    if (ch === '.') {
+      const before = text.slice(start, i);
+      if (/\d$/.test(before)) { i = end - 1; continue; }
+      if (/(?:^|[\s([{"'“‘])(?:[A-Z]\.)*[A-Z]$/.test(before)) { i = end - 1; continue; }
+      const word = /([A-Za-z.]+)$/.exec(before)?.[1]?.replace(/\./g, '').toLowerCase() ?? '';
+      if (ABBREVIATIONS.has(word)) { i = end - 1; continue; }
+      if (end < text.length) {
+        const after = text.slice(end).replace(/^[\s"'“‘(\[]+/, '');
+        if (after && !/^\p{Lu}/u.test(after)) { i = end - 1; continue; }
+      }
+    }
+    return end;
+  }
+  return -1;
+}
+
+/** The opening summary's first sentence, cut only at a sentence end; null when there is none. */
+function sentenceTeaser(value: string | null): string | null {
+  if (!value) return null;
+  const clean = value.replace(/\s+/g, ' ').trim();
+  if (!clean) return null;
+  const end = nextSentenceEnd(clean, 0);
+  return end > 0 ? clean.slice(0, end) : null;
+}
+
+interface ParsedStats { count: number; minutes: number | null }
+function statsFromHtml(html: string | undefined): ParsedStats | null {
+  if (!html) return null;
+  const m = /<p(?: class="edition__stats")?>([0-9]+)\s+stor(?:y|ies)\s+·\s+about\s+([0-9]+)\s+minutes?<\/p>/.exec(html);
+  if (!m) return null;
+  const count = Number(m[1]);
+  const minutes = Number(m[2]);
+  return Number.isFinite(count) ? { count, minutes: Number.isFinite(minutes) ? minutes : null } : null;
+}
+
+export interface EditionMetaInput { html?: string; trace: unknown; stats?: readonly (string | null)[] | null }
+
+/** Story count, reading time, left-out count and a complete single-line teaser from the trace (or extracted stats). */
+export function editionMeta(row: EditionMetaInput): EditionSummaryMeta {
   const trace = objectOf(row.trace);
   const storiesRaw = Array.isArray(trace?.stories) ? trace.stories.filter(s => objectOf(s) !== null) as Array<Record<string, unknown>> : [];
-  let storyCount: number | null = Array.isArray(trace?.stories)
-    ? storiesRaw.filter(s => s.decision === 'lead' || s.decision === 'brief').length
-    : null;
-  let minutes: number | null = typeof trace?.minutes === 'number' && Number.isFinite(trace.minutes) ? trace.minutes : null;
-  if (storyCount === null) {
-    const m = /<p>(\d+)\s+stories\s+·\s+about\s+(\d+)\s+minutes?<\/p>/.exec(row.html ?? '');
-    if (m) {
-      storyCount = Number(m[1]);
-      if (minutes === null) minutes = Number(m[2]);
-    }
-  } else if (minutes === null) {
-    const m = /<p class="edition__stats">\d+\s+stories\s+·\s+about\s+(\d+)\s+minutes?<\/p>/.exec(row.html ?? '');
-    if (m) minutes = Number(m[1]);
+  const traceHasStories = Array.isArray(trace?.stories);
+  const traceCount = traceHasStories ? storiesRaw.filter(s => s.decision === 'lead' || s.decision === 'brief').length : null;
+  const traceMinutes = typeof trace?.minutes === 'number' && Number.isFinite(trace.minutes) ? trace.minutes : null;
+  let stats: ParsedStats | null = statsFromHtml(row.html);
+  if (!stats && row.stats && row.stats[0] != null) {
+    const count = Number(row.stats[0]);
+    const minutes = row.stats[1] != null ? Number(row.stats[1]) : null;
+    if (Number.isFinite(count)) stats = { count, minutes: minutes !== null && Number.isFinite(minutes) ? minutes : null };
   }
+  let storyCount: number | null = traceCount;
+  if ((storyCount === null || (storyCount === 0 && stats && stats.count > 0)) && stats) storyCount = stats.count;
+  let minutes: number | null = traceMinutes;
+  if (minutes === null && stats) minutes = stats.minutes;
   const groupedCount = Array.isArray(trace?.grouped) ? trace.grouped.length : 0;
   const heldCount = Array.isArray(trace?.heldBack) ? trace.heldBack.length : 0;
   const omittedCount = storiesRaw.filter(s => s.decision === 'omitted').length;
@@ -170,10 +222,24 @@ export function editionMeta(row: { html: string; trace: unknown }): EditionSumma
     ? trace.leftOutCount
     : (storiesRaw.length || groupedCount || heldCount ? omittedCount + groupedCount + heldCount : null);
 
-  const topLead = storiesRaw.find(s => s.decision === 'lead');
-  const leadTitle = typeof topLead?.title === 'string' && topLead.title.trim() ? topLead.title.trim() : null;
-  // Today shows the first lead's headline, a complete line that never says "today"; the summary stays on the edition page.
-  return { storyCount, minutes, leftOutCount, teaser: leadTitle, leadTitle };
+  const titleFor = (decision: string) => {
+    for (const story of storiesRaw) {
+      if (story.decision !== decision) continue;
+      const title = typeof story.title === 'string' ? story.title.trim() : '';
+      if (title) return title;
+    }
+    return null;
+  };
+  const leadTitle = titleFor('lead');
+  const briefTitle = titleFor('brief');
+  const social = objectOf(trace?.social);
+  const summaryCheck = objectOf(social?.summaryCheck);
+  const summaryObj = objectOf(social?.summary);
+  const socialText = (typeof summaryCheck?.text === 'string' && summaryCheck.text.trim())
+    || (typeof summaryObj?.text === 'string' && summaryObj.text.trim())
+    || null;
+  const teaser = leadTitle ?? briefTitle ?? sentenceTeaser(socialText);
+  return { storyCount, minutes, leftOutCount, teaser, leadTitle };
 }
 
 /** Whether a completed step carried a non-fatal warning (e.g. a feed timed out, or a non-fatal step failed). */

@@ -38,9 +38,9 @@ export function deliveryRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     return page('Delivery', html`${settingsSubnav(s, 'delivery', { readerSchedules, usage: !!usage })}${notices(flash)}
       <p>How and when you receive editions: the schedule for your own workspace, editions by email, and feed reader links.</p>
       ${readerSchedules ? html`<section class="section" id="my-schedule" aria-labelledby="my-schedule-heading"><h2 id="my-schedule-heading">My schedule</h2>${notices(flash, 'my-schedule')}
-        <p>Build a new edition every morning at ${schedule?.local_time ?? DEFAULT_TIME} in your workspace’s time zone.</p>
+        <p>Build a new edition every day at ${schedule?.local_time ?? DEFAULT_TIME} in your workspace’s time zone.</p>
         <form class="manage-form" method="post" action="/settings/delivery/schedule">${hiddenCsrf(s)}
-          <label class="choice" for="enabled"><input id="enabled" name="enabled" type="checkbox" value="1" ${schedule?.enabled ? html`checked` : html``}><span class="choice__title">Build a new edition every day</span></label>
+          <label class="choice" for="enabled"><input id="enabled" name="enabled" type="checkbox" value="1" ${schedule?.enabled ? html`checked` : html``}><span class="choice__title">Use the daily schedule</span></label>
           <div class="field"><label for="time">Time (${schedule?.timezone ?? 'UTC'})</label>
           <input id="time" name="time" type="time" required value="${flash.errors?.time ? formTextFromFlash(flash.values) : (schedule?.local_time ?? DEFAULT_TIME)}" ${invalid('time', flash.errors)}>${fieldError('time', flash.errors)}</div>
           <div class="actions"><button class="btn btn--primary">Save schedule</button></div></form>
