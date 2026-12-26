@@ -33,10 +33,10 @@ pnpm core            # http://127.0.0.1:47801
 Open the setup link, choose a password, and you land on **Today**. On a fresh
 workspace, Today guides you through connecting models (for the instance admin),
 adding sources, setting a schedule and making your first edition. Once built,
-Today leads with the latest edition and folds "Make another edition" and the
-build log underneath. Nothing runs on its own unless the instance admin turns on
-a workspace's schedule (Settings → Schedule). `LF_JOBS=off` starts the core
-read-only, with no schedule.
+Today leads with the latest edition, shows the next edition time (or that the schedule is off)
+under the main card, and folds "Make another edition" and the build log underneath once an
+edition exists. Nothing runs on its own unless the instance admin turns on a workspace's
+schedule (Settings → Schedule). `LF_JOBS=off` starts the core read-only, with no schedule.
 
 The sections below are the CLI for reference: everything Today does can still
 be done step by step from the terminal.
@@ -263,6 +263,16 @@ changing it under Account, signs out every other session.
  - **Delivery:** under **Settings**, `Delivery` holds the schedule when reader
   schedules are on, the editions-by-email setting, and feed reader links. Feed
   reader links create and revoke Atom and JSON Feed links; each is shown once.
+- **Today and onboarding:** a failed build shows one error in the failure card, the earlier
+  edition directly beneath it and a collapsed Build log that groups skipped steps into one line.
+  The next-edition line under the main card names the configured time and time zone, or says
+  nothing arrives by itself while the schedule is off; "Make another edition" is hidden until an
+  edition exists. Unverified readers get one slim verification banner above the main card, and
+  other notices sit below the primary action unless they block it. Guided steps show
+  "Step 2 of 4 · Time zone" with a thin progress bar on phones and the labelled stepper on wide
+  layouts, without repeating the step. Optional extras have a one-line reason under each title
+  and keep Skip and Back in one row; when billing blocks the first edition, Subscribe is the
+  primary action with one sentence of explanation and one secondary link.
 - **Forms:** every field has a visible label. Help text and inline errors are
   tied to their field with `aria-describedby`, a form with errors starts with a
   summary that links to each field, and a redirected successful save renders a

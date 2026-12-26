@@ -20,6 +20,7 @@ import { yesterdayInZone } from './settings.ts';
 import { UiForbidden, UiNotFound } from './system-actions.ts';
 import { jobsMessage, renderEmptyBuildHero, runSection } from './today.ts';
 import { formatDayLong } from './time.ts';
+import { verifyBanner } from './verify-banner.ts';
 
 /**
  * Guided first-run (/start/*) for both self-hosted installs (#14) and hosted onboarding (#20).
@@ -164,13 +165,10 @@ export function nextHostedStep(data: Pick<StartWorkspaceData, 'hasSources' | 'ti
   return '/start/first-edition';
 }
 
-function unverifiedNotice(session: Session): Html {
-  if (session.emailVerified !== false) return html``;
-  return html`<section class="notice notice--warn" id="verify-email" role="status" aria-labelledby="verify-email-h">
-    <h2 id="verify-email-h">Verify your email address</h2>
-    <p>Editions start once your email address is verified. Check your inbox for the link we sent, or ask for another one.</p>
-    <form method="post" action="/verify/resend">${hiddenCsrf(session)}<button class="btn">Resend verification email</button></form>
-  </section>`;
+function billingBlockSentence(state: string | undefined): string {
+  if (state === 'paused') return 'Your subscription has lapsed, so new editions are paused until you update payment.';
+  if (state === 'deletion_warning' || state === 'deletion_due') return 'This workspace is scheduled for deletion because payment stopped, so new editions are paused.';
+  return 'This workspace has no active subscription yet, so your first edition can’t start until you subscribe.';
 }
 
 function modelStateBadge(set: boolean, ready: boolean): Html {
@@ -221,7 +219,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const idx = stepIndex(steps, 'models');
     return c.html(page('Connect your models', html`
       <div class="flow">
-        ${unverifiedNotice(session)}
+        ${verifyBanner(session)}
         ${notices(flash)}
         ${flowHeader({
           stepNumber: idx + 1,
@@ -363,7 +361,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const nextHref = isAdmin || data.canSchedule ? '/start/schedule' : '/start/first-edition';
     return c.html(page('Add your sources', html`
       <div class="flow">
-        ${unverifiedNotice(session)}
+        ${verifyBanner(session)}
         ${notices(flash)}
         ${flowHeader({
           stepNumber: idx + 1,
@@ -662,7 +660,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         })}
         <div class="flow-extras">
           <details class="disclosure today-fold" id="extra-social"${openSocial ? html` open` : html``}>
-            <summary><span class="today-fold__title">Bluesky and Mastodon</span> <span class="today-fold__meta">${data.hasSocial ? html`<span class="badge badge--done">Connected</span>` : html`<span class="tag tag--muted">Optional</span>`}</span></summary>
+            <summary><span class="today-fold__heading"><span class="today-fold__title">Bluesky and Mastodon</span><span class="today-fold__reason">See what people you follow discuss.</span></span> <span class="today-fold__meta">${data.hasSocial ? html`<span class="badge badge--done">Connected</span>` : html`<span class="tag tag--muted">Optional</span>`}</span></summary>
             <div class="today-fold__body">
               ${notices(flash, 'extra-social')}
               <p>Posts from people you follow are never listed on their own. They only tell your edition which stories people you follow shared, and what they said. Followers-only and content-warned posts are counted, never quoted.</p>
@@ -711,7 +709,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           </details>
           ${data.forwarding !== null
             ? html`<details class="disclosure today-fold" id="extra-newsletters"${openForwarding ? html` open` : html``}>
-                <summary><span class="today-fold__title">Newsletter forwarding address</span> <span class="today-fold__meta">${data.forwarding.address ? html`<span class="badge badge--done">Ready</span>` : html`<span class="tag tag--muted">Optional</span>`}</span></summary>
+                <summary><span class="today-fold__heading"><span class="today-fold__title">Newsletter forwarding address</span><span class="today-fold__reason">Send newsletters to a private address.</span></span> <span class="today-fold__meta">${data.forwarding.address ? html`<span class="badge badge--done">Ready</span>` : html`<span class="tag tag--muted">Optional</span>`}</span></summary>
                 <div class="today-fold__body">
                   ${notices(flash, 'extra-newsletters')}
                   <p>Forward newsletters to a private address — no mailbox password needed. Set up a filter in your own mail, and newsletter stories stay private to you.</p>
@@ -723,7 +721,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
               </details>`
             : html``}
           <details class="disclosure today-fold" id="extra-reddit">
-            <summary><span class="today-fold__title">Reddit, in Firefox</span> <span class="today-fold__meta">${data.hasDevice ? html`<span class="badge badge--done">Token ready</span>` : html`<span class="tag tag--muted">Optional</span>`}</span></summary>
+            <summary><span class="today-fold__heading"><span class="today-fold__title">Reddit, in Firefox</span><span class="today-fold__reason">Add the Reddit posts you scroll past.</span></span> <span class="today-fold__meta">${data.hasDevice ? html`<span class="badge badge--done">Token ready</span>` : html`<span class="tag tag--muted">Optional</span>`}</span></summary>
             <div class="today-fold__body">
               <p>A small Firefox add-on sends only the Reddit posts and comments you actually see on screen, without usernames, and only to your account. You can pause it anytime from the toolbar.</p>
               <div class="actions"><a class="btn" href="/sources/devices#add-device">Set up a device token</a></div>
@@ -823,7 +821,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const idx = stepIndex(steps, 'schedule');
     return c.html(page('Set your schedule', html`
       <div class="flow">
-        ${unverifiedNotice(session)}
+        ${verifyBanner(session)}
         ${notices(flash)}
         ${flowHeader({
           stepNumber: idx + 1,
@@ -945,6 +943,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         ? { run: activeRun, steps: data.activeSteps, edition: undefined as LatestEditionRow | undefined }
         : inspectedRun;
       const isRunning = Boolean(showRun && ACTIVE_STATUSES.includes(showRun.run.status));
+      const blockedFirst = billingBlocksRuns(billing) && data.hasSources && !isRunning;
       const extrasSummary = [
         data.hasSocial ? 'Social' : '',
         data.hasNewsletters ? 'Newsletters' : '',
@@ -954,7 +953,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       return c.html(page('Your first edition', html`
         <div class="flow">
           ${notices(flash)}
-          ${renderBillingNotice(billing)}
+          ${blockedFirst ? html`` : renderBillingNotice(billing)}
           ${enabled ? html`` : callout('warn', html`<p>${jobsMessage(ctx.actions.jobsOff(), { isAdmin: false, hosted: true })}</p>`, 'status')}
           ${flowHeader({
             stepNumber: idx + 1,
@@ -1007,7 +1006,9 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
                 primaryHref: `/editions/${data.latestEditionId}`,
                 secondary: html`<a class="btn btn--text" href="/today">Go to Today</a>`,
               })
-            : html`${data.hasSources
+            : html`${blockedFirst
+                ? callout('warn', html`<p>${billingBlockSentence(billing?.state)}</p>`, 'status')
+                : data.hasSources
                 ? flowComplete({
                     heading: 'Ready for your first edition',
                     body: html`<p>Everything needed for your first edition is in place.</p><p class="today-hero__dateline">${formatDayLong(yesterday)}</p>`,
@@ -1021,7 +1022,14 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
                   <div><dt>Extras</dt><dd>${extrasSummary.length ? html`<span class="badge badge--done">${extrasSummary.join(', ')}</span>` : html`<span class="badge badge--skip">Skipped</span>`}</dd><dd><a href="/start/extras">Review</a></dd></div>
                 </dl>
               </section>
-              ${data.hasSources
+              ${blockedFirst
+                ? flowActions({
+                    primaryLabel: 'Subscribe',
+                    primaryHref: '/settings/billing',
+                    skipLabel: 'Go to Today',
+                    skipHref: '/today',
+                  })
+                : data.hasSources
                 ? html`<form method="post" action="/start/first-edition">
                     ${hiddenCsrf(session)}
                     <input type="hidden" name="day" value="${yesterday}">
@@ -1056,11 +1064,12 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const backHref = isAdmin || data.canSchedule ? '/start/schedule' : '/start/sources';
     const needsModels = isAdmin && !data.modelsReady;
     const readyToBuild = data.hasSources && !needsModels;
+    const blockedFirst = billingBlocksRuns(billing) && readyToBuild && !data.hasEdition && !data.hasActiveRun;
     return c.html(page('Make your first edition', html`
       <div class="flow">
-        ${unverifiedNotice(session)}
+        ${verifyBanner(session)}
         ${notices(flash)}
-        ${renderBillingNotice(billing)}
+        ${blockedFirst ? html`` : renderBillingNotice(billing)}
         ${enabled ? html`` : callout('warn', html`<p>${jobsMessage(ctx.actions.jobsOff(), { isAdmin, hosted: data.hosted })}</p>`, 'status')}
         ${flowHeader({
           stepNumber: idx + 1,
@@ -1084,7 +1093,9 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
               primaryLabel: 'Watch progress on Today',
               primaryHref: '/today',
             })
-          : html`${readyToBuild
+          : html`${blockedFirst
+              ? callout('warn', html`<p>${billingBlockSentence(billing?.state)}</p>`, 'status')
+              : readyToBuild
               ? flowComplete({
                   heading: 'Ready for your first edition',
                   body: html`<p>Everything needed for your first edition is in place.</p><p class="today-hero__dateline">${formatDayLong(yesterday)}</p>`,
@@ -1100,7 +1111,14 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
                 <div><dt>Schedule</dt><dd>${data.schedule?.enabled ? html`<span class="badge badge--done">Daily at ${data.schedule.local_time} (${data.zone})</span>` : html`<span class="badge badge--skip">Manual</span>`}</dd><dd>${isAdmin || data.canSchedule ? html`<a href="/start/schedule">Change</a>` : html``}</dd></div>
               </dl>
             </section>
-            ${readyToBuild
+            ${blockedFirst
+              ? flowActions({
+                  primaryLabel: 'Subscribe',
+                  primaryHref: '/settings/billing',
+                  skipLabel: 'Go to Today',
+                  skipHref: '/today',
+                })
+              : readyToBuild
               ? html`<form method="post" action="/runs">
                   ${hiddenCsrf(session)}
                   <input type="hidden" name="day" value="${yesterday}">

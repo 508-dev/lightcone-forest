@@ -645,12 +645,23 @@ test('Step 3 optional extras: forwarding shown only when configured, inline addr
     assert.match(noFwd, /id="extra-social"/);
     assert.match(noFwd, /id="extra-reddit"/);
     assert.doesNotMatch(noFwd, /id="extra-newsletters"/);
+    assert.match(noFwd, /See what people you follow discuss\./);
+    assert.match(noFwd, /Add the Reddit posts you scroll past\./);
+    const extrasDom = new JSDOM(noFwd);
+    try {
+      const doc = extrasDom.window.document;
+      const row = doc.querySelector('.flow-actions__links');
+      assert.ok(row, 'Skip and Back sit in one row');
+      assert.match(row!.textContent!, /Skip for now/);
+      assert.match(row!.textContent!, /Back/);
+    } finally { extrasDom.window.close(); }
 
     // With forwarding configured: forwarding card appears and creates an address right from Step 3.
     process.env.LF_INBOUND_DOMAIN = 'news.onboarding.example.test';
     process.env.LF_INBOUND_TOKEN = 'synthetic-inbound-token-at-least-32-chars-long';
     const withFwd = await reader.browser.get('/start/extras');
     assert.match(withFwd, /id="extra-newsletters"/);
+    assert.match(withFwd, /Send newsletters to a private address\./);
     const created = await reader.browser.post('/start/extras/forwarding', {}, reader.csrf);
     assert.equal(created.status, 303);
     assert.equal(created.headers.get('location'), '/start/extras#extra-newsletters');
@@ -662,6 +673,46 @@ test('Step 3 optional extras: forwarding shown only when configured, inline addr
     await setHostedMode(false);
     delete process.env.LF_INBOUND_DOMAIN;
     delete process.env.LF_INBOUND_TOKEN;
+  }
+});
+
+test('blocked onboarding makes Subscribe the primary action, says why, and keeps one secondary link', async () => {
+  const saved = {
+    LF_STRIPE_SECRET_KEY: process.env.LF_STRIPE_SECRET_KEY,
+    LF_STRIPE_WEBHOOK_SECRET: process.env.LF_STRIPE_WEBHOOK_SECRET,
+    LF_STRIPE_API_BASE: process.env.LF_STRIPE_API_BASE,
+  };
+  process.env.LF_STRIPE_SECRET_KEY = 'sk_test_synthetic_not_a_real_key';
+  process.env.LF_STRIPE_WEBHOOK_SECRET = 'whsec_synthetic_not_a_real_secret';
+  process.env.LF_STRIPE_API_BASE = 'http://127.0.0.1:47819';
+  await setHostedMode(true);
+  try {
+    const reader = await signedIn(t, 'Hosted blocked first edition', { enrich: enrichFor(models.url), jobsEnabled: true });
+    await reader.browser.post('/start/sources', { hn: '1' }, reader.csrf);
+    await reader.browser.post('/start/timezone', { timezone: 'UTC' }, reader.csrf);
+    await reader.browser.post('/start/extras', { skip: '1' }, reader.csrf);
+    const html = await reader.browser.get('/start/first-edition');
+    const { words, primaries } = parse(html);
+    assert.deepEqual(primaries, ['Subscribe'], 'Subscribe is the primary action when billing blocks the first build');
+    assert.doesNotMatch(html, /Make my first edition/, 'the dead first-edition button is gone');
+    assert.doesNotMatch(html, /Subscribe in Billing/, 'the separate billing notice does not repeat the action');
+    assert.match(words, /no active subscription yet/);
+    assert.match(words, /can’t start until you subscribe/);
+    const dom = new JSDOM(html);
+    try {
+      const doc = dom.window.document;
+      const actions = doc.querySelector('.flow-actions')!;
+      assert.equal(actions.querySelector('a.btn--primary')?.getAttribute('href'), '/settings/billing');
+      const secondary = [...actions.querySelectorAll('a.btn--text')].map(a => [a.getAttribute('href'), a.textContent]);
+      assert.deepEqual(secondary, [['/today', 'Go to Today']], 'one secondary link');
+      assert.doesNotMatch(actions.textContent!, /Back/);
+    } finally { dom.window.close(); }
+  } finally {
+    await setHostedMode(false);
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
 });
 

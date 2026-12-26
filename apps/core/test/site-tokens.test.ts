@@ -27,3 +27,9 @@ test('every site page loads the tokens before its own stylesheet and no page use
     assert.doesNotMatch(html, /<script|\sstyle=/i, `${page} has no script or style attribute`);
   }
 });
+
+test('the public site says Like and Less like this steer ranking and do not train a model', () => {
+  const html = readFileSync(new URL('index.html', site), 'utf8');
+  assert.doesNotMatch(html, /train the model to change/i);
+  assert.match(html, /Like and Less like this buttons that steer tomorrow's ranking; they don't train a model/);
+});
