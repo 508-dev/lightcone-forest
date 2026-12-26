@@ -53,7 +53,7 @@
 /* ── Opening summary and the "In this edition" box ────────────────────── */
 .opening { display: grid; gap: var(--s-5) var(--s-6); padding-block: var(--s-5) var(--s-5); }
 .opening:empty { display: none; }
-@media (max-width: 40em) { .opening { gap: var(--s-3) var(--s-6); padding-block: var(--s-3) var(--s-4); } }
+@media (max-width: 40em) { .opening { gap: var(--s-2) var(--s-6); padding-block: var(--s-3) var(--s-4); } }
 @media (min-width: 56em) {
   .opening { grid-template-columns: minmax(0, 1fr) 17rem; padding-block: var(--s-6); }
   .opening:not(:has(.opening__text)) { grid-template-columns: minmax(0, 24rem); justify-content: center; }
@@ -68,7 +68,7 @@
 .opening__full > summary { display: inline-flex; align-items: center; min-block-size: var(--target); font-size: var(--fs-meta); font-weight: 500; color: var(--ink-2); }
 .opening__full > summary:hover { color: var(--accent); }
 .opening__full > .opening__text { margin-block-start: var(--s-3); }
-@media (min-width: 56em) {
+@media (min-width: 40em) {
   @supports selector(::details-content) {
     .opening__full { margin-block-start: var(--s-3); }
     .opening__text--peek { display: none; }
@@ -93,6 +93,14 @@ nav.inside ul ul { display: flex; list-style: none; flex-wrap: wrap; gap: 0 var(
 @media (min-width: 36em) and (max-width: 55.99em) {
   nav.inside > ul { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--s-6); }
   nav.inside > ul > li:has(> ul) { grid-column: 1 / -1; }
+}
+/* Phones show the contents as a compact wrapping row of section links with their counts. */
+@media (max-width: 40em) {
+  .inside h2 { margin-block-end: var(--s-1); }
+  nav.inside > ul { display: flex; flex-wrap: wrap; gap: 0 var(--s-4); }
+  nav.inside > ul > li { display: inline-flex; align-items: center; }
+  .inside li a { display: inline-flex; align-items: center; gap: var(--s-1); min-block-size: var(--target-min); padding-block: 0; border-block-end: 0; }
+  nav.inside ul ul { display: none; }
 }
 
 /* Section titles: the title at the start, its count or note at the end. */
