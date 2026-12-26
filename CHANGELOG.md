@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Settings, Sources, Account and Devices navigation (#42): Settings is two groups, "Your edition"
+  (Edition, Interests, Delivery, Usage) and, for admins only, "This instance" (Models, Instance
+  schedule, Instance, Operator console). Readers keep one row of links at every width; admins get
+  labelled tab groups from 40em and a compact "Settings: <page>" menu on phones, with no
+  JavaScript needed. A reader sets "When your edition is built" under Delivery; the admin page is
+  "Instance schedule", one row per workspace. Sources is titled Sources with Feeds as a section,
+  one line explaining shared and personal feeds, and a single "Manage folders" control. Devices
+  moves to `/account/devices` (the old URLs redirect and the old POSTs still work), Sign out sits
+  at the top of Account, and the browser extension points to Account → Devices.
+
 ## 0.2.0 — 2026-12-27
 
 The release for the hosted service: signup and invitations, quotas, editions by email, newsletter
