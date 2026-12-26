@@ -253,7 +253,9 @@ test('In brief labels its folded stories and its left-out link separately, with 
     const link = line.querySelector('a')!;
     assert.equal(link.textContent, '2 left out of Science');
     assert.match(link.getAttribute('href')!, /\/left-out#left-out-science$/);
-    assert.equal(link.querySelector('span')!.getAttribute('dir'), 'auto', 'the section name is isolated for RTL');
+    assert.equal(link.querySelector('span[dir]')!.getAttribute('dir'), 'auto', 'the section name is isolated for RTL');
+    assert.equal(link.childNodes.length, 1, 'one element inside the inline-flex link, so the space before the name survives');
+    assert.equal(link.firstElementChild!.textContent, '2 left out of Science');
     assert.equal(fold.contains(line), false, 'the left-out label is separate from the disclosure');
     assert.doesNotMatch(science.textContent!, /and \d+ more|left out here/);
     const hn = doc.querySelector('#brief-hacker-news')!;
@@ -479,6 +481,7 @@ test('an older stored edition gets the same phone folds and In brief labels at s
     assert.equal(doc.querySelectorAll('details.lead-more').length, 1);
     const line = doc.querySelector('#brief-science > p.more-line')!;
     assert.equal(line.querySelector('a')!.textContent, '2 left out of Science');
+    assert.equal(line.querySelector('a')!.childNodes.length, 1, 'the adapted label is one element too, so the space survives');
     assert.match(line.querySelector('a')!.getAttribute('href')!, /\/editions\/[0-9a-f-]{36}\/left-out#left-out-science$/);
     assert.ok(doc.querySelector('#in-brief > p.contents-link a[href="#inside-h"]'), 'the old edition gets the quiet Contents link too');
     assert.equal(doc.querySelectorAll('#edition p.contents-link').length, 2, 'front page and end of In brief');

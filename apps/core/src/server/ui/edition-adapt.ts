@@ -80,11 +80,14 @@ export function adaptStoredEdition(stored: string): string {
       const href = isLeft && rawHref ? `${rawHref.replace(/#.*$/, '')}#left-out-${sectionSlug(name)}` : rawHref;
       line.className = `more-line${isHn ? ' more-line--hn' : ''}${isLeft ? ' more-line--left' : ''}`;
       line.textContent = '';
+      // One wrapper element, as in render.ts: the link is inline-flex and would drop the space.
       const label = () => {
+        const wrap = doc.createElement('span');
         const span = doc.createElement('span');
         span.setAttribute('dir', 'auto');
         span.textContent = name;
-        return [doc.createTextNode(`${count} left out of `), span];
+        wrap.append(`${count} left out of `, span);
+        return [wrap];
       };
       if (href) {
         const a = doc.createElement('a');

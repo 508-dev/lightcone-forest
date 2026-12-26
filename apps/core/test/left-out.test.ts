@@ -142,7 +142,7 @@ test('the edition links to the page from "N left out of" and a closing line, als
   const { reader, editionId, base } = await constructedDay('Left out links');
   const stored = (await sql<{ html: string; trace: { leftOutCount: number } }>`select html, trace from edition where id=${editionId}`.execute(t.systemDb)).rows[0]!;
   const href = `${base}/editions/${editionId}/left-out`;
-  assert.match(stored.html, new RegExp(`<a rel="noopener noreferrer" href="${href}#left-out-world">\\d+ left out of <span dir="auto">World</span></a>`));
+  assert.match(stored.html, new RegExp(`<a rel="noopener noreferrer" href="${href}#left-out-world"><span>\\d+ left out of <span dir="auto">World</span></span></a>`));
   assert.ok(stored.html.includes(`<a class="btn" href="${href}">Read what was left out (${stored.trace.leftOutCount})</a>`));
   // In the web reader the same links are relative, like the votes.
   const page = await reader.browser.get(`/editions/${editionId}`);
