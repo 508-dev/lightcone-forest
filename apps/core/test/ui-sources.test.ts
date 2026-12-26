@@ -211,6 +211,11 @@ test('Sources is the title, Feeds is a section inside, and folders live in one m
   assert.equal(populated.querySelectorAll('.folder-disclosure').length, 0, 'no per-folder manage row');
   assert.equal(populated.querySelectorAll('.folder-manager__item').length, 2);
   assert.doesNotMatch(populated.body.textContent ?? '', /Manage folder(?!s)/);
+  const note = populated.querySelector('.source-scope-note')!;
+  const manager = populated.querySelector('.folder-manager')!;
+  const firstFolder = populated.querySelector('.feed-group')!;
+  assert.ok(note.compareDocumentPosition(manager) & 4, 'Manage folders comes directly under the Shared/Personal line');
+  assert.ok(manager.compareDocumentPosition(firstFolder) & 4, 'Manage folders sits above the first folder');
 });
 
 test('empty Sources leads with starter packs, hides Export, and puts Add a feed after packs (F13)', async () => {

@@ -177,7 +177,7 @@ test('subscribe creates one reusable customer, opens Checkout with the minimum a
   assert.deepEqual([...billingDoc.querySelectorAll('nav[aria-label="Main"] [aria-current="page"]')].map(a => a.textContent), ['Account']);
   assert.doesNotMatch(billingDoc.querySelector('nav[aria-label="Main"]')?.textContent ?? '', /Billing/);
   const account = await reader.browser.get('/account');
-  assert.match(account, /href="\/settings\/billing"[^>]*>Billing</);
+  assert.match(account, /href="\/settings\/billing"[^>]*>Manage billing</);
 
   // Add a name/address marker to the account/profile rows to ensure none is sent to Stripe.
   await sql`update app_user set display_name = 'Private Name Marker' where id = ${reader.userId}`.execute(t.systemDb);
