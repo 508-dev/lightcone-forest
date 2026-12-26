@@ -19,10 +19,10 @@ test('starter packs appear on Sources, add and remove without JavaScript, and To
   assert.match(today, /Choose a starter pack/);
 
   let sources = await a.browser.get('/sources');
-  assert.match(sources, /<section class="source-packs" id="starter-packs"[^>]*><h2[^>]*>Starter packs<\/h2>/);
+  assert.match(sources, /<section class="source-packs" id="starter-packs"[^>]*><h3[^>]*>Starter packs<\/h3>/);
   assert.ok(sources.indexOf('id="starter-packs"') < sources.indexOf('id="add-feed"'), 'with no feeds, starter packs come before Add a feed');
   for (const name of ['Tech news', 'Science', 'Open source', 'AI policy', 'Climate']) {
-    assert.match(sources, new RegExp(`<h3>${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</h3>`));
+    assert.match(sources, new RegExp(`<h4>${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</h4>`));
   }
   assert.match(sources, new RegExp(`${pack.feeds.length} feeds · Not added`));
   assert.match(sources, /action="\/sources\/packs\/tech-news\/add"/);

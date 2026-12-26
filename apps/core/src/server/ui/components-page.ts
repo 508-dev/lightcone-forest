@@ -72,7 +72,7 @@ function feedback(): Html {
 function forms(): Html {
   return html`
     ${spec('Text, email, password, URL', 'Input text is 17 px, never smaller than 16. Tokens and URLs use the monospace face. Help text is tied to its control with aria-describedby.', html`
-      <div class="field"><label for="c-name">Reader name</label><input id="c-name" type="text" value="Kitchen tablet" aria-describedby="c-name-hint"><p class="hint" id="c-name-hint">Shown on Sources → Devices so you can tell readers apart.</p></div>
+      <div class="field"><label for="c-name">Reader name</label><input id="c-name" type="text" value="Kitchen tablet" aria-describedby="c-name-hint"><p class="hint" id="c-name-hint">Shown on Account → Devices so you can tell readers apart.</p></div>
       <div class="field"><label for="c-email">Email</label><input id="c-email" type="email" value="reader@demo.example" autocomplete="off"></div>
       <div class="field"><label for="c-pass">New password (12–256 characters)</label><input id="c-pass" type="password" value="correct horse battery"></div>
       <div class="field"><label for="c-url">Feed address</label><input id="c-url" type="url" value="https://harbor-ledger.example/feed.xml"></div>

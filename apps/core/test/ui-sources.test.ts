@@ -122,10 +122,10 @@ test('move, rename, order, soft unsubscribe, and resubscribe',async()=>{
   await a.actions.add(a.session,'https://example.test/organize-two',{folder:'Second',folderOrder:1});
   const csrf=field(await a.browser.get('/sources'),'csrf');
   await a.browser.post('/sources/folders/order',{folder:'Second',direction:'up'},csrf);
-  let html=await a.browser.get('/sources');assert.ok(html.indexOf('>Second</h2>')<html.indexOf('>First</h2>'));
+  let html=await a.browser.get('/sources');assert.ok(html.indexOf('>Second</h3>')<html.indexOf('>First</h3>'));
   await a.browser.post(`/sources/${id}/move`,{folder:'Second'},csrf);
   await a.browser.post('/sources/folders/rename',{folder:'Second',name:'Renamed'},csrf);
-  assert.match(await a.browser.get('/sources'),/>Renamed<\/h2>/);
+  assert.match(await a.browser.get('/sources'),/>Renamed<\/h3>/);
   const confirm = await a.browser.get(`/sources/${id}/unsubscribe`);
   assert.equal((await a.browser.request(`/sources/${id}/unsubscribe`)).status,200);
   assert.match(confirm, /<h1 class="page-title">Unsubscribe from this feed\?<\/h1>/);
@@ -186,17 +186,39 @@ test('Sources leads with the reader\'s feeds, badges health and keeps setup fold
   await sql`update source set config=config||'{"lastPollAt":"2026-12-01T10:00:00Z","lastSuccessAt":"2026-12-01T10:00:00Z","consecutiveErrors":0}'::jsonb
     where id=(select source_id from subscription where id=${id})`.execute(t.systemDb);
   const page = await a.browser.get('/sources');
-  assert.ok(page.indexOf('>Reading</h2>') < page.indexOf('id="starter-packs"'), 'feeds come before starter packs');
+  assert.ok(page.indexOf('>Reading</h3>') < page.indexOf('id="starter-packs"'), 'feeds come before starter packs');
   assert.match(page, /class="manage-row feed-row"/);
   assert.match(page, /class="badge badge--done">Working<\/span>/);
   assert.match(page, new RegExp(`action="/sources/${id}/fetch">.*aria-label="Fetch now Compact feed">Fetch now<\/button>`));
   assert.match(page, /<details class="disclosure"[^>]*><summary>Browse starter packs<\/summary>/);
 });
 
+test('Sources is the title, Feeds is a section inside, and folders live in one manager', async () => {
+  const a = await fixture('UI source structure');
+  const page = await a.browser.get('/sources');
+  const doc = new JSDOM(page).window.document;
+  assert.equal(doc.querySelector('h1.page-title')?.textContent, 'Sources');
+  assert.equal(doc.querySelector('#feeds > h2')?.textContent, 'Feeds');
+  assert.match(doc.querySelector('.source-scope-note')?.textContent ?? '', /Shared feeds are fetched once for every reader, personal ones only for you\./);
+  assert.deepEqual([...doc.querySelectorAll('nav[aria-label="Sources"] a')].map(a => a.textContent), ['Feeds', 'Social', 'Newsletters']);
+  assert.equal(doc.querySelectorAll('.folder-manager').length, 0, 'no folder manager without folders');
+  await a.actions.add(a.session, 'https://example.test/structure-one', { title: 'Structure one', folder: 'Alpha', folderOrder: 0 });
+  await a.actions.add(a.session, 'https://example.test/structure-two', { title: 'Structure two', folder: 'Beta', folderOrder: 1 });
+  const populated = new JSDOM(await a.browser.get('/sources')).window.document;
+  assert.equal(populated.querySelectorAll('.folder-manager').length, 1, 'one folder manager control');
+  assert.equal(populated.querySelectorAll('.folder-manager summary').length, 1);
+  assert.equal([...populated.querySelectorAll('.folder-manager summary')].map(s => s.textContent).join(), 'Manage folders');
+  assert.equal(populated.querySelectorAll('.folder-disclosure').length, 0, 'no per-folder manage row');
+  assert.equal(populated.querySelectorAll('.folder-manager__item').length, 2);
+  assert.doesNotMatch(populated.body.textContent ?? '', /Manage folder(?!s)/);
+});
+
 test('empty Sources leads with starter packs, hides Export, and puts Add a feed after packs (F13)', async () => {
   const a = await fixture('UI empty sources order');
   const page = await a.browser.get('/sources');
   const doc = new JSDOM(page).window.document;
+  assert.equal(doc.querySelector('h1.page-title')?.textContent, 'Sources');
+  assert.equal(doc.querySelector('#feeds > h2')?.textContent, 'Feeds');
   assert.ok(doc.querySelector('#starter-packs'), 'starter packs are shown');
   assert.ok(doc.querySelector('#add-feed'), 'add a feed is shown');
   assert.ok(doc.querySelector('#starter-packs')!.compareDocumentPosition(doc.querySelector('#add-feed')!) & 4, 'starter packs come before Add a feed');

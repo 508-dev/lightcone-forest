@@ -149,7 +149,7 @@ anything itself, and never sends usernames. Firefox asks you at install to allow
 website content and browsing activity (which Reddit posts you saw); it sends them only to the
 server you pair it with.
 
-1. On **Sources → Devices**, add a device and copy its token (shown once).
+1. On **Account → Devices**, add a device and copy its token (shown once).
 2. In Firefox 140 or newer, open `about:debugging#/runtime/this-firefox`, choose **Load Temporary
    Add-on** and pick `apps/browser-extension/manifest.json`. (A temporary add-on is removed when
    Firefox restarts; load it again then.)
@@ -158,7 +158,7 @@ server you pair it with.
 4. Browse Reddit. The toolbar badge shows whether it's capturing; the popup shows the counts.
 
 **Pause** stops capturing. **Unpair** removes the token from the browser; also revoke the device
-on **Sources → Devices**. More detail, including exactly what is and isn't captured, is in
+on **Account → Devices**. More detail, including exactly what is and isn't captured, is in
 [DEVELOPMENT.md](DEVELOPMENT.md#reddit-capture-extension).
 
 ## Your own scripts
