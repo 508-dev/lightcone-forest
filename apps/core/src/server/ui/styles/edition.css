@@ -111,7 +111,8 @@ nav.inside ul ul { display: flex; list-style: none; flex-wrap: wrap; gap: 0 var(
 
 /* ── A story: what the component leaves to the page ───────────────────── */
 .edition .story { padding-block: var(--s-6); }
-.edition .story:last-child { border-block-end: 0; }
+/* The section's Contents link comes after its last story; that story still ends the section. */
+.edition .story:last-child, .edition .story:has(+ .contents-link:last-child) { border-block-end: 0; }
 .story__title { text-wrap: balance; }
 .kicker .tag { font-size: 0.75rem; }
 .byline { align-items: center; }

@@ -415,7 +415,9 @@ function renderBriefs(groups: BriefGroup[], input: EditionRenderInput, headed: b
   const leftOut = input.leftOut?.href ?? '';
   for (const g of groups) {
     const leftName = `<span dir="auto">${escapeHtml(g.name)}</span>`;
-    const leftLabel = `${g.omittedCount} left out of ${leftName}`;
+    // One element inside the link: .more-line a is inline-flex, and a bare text node before the
+    // name span would become its own flex item and lose its trailing space ("left out ofScience").
+    const leftLabel = `<span>${g.omittedCount} left out of ${leftName}</span>`;
     const leftTarget = safeHref(leftOut, '');
     const leftHref = leftTarget ? `${leftTarget}#left-out-${sectionSlug(g.name)}` : '';
     const leftAnchor = (href: string) => `<a rel="noopener noreferrer" href="${escapeHtml(href)}">${leftLabel}</a>`;
