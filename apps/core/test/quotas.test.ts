@@ -675,6 +675,8 @@ test('Settings → Usage shows limits, usage and reset; Today notices at 80%; In
       const resetCells = [...dom.window.document.querySelectorAll('#usage > li')].map(li => li.querySelector('.manage-row__actions')?.textContent);
       assert.equal(resetCells.filter(cell => cell === 'Resets daily').length, 5, 'daily rows share the reset note at the top');
       assert.deepEqual(resetCells.filter(cell => cell === 'No daily reset').length, 2);
+      assert.match(words, /0 of 1,000 used today/, 'usage counts use thousands separators');
+      assert.equal(dom.window.document.querySelectorAll('#usage .tag').length, 0, 'reset notes are plain text, not badges');
       assert.ok(dom.window.document.querySelector('#usage'));
       assert.ok(dom.window.document.querySelector('ul.manage-list#usage'));
     } finally { dom.window.close(); }

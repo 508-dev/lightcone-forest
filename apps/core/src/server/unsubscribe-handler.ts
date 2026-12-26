@@ -6,7 +6,7 @@ import { callout, html, page as uiPage, type Html } from './ui/html.ts';
 import { CSP } from './ui/protection.ts';
 
 function page(title: string, body: Html, status = 200): Response {
-  const pageHtml = uiPage(title, body, undefined, false, 'narrow');
+  const pageHtml = uiPage(title, body);
   return new Response(pageHtml, {
     status,
     headers: {

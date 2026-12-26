@@ -32,6 +32,13 @@ export const DAILY_LIMITS: ReadonlySet<LimitKey> = new Set([
 ]);
 
 export const DEFAULT_PLAN = 'default';
+const PLAN_DISPLAY_NAMES: Record<string, string> = { default: 'Free', hosted: 'Hosted' };
+/** A plan key as a reader sees it: the known keys have plain names, custom keys keep their words. */
+export function planDisplayName(plan: string): string {
+  if (PLAN_DISPLAY_NAMES[plan]) return PLAN_DISPLAY_NAMES[plan];
+  const words = plan.replace(/[_-]+/g, ' ').trim();
+  return words ? words[0]!.toUpperCase() + words.slice(1) : plan;
+}
 export const DEFAULT_PLAN_LIMITS: Readonly<Required<QuotaLimits>> = {
   active_feeds: 200,
   new_feeds_per_day: 50,

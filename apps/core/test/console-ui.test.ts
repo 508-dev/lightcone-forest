@@ -95,6 +95,10 @@ test('only admins can reach console routes; non-admins and suspended admins get 
     assert.equal(response.status, 200, `admin GET ${path}`);
   }
   assert.match(await admin.browser.get('/admin'), /Operator console/);
+  const accountHeading = new JSDOM(await admin.browser.get(`/admin/accounts/${admin.userId}`)).window.document.querySelector('h1.page-title')!;
+  assert.equal(accountHeading.textContent, `Account ${admin.email}`);
+  assert.match(accountHeading.innerHTML, /@<wbr>/);
+  assert.match(accountHeading.innerHTML, /\.<wbr>/);
   const adminCsrf = field(await admin.browser.get('/admin/accounts'), 'csrf');
   const csv = await admin.browser.post('/admin/accounts.csv', { sort: 'email', dir: 'asc' }, adminCsrf);
   assert.equal(csv.status, 200);
@@ -172,7 +176,7 @@ test('suspend and unsuspend through the console refuse sign-in with a plain mess
   assert.match(detail, /Active feeds/);
   assert.match(detail, /11/);
   assert.match(detail, /Model tokens today/);
-  assert.match(detail, /1234/);
+  assert.match(detail, /1,234/, 'plan usage counts use thousands separators');
   assert.equal((await sql<{ plan: string }>`select plan from workspace where id=${reader.workspaceId}`.execute(t.systemDb)).rows[0]!.plan, 'console-ui-plan');
   assert.match(await admin.browser.get('/admin'), /Assigned plan/);
 

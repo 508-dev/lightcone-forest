@@ -34,10 +34,13 @@
   text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
 }
 .btn--text:hover { background: none; border-color: transparent; text-decoration: underline; text-decoration-color: currentColor; }
+/* Keep "Sign out" on one line in the consent notice; long labels still wrap at 200% text. */
+.confirm form[action="/logout"] .btn--text { white-space: nowrap; }
 .btn--danger { color: var(--err); border-color: var(--err); }
 .btn--danger:hover { color: var(--paper); background: var(--err); border-color: var(--err); }
 .btn[disabled], .btn[aria-disabled="true"], button[disabled] { cursor: not-allowed; color: var(--muted); background: var(--paper-2); border-color: var(--hairline); }
 .btn[disabled]:hover, .btn[aria-disabled="true"]:hover, button[disabled]:hover { color: var(--muted); background: var(--paper-2); border-color: var(--hairline); }
+.btn--text[disabled], .btn--text[aria-disabled="true"], .btn--text[disabled]:hover, .btn--text[aria-disabled="true"]:hover { color: var(--muted); background: transparent; border-color: transparent; text-decoration: none; }
 .btn[aria-busy="true"], button[aria-busy="true"], form[aria-busy="true"] button { cursor: progress; color: var(--muted); background: var(--paper-2); border-color: var(--hairline); }
 .btn[aria-busy="true"]::after, button[aria-busy="true"]::after, form[aria-busy="true"] button::after { content: ""; inline-size: 0.5em; block-size: 0.5em; border-radius: 50%; background: currentColor; }
 @media (prefers-reduced-motion: no-preference) {
@@ -124,7 +127,7 @@ form > fieldset + fieldset, form > .field + fieldset, form > fieldset + .field {
   padding: var(--s-4); border-inline-start: 5px solid var(--hairline);
   background: var(--paper-2); border-radius: var(--radius);
 }
-.notice::before { grid-row: 1 / span 6; font-weight: 700; line-height: 1.55; color: var(--muted); }
+.notice::before { grid-column: 1; grid-row: 1; align-self: start; font-weight: 700; line-height: 1.55; color: var(--muted); }
 .notice > * { max-inline-size: none; }
 .notice[class*="notice--"] { grid-template-columns: auto minmax(0, 1fr); }
 .notice[class*="notice--"] > * { grid-column: 2; }

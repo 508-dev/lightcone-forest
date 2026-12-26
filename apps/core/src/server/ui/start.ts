@@ -19,6 +19,7 @@ import { AddressLimiter, clientAddress } from './protection.ts';
 import { yesterdayInZone } from './settings.ts';
 import { UiForbidden, UiNotFound } from './system-actions.ts';
 import { jobsMessage, renderEmptyBuildHero, runSection } from './today.ts';
+import { formatDayLong } from './time.ts';
 
 /**
  * Guided first-run (/start/*) for both self-hosted installs (#14) and hosted onboarding (#20).
@@ -174,7 +175,7 @@ function unverifiedNotice(session: Session): Html {
 
 function modelStateBadge(set: boolean, ready: boolean): Html {
   if (ready) return html`<span class="badge badge--done">Answering</span>`;
-  if (set) return html`<span class="badge badge--warn">Not answering</span>`;
+  if (set) return html`<span class="badge badge--warn">Not reachable</span>`;
   return html`<span class="badge badge--wait">Not set</span>`;
 }
 
@@ -585,7 +586,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
               ${join(zones.map(z => html`<option value="${z}"${z === selected ? html` selected` : html``}>${z}</option>`))}
             </select>
             ${fieldError('timezone', flash.errors)}
-            <p class="hint" id="timezone-hint">Sets the boundaries of each edition’s day${data.canSchedule ? ` and schedules your daily edition for ${DEFAULT_TIME} local time (adjustable anytime under Settings → Delivery)` : ''}. Detected automatically when JavaScript is on; otherwise UTC is used until you pick a zone from the list.</p>
+            <p class="hint" id="timezone-hint">Your time zone sets each edition’s day${data.canSchedule ? ` and schedules your morning edition for ${DEFAULT_TIME} local time (adjustable anytime under Settings → Delivery)` : ''}. We use your browser’s time zone if we can. Otherwise pick one.</p>
           </div>
           ${flowActions({
             primaryLabel: 'Save and continue',
@@ -716,7 +717,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
                   <p>Forward newsletters to a private address — no mailbox password needed. Set up a filter in your own mail, and newsletter stories stay private to you.</p>
                   ${data.forwarding.address === null
                     ? html`<form method="post" action="/start/extras/forwarding">${hiddenCsrf(session)}<div class="actions"><button class="btn">Create a forwarding address</button></div></form>`
-                    : html`<dl class="kv"><div><dt>Your forwarding address</dt><dd><code id="onboarding-forwarding-address">${raw(escape(data.forwarding.address).replace(/([@.+])/g, '$1<wbr>'))}</code> <button class="btn btn--text btn--sm" type="button" data-copy="#onboarding-forwarding-address" data-copy-announce="Forwarding address copied." aria-label="Copy forwarding address" hidden>Copy</button></dd></div></dl>
+                    : html`<dl class="kv forwarding-address"><div><dt>Your forwarding address</dt><dd><code id="onboarding-forwarding-address">${raw(escape(data.forwarding.address).replace(/(@)/g, '$1<wbr>'))}</code> <button class="btn btn--text btn--sm" type="button" data-copy="#onboarding-forwarding-address" data-copy-announce="Forwarding address copied." aria-label="Copy forwarding address" hidden>Copy</button></dd></div></dl>
                         <p class="small muted">Keep this address private. <a href="/sources/newsletters#forwarding-help">How to set up forwarding in your mail</a>.</p>`}
                 </div>
               </details>`
@@ -820,6 +821,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       hasEdition: data.hasEdition,
     });
     const idx = stepIndex(steps, 'schedule');
+    const scheduleTime = data.schedule?.local_time ?? DEFAULT_TIME;
     return c.html(page('Set your schedule', html`
       <div class="flow">
         ${unverifiedNotice(session)}
@@ -836,8 +838,8 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
               ${hiddenCsrf(session)}
               <label class="choice" for="start-enabled">
                 <input id="start-enabled" name="enabled" type="checkbox" value="1"${data.schedule?.enabled ? html` checked` : html``}>
-                <span class="choice__title">Make yesterday’s edition every day</span>
-                <span class="choice__body">Runs automatically at the time below, in your workspace’s time zone (${data.zone}).</span>
+                <span class="choice__title">Build a new edition every morning at ${scheduleTime}</span>
+                <span class="choice__body">Runs automatically in your workspace’s time zone (${data.zone}).</span>
               </label>
               <div class="field">
                 <label for="start-time">Ready time (${data.zone})</label>
@@ -962,31 +964,23 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
             currentIndex: idx,
             navLabel: 'Onboarding progress',
             lede: isRunning
-              ? 'Your first edition is on its way. This page updates by itself and opens your edition as soon as it’s ready.'
-              : 'Build your first edition right now. Sources other readers already follow are ready in seconds; new ones take a minute or two.',
+              ? 'Your first edition is on its way.'
+              : 'Build your first edition right now. Each edition covers the previous day, so yours will gather stories from yesterday. Sources other readers already follow are ready in seconds; new ones take a minute or two.',
           })}
           ${isRunning && showRun
-            ? html`${runSection(session, showRun.run, showRun.steps, undefined, data.zone, {
+            ? runSection(session, showRun.run, showRun.steps, undefined, data.zone, {
                 canConfigureModels: false,
                 hosted: true,
                 plainProgress: true,
                 hideStop: true,
+                firstEdition: true,
                 pollFinishUrl: `/start/first-edition?run=${showRun.run.id}`,
                 landOnEdition: true,
                 retryAction: '/start/first-edition',
                 sourceCount,
                 addPackHref: '/start/sources',
                 hasPacks: data.packs.length > 0,
-              })}
-              <section class="section" aria-labelledby="while-you-wait-h">
-                <h2 id="while-you-wait-h">While you wait</h2>
-                <ol class="flow-tips">
-                  <li><strong>Every story has a reason.</strong> “Why is this here?” under any lead shows its score and what moved it.</li>
-                  <li><strong>Nothing disappears silently.</strong> “What was left out” lists every story that was considered and not shown.</li>
-                  <li><strong>Like and Less like this steer tomorrow.</strong> They change ranking directly, and you can review what the filter learns.</li>
-                </ol>
-              </section>
-              <div class="actions"><a class="btn" href="/today">Go to Today</a></div>`
+              })
             : showRun && showRun.run.status === 'done' && !showRun.edition
             ? renderEmptyBuildHero({
                 run: showRun.run,
@@ -996,6 +990,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
                 sourceCount,
                 addPackHref: '/start/sources',
                 hasPacks: data.packs.length > 0,
+                firstEdition: true,
               })
             : showRun && (showRun.run.status === 'failed' || showRun.run.status === 'cancelled')
             ? runSection(session, showRun.run, showRun.steps, undefined, data.zone, {
@@ -1003,6 +998,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
                 hosted: true,
                 disabled: disabled ? html`disabled` : html``,
                 retryAction: '/start/first-edition',
+                firstEdition: true,
               })
             : data.hasEdition && data.latestEditionId
             ? flowComplete({
@@ -1015,7 +1011,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
             : html`${data.hasSources
                 ? flowComplete({
                     heading: 'Ready for your first edition',
-                    body: 'Everything needed to build yesterday’s edition is in place.',
+                    body: html`<p>Everything needed for your first edition is in place.</p><p class="today-hero__dateline">${formatDayLong(yesterday)}</p>`,
                   })
                 : callout('warn', html`<p>Add at least one source before building your first edition.</p>`)}
               <section class="section" aria-labelledby="setup-summary-h">
@@ -1072,7 +1068,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           totalSteps: steps.length,
           steps,
           currentIndex: idx,
-          lede: 'Your first edition fetches your sources, summarizes new stories, and builds one calm daily page. The first run takes a little longer while stories are summarized for the first time.',
+          lede: 'Your first edition fetches your sources, summarizes new stories, and builds one calm daily page. Each edition covers the previous day. The first run takes a little longer while stories are summarized for the first time.',
         })}
         ${data.hasEdition && data.latestEditionId
           ? flowComplete({
@@ -1085,14 +1081,14 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           : data.hasActiveRun
           ? flowComplete({
               heading: 'Your first edition is on its way',
-              body: 'A build is running now. You can watch its progress on Today or come back when it finishes.',
+              body: html`<p>A build is running now. You can watch its progress on Today or come back when it finishes.</p><p class="today-hero__dateline">${formatDayLong(yesterday)}</p>`,
               primaryLabel: 'Watch progress on Today',
               primaryHref: '/today',
             })
           : html`${readyToBuild
               ? flowComplete({
                   heading: 'Ready for your first edition',
-                  body: 'Everything needed to build yesterday’s edition is in place.',
+                  body: html`<p>Everything needed for your first edition is in place.</p><p class="today-hero__dateline">${formatDayLong(yesterday)}</p>`,
                 })
               : callout('warn', html`<p>${needsModels
                   ? 'Connect your language and embedding models first so stories can be summarized.'

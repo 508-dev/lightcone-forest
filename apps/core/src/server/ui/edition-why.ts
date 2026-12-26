@@ -148,10 +148,10 @@ export function whyDisclosure(story: WhyStory, ctx: WhyContext): Html {
   return html`<details class="why"><summary>Why is this here?</summary>${whyPanel(story, ctx, 4)}</details>`;
 }
 
-/** The "Why?" link on an in-brief story: it goes to that story's entry in the index. */
+/** The "Why is this here?" link on an in-brief story: it goes to that story's entry in the index. */
 export function whyLink(story: WhyStory): Html {
   // `?why=` is for a reader without scripts: the page renders that entry open. With scripts the click opens it in place.
-  return html`<span class="sep"> · </span><a class="why-link" href="?why=${story.itemId}#why-${story.itemId}" aria-label="Why is this here? ${story.title}">Why?</a>`;
+  return html`<span class="sep"> · </span><a class="why-link" href="?why=${story.itemId}#why-${story.itemId}" aria-label="Why is this here? ${story.title}">Why is this here?</a>`;
 }
 
 /** One entry in the "Why these stories?" index. The targeted entry is highlighted by CSS (:target). */

@@ -1,15 +1,16 @@
 import { localTime, workspaceZone } from './time.ts';
 import { dayInWords, shortDayInWords, editionName, momentInWords, timeInZone } from '../../edition/day.ts';
-import { EDITION_MARKUP, TODAY_MARKER, WHY_INDEX_MARKER } from '../../edition/render.ts';
+import { EDITION_MARKUP, TODAY_MARKER, WHY_INDEX_MARKER, HOW_MARKER } from '../../edition/render.ts';
 import { whyDisclosure, whyEntry, whyLink, type WhyContext, type WhyStory } from './edition-why.ts';
 import type { Hono } from 'hono';
 import { sql } from 'kysely';
 import type { Session } from '../../login-auth.ts';
 import { withUserScope } from '../../db/scope.ts';
 import { type UiEnv, type UiContext, formText, hiddenCsrf } from './context.ts';
-import { html, join, raw, page, notices, LOGO, sourcesSubnav } from './html.ts';
+import { html, join, raw, page, notices, LOGO, sourcesSubnav, type Html } from './html.ts';
 import { UiNotFound } from './system-actions.ts';
 import { leftOutRoutes } from './left-out.ts';
+import { editionMeta } from './today.ts';
 interface StoryTrace {
   itemId:string;title:string;decision:string;section?:string;score:number;reasons:string[];
   coverage?:number;alsoIn?:string[];features?:unknown;group?:GroupTrace|null;
@@ -125,7 +126,7 @@ const LEGACY_DAY=/^\s*<h2>(?:Hacker News — )?\d{4}-\d{2}-\d{2}<\/h2>\s*/;
  * each lead's "Why is this here?", the "Why?" link on each brief, and the index entry in the contents.
  * One from the older renderer has no slots: it loses its repeated day heading, and every story shown gets an index entry instead.
  */
-export function editionContent(stored:string,feedbackBase:string,stories:WhyStory[],why:WhyContext,sectionOrder:string[]=[]):{html:string;modern:boolean;index:WhyStory[]} {
+export function editionContent(stored:string,feedbackBase:string,stories:WhyStory[],why:WhyContext,sectionOrder:string[]=[],notes?:Html):{html:string;modern:boolean;index:WhyStory[];notesPlaced:boolean} {
   // Only our escaped, CSS-free edition renderer writes this HTML. Also cover editions built before v5.1.
   let out=stored.replace(/<a\b([^>]*?)>/g,(_tag,attrs:string)=>`<a${localFeedbackHref(attrs.replace(/\srel="[^"]*"/g,''),feedbackBase)} rel="noopener noreferrer">`);
   const modern=out.startsWith(EDITION_MARKUP);
@@ -136,22 +137,36 @@ export function editionContent(stored:string,feedbackBase:string,stories:WhyStor
     out=out.replace(/<!--lf:why-link:([0-9a-f-]{36})-->/g,(_m,id:string)=>{const story=byId.get(id);return story&&story.decision==='brief'?whyLink(story).value:'';});
     out=out.replace(TODAY_MARKER,'<p><a class="btn btn--primary" href="/today">See how each step of the run went</a></p>');
   } else out=out.replace(LEGACY_DAY,'');
+  const notesHtml=notes?.value?`<details class="trace trace--colophon"><summary>Build details</summary>${notes.value}</details>`:'';
+  let notesPlaced=false;
+  if(out.includes(HOW_MARKER)){
+    out=out.replace(HOW_MARKER,()=>notesHtml);
+    notesPlaced=Boolean(notesHtml);
+  } else if(notesHtml&&/How this edition was made<\/h2>/.test(out)){
+    out=out.replace(/(<div><h2[^>]*>How this edition was made<\/h2>[\s\S]*?)(<\/div>)/,(_m,a,b)=>{notesPlaced=true;return a+notesHtml+b;});
+  }
   const place=(story:WhyStory)=>{const at=sectionOrder.indexOf(story.section??'');return at<0?sectionOrder.length:at;};
   const index=stories.filter(story=>(story.decision==='brief'||story.decision==='lead')&&!withWhy.has(story.itemId)).sort((a,b)=>place(a)-place(b));
   out=out.replace(WHY_INDEX_MARKER,index.length?'<li><a href="#why"><span>Why these stories?</span></a></li>':'');
-  return {html:out,modern,index};
+  return {html:out,modern,index,notesPlaced};
 }
 export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
   leftOutRoutes(app,ctx);
   const scoped=<T>(s:Session,fn:Parameters<typeof withUserScope<T>>[3])=>withUserScope(ctx.appDb,s.userId,s.workspaceId,fn);
   app.get('/editions',async c=> {
-    const session=c.get('session'); const zone=await workspaceZone(ctx,session);
-    const rows=(await scoped(session,db=>sql<EditionRow>`select id,kind,period,title,updated_at,trace from edition
+    const session=c.get('session');
+    const rows=(await scoped(session,db=>sql<EditionRow>`select id,kind,period,title,html,updated_at,trace from edition
       where workspace_id=${session.workspaceId} order by period desc,updated_at desc`.execute(db))).rows;
-    return c.html(page('Editions',html`<p><a href="/settings/delivery#feed-reader">Read in a feed reader</a></p>
-      ${rows.length?html`<ul class="rows">${join(rows.map(row=>html`<li><a class="rows__name" href="/editions/${row.id}">${editionName(row.kind,row.period,row.title)}</a><span class="rows__facts">
-        <span>Built <time datetime="${new Date(row.updated_at).toISOString()}">${momentInWords(row.updated_at,zone)}</time></span> <span class="num">${plural(editionStories(row.trace).filter(s=>s.decision==='lead').length,'lead','leads')}</span></span></li>`))}</ul>`:
-        html`<div class="notice"><p>No editions yet.</p><p class="actions"><a class="btn btn--primary" href="/today">Make one on Today</a></p></div>`}`,session));
+    const listRows = rows.map(row=>{
+      const meta=editionMeta(row);
+      const title=row.kind==='daily'?dayInWords(row.period):editionName(row.kind,row.period,row.title);
+      const noStories=meta.storyCount===0;
+      const facts=noStories?html`<span>No stories</span>`:html`${meta.storyCount!==null?html`<span class="num">${plural(meta.storyCount,'story','stories')}</span>`:html``}${meta.minutes!==null?html`<span class="num">about ${plural(meta.minutes,'minute','minutes')}</span>`:html``}`;
+      return html`<li class="edition-row${noStories?' edition-row--empty':''}"><a class="rows__name" href="/editions/${row.id}">${title}</a><span class="rows__facts">${facts}</span>${!noStories&&meta.leadTitle?html`<span class="edition-row__lead" dir="auto">${meta.leadTitle}</span>`:html``}</li>`;
+    });
+    return c.html(page('Editions',html`${rows.length?html`<ul class="rows editions-list">${join(listRows)}</ul>`:
+        html`<div class="notice"><p>No editions yet.</p><p class="actions"><a class="btn btn--primary" href="/today">Make one on Today</a></p></div>`}
+      <p class="small muted editions-foot"><a href="/settings/delivery#feed-reader">Read in a feed reader</a></p>`,session));
   });
   app.get('/editions/:id',async c=> {
     const session=c.get('session'); const zone=await workspaceZone(ctx,session);
@@ -179,7 +194,8 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
     if(!row)throw new UiNotFound();
     const stories=editionStories(row.trace) as unknown as WhyStory[];
     const why=whyContextOf(row.trace);
-    const content=editionContent(row.html??'',new URL(ctx.config.publicBaseUrl).href.replace(/\/+$/,'')+'/f/',stories,why,sectionOrderOf(row.trace));
+    const notes=html`${groupingSection(editionGrouping(row.trace))}${editionHasSocial(row.trace)?socialSection(editionSocial(row.trace),zone):html``}`;
+    const content=editionContent(row.html??'',new URL(ctx.config.publicBaseUrl).href.replace(/\/+$/,'')+'/f/',stories,why,sectionOrderOf(row.trace),notes);
     const shownCount = stories.filter(s => s.decision === 'lead' || s.decision === 'brief').length;
     const leftOutCount = typeof objectOf(row.trace)?.leftOutCount === 'number' ? Number(objectOf(row.trace)!.leftOutCount) : 0;
     const activeSourceCount = sourceCounts.subscriptions + sourceCounts.devices
@@ -196,9 +212,8 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
       <p class="actions"><a class="btn btn--primary" href="${packs.length ? '/sources#starter-packs' : '/sources'}">${packs.length ? 'Add a starter pack' : 'Add more sources'}</a></p>
     </aside>` : html``;
     const name=editionName(row.kind,row.period,row.title);
-    const notes=html`${groupingSection(editionGrouping(row.trace))}${editionHasSocial(row.trace)?socialSection(editionSocial(row.trace),zone):html``}`;
     const built=timeInZone(row.updated_at,zone);
-    // `?why=` is the no-script way to a "Why?" link's entry: that group and entry are rendered open.
+    // `?why=` is the no-script way to a "Why is this here?" link's entry: that group and entry are rendered open.
     const whyParam=c.req.query('why');const openWhy=whyParam&&/^[0-9a-f-]{36}$/.test(whyParam)?whyParam:'';
     const masthead=html`<div class="masthead"><div class="nameplate"><a class="nameplate__title" href="/today">${raw(LOGO)}<span>Lightcone Forest</span></a></div>
       <div class="dateline"><p class="dateline__prev">${previous?html`<a href="/editions/${previous.id}"><span aria-hidden="true">←</span>&nbsp;${shortDayInWords(previous.period)}</a>`:html``}</p>
@@ -206,10 +221,10 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
       <p class="dateline__stats">Built <time datetime="${new Date(row.updated_at).toISOString()}">${built}</time></p></div></div>`;
     return c.html(page(name,html`${masthead}${thinNote}
       <article class="edition${content.modern?'':' edition--legacy'}" id="edition">${raw(content.html)}</article>
-      ${content.index.length?html`<section id="why" class="why-index" aria-labelledby="why-h"><h2 id="why-h" class="section-title"><span>Why these stories?</span>
-        <span class="label">${content.modern?'One entry for each story in brief. Lead stories carry theirs.':'One entry for each story shown.'}</span></h2>
+      ${content.index.length?html`<section id="why" class="why-index" aria-labelledby="why-h"><h2 id="why-h">Why these stories?</h2>
+        <p class="label">${content.modern?'One entry for each story in brief. Lead stories carry theirs.':'One entry for each story shown.'}</p>
         ${join(indexGroups(content.index).map(([name,list])=>html`<details class="why-group"${openWhy&&list.some(story=>story.itemId===openWhy)?raw(' open'):raw('')}><summary><span dir="auto">${name}</span> <span class="muted">(${list.length})</span></summary>${join(list.map(story=>whyEntry(story,why,story.itemId===openWhy)))}</details>`))}</section>`:html``}
-      ${notes.value?html`<details class="trace"><summary>How this edition was built</summary>${notes}</details>`:html``}
+      ${notes.value&&!content.notesPlaced?html`<details class="trace"><summary>Build details</summary>${notes}</details>`:html``}
       <p class="edition-links">${content.modern?html``:html`<a href="/editions/${row.id}/left-out">What was left out</a> `}<a href="/editions">All editions</a></p>`,session,false,'edition'));
   });
 }

@@ -326,14 +326,14 @@ The build turns the day's candidates into an edition:
   (`edition/day.ts`). No ISO date is shown to a reader.
 - **What is stored.** The edition's `html` is a semantic fragment (`<article class="story">`,
   `<aside>`, `<details>`) that begins with `<!--lf:edition:2-->`. It holds slots as HTML comments
-  for the web page's own parts, "Why is this here?" and the "Why?" links, which the page fills in
+  for the web page's own parts, "Why is this here?" messages and links, which the page fills in
   from the stored trace (`server/ui/editions.ts`). Feeds drop the slots. An edition stored before
   this keeps its old markup and is shown in one column with its day heading removed and its
   stories' notes in the "Why these stories?" index; nothing is re-rendered.
 - **"Why is this here?"** is a note at the foot of each lead and, for every brief, an entry in an
   index at the end of the page. It gives the reasons in words, then "How it scored" as a ledger
   whose rows (base, coverage, interest, social) add up to the score, then who carried it and what
-  people you follow said, then a nested "Technical trace" with the ids and raw numbers. A brief's "Why?" link goes to its entry: with scripts the entry opens in place and scrolls into view; without them the link is `?why=<id>#why-<id>` and the page renders that entry open.
+  people you follow said, then a nested "Technical trace" with the ids and raw numbers. A brief's "Why is this here?" link goes to its entry: with scripts the entry opens in place and scrolls into view; without them the link is `?why=<id>#why-<id>` and the page renders that entry open.
 
 ### Ranking
 

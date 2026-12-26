@@ -50,6 +50,10 @@ interface Entry {
   effect?: Html;
   /** Held over a daily quota: shown as title and sender only, with the reason, and no votes. */
   held?: boolean;
+  /** The score of the last story shown in the section, when a row was cut short of the budget. */
+  cut?: number | null;
+  /** True when the usual "last story shown scored N" wording belongs once for the whole section. */
+  standardCut?: boolean;
 }
 const HELD_REASON: Record<string, string> = {
   over_newsletter_limit: "Over today's newsletter limit.",
@@ -74,12 +78,13 @@ const NOT_READY: Record<string, string> = { failed: 'failed', missing: 'was miss
   'site opted out': 'was not fetched because the site opted out', 'blocked by robots.txt': 'was not fetched because robots.txt disallows it' };
 
 /** The reason a story was left out, in plain words. */
-function reasonOf(s: TracedStory): Pick<Entry, 'kind' | 'why' | 'place' | 'placeShort' | 'effect'> {
+function reasonOf(s: TracedStory): Pick<Entry, 'kind' | 'why' | 'place' | 'placeShort' | 'effect' | 'cut' | 'standardCut'> {
   const r = s.leftOut && typeof s.leftOut === 'object' ? s.leftOut : null;
   const place = r ? `${ordinal(Number(r.rank ?? 0))} in ${s.section ?? 'its section'} · score ${num(r.score)}` : undefined;
   const placeShort = r ? `${ordinal(Number(r.rank ?? 0))} · score ${num(r.score)}` : undefined;
   // Briefs fill the budget in score order, skipping any too long for the room left, so a shorter one further down can fit.
-  const cut = r?.cut == null || r.score == null ? '' : r.score > r.cut ? `; its entry was longer than the room left, and a shorter one with a lower score fit`
+  const standardCut = r?.cut != null && r.score != null && r.score <= r.cut;
+  const cut = r?.cut == null || r.score == null ? '' : r.score > r.cut ? '; its entry was longer than the room left, and a shorter one with a lower score fit'
     : `; the last story shown there scored ${num(r.cut)}`;
   if (!r) return { kind: 'unknown', place, placeShort, why: html`This edition was built before reasons were recorded${s.score != null ? html`; its score was ${num(s.score)}` : html``}.` };
   switch (r.reason) {
@@ -91,10 +96,14 @@ function reasonOf(s: TracedStory): Pick<Entry, 'kind' | 'why' | 'place' | 'place
     case 'not_ready': {
       const parts = [r.text !== 'done' && r.text !== 'missing' ? `the article text ${NOT_READY[r.text] ?? r.text}` : '',
         `the summary ${NOT_READY[r.summary] ?? r.summary}`].filter(Boolean);
-      return { kind: 'not_ready', place, placeShort, why: html`When the edition was built, ${parts.join(' and ')}${cut}.` };
+      return { kind: 'not_ready', place, placeShort, cut: r.cut, standardCut, why: html`When the edition was built, ${parts.join(' and ')}${cut}.` };
     }
     default:
-      return { kind: 'didnt_fit', place, placeShort, why: html`It didn’t fit the word budget${cut}.` };
+      // The standard "last story shown scored N" reason is stated once per section, not on every row.
+      if (standardCut) return { kind: 'didnt_fit', place, placeShort, cut: r.cut, standardCut, why: html`` };
+      const why = r.cut == null || r.score == null ? html`It didn’t fit the word budget.`
+        : html`Its entry was longer than the room left, and a shorter one with a lower score fit.`;
+      return { kind: 'didnt_fit', place, placeShort, cut: r.cut, standardCut: false, why };
   }
 }
 
@@ -146,11 +155,11 @@ export function leftOutRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const entryRow = (e: Entry, heading: boolean) => {
       const kind = KIND[e.kind];
       const title = safeUrl(e) ? html`<a href="${safeUrl(e)}" rel="noopener noreferrer" dir="auto">${e.title}</a>` : html`<span dir="auto">${e.title}</span>`;
-      const titled = html`${title}${e.source ? html`&nbsp;· <span class="out__src">${e.source}</span>` : html``}`;
+      const titled = html`${title}${e.source ? html` <span class="out__src-wrap">· <span class="out__src">${e.source}</span></span>` : html``}`;
       return html`<li class="out out--${e.kind.replace('_', '-')}" id="left-${e.itemId}">
         <div class="out__tag"><span class="tag tag--${kind.tone}">${kind.tag}</span>${(heading ? e.place : e.placeShort) ? html`<span class="out__rank">${heading ? e.place : e.placeShort}</span>` : html``}</div>
         <div class="out__body">${heading ? html`<h3 class="out__title">${titled}</h3>` : html`<p class="out__title">${titled}</p>`}${e.gist && e.gist !== e.title ? html`<p class="out__sum" dir="auto">${e.gist}</p>` : html``}
-          <p class="out__why">${e.why}</p>${e.effect ? html`<p class="out__effect">${e.effect}</p>` : html``}</div>
+          ${e.why.value ? html`<p class="out__why">${e.why}</p>` : html``}${e.effect ? html`<p class="out__effect">${e.effect}</p>` : html``}</div>
         ${e.held ? html`` : html`<div class="out__votes"><span class="votes"><a class="vote" aria-label="Like: ${e.title}" href="${vote('like_story', e.itemId)}">Like</a><span class="sep"> · </span><a class="vote vote--less" aria-label="Less like this: ${e.title}" href="${vote('less_story', e.itemId)}">Less like this</a></span></div>`}</li>`;
     };
     // The tally counts every candidate by reason. "Worth a look" are the two reasons a reader can act on.
@@ -185,8 +194,12 @@ export function leftOutRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
             const others = list.filter(e => !e.held);
             const shown = [...held, ...others.slice(0, LEFT_OUT_PER_SECTION)];
             const remaining = others.length - Math.min(others.length, LEFT_OUT_PER_SECTION);
+            const cuts = [...new Set(list.filter(e => e.kind === 'didnt_fit' && e.standardCut && e.cut != null).map(e => e.cut!))];
+            const cutNote = cuts.length
+              ? html`<p class="lo-note">Didn’t fit: the last story shown here scored ${cuts.map(cut => num(cut)).join(', ')}.</p>`
+              : html``;
             return html`<details class="disclosure left-out__section" ${list.length <= OPEN_UP_TO ? html`open` : html``}>
-              <summary>${name} <span class="muted">(${list.length})</span></summary><ul class="out-list">${join(shown.map(e => entryRow(e, false)))}</ul>
+              <summary>${name} <span class="muted">(${list.length})</span></summary>${cutNote}<ul class="out-list">${join(shown.map(e => entryRow(e, false)))}</ul>
               ${remaining > 0 ? html`<p class="small muted">and ${remaining} more with lower scores, not listed here.</p>` : html``}</details>`;
           }))}</section>` : html``}</div>`
         : html`<div class="notice"><p>${trace.stories || trace.heldBack?.length ? 'Nothing was left out of this edition.' : 'This edition has no record of what it considered.'}</p><p class="actions"><a class="btn" href="/editions/${row.id}">Back to the edition</a></p></div>`}

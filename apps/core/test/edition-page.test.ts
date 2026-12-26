@@ -229,15 +229,42 @@ test('the edition page: a masthead with the date in words, "Why is this here?" i
       assert.equal(doc.querySelectorAll(`details.entry#${target}`).length, 1, target);
       assert.equal(doc.querySelectorAll('details.why-group[open], details.entry[open]').length, 0, 'closed by default: the phone stays short');
       assert.match(link.getAttribute('aria-label')!, /^Why is this here\? Brief \d$/);
+      assert.equal(link.textContent, 'Why is this here?');
     }
+    // F10: Why these stories? is a real h2, and there is no second "How this edition was built" block.
+    assert.equal(doc.querySelector('#why > h2')?.textContent, 'Why these stories?');
+    assert.doesNotMatch(doc.body.textContent!, /How this edition was built/);
     // Leads carry their own: the index has the briefs only, in the edition's section order.
     assert.deepEqual([...doc.querySelectorAll('#why details.entry > summary .entry__title')].map(e => e.textContent), ['Brief 8', 'Brief 9', 'Brief 3', 'Brief 4', 'Brief 5', 'Brief 6', 'Brief 7']);
     assert.ok(doc.querySelector('.inside a[href="#why"]'), 'the contents list the index');
     assert.equal(doc.querySelectorAll('#edition a[href^="http://127.0.0.1:47801/f/"]').length, 0, 'votes are relative here');
     assert.ok(!/<!--lf:(why|why-link|why-index)/.test(body), 'every slot is filled or gone');
   });
-  assert.match(await a.browser.get('/editions'), /Daily edition, Friday 18 December 2026/);
+  assert.match(await a.browser.get('/editions'), /Friday 18 December 2026/);
   assert.doesNotMatch(dom(await a.browser.get('/editions'), d => d.querySelector('main')!.textContent!), ISO_DAY);
+});
+
+test('the editions list labels an edition with no stories and dims it (F4)', async () => {
+  const a = await signedIn(t, 'Edition list thin', { enrich: enrichFor(models.url) });
+  const empty = renderEdition(input({ leads: [], sections: [], social: undefined, storyCount: 0, leftOut: undefined }));
+  await storeEdition(a.workspaceId, '2026-12-03', empty, { stories: [], sectionOrder: [], leftOutCount: 0 });
+  await storeEdition(a.workspaceId, '2026-12-18', renderEdition(input()), traceOf);
+  const list = await a.browser.get('/editions');
+  dom(list, doc => {
+    const rows = [...doc.querySelectorAll('.editions-list > li')];
+    const emptyRow = rows.find(row => (row.textContent ?? '').includes('Thursday 3 December 2026'))!;
+    assert.ok(emptyRow.classList.contains('edition-row--empty'));
+    assert.match(emptyRow.textContent!, /No stories/);
+    assert.doesNotMatch(emptyRow.textContent!, /Built /);
+    const fullRow = rows.find(row => (row.textContent ?? '').includes('Friday 18 December 2026'))!;
+    assert.doesNotMatch(fullRow.className, /edition-row--empty/);
+    assert.match(fullRow.textContent!, /9 stories/);
+    assert.match(fullRow.textContent!, /about 4 minutes/);
+    assert.match(fullRow.textContent!, /Lead 1/);
+    const foot = doc.querySelector('.editions-foot')!;
+    assert.match(foot.textContent!, /Read in a feed reader/);
+    assert.ok(list.indexOf('editions-list') < list.indexOf('editions-foot'));
+  });
 });
 
 test('an edition stored by the older renderer still shows: one column, its day heading dropped, every story in the index', async () => {
@@ -347,14 +374,16 @@ test('a lead without reactions is solo; "1 lead" is singular; the build time is 
   const social = { builtAt: '2026-12-18T22:30:00.000Z', counts: { posts: 4, matched: 2 }, clusters: [], topics: [], feeds: [], errors: [], settings: {}, usage: {} };
   const row = await storeEdition(a.workspaceId, '2026-12-18', renderEdition(input()), { ...traceOf, stories: [stories[0]!], social });
   const page = await a.browser.get(`/editions/${row}`);
-  const text = dom(page, d => d.querySelector('details.trace')!.textContent!.replace(/\s+/g, ' '));
+  const text = dom(page, d => d.querySelector('.colophon details.trace')!.textContent!.replace(/\s+/g, ' '));
   assert.match(text, /Built Friday 18 December 2026, 22:30 UTC/);
   assert.doesNotMatch(page, /2026-12-18T22:30/);
   assert.match(dom(page, d => d.querySelector('.dateline__stats')!.textContent!), /^Built \d\d:\d\d \w+$/);
   const list = await a.browser.get('/editions');
-  assert.match(list, /1 lead</);
-  assert.doesNotMatch(list, /1 leads/);
-  assert.match(list, /Built <time datetime="[^"]+">\w+ \d+ \w+ \d{4}, \d\d:\d\d/);
+  assert.match(list, /1 story/);
+  assert.doesNotMatch(list, /1 stories/);
+  assert.match(list, /Lead 1/);
+  assert.doesNotMatch(list, /Built /);
+  assert.match(list, /Friday 18 December 2026/);
 });
 
 test('the word budget does not count the labels of folded briefs', () => {

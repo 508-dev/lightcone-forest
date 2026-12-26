@@ -5,6 +5,7 @@ import { freeBetaEnd } from '../../billing/settings.ts';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
 import { callout, html, join, notices, page, type Html } from './html.ts';
 import { UiNotFound } from './system-actions.ts';
+import { planDisplayName } from '../../quotas.ts';
 
 /**
  * Settings -> Billing (#34), under Account. Its own file so #15 can reorganise settings and
@@ -98,10 +99,9 @@ export function billingRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       ${notice}
       <section class="section" id="billing" aria-labelledby="billing-heading"><h2 id="billing-heading">Plan and status</h2>
         <dl class="kv">
-          <div><dt>Plan</dt><dd>${view.plan}</dd></div>
+          <div><dt>Plan</dt><dd>${planDisplayName(view.plan)}</dd></div>
           <div><dt>Status</dt><dd><span class="badge badge--${s.badge}">${s.word}</span></dd></div>
           ${dates}
-          ${s.customerId || s.subscriptionId ? html`<div><dt>Billing account</dt><dd class="mono">${s.customerId ?? '—'}${s.subscriptionId ? html` · ${s.subscriptionId}` : html``}</dd></div>` : html``}
         </dl>
       </section>
       <section class="section" id="payment" aria-labelledby="payment-heading"><h2 id="payment-heading">Payment</h2>

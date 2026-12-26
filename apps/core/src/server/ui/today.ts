@@ -137,7 +137,7 @@ const stepCounts = (step: Step) => Object.entries(step.counts)
 const objectOf = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 
-interface EditionSummaryMeta {
+export interface EditionSummaryMeta {
   storyCount: number | null;
   minutes: number | null;
   leftOutCount: number | null;
@@ -145,88 +145,11 @@ interface EditionSummaryMeta {
   leadTitle: string | null;
 }
 
-const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-const ABBREVIATIONS = new Set([
-  'mr', 'mrs', 'ms', 'dr', 'prof', 'sr', 'jr', 'st', 'vs', 'etc',
-  'eg', 'ie', 'inc', 'ltd', 'co', 'corp', 'no', 'nos', 'vol', 'fig',
-  'approx', 'est', 'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
-]);
-
-/** Scan from `start` for the exclusive end index of the next sentence, avoiding abbreviations, initialisms, and decimals. */
-function nextSentenceEnd(text: string, start: number): number {
-  for (let i = start; i < text.length; i++) {
-    const ch = text[i]!;
-    if (ch === '。' || ch === '！' || ch === '？') return i + 1;
-    if (ch !== '.' && ch !== '!' && ch !== '?') continue;
-    let end = i + 1;
-    while (end < text.length && (text[end] === '.' || text[end] === '!' || text[end] === '?')) end++;
-    while (end < text.length && /["'”’)\]]/.test(text[end]!)) end++;
-    if (end < text.length && !/\s/.test(text[end]!)) {
-      i = end - 1;
-      continue;
-    }
-    if (ch === '.') {
-      const before = text.slice(start, i);
-      if (/\d$/.test(before)) { i = end - 1; continue; }
-      if (/(?:^|[\s([{"'“‘])(?:[A-Z]\.)*[A-Z]$/.test(before)) { i = end - 1; continue; }
-      const word = /([A-Za-z.]+)$/.exec(before)?.[1]?.replace(/\./g, '').toLowerCase() ?? '';
-      if (ABBREVIATIONS.has(word)) { i = end - 1; continue; }
-      if (end < text.length) {
-        const after = text.slice(end).replace(/^[\s"'“‘(\[]+/, '');
-        if (after && !/^\p{Lu}/u.test(after)) { i = end - 1; continue; }
-      }
-    }
-    return end;
-  }
-  return -1;
-}
-
-/**
- * Shorten the opening summary on the server at a sentence, clause, or word boundary so it fits
- * cleanly in ~4 lines at 360 px (keeping the primary action above the fold without mid-word cuts
- * or broken surrogate pairs). The output without trailing `…` is always a prefix of the
- * whitespace-normalized input. The full summary remains on the edition page itself.
- */
-export function shortTeaser(value: string | null, maxChars = 122): string | null {
-  if (!value) return null;
-  const clean = value.replace(/\s+/g, ' ').trim();
-  if (!clean) return null;
-  const graphemes = [...GRAPHEME_SEGMENTER.segment(clean)].map(s => s.segment);
-  if (graphemes.length <= maxChars) return clean;
-
-  const firstEnd = nextSentenceEnd(clean, 0);
-  if (firstEnd > 0) {
-    const first = clean.slice(0, firstEnd);
-    if ([...GRAPHEME_SEGMENTER.segment(first)].length <= maxChars) {
-      let nextStart = firstEnd;
-      while (nextStart < clean.length && /\s/.test(clean[nextStart]!)) nextStart++;
-      const secondEnd = nextStart < clean.length ? nextSentenceEnd(clean, nextStart) : -1;
-      if (secondEnd > 0) {
-        const two = clean.slice(0, secondEnd);
-        if ([...GRAPHEME_SEGMENTER.segment(two)].length <= maxChars) return two;
-      }
-      return first;
-    }
-  }
-
-  const slice = graphemes.slice(0, maxChars).join('');
-  let cut = /\s/.test(slice) ? slice.replace(/\s+\S*$/, '') : slice;
-  // Prefer a natural clause break past 60% of the budget so the teaser doesn't end mid-clause.
-  const minClause = Math.floor(maxChars * 0.6);
-  let clauseAt = -1;
-  for (const match of cut.matchAll(/(?:,\s|;\s|\s[—–]\s)/g)) {
-    if (match.index !== undefined && match.index >= minClause) clauseAt = match.index;
-  }
-  if (clauseAt >= minClause) cut = cut.slice(0, clauseAt);
-  cut = cut.replace(/[\s,;:\-–—&/(\[{'"“‘]+$/, '');
-  if (!cut) cut = slice.trimEnd();
-  return `${cut}…`;
-}
-
-function editionMeta(row: LatestEditionRow): EditionSummaryMeta {
+/** Story count, reading time, left-out count and the first lead's headline, from the trace (or stored HTML). */
+export function editionMeta(row: { html: string; trace: unknown }): EditionSummaryMeta {
   const trace = objectOf(row.trace);
   const storiesRaw = Array.isArray(trace?.stories) ? trace.stories.filter(s => objectOf(s) !== null) as Array<Record<string, unknown>> : [];
-  let storyCount: number | null = storiesRaw.length
+  let storyCount: number | null = Array.isArray(trace?.stories)
     ? storiesRaw.filter(s => s.decision === 'lead' || s.decision === 'brief').length
     : null;
   let minutes: number | null = typeof trace?.minutes === 'number' && Number.isFinite(trace.minutes) ? trace.minutes : null;
@@ -236,6 +159,9 @@ function editionMeta(row: LatestEditionRow): EditionSummaryMeta {
       storyCount = Number(m[1]);
       if (minutes === null) minutes = Number(m[2]);
     }
+  } else if (minutes === null) {
+    const m = /<p class="edition__stats">\d+\s+stories\s+·\s+about\s+(\d+)\s+minutes?<\/p>/.exec(row.html ?? '');
+    if (m) minutes = Number(m[1]);
   }
   const groupedCount = Array.isArray(trace?.grouped) ? trace.grouped.length : 0;
   const heldCount = Array.isArray(trace?.heldBack) ? trace.heldBack.length : 0;
@@ -244,18 +170,10 @@ function editionMeta(row: LatestEditionRow): EditionSummaryMeta {
     ? trace.leftOutCount
     : (storiesRaw.length || groupedCount || heldCount ? omittedCount + groupedCount + heldCount : null);
 
-  const social = objectOf(trace?.social);
-  const summaryCheck = objectOf(social?.summaryCheck);
-  const summaryObj = objectOf(social?.summary);
-  const socialText = (typeof summaryCheck?.text === 'string' && summaryCheck.text.trim())
-    || (typeof summaryObj?.text === 'string' && summaryObj.text.trim())
-    || null;
   const topLead = storiesRaw.find(s => s.decision === 'lead');
   const leadTitle = typeof topLead?.title === 'string' && topLead.title.trim() ? topLead.title.trim() : null;
-  const leadGist = typeof topLead?.gist === 'string' && topLead.gist.trim() ? topLead.gist.trim() : null;
-  const teaser = shortTeaser(socialText ?? (leadGist && leadGist !== leadTitle ? leadGist : leadTitle));
-
-  return { storyCount, minutes, leftOutCount, teaser, leadTitle };
+  // Today shows the first lead's headline, a complete line that never says "today"; the summary stays on the edition page.
+  return { storyCount, minutes, leftOutCount, teaser: leadTitle, leadTitle };
 }
 
 /** Whether a completed step carried a non-fatal warning (e.g. a feed timed out, or a non-fatal step failed). */
@@ -447,10 +365,11 @@ interface FailedHeroOptions {
   disabled: Html;
   id?: string;
   retryAction?: string;
+  firstEdition?: boolean;
 }
 
 function renderFailedHero(opts: FailedHeroOptions): Html {
-  const { session, run, steps, zone, isAdmin, hosted, disabled, id } = opts;
+  const { session, run, steps, zone, isAdmin, hosted, disabled, id, firstEdition = false } = opts;
   const retryAction = opts.retryAction ?? '/runs';
   const failedStep = steps.find(s => s.status === 'failed');
   const failedPos = failedStep ? steps.indexOf(failedStep) + 1 : 0;
@@ -468,7 +387,7 @@ function renderFailedHero(opts: FailedHeroOptions): Html {
   const times = formatRunTimes(run, zone, run.day);
   return html`<section class="today-hero today-hero--failed"${id ? html` id="${id}" tabindex="-1"` : html``} aria-labelledby="failed-heading">
     <div class="today-hero__status" data-result><span class="badge badge--fail">${badgeText}</span></div>
-    <h2 id="failed-heading">Couldn’t finish ${failedWeekday}’s edition</h2>
+    <h2 id="failed-heading">${firstEdition ? 'Couldn’t finish your first edition' : `Couldn’t finish ${failedWeekday}’s edition`}</h2>
     <p class="today-hero__meta">${failedLong}${failedStep ? html` · Stopped at ${labels[failedStep.name] ?? failedStep.name}` : html``}</p>
     <p class="today-hero__teaser">${reason}</p>
     <p class="today-hero__safe">${safeParts.join(' ')}</p>
@@ -522,8 +441,9 @@ export function renderEmptyBuildHero(opts: {
   addPackHref?: string;
   hasPacks?: boolean;
   id?: string;
+  firstEdition?: boolean;
 }): Html {
-  const { run, steps, zone, isAdmin, id } = opts;
+  const { run, steps, zone, isAdmin, id, firstEdition = false } = opts;
   const weekday = formatDayWeekday(run.day);
   const longDay = formatDayLong(run.day);
   const times = formatRunTimes(run, zone, run.day);
@@ -534,7 +454,7 @@ export function renderEmptyBuildHero(opts: {
   const ctaLabel = hasPacks ? 'Add a starter pack' : 'Add more sources';
   return html`<section class="today-hero today-hero--empty"${id ? html` id="${id}" tabindex="-1"` : html``} aria-labelledby="empty-build-heading">
     <div class="today-hero__status" data-result><span class="badge badge--wait">No stories yet</span></div>
-    <h2 id="empty-build-heading">No stories from ${sourcePhrase} for ${weekday}</h2>
+    <h2 id="empty-build-heading">${firstEdition ? 'No stories for your first edition' : `No stories from ${sourcePhrase} for ${weekday}`}</h2>
     <p class="today-hero__meta">${longDay}</p>
     <p class="today-hero__teaser">The build finished, but ${sourcePhrase} didn’t publish any ready stories for ${longDay}. ${hasPacks ? 'Add a starter pack to bring in active feeds right away.' : 'Add a few active feeds under Sources and try again.'}</p>
     <div class="actions">
@@ -567,6 +487,8 @@ export interface RunSectionOptions {
   plainProgress?: boolean;
   /** Hosted onboarding: hide stopping the first edition from the building view. */
   hideStop?: boolean;
+  /** Onboarding: name the edition "your first edition" and show its date as a small dateline. */
+  firstEdition?: boolean;
 }
 
 /**
@@ -606,10 +528,10 @@ export function runSection(
     const stageIdx = plainRows ? plainStageIdx : idx;
     const stageTotal = plainRows ? plainTotal : total;
     const statusLabel = run.status === 'cancelling'
-      ? (plainRows ? `Stopping · step ${stageIdx + 1} of ${stageTotal}` : `Stopping · step ${idx + 1} of ${total}`)
+      ? `Stopping · ${stageIdx + 1} of ${stageTotal}`
       : run.status === 'queued'
-      ? (plainRows ? `Waiting to start · step ${stageIdx + 1} of ${stageTotal}` : `Waiting to start · step ${idx + 1} of ${total}`)
-      : `Building · step ${stageIdx + 1} of ${stageTotal}`;
+      ? `Waiting to start · ${stageIdx + 1} of ${stageTotal}`
+      : `Building · ${stageIdx + 1} of ${stageTotal}`;
     const startedText = !run.started_at
       ? html` · Waiting to start`
       : calendarDayInZone(run.started_at, zone) === run.day
@@ -617,8 +539,8 @@ export function runSection(
       : html` · Started ${formatEditorialTime(run.started_at, zone)}`;
     return html`<section class="today-hero today-hero--running" id="run-progress" tabindex="-1" aria-labelledby="run-heading" data-poll="/runs/${run.id}/progress"${opts.pollFinishUrl ? html` data-poll-finish="${opts.pollFinishUrl}"` : html``}${opts.landOnEdition ? html` data-poll-land="edition"` : html``}>
       <div class="today-hero__status" data-result><span class="badge badge--run">${statusLabel}</span></div>
-      <h2 id="run-heading">Building ${dayWeekday}’s edition</h2>
-      <p class="today-hero__meta">${dayLong}${startedText}</p>
+      <h2 id="run-heading">${opts.firstEdition ? 'Building your first edition' : `Building ${dayWeekday}’s edition`}</h2>
+      <p class="today-hero__meta"><span class="today-hero__dateline">${dayLong}</span>${startedText}</p>
       <p class="small muted">This page updates automatically until the build ends. You can leave it open or come back later.</p>
       <progress class="run-progress" value="${plainRows ? plainDone : doneCount}" max="${stageTotal}" aria-label="Build progress: step ${stageIdx + 1} of ${stageTotal}">${stageIdx + 1} of ${stageTotal}</progress>
       ${plainRows ? plainProgressHtml(plainRows) : stepListHtml(steps, canConfigureModels, false)}
@@ -633,7 +555,7 @@ export function runSection(
   // Standalone finished fragment (/runs/:id/progress or JS fallback): render the full finished hero with primary CTA.
   if (!opts.compactLog) {
     if (run.status === 'failed') {
-      return renderFailedHero({ session, run, steps, zone, isAdmin: canConfigureModels, hosted, disabled, id: 'run-progress', retryAction: opts.retryAction });
+      return renderFailedHero({ session, run, steps, zone, isAdmin: canConfigureModels, hosted, disabled, id: 'run-progress', retryAction: opts.retryAction, firstEdition: opts.firstEdition });
     }
     if (run.status === 'cancelled') {
       return renderStoppedHero({ session, run, steps, zone, isAdmin: canConfigureModels, disabled, id: 'run-progress', retryAction: opts.retryAction });
@@ -661,6 +583,7 @@ export function runSection(
         addPackHref: opts.addPackHref,
         hasPacks: opts.hasPacks,
         id: 'run-progress',
+        firstEdition: opts.firstEdition,
       });
     }
   }
@@ -959,7 +882,7 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       hero = html`<section class="today-hero today-hero--fresh" aria-labelledby="first-edition-h">
         <div class="today-hero__status"><span class="badge ${needsModels ? 'badge--warn' : 'badge--wait'}">${needsModels ? 'Models needed' : 'Ready to build'}</span></div>
         <h2 id="first-edition-h">Make your first edition</h2>
-        <p class="today-hero__teaser">You have ${sourceSummary} connected. Build yesterday’s edition to fetch your sources, summarize new stories, and put everything into one daily page.</p>
+        <p class="today-hero__teaser">You have ${sourceSummary} connected. Build your first edition to fetch your sources, summarize new stories, and put everything into one daily page.</p>
         ${needsModels ? html`<p class="today-hero__warning">Connect a language model and an embedding model first so stories can be summarized. <a href="/settings/models">Open model settings</a>.</p>` : html``}
         <div class="actions">
           ${needsModels

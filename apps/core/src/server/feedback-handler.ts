@@ -10,7 +10,7 @@ import { escapeHtml } from '../edition/render.ts';
 export const FEEDBACK_MAX_FORM_BYTES = 4096;
 
 function page(title: string, body: string, status = 200): Response {
-  const html = uiPage(title, raw(body), undefined, false, 'narrow');
+  const html = uiPage(title, raw(body));
   return new Response(html, {
     status,
     headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'Content-Security-Policy': CSP, 'X-Content-Type-Options': 'nosniff' },
@@ -24,6 +24,18 @@ function postForm(token: string, label: string, undo: boolean): string {
     `<form method="post" action="/f/${escapeHtml(token)}">${extra}` +
     `<button class="btn btn--primary" type="submit">${escapeHtml(label)}</button></form>`
   );
+}
+
+function actionEffect(action: FeedbackAction): string {
+  switch (action) {
+    case 'like_story': return 'We’ll show more stories like this.';
+    case 'less_story': return 'We’ll show fewer stories like this.';
+    case 'like_theme': return 'We’ll show more stories with this theme.';
+    case 'less_theme': return 'We’ll show fewer stories with this theme.';
+    case 'like_topic': return 'We’ll show more topics like this.';
+    case 'less_topic': return 'We’ll show fewer topics like this.';
+    case 'mute_topic': return 'We’ll hide this topic and topics like it.';
+  }
 }
 
 function actionVerb(action: FeedbackAction): string {
@@ -177,9 +189,11 @@ export async function feedbackHandler(
 
   if (method === 'get') {
     const label = await resolveLabel(ctx, payload);
+    const editionId = await resolveEditionId(ctx, payload);
+    const back = editionId && UUID.test(editionId) ? `/editions/${editionId}` : '/editions';
     return page(
-      `${actionVerb(payload.action)} "${label}"?`,
-      `<div class="confirm"><p>Nothing is saved until you confirm.</p>${postForm(token, 'Confirm', false)}</div>`,
+      `${actionVerb(payload.action)} “${label}”?`,
+      `<div class="confirm"><p>Nothing is saved until you confirm.</p><p>${escapeHtml(actionEffect(payload.action))}</p>${postForm(token, 'Confirm', false)}<a class="btn btn--text" href="${back}">Back to the edition</a></div>`,
     );
   }
 
@@ -200,8 +214,10 @@ export async function feedbackHandler(
   }
 
   if (json) { c.header('Cache-Control','no-store'); return c.json({state:undo?'undone':'saved'}); }
+  const editionId = await resolveEditionId(ctx, payload);
+  const back = editionId && UUID.test(editionId) ? `/editions/${editionId}` : '/editions';
   if (undo) {
-    return page('Undone', `<div class="confirm"><p>Your feedback was undone.</p>${postForm(token, 'Save again', false)}</div>`);
+    return page('Undone', `<div class="confirm"><p>Your feedback was undone.</p>${postForm(token, 'Save again', false)}<a class="btn btn--text" href="${back}">Back to the edition</a></div>`);
   }
-  return page('Saved', `<div class="confirm"><p>Your feedback was saved.</p>${postForm(token, 'Undo', true)}</div>`);
+  return page('Saved', `<div class="confirm"><p>Your feedback was saved.</p>${postForm(token, 'Undo', true)}<a class="btn btn--text" href="${back}">Back to the edition</a></div>`);
 }

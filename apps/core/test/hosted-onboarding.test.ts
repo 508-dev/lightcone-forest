@@ -929,7 +929,8 @@ test('few sources produce helpful empty-build and thin-edition states suggesting
     assert.match(emptyToday.words, /No stories from your source for Friday/);
     assert.deepEqual(emptyToday.primaries, ['Add a starter pack']);
     const emptyStart = parse(await quietReader.browser.get(`/start/first-edition?run=${runId}`));
-    assert.match(emptyStart.words, /No stories from your source for Friday/);
+    assert.match(emptyStart.words, /No stories for your first edition/);
+    assert.match(emptyStart.words, /Friday 18 December 2026/);
     assert.deepEqual(emptyStart.primaries, ['Add a starter pack']);
   } finally {
     await setHostedMode(false);
@@ -1099,7 +1100,8 @@ test('empty first build suggests a starter pack, returns to the empty state on r
     for (const path of [`/start/first-edition?run=${firstRunId}`, '/start/first-edition']) {
       const page = await reader.browser.get(path);
       const parsed = parse(page);
-      assert.match(parsed.words, /No stories from your source for Friday/, path);
+      assert.match(parsed.words, /No stories for your first edition/, path);
+      assert.match(parsed.words, /Friday 18 December 2026/, path);
       assert.deepEqual(parsed.primaries, ['Add a starter pack'], path);
       assert.ok(parsed.links.includes('/start/sources'), `${path} links to the sources step`);
     }

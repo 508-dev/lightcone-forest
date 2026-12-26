@@ -95,7 +95,7 @@ test('a mute hides a similar topic the next day, leaves an unrelated one and sto
   assert.match(first.html, />Mute this topic<\/a>/);
   const mute = topicToken(first.html, 'Community gardens', 'mute_topic');
   // The confirmation page (GET) names the topic and records nothing.
-  assert.match(await (await a.app.request(`/f/${mute}`)).text(), /Mute the topic &quot;Community gardens&quot;\?/);
+  assert.match(await (await a.app.request(`/f/${mute}`)).text(), /Mute the topic “Community gardens”?/);
   assert.equal((await events(a.workspaceId)).length, 0);
   // Mute, and undo like a vote; then mute for real.
   assert.deepEqual(await (await post(a.app, mute)).json(), { state: 'saved' });
@@ -152,7 +152,7 @@ test('topic votes and mutes still work after the day is rebuilt with a different
   await storeDigest(a.workspaceId, '2026-11-22', [topic('x9', 'Ferry timetable', FERRIES)]);
   const rebuilt = await build(a.workspaceId, '2026-11-22');
   assert.deepEqual(topicTitles(rebuilt.html), ['Ferry timetable']);
-  assert.match(await (await a.app.request(`/f/${like}`)).text(), /More like &quot;Community gardens&quot;\?/);
+  assert.match(await (await a.app.request(`/f/${like}`)).text(), /More like “Community gardens”?/);
   assert.deepEqual(await (await post(a.app, like)).json(), { state: 'saved' });
   assert.deepEqual(await (await post(a.app, mute)).json(), { state: 'saved' });
   const stored = (await sql<{ kind: string; theme_text: string; n: number }>`select kind,theme_text,cardinality(topic_embedding) as n from preference_event

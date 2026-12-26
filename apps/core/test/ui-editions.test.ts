@@ -41,7 +41,9 @@ test('Editions lists and renders under the CSP with the trace; another workspace
   assert.equal(list.status, 200);
   const listBody = await list.text();
   assert.match(listBody, new RegExp(`href="/editions/${id}"`));
-  assert.match(listBody, /Daily edition, Friday 20 February 2026/);
+  assert.match(listBody, /Friday 20 February 2026/);
+  assert.doesNotMatch(listBody, /Built /, 'the list drops the built time');
+  assert.match(listBody, /1 story|stories/);
   assert.doesNotMatch(listBody, /2026-02-20/, 'no ISO date');
   const page = await a.browser.request(`/editions/${id}`);
   assert.equal(page.status, 200);
