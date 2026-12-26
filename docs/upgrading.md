@@ -35,7 +35,7 @@ Your data stays where it is. One command renames the schema and roles in place.
   links in past editions and feed items (Like, Less like this, Mute) would stop working. Step 4
   keeps them. Feed reader addresses don't depend on it: their tokens are random and stored hashed.
 - The worker (`pnpm worker`) and its crontab are gone. The core runs everything, and the daily
-  edition is now Settings → Schedule.
+  edition is now Settings → Instance schedule.
 
 ## Steps
 
@@ -100,7 +100,7 @@ Your data stays where it is. One command renames the schema and roles in place.
 
 7. **Sign in again.** The session cookie's name changed, so everyone is signed out once. The
    first account that could sign in is now the **instance admin**, who sees Settings → Models and
-   Settings → Schedule.
+   Settings → Instance schedule.
 
 8. **Pick the embedding prefix that matches your model.** Under Settings → Models → Embedding
    model, the query prefix is now a setting, and the default is none. Before 0.1.0 the code always

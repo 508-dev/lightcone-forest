@@ -36,7 +36,7 @@ export function deliveryRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <div class="manage-row__actions">${t.revoked_at ? html`` : html`<a class="btn btn--danger btn--sm" aria-label="Revoke ${t.name}" data-confirm href="/feed-reader/${t.id}/revoke">Revoke</a>`}</div>
     </li>`);
     return page('Delivery', html`${settingsSubnav(s, 'delivery', { readerSchedules, usage: !!usage })}${notices(flash)}
-      <p>How and when you receive editions: the schedule for your own workspace, editions by email, and feed reader links.</p>
+      <p>When your edition is built, and how it reaches you: editions by email and feed reader links.</p>
       ${readerSchedules ? html`<section class="section" id="my-schedule" aria-labelledby="my-schedule-heading"><h2 id="my-schedule-heading">When your edition is built</h2>${notices(flash, 'my-schedule')}
         <p>Build a new edition every day at ${schedule?.local_time ?? DEFAULT_TIME} in your workspace’s time zone.</p>
         <form class="manage-form" method="post" action="/settings/delivery/schedule">${hiddenCsrf(s)}

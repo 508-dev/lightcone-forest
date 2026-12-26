@@ -103,6 +103,7 @@ test('schedule wording uses the configured time at 18:30, never says morning, an
   assert.equal(saved.status, 303);
   const delivery = new JSDOM(await reader.browser.get('/settings/delivery')).window.document;
   const deliveryText = (delivery.body.textContent ?? '').replace(/\s+/g, ' ');
+  assert.match(deliveryText, /When your edition is built, and how it reaches you: editions by email and feed reader links\./);
   assert.match(deliveryText, /Build a new edition every day at 18:30 in your workspace’s time zone\./);
   assert.equal(delivery.querySelector('h2#my-schedule-heading')?.textContent, 'When your edition is built');
   assert.match(delivery.querySelector('label[for="enabled"] .choice__title')?.textContent ?? '', /Build a new edition every day/);

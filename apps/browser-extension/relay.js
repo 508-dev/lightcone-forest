@@ -147,7 +147,7 @@
       const reply = await response.json().catch(() => null);
       if (response.status === 400 && /items/.test(String(reply?.error))) return { ok: true, message: 'Connected. The server accepted the device token.' };
       if (response.status === 401) return { ok: false, message: 'The server does not recognize this token. It may have been revoked.' };
-      if (response.status === 403) return { ok: false, message: 'This token cannot send captures. Create a device token on Connected devices.' };
+      if (response.status === 403) return { ok: false, message: 'This token cannot send captures. Create a device token on Account → Devices.' };
       if (response.status === 451 || reply?.error === 'consent_required') return { ok: false, message: 'Accept the updated terms in Lightcone Forest before sending captures.' };
       return { ok: false, message: `Unexpected reply from the server (${response.status}).` };
     } catch {
@@ -164,7 +164,7 @@
           return { ok: false, message: 'Grant permission for this server first.' };
         }
         const token = typeof message.token === 'string' ? message.token.trim() : '';
-        if (token && !TOKEN.test(token)) return { ok: false, message: 'That is not a device token. Copy it from Connected devices.' };
+        if (token && !TOKEN.test(token)) return { ok: false, message: 'That is not a device token. Copy it from Account → Devices.' };
         if (server !== settings.server && settings.token && !token) return { ok: false, message: 'Paste a device token for the new server.' };
         // A new server or token is a new owner: discard captures queued for the old one.
         if (server !== settings.server || (token && token !== settings.token)) {

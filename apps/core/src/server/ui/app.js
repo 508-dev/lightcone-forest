@@ -247,15 +247,6 @@ if (current && current.closest('.nav').scrollWidth > current.closest('.nav').cli
   nav.scrollLeft = current.offsetLeft - (nav.clientWidth - current.offsetWidth) / 2;
 }
 
-// The grouped Settings navigation is a compact menu on phones and two open tab groups from 40em up.
-const groupedMenu = document.querySelector('.subnav--grouped .subnav-menu');
-if (groupedMenu instanceof HTMLDetailsElement) {
-  const wide = window.matchMedia('(min-width: 40.01em)');
-  const syncMenu = () => { groupedMenu.open = wide.matches; };
-  syncMenu();
-  wide.addEventListener('change', syncMenu);
-}
-
 // A link to a story or to a "Why is this here?" entry may land inside a closed disclosure ("5 more in Science"). A browser does not
 // scroll to what is hidden, so open the entry and its parents, then scroll to it.
 function openTargetEntry() {

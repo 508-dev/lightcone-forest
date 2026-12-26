@@ -169,13 +169,13 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       ${rows.some(r=>r.kind==='hn'&&!r.ended_at)?html`<section class="feed-group" id="hacker-news" aria-labelledby="hacker-news-heading"><h3 id="hacker-news-heading">Hacker News</h3>${feedList(rows.filter(r=>r.kind==='hn'&&!r.ended_at))}</section>`:html``}
       ${rows.some(r=>r.platform==='email'&&!r.ended_at)?html`<section class="feed-group" aria-labelledby="newsletters-heading"><h3 id="newsletters-heading">Newsletters</h3>${feedList(rows.filter(r=>r.platform==='email'&&!r.ended_at))}</section>`:html``}
       ${rows.some(r=>r.platform==='reddit')?html`<section class="feed-group" aria-labelledby="reddit-heading"><h3 id="reddit-heading">Reddit</h3>${feedList(rows.filter(r=>r.platform==='reddit'))}</section>`:html``}
-      ${rows.some(r=>r.kind==='rss'&&r.ended_at)?html`<section class="feed-group" aria-labelledby="unsubscribed-heading"><h3 id="unsubscribed-heading">Unsubscribed</h3>${feedList(rows.filter(r=>r.kind==='rss'&&r.ended_at))}</section>`:html``}
-      ${folderManager}`;
+      ${rows.some(r=>r.kind==='rss'&&r.ended_at)?html`<section class="feed-group" aria-labelledby="unsubscribed-heading"><h3 id="unsubscribed-heading">Unsubscribed</h3>${feedList(rows.filter(r=>r.kind==='rss'&&r.ended_at))}</section>`:html``}`;
     const addMore = rows.length ? html`<section class="section source-add-more" id="add-more" aria-labelledby="add-more-heading"><h2 id="add-more-heading">Add more sources</h2>${packsHtml}${opmlHtml}${hnHtml}</section>` : html``;
     return c.html(page('Sources', html`${notices(flash)}${sourcesSubnav('sources')}
       <section class="section" id="feeds" aria-labelledby="feeds-heading">
       <h2 id="feeds-heading">Feeds</h2>
       <p class="source-scope-note">Shared feeds are fetched once for every reader, personal ones only for you.</p>
+      ${folderManager}
       ${!rows.length?html`<div class="notice"><p>No feeds yet. Add a feed to start your edition, or import an OPML file.</p><p class="actions"><a class="btn btn--text btn--sm" href="#add-feed">Add a feed</a></p></div>`:html``}
       ${attention.length?html`<div class="notice notice--warn source-attention" role="status"><h3>${attention.length} ${attention.length===1?'feed needs':'feeds need'} attention</h3><ul>${join(attention.map(r=>html`<li><a href="#feed-${r.id}">${sourceTitle(r)}</a>: ${attentionReason(r.config)}</li>`))}</ul></div>`:html``}
       ${rows.length ? populated : emptySetup}
