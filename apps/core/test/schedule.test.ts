@@ -185,6 +185,8 @@ test('Settings → Schedule is admin-only; Today shows the next edition or "Sche
   const reader = await signedIn(t, 'Schedule reader', { enrich: enrichFor(await deadUrl()), jobsEnabled: true });
   assert.equal((await reader.browser.request('/settings/schedule')).status, 403);
   assert.equal((await reader.browser.post('/settings/schedule', { workspace: reader.workspaceId, enabled: '1', time: '06:00' }, reader.csrf)).status, 403);
+  assert.doesNotMatch(await reader.browser.get('/today'), /No edition arrives by itself/, 'no schedule status before sources exist');
+  await reader.browser.post('/sources/hn/subscribe', {}, reader.csrf);
   assert.match(await reader.browser.get('/today'), /No edition arrives by itself while the schedule is off\./);
   assert.doesNotMatch(await reader.browser.get('/today'), /href="\/settings\/schedule"/);
 

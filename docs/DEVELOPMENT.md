@@ -263,16 +263,19 @@ changing it under Account, signs out every other session.
  - **Delivery:** under **Settings**, `Delivery` holds the schedule when reader
   schedules are on, the editions-by-email setting, and feed reader links. Feed
   reader links create and revoke Atom and JSON Feed links; each is shown once.
-- **Today and onboarding:** a failed build shows one error in the failure card, the earlier
-  edition directly beneath it and a collapsed Build log that groups skipped steps into one line.
-  The next-edition line under the main card names the configured time and time zone, or says
-  nothing arrives by itself while the schedule is off; "Make another edition" is hidden until an
-  edition exists. Unverified readers get one slim verification banner above the main card, and
-  other notices sit below the primary action unless they block it. Guided steps show
+- **Today and onboarding:** a failed or stopped build shows the earlier edition beneath the card
+  and a collapsed Build log; the failure card carries one error, steps skipped on purpose keep
+  their own rows and reasons, and steps never reached after the failure are grouped into one line
+  after it. The next-edition line under the main card appears once sources exist and names the
+  configured time and time zone, or says nothing arrives by itself while the schedule is off;
+  "Make another edition" is hidden until an edition exists. Unverified readers get one slim
+  verification banner above the main card, and other notices sit below the primary action unless
+  they block it (on Today and on the first-edition pages). Guided steps show
   "Step 2 of 4 · Time zone" with a thin progress bar on phones and the labelled stepper on wide
   layouts, without repeating the step. Optional extras have a one-line reason under each title
-  and keep Skip and Back in one row; when billing blocks the first edition, Subscribe is the
-  primary action with one sentence of explanation and one secondary link.
+  and keep Skip and Back in one row; when billing blocks the first edition, Subscribe (or Update
+  payment for a lapsed account) is the primary action above What's ready with one sentence of
+  explanation and one secondary link.
 - **Forms:** every field has a visible label. Help text and inline errors are
   tied to their field with `aria-describedby`, a form with errors starts with a
   summary that links to each field, and a redirected successful save renders a

@@ -698,15 +698,50 @@ test('blocked onboarding makes Subscribe the primary action, says why, and keeps
     assert.doesNotMatch(html, /Subscribe in Billing/, 'the separate billing notice does not repeat the action');
     assert.match(words, /no active subscription yet/);
     assert.match(words, /can’t start until you subscribe/);
+    assert.match(words, /Your sources and time zone are set\. One step left\./);
+    assert.doesNotMatch(words, /Build your first edition right now/);
     const dom = new JSDOM(html);
     try {
       const doc = dom.window.document;
+      const flow = doc.querySelector('.flow')!;
+      const children = [...flow.children];
+      const noticeIdx = children.findIndex(el => el.classList.contains('notice--warn'));
+      const actionsIdx = children.findIndex(el => el.classList.contains('flow-actions'));
+      const readyIdx = children.findIndex(el => el.matches('section[aria-labelledby="setup-summary-h"]'));
+      assert.ok(noticeIdx >= 0 && actionsIdx > noticeIdx && readyIdx > actionsIdx, 'on a phone the primary action comes above What’s ready');
       const actions = doc.querySelector('.flow-actions')!;
       assert.equal(actions.querySelector('a.btn--primary')?.getAttribute('href'), '/settings/billing');
       const secondary = [...actions.querySelectorAll('a.btn--text')].map(a => [a.getAttribute('href'), a.textContent]);
       assert.deepEqual(secondary, [['/today', 'Go to Today']], 'one secondary link');
       assert.doesNotMatch(actions.textContent!, /Back/);
     } finally { dom.window.close(); }
+
+    // A lapsed workspace gets "Update payment", and the sentence matches the button.
+    const now = Date.now();
+    const day = 24 * 3600_000;
+    await sql`insert into workspace_billing(workspace_id, lapse_started_at, grace_ends_at, grace_notified_at, paused_at, deletion_due_at, subscription_status)
+      values (${reader.workspaceId}, ${new Date(now - 20 * day)}, ${new Date(now - 6 * day)}, ${new Date(now - 20 * day)}, ${new Date(now - 6 * day)}, ${new Date(now + 54 * day)}, 'past_due')
+      on conflict (workspace_id) do update set lapse_started_at = excluded.lapse_started_at, grace_ends_at = excluded.grace_ends_at,
+        grace_notified_at = excluded.grace_notified_at, paused_at = excluded.paused_at, deletion_due_at = excluded.deletion_due_at,
+        deletion_warned_at = null, subscription_status = excluded.subscription_status, updated_at = now()`.execute(t.systemDb);
+    const pausedHtml = await reader.browser.get('/start/first-edition');
+    const paused = parse(pausedHtml);
+    assert.deepEqual(paused.primaries, ['Update payment']);
+    assert.match(paused.words, /paused until you update payment/);
+    assert.match(paused.words, /One step left\./);
+
+    // A non-blocking grace notice sits below the card and primary action, not above them.
+    await sql`update workspace_billing set subscription_status = 'past_due', lapse_started_at = ${new Date(now - day)},
+      grace_ends_at = ${new Date(now + 13 * day)}, grace_notified_at = ${new Date(now - day)},
+      paused_at = null, deletion_warned_at = null, deletion_due_at = null where workspace_id = ${reader.workspaceId}`.execute(t.systemDb);
+    const graceHtml = await reader.browser.get('/start/first-edition');
+    const graceDom = new JSDOM(graceHtml);
+    try {
+      const doc = graceDom.window.document;
+      const formIdx = [...doc.querySelectorAll('.flow > *')].findIndex(el => el.matches('form[action="/start/first-edition"]'));
+      const noticeIdx = [...doc.querySelectorAll('.flow > *')].findIndex(el => el.classList.contains('notice--warn') && /Payment failed for this workspace/.test(el.textContent ?? ''));
+      assert.ok(formIdx >= 0 && noticeIdx > formIdx, 'the grace billing notice comes after the onboarding action');
+    } finally { graceDom.window.close(); }
   } finally {
     await setHostedMode(false);
     for (const [key, value] of Object.entries(saved)) {
@@ -976,9 +1011,11 @@ test('few sources produce helpful empty-build and thin-edition states suggesting
       (${runId}, ${quietReader.workspaceId}, 'hn', 0, 'done', '{}'::jsonb, 'Done.'),
       (${runId}, ${quietReader.workspaceId}, 'feeds', 1, 'skipped', '{}'::jsonb, 'No feeds are due.'),
       (${runId}, ${quietReader.workspaceId}, 'build', 2, 'skipped', '{"stories":0}'::jsonb, 'No stories are available for this day.')`.execute(t.systemDb);
-    const emptyToday = parse(await quietReader.browser.get('/today'));
+    const emptyTodayHtml = await quietReader.browser.get('/today');
+    const emptyToday = parse(emptyTodayHtml);
     assert.match(emptyToday.words, /No stories from your source for Friday/);
     assert.deepEqual(emptyToday.primaries, ['Add a starter pack']);
+    assert.doesNotMatch(emptyTodayHtml, /id="make"|Make another edition/, 'empty build hides Make another edition until an edition exists');
     const emptyStart = parse(await quietReader.browser.get(`/start/first-edition?run=${runId}`));
     assert.match(emptyStart.words, /No stories for your first edition/);
     assert.match(emptyStart.words, /Friday 18 December 2026/);

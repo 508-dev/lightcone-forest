@@ -220,6 +220,19 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
   },
   {
     page: 'today',
+    state: 'failed-log-open',
+    route: '/today',
+    account: 'failed',
+    label: 'Today — failed build with the build log open',
+    resolvePath: () => '/today',
+    prepareJs: `(() => {
+      const log = document.querySelector('details.today-failed-log');
+      if (log) log.open = true;
+      return true;
+    })()`,
+  },
+  {
+    page: 'today',
     state: 'failed-admin',
     route: '/today',
     account: 'admin',
