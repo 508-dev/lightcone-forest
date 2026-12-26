@@ -45,7 +45,7 @@ No account exists yet. To set up this instance, open this one-time link within 2
 
 Open it, name your workspace, choose an email and password, check the time zone, and you land on
 Today. That account is the **instance admin**: it alone sets the models (Settings → Models) and
-the schedule (Settings → Schedule). The link works once, and for 24 hours. If it expires, restart
+the schedule (Settings → Instance schedule). The link works once, and for 24 hours. If it expires, restart
 the core (`docker compose restart core`) for a new one. After the first account exists, `/setup`
 is gone.
 
@@ -156,7 +156,7 @@ the steps in [upgrading.md](upgrading.md).
 
 ## The daily schedule
 
-Nothing runs on its own until you turn it on. Under **Settings → Schedule** the instance admin
+Nothing runs on its own until you turn it on. Under **Settings → Instance schedule** the instance admin
 turns on each workspace's daily edition and picks a time (06:00 by default) in that workspace's
 time zone. At that time the core makes yesterday's edition, exactly as Today's button would.
 Today shows the next edition's time, or "Schedule off".
@@ -420,7 +420,7 @@ through the outbound mail provider, which is a sub-processor listed in the priva
 
 ## Deleting and exporting an account
 
-A reader can delete their own account under **Settings → Delete account** (`/account` links to it).
+A reader can delete their own account under **Account → Delete account** (`/account` links to it).
 They confirm with their password and a CSRF token, and every session is signed out when it finishes.
 The last instance admin cannot delete their account because the instance would have no admin; make
 another account the instance admin first with
@@ -448,7 +448,7 @@ docker compose exec core lf-entrypoint lf account delete reader@example.org
 docker compose exec core lf-entrypoint lf account delete reader@example.org --yes
 ```
 
-A reader can download everything as a zip from **Settings → Export your data**
+A reader can download everything as a zip from **Account → Export your data**
 (`/settings/export`). It is generated while streaming and no copy is kept on the server. The
 operator can export or import the same archive:
 

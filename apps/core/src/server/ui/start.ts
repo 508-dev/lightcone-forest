@@ -726,7 +726,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
             <summary><span class="today-fold__title">Reddit, in Firefox</span> <span class="today-fold__meta">${data.hasDevice ? html`<span class="badge badge--done">Token ready</span>` : html`<span class="tag tag--muted">Optional</span>`}</span></summary>
             <div class="today-fold__body">
               <p>A small Firefox add-on sends only the Reddit posts and comments you actually see on screen, without usernames, and only to your account. You can pause it anytime from the toolbar.</p>
-              <div class="actions"><a class="btn" href="/sources/devices#add-device">Set up a device token</a></div>
+              <div class="actions"><a class="btn" href="/account/devices#add-device">Set up a device token</a></div>
             </div>
           </details>
         </div>

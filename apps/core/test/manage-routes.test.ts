@@ -37,7 +37,8 @@ test('old Sources URLs redirect to their new homes and the second-level navigati
     on conflict (key) do update set value=excluded.value`.execute(t.systemDb);
   const reader = await account('Manage routes reader');
   for (const [from, to] of [
-    ['/devices', '/sources/devices'],
+    ['/devices', '/account/devices'],
+    ['/sources/devices', '/account/devices'],
     ['/social', '/sources/social'],
     ['/newsletters', '/sources/newsletters'],
     ['/feed-reader', '/settings/delivery#feed-reader'],
@@ -52,19 +53,22 @@ test('old Sources URLs redirect to their new homes and the second-level navigati
     ['/sources', 'Feeds'],
     ['/sources/social', 'Social'],
     ['/sources/newsletters', 'Newsletters'],
-    ['/sources/devices', 'Devices'],
   ] as const) {
     const d = doc(await reader.browser.get(path));
     assert.deepEqual([...d.querySelectorAll('nav[aria-label="Sources"] [aria-current="page"]')].map(a => a.textContent), [label], path);
     assert.deepEqual([...d.querySelectorAll('nav[aria-label="Main"] [aria-current="page"]')].map(a => a.textContent), ['Sources'], path);
   }
+  const devices = doc(await reader.browser.get('/account/devices'));
+  assert.deepEqual([...devices.querySelectorAll('nav[aria-label="Main"] [aria-current="page"]')].map(a => a.textContent), ['Account']);
+  assert.match(devices.body.innerHTML, /<nav aria-label="Account"><a href="\/account">Back to Account<\/a><\/nav>/);
   for (const [path, label] of [
     ['/settings/edition', 'Edition'],
     ['/settings/interests', 'Interests'],
     ['/settings/delivery', 'Delivery'],
   ] as const) {
     const d = doc(await reader.browser.get(path));
-    assert.deepEqual([...d.querySelectorAll('nav[aria-label="Settings"] [aria-current="page"]')].map(a => a.textContent), [label], path);
+    assert.deepEqual([...d.querySelectorAll('nav.subnav--inline [aria-current="page"]')].map(a => a.textContent), [label], path);
+    assert.equal(d.querySelector('.subnav-menu'), null, `${path}: readers keep one row of tabs`);
     assert.deepEqual([...d.querySelectorAll('nav[aria-label="Main"] [aria-current="page"]')].map(a => a.textContent), ['Settings'], path);
   }
 });
@@ -84,9 +88,14 @@ test('hosted mode hides model settings from readers and keeps them for the insta
   const main = doc(settings);
   assert.equal(main.querySelector('nav[aria-label="Settings"]'), null, 'the Settings index does not repeat the sub-navigation');
   assert.deepEqual([...main.querySelectorAll('.manage-settings a')].map(a => a.textContent), ['Edition', 'Interests', 'Delivery', 'Usage']);
+  assert.deepEqual([...main.querySelectorAll('.section > h2')].map(h => h.textContent), ['Your edition']);
+  assert.doesNotMatch(settings, /This instance|Operator console|\/admin"/);
   const edition = doc(await reader.browser.get('/settings/edition'));
   assert.deepEqual([...edition.querySelectorAll('nav[aria-label="Settings"] a')].map(a => a.textContent), ['Edition', 'Interests', 'Delivery', 'Usage']);
-  for (const path of ['/sources', '/sources/social', '/sources/newsletters', '/sources/devices', '/settings/delivery', '/today']) {
+  assert.equal(edition.querySelector('.subnav-menu'), null);
+  assert.equal(edition.querySelector('.subnav__group-label'), null);
+  assert.doesNotMatch(await reader.browser.get('/settings/edition'), /This instance|Operator console/);
+  for (const path of ['/sources', '/sources/social', '/sources/newsletters', '/account/devices', '/settings/delivery', '/today']) {
     assert.doesNotMatch(await reader.browser.get(path), /href="\/settings\/models"/, path);
   }
   assert.equal((await reader.browser.post('/settings/models', { endpoint: 'chat', base_url: 'https://example.test/v1', model: 'x', action: 'save' }, reader.csrf)).status, 403);
@@ -95,6 +104,15 @@ test('hosted mode hides model settings from readers and keeps them for the insta
   assert.match(adminSettings, /href="\/settings\/models"/);
   assert.match(adminSettings, /href="\/settings\/schedule"/);
   assert.match(adminSettings, /href="\/settings\/instance"/);
+  assert.match(adminSettings, /href="\/admin"/);
+  const adminDoc = doc(adminSettings);
+  assert.deepEqual([...adminDoc.querySelectorAll('.section > h2')].map(h => h.textContent), ['Your edition', 'This instance']);
+  assert.ok(adminDoc.querySelector('#this-instance'), 'the instance settings are a separate section');
+  const adminEdition = doc(await admin.browser.get('/settings/edition'));
+  assert.deepEqual([...adminEdition.querySelectorAll('.subnav--tabs .subnav__group-label')].map(p => p.textContent), ['Your edition', 'This instance']);
+  assert.deepEqual([...adminEdition.querySelectorAll('.subnav--menu .subnav__group-label')].map(p => p.textContent), ['Your edition', 'This instance']);
+  assert.ok(adminEdition.querySelector('.subnav--tabs .subnav__group--instance'), 'the admin sub-navigation marks the instance group separately');
+  assert.match(adminSettings, /href="\/settings\/schedule"[^>]*>Instance schedule</);
 });
 
 test('legacy POST endpoints keep working after the moves', async () => {
@@ -104,6 +122,15 @@ test('legacy POST endpoints keep working after the moves', async () => {
   const device = await reader.browser.post('/devices', { name: 'Legacy device' }, reader.csrf);
   assert.equal(device.status, 200);
   assert.match(await device.text(), /id="device-token"/);
+  const modern = await reader.browser.post('/account/devices', { name: 'Legacy revoke device' }, reader.csrf);
+  assert.equal(modern.status, 200);
+  const revokeId = (await sql<{ id: string }>`select id from api_token where workspace_id=${reader.workspaceId} and name='Legacy revoke device'`.execute(t.systemDb)).rows[0]!.id;
+  const legacyRevoke = await reader.browser.post(`/devices/${revokeId}/revoke`, {}, reader.csrf);
+  assert.equal(legacyRevoke.status, 303);
+  assert.equal(legacyRevoke.headers.get('location'), '/account/devices');
+  assert.ok((await sql<{ revoked_at: Date | null }>`select revoked_at from api_token where id=${revokeId}`.execute(t.systemDb)).rows[0]!.revoked_at, 'the token is revoked through the legacy path');
+  const wrongCsrf = await reader.browser.post(`/devices/${revokeId}/revoke`, {}, 'wrong');
+  assert.equal(wrongCsrf.status, 403);
   for (const path of ['/feed-reader', '/sources/feed-reader']) {
     const created = await reader.browser.post(path, { name: `Legacy reader ${path}` }, reader.csrf);
     assert.equal(created.status, 200, path);
@@ -130,16 +157,16 @@ test('every reachable sub-page and confirmation marks its top destination and su
     ['/sources', 'Sources', 'Feeds'],
     ['/sources/social', 'Sources', 'Social'],
     ['/sources/newsletters', 'Sources', 'Newsletters'],
-    ['/sources/devices', 'Sources', 'Devices'],
     [`/sources/${feedId}/unsubscribe`, 'Sources', null],
-    [`/devices/${deviceId}/revoke`, 'Sources', null],
+    ['/account', 'Account', null],
+    ['/account/devices', 'Account', null],
+    [`/account/devices/${deviceId}/revoke`, 'Account', null],
     [`/feed-reader/${readerId}/revoke`, 'Settings', null],
     ['/settings', 'Settings', null],
     ['/settings/edition', 'Settings', 'Edition'],
     ['/settings/interests', 'Settings', 'Interests'],
     ['/settings/delivery', 'Settings', 'Delivery'],
     ['/settings/usage', 'Settings', 'Usage'],
-    ['/account', 'Account', null],
     ['/settings/account/delete', 'Account', null],
   ];
   for (const [path, destination, subPage] of cases) {
@@ -148,14 +175,30 @@ test('every reachable sub-page and confirmation marks its top destination and su
     const d = doc(await response.text());
     assert.deepEqual([...d.querySelectorAll('nav[aria-label="Main"] [aria-current="page"]')].map(a => a.textContent), [destination], path);
     assert.equal(d.querySelectorAll('nav[aria-label="Main"] [aria-current="page"]').length, 1, path);
-    if (subPage) assert.deepEqual([...d.querySelectorAll('nav[aria-label="Settings"] [aria-current="page"], nav[aria-label="Sources"] [aria-current="page"]')].map(a => a.textContent), [subPage], path);
+    if (subPage) assert.deepEqual([...d.querySelectorAll('nav.subnav--inline [aria-current="page"], nav[aria-label="Sources"] [aria-current="page"]')].map(a => a.textContent), [subPage], path);
   }
   const admin = await account('Nav walk admin', true);
-  for (const path of ['/settings/models', '/settings/schedule', '/settings/instance', '/admin', '/admin/accounts', '/admin/waitlist', '/admin/components']) {
+  for (const [path, subPage] of [
+    ['/settings/models', 'Models'],
+    ['/settings/schedule', 'Instance schedule'],
+    ['/settings/instance', 'Instance'],
+    ['/admin', null],
+    ['/admin/accounts', null],
+    ['/admin/waitlist', null],
+    ['/admin/components', null],
+  ] as const) {
     const response = await admin.browser.request(path);
     assert.equal(response.status, 200, path);
     const d = doc(await response.text());
     assert.deepEqual([...d.querySelectorAll('nav[aria-label="Main"] [aria-current="page"]')].map(a => a.textContent), ['Settings'], path);
+    if (subPage) {
+      assert.deepEqual([...d.querySelectorAll('.subnav--tabs .subnav__group-list [aria-current="page"]')].map(a => a.textContent), [subPage], path);
+      assert.deepEqual([...d.querySelectorAll('.subnav--menu .subnav__group-list [aria-current="page"]')].map(a => a.textContent), [subPage], path);
+      const summary = d.querySelector('.subnav--menu summary.subnav-menu__summary');
+      assert.equal(summary?.getAttribute('aria-current'), null, path);
+      assert.equal(summary?.textContent?.replace(/\s+/g, ' ').trim(), `Settings: ${subPage}`, path);
+      assert.deepEqual([...d.querySelectorAll('.subnav--tabs .subnav__group-label')].map(p => p.textContent), ['Your edition', 'This instance'], path);
+    }
   }
 });
 
@@ -178,7 +221,7 @@ test('Today, first-run and edition pages link to new paths and not redirects', a
     ['Edition', await reader.browser.get(`/editions/${editionId}`)],
     ['Left out', await reader.browser.get(`/editions/${editionId}/left-out`)],
   ];
-  const redirecting = new Set(['/devices', '/social', '/newsletters', '/feed-reader', '/sources/feed-reader', '/settings/my-schedule']);
+  const redirecting = new Set(['/devices', '/sources/devices', '/social', '/newsletters', '/feed-reader', '/sources/feed-reader', '/settings/my-schedule']);
   const oldSourceAnchors = new Set(['#newsletters', '#social', '#devices']);
   for (const [label, html] of pages) {
     const d = doc(html);
@@ -240,7 +283,7 @@ test('Today in every state, run progress and first-run pages link to no redirect
       ['/start/models', 'admin'], ['/start/sources', 'admin'], ['/start/sources', 'fresh'],
       ['/start/schedule', 'admin'], ['/start/schedule', 'fresh'], ['/start/first-edition', 'sourced'],
     ] as const) pages.push([`First run ${path} (${account})`, await get(path, account)]);
-    const redirecting = new Set(['/devices', '/social', '/newsletters', '/feed-reader', '/sources/feed-reader', '/settings/my-schedule']);
+    const redirecting = new Set(['/devices', '/sources/devices', '/social', '/newsletters', '/feed-reader', '/sources/feed-reader', '/settings/my-schedule']);
     const oldSourceAnchors = new Set(['#newsletters', '#social', '#devices']);
     for (const [label, html] of pages) {
       const d = doc(html);

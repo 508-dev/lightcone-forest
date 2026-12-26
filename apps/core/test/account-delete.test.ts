@@ -219,7 +219,7 @@ test('deleting an account removes the user and their sole workspace, leaves a sh
   assert.ok(anonEmbedding.length > 0 && anonEmbedding.every(row => row.requested_by === null));
 
   // The remaining member can keep using the shared workspace.
-  for (const path of ['/today', '/sources', '/sources/social', '/sources/newsletters', '/sources/devices', '/settings/delivery', '/editions', '/settings/edition', '/settings/interests']) {
+  for (const path of ['/today', '/sources', '/sources/social', '/sources/newsletters', '/account/devices', '/settings/delivery', '/editions', '/settings/edition', '/settings/interests']) {
     assert.equal((await remaining.browser.request(path)).status, 200, path);
   }
   const remainingCsrf = field(await remaining.browser.get('/settings/interests'), 'csrf');

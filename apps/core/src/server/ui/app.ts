@@ -159,16 +159,25 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
     const usage = await ctx.actions.usageView(session);
     return c.html(page('Settings', html`
       <p>Choose what you want to change.</p>
-      <ul class="rows manage-settings">
-        <li><span class="rows__name"><a href="/settings/edition">Edition</a></span><span class="rows__facts">Appearance, sections and ranking</span></li>
-        <li><span class="rows__name"><a href="/settings/interests">Interests</a></span><span class="rows__facts">Review the topics that guide your edition</span></li>
-        <li><span class="rows__name"><a href="/settings/delivery">Delivery</a></span><span class="rows__facts">Schedule, editions by email and feed reader</span></li>
-        ${usage ? html`<li><span class="rows__name"><a href="/settings/usage">Usage</a></span><span class="rows__facts">Your plan and limits</span></li>` : html``}
-        ${session.isAdmin ? html`<li><span class="rows__name"><a href="/settings/models">Models</a></span><span class="rows__facts">Model endpoints and usage</span></li>
-        <li><span class="rows__name"><a href="/settings/schedule">Schedule</a></span><span class="rows__facts">Instance scheduling</span></li>
-        <li><span class="rows__name"><a href="/settings/instance">Instance</a></span><span class="rows__facts">Instance settings and administration</span></li>
-        <li><span class="rows__name"><a href="/admin">Operator console</a></span></li>` : html``}
-      </ul>`, session));
+      <section class="section" aria-labelledby="settings-edition-heading">
+        <h2 id="settings-edition-heading">Your edition</h2>
+        <ul class="rows manage-settings">
+          <li><span class="rows__name"><a href="/settings/edition">Edition</a></span><span class="rows__facts">Appearance, sections and ranking</span></li>
+          <li><span class="rows__name"><a href="/settings/interests">Interests</a></span><span class="rows__facts">Review the topics that guide your edition</span></li>
+          <li><span class="rows__name"><a href="/settings/delivery">Delivery</a></span><span class="rows__facts">When your edition is built, editions by email and feed reader</span></li>
+          ${usage ? html`<li><span class="rows__name"><a href="/settings/usage">Usage</a></span><span class="rows__facts">Your plan and limits</span></li>` : html``}
+        </ul>
+      </section>
+      ${session.isAdmin ? html`<section class="section" id="this-instance" aria-labelledby="settings-instance-heading">
+        <h2 id="settings-instance-heading">This instance</h2>
+        <p class="small muted">These settings apply to every workspace on this server.</p>
+        <ul class="rows manage-settings">
+          <li><span class="rows__name"><a href="/settings/models">Models</a></span><span class="rows__facts">Model endpoints and usage</span></li>
+          <li><span class="rows__name"><a href="/settings/schedule">Instance schedule</a></span><span class="rows__facts">Every workspace on this instance</span></li>
+          <li><span class="rows__name"><a href="/settings/instance">Instance</a></span><span class="rows__facts">Instance settings and administration</span></li>
+          <li><span class="rows__name"><a href="/admin">Operator console</a></span><span class="rows__facts">Accounts, waitlist and operations</span></li>
+        </ul>
+      </section>` : html``}`, session));
   });
   app.post('/logout', async c => {
     await auth.revoke(c.get('session')); sessionCookie(c, config, ''); return c.redirect('/login', 303);
@@ -178,20 +187,29 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
     const profile = await accountProfile(ctx, session);
     return c.html(page('Account', html`
       ${notices(flash)}
-      <dl class="kv account-identity"><div><dt>Email</dt><dd>${profile.email}</dd></div><div><dt>Workspace</dt><dd>${profile.workspace}</dd></div></dl>
-      <form method="post">${hiddenCsrf(session)}<fieldset><legend>Change password</legend>
-      <div class="field"><label for="current">Current password</label><input id="current" name="current" type="password" autocomplete="current-password" required maxlength="256"></div>
-      <div class="field"><label for="password">New password (12–256 characters)</label><input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256" ${invalid('password',flash.errors)}>${fieldError('password',flash.errors)}</div></fieldset>
-      <div class="actions"><button class="btn btn--primary">Change password</button></div></form>
-      ${session.billing === true ? html`<section class="section" id="billing"><h2>Billing</h2>
+      <div class="account-top">
+        <dl class="kv account-identity"><div><dt>Email</dt><dd>${profile.email}</dd></div><div><dt>Workspace</dt><dd>${profile.workspace}</dd></div></dl>
+        <form class="account-signout" method="post" action="/logout">${hiddenCsrf(session)}<button class="btn">Sign out</button><p class="small muted">Sign out of this browser. Other sessions stay signed in until they expire.</p></form>
+      </div>
+      <section class="section" aria-labelledby="password-heading"><h2 id="password-heading">Change password</h2>
+        <form method="post">${hiddenCsrf(session)}
+        <div class="field"><label for="current">Current password</label><input id="current" name="current" type="password" autocomplete="current-password" required maxlength="256"></div>
+        <div class="field"><label for="password">New password (12–256 characters)</label><input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256" ${invalid('password',flash.errors)}>${fieldError('password',flash.errors)}</div>
+        <div class="actions"><button class="btn btn--primary">Change password</button></div></form>
+      </section>
+      ${session.billing === true ? html`<section class="section" id="billing" aria-labelledby="billing-heading"><h2 id="billing-heading">Billing</h2>
         <ul class="rows">
-        <li><span class="rows__name"><a href="/settings/billing">Billing</a></span><span class="rows__facts"><span>Manage your workspace subscription and payment details.</span></span></li></ul>
+        <li><span class="rows__name"><a href="/settings/billing">Manage billing</a></span><span class="rows__facts"><span>Manage your workspace subscription and payment details.</span></span></li></ul>
       </section>` : html``}
-      <section class="section"><h2>Your data</h2>
+      <section class="section" id="devices" aria-labelledby="devices-heading"><h2 id="devices-heading">Devices</h2>
+        <ul class="rows">
+        <li><span class="rows__name"><a href="/account/devices">Manage devices</a></span><span class="rows__facts"><span>Pair the browser extension and manage device tokens.</span></span></li></ul>
+      </section>
+      <section class="section" aria-labelledby="account-data-heading"><h2 id="account-data-heading">Your data</h2>
         <ul class="rows">
         <li><span class="rows__name"><a href="/settings/export">Export your data</a></span><span class="rows__facts"><span>Download a zip of your workspace's data.</span></span></li>
         <li><span class="rows__name rows__name--danger"><a href="/settings/account/delete">Delete account</a></span><span class="rows__facts"><span>Permanently delete your account and personal data.</span></span></li></ul>
-      </section><section class="section"><h2>Session</h2><p>Sign out of this browser. Other sessions stay signed in until they expire.</p><form method="post" action="/logout">${hiddenCsrf(session)}<button class="btn">Sign out</button></form></section>`, session));
+      </section>`, session));
   });
   app.post('/account', async c => {
     const session = c.get('session'); const form = c.get('form');

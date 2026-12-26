@@ -42,7 +42,7 @@ test('every management form field has a label and every hint and error is tied t
   await sql`insert into instance_setting(key,value) values ('feature.reader_schedules','true'::jsonb)
     on conflict (key) do update set value=excluded.value`.execute(t.systemDb);
   const reader = await signedIn(t, 'Manage forms reader', { jobsEnabled: false });
-  for (const path of ['/sources', '/sources/social', '/sources/newsletters', '/sources/devices',
+  for (const path of ['/sources', '/sources/social', '/sources/newsletters', '/account/devices',
     '/settings', '/settings/edition', '/settings/interests', '/settings/delivery', '/account', '/settings/account/delete']) {
     assertFormsAndHints(await reader.browser.get(path), path);
   }
@@ -103,8 +103,10 @@ test('schedule wording uses the configured time at 18:30, never says morning, an
   assert.equal(saved.status, 303);
   const delivery = new JSDOM(await reader.browser.get('/settings/delivery')).window.document;
   const deliveryText = (delivery.body.textContent ?? '').replace(/\s+/g, ' ');
+  assert.match(deliveryText, /When your edition is built, and how it reaches you: editions by email and feed reader links\./);
   assert.match(deliveryText, /Build a new edition every day at 18:30 in your workspace’s time zone\./);
-  assert.match(delivery.querySelector('label[for="enabled"] .choice__title')?.textContent ?? '', /Use the daily schedule/);
+  assert.equal(delivery.querySelector('h2#my-schedule-heading')?.textContent, 'When your edition is built');
+  assert.match(delivery.querySelector('label[for="enabled"] .choice__title')?.textContent ?? '', /Build a new edition every day/);
   assert.doesNotMatch(deliveryText, /every morning|morning at/i);
   const firstRun = new JSDOM(await reader.browser.get('/start/schedule')).window.document;
   assert.equal((firstRun.querySelector('#start-time') as HTMLInputElement | null)?.value, '18:30');
@@ -112,16 +114,27 @@ test('schedule wording uses the configured time at 18:30, never says morning, an
   assert.doesNotMatch((firstRun.body.textContent ?? '').replace(/\s+/g, ' '), /every morning|morning at/i);
   await sql`update app_user set is_admin=true where id=${reader.userId}`.execute(t.systemDb);
   const adminSchedule = new JSDOM(await reader.browser.get('/settings/schedule')).window.document;
+  assert.equal(adminSchedule.querySelector('h1.page-title')?.textContent, 'Instance schedule');
+  const adminScheduleText = (adminSchedule.body.textContent ?? '').replace(/\s+/g, ' ');
+  assert.match(adminScheduleText, /This is the instance-wide schedule: one row per workspace, showing when its edition is built\./);
+  assert.match(adminSchedule.querySelector('a[href="/settings/delivery#my-schedule"]')?.textContent ?? '', /Delivery/);
+  assert.match(adminSchedule.querySelector('label[for^="enabled-"] .choice__title')?.textContent ?? '', /Build a new edition every day/);
   assert.ok([...adminSchedule.querySelectorAll<HTMLInputElement>('input[name="time"]')].some(input => input.value === '18:30'), 'the schedule page shows the configured 18:30 time');
-  assert.doesNotMatch((adminSchedule.body.textContent ?? '').replace(/\s+/g, ' '), /every morning|morning at/i);
+  assert.doesNotMatch(adminScheduleText, /every morning|morning at/i);
   await sql`update app_user set is_admin=false where id=${reader.userId}`.execute(t.systemDb);
 });
 
-test('the Account page Sign out form carries its own CSRF token', async () => {
+test('the Account page Sign out form carries its own CSRF token and sits at the top', async () => {
   const reader = await signedIn(t, 'Manage sign out csrf', { jobsEnabled: false });
   const account = new JSDOM(await reader.browser.get('/account')).window.document;
   const signOut = [...account.querySelectorAll('form')].find(form => form.getAttribute('action') === '/logout');
   assert.ok(signOut, 'the Account page has a Sign out form posting to /logout');
+  const top = account.querySelector('.account-top');
+  assert.ok(top?.querySelector('form[action="/logout"] button'), 'Sign out is at the top of Account');
+  const password = account.querySelector('#password-heading');
+  assert.ok(password && (top!.compareDocumentPosition(password) & 4), 'Sign out comes before the password form');
+  assert.equal(account.querySelectorAll('form[action="/logout"]').length, 1, 'one Sign out form on Account');
+  assert.equal(account.querySelectorAll('h2').length > 0 && [...account.querySelectorAll('h2')].some(h => /Session/.test(h.textContent ?? '')), false, 'no Session duplicate at the foot');
   const csrf = signOut.querySelector('input[name="csrf"]')?.getAttribute('value') ?? '';
   assert.ok(csrf.length > 10, 'the Sign out form has a CSRF token');
   assert.equal((await reader.browser.post('/logout', {}, '')).status, 403);
@@ -135,7 +148,7 @@ test('confirmation pages keep a short heading, show the target below it, and nam
   const reader = await signedIn(t, 'Manage confirm targets', { jobsEnabled: false });
   const sourceId = await addFeed(t.systemDb, reader.workspaceId, 'https://confirm.example.test/feed', { title: 'Target feed' });
   const feedId = (await sql<{ id: string }>`select id from subscription where workspace_id=${reader.workspaceId} and source_id=${sourceId}`.execute(t.systemDb)).rows[0]!.id;
-  const devicePage = await reader.browser.post('/sources/devices', { name: 'Target device' }, reader.csrf);
+  const devicePage = await reader.browser.post('/account/devices', { name: 'Target device' }, reader.csrf);
   assert.equal(devicePage.status, 200);
   const deviceId = (await sql<{ id: string }>`select id from api_token where workspace_id=${reader.workspaceId} and name='Target device'`.execute(t.systemDb)).rows[0]!.id;
   const readerPage = await reader.browser.post('/settings/delivery/feed-reader', { name: 'Target reader' }, reader.csrf);
@@ -143,7 +156,7 @@ test('confirmation pages keep a short heading, show the target below it, and nam
   const readerId = (await sql<{ id: string }>`select id from api_token where workspace_id=${reader.workspaceId} and name='Target reader'`.execute(t.systemDb)).rows[0]!.id;
   const cases: Array<[string, RegExp, string]> = [
     [`/sources/${feedId}/unsubscribe`, /^Unsubscribe from this feed\?$/, 'Target feed'],
-    [`/devices/${deviceId}/revoke`, /^Revoke this device\?$/, 'Target device'],
+    [`/account/devices/${deviceId}/revoke`, /^Revoke this device\?$/, 'Target device'],
     [`/feed-reader/${readerId}/revoke`, /^Revoke this feed reader\?$/, 'Target reader'],
     ['/settings/account/delete', /^Delete your account\?$/, reader.email],
   ];
@@ -162,7 +175,7 @@ test('empty management lists show a next-action notice with a single action', as
   for (const [path, text] of [
     ['/sources', 'No feeds yet'],
     ['/sources/social', 'No social accounts yet'],
-    ['/sources/devices', 'No connected devices yet'],
+    ['/account/devices', 'No connected devices yet'],
     ['/settings/delivery', 'No feed reader links yet'],
     ['/settings/interests', 'no accepted interests yet'],
   ] as const) {
@@ -228,8 +241,8 @@ test('management pages use plain labels for raw options and token types', async 
   assert.ok(options.includes('Closed') && options.includes('Waitlist') && options.includes('Open'));
   assert.ok(options.includes('Off') && options.includes('On'));
   assert.ok(!options.includes('closed') && !options.includes('off') && !options.includes('waitlist'));
-  await reader.browser.post('/sources/devices', { name: 'Plain device' }, reader.csrf);
-  const devices = new JSDOM(await reader.browser.get('/sources/devices')).window.document;
+  await reader.browser.post('/account/devices', { name: 'Plain device' }, reader.csrf);
+  const devices = new JSDOM(await reader.browser.get('/account/devices')).window.document;
   assert.match(devices.body.textContent ?? '', /Browser extension/);
   assert.doesNotMatch(devices.body.textContent ?? '', /\bingest\b/);
   const usage = new JSDOM(await reader.browser.get('/settings/usage')).window.document;
