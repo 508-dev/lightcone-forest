@@ -289,6 +289,13 @@ changing it under Account, signs out every other session.
   and keep Skip and Back in one row; when billing blocks the first edition, Subscribe (or Update
   payment for a lapsed account) is the primary action above What's ready with one sentence of
   explanation and one secondary link.
+- **Reading an edition:** on a phone the opening summary previews about three lines, with the full
+  summary in a native disclosure; each lead with reactions folds its reactions and extra quotes
+  behind one summary; In brief sections open their remaining stories in place and show their
+  left-out stories as a separate quiet link ("5 left out of Science"); a Contents link after each
+  section returns to "In this edition". The folds are native details, work without JavaScript and
+  need no layout shift. Older stored editions get the same folds and labels when served on the web,
+  without rewriting their stored HTML. The 1280 px edition and the edition email stay as they were.
 - **Forms:** every field has a visible label. Help text and inline errors are
   tied to their field with `aria-describedby`, a form with errors starts with a
   summary that links to each field, and a redirected successful save renders a

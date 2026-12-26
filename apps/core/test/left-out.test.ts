@@ -138,11 +138,11 @@ test('an opted-out article is explained on the left-out page', { timeout: 30000 
   }
 });
 
-test('the edition links to the page from "and N more" and a closing line, also from a feed reader', async () => {
+test('the edition links to the page from "N left out of" and a closing line, also from a feed reader', async () => {
   const { reader, editionId, base } = await constructedDay('Left out links');
   const stored = (await sql<{ html: string; trace: { leftOutCount: number } }>`select html, trace from edition where id=${editionId}`.execute(t.systemDb)).rows[0]!;
   const href = `${base}/editions/${editionId}/left-out`;
-  assert.match(stored.html, new RegExp(`<a rel="noopener noreferrer" href="${href}">and \\d+ more</a>`));
+  assert.match(stored.html, new RegExp(`<a rel="noopener noreferrer" href="${href}">\\d+ left out of World</a>`));
   assert.ok(stored.html.includes(`<a class="btn" href="${href}">Read what was left out (${stored.trace.leftOutCount})</a>`));
   // In the web reader the same links are relative, like the votes.
   const page = await reader.browser.get(`/editions/${editionId}`);

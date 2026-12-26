@@ -99,13 +99,13 @@ const ALLOWED_TAGS = new Set(['h2', 'h3', 'h4', 'h5', 'p', 'ul', 'li', 'blockquo
   'article', 'aside', 'section', 'nav', 'footer', 'div', 'dl', 'dt', 'dd']);
 const ALLOWED_CLASSES = new Set(['votes', 'vote', 'vote--less', 'vote--mute', 'sep', 'tune', 'tune__note', 'theme', 'pair', 'count', 'discussion__title', 'brief-section',
   'also', 'among', 'among__grid', 'brief', 'brief__acts', 'brief__meta', 'brief__src', 'brief__sum', 'briefs', 'briefs-wrap', 'btn', 'byline', 'colophon', 'discussion',
-  'edition__empty', 'edition__stats', 'handle', 'inside', 'is-warn', 'kicker', 'label', 'lead', 'models', 'more', 'more-briefs', 'more-line', 'network', 'num', 'opening',
-  'opening__text', 'posts', 'quote', 'reactions', 'rquote', 'section-title', 'short-leads', 'story', 'story--short', 'story--splash', 'story__foot', 'story__head',
+  'edition__empty', 'edition__stats', 'lead-more', 'discussion-rest', 'handle', 'inside', 'is-warn', 'kicker', 'label', 'lead', 'models', 'more', 'more-briefs', 'more-line', 'more-line--hn', 'more-line--left', 'network', 'num', 'opening',
+  'opening__text', 'opening__text--peek', 'opening__full', 'contents-link', 'posts', 'quote', 'reactions', 'rquote', 'section-title', 'short-leads', 'story', 'story--short', 'story--splash', 'story__foot', 'story__head',
   'story__main', 'story__points', 'story__rail', 'story__summary', 'story__title', 'tag', 'tag--muted', 'tally', 'topic', 'topic__gist', 'topic__meta', 'lead--solo']);
 // The ids our renderer gives its landmarks and stories, and nothing else.
 const ALLOWED_ID = /^(?:(?:t-)?story-[A-Za-z0-9_-]{1,80}|(?:h-)?brief-[a-z0-9-]{1,80}|front|front-h|in-brief|among|among-h|brief-h|colo-h|inside-h|open-h)$/;
 // The slots a stored edition keeps for the web page to fill from its trace. Inert on their own.
-const LF_COMMENT = /^lf:(?:edition:2|why-index|today|how|why:[0-9a-f-]{36}|why-link:[0-9a-f-]{36})$/;
+const LF_COMMENT = /^lf:(?:edition:[23]|why-index|today|how|why:[0-9a-f-]{36}|why-link:[0-9a-f-]{36})$/;
 /** Imported edition HTML is untrusted: keep only the inert tags and attributes our renderer emits. */
 export interface EditionHtmlSanitizer {
   sanitize(input: string): string;
