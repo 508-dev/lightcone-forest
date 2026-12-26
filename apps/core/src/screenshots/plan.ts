@@ -27,9 +27,10 @@ const SETTINGS_WIDTHS: readonly number[] = [360, 768, 1280];
 
 export interface DynamicRoutes {
   latestEditionId: string;
-  /** An edition with no stories, one stored by the older renderer, and a thin edition from one quiet source. */
+  /** An edition with no stories, one stored by the older renderer, one from before the phone iteration, and a thin edition from one quiet source. */
   emptyEditionId: string;
   legacyEditionId: string;
+  olderEditionId: string;
   thinEditionId: string;
   /** The `?why=…#why-…` href of the first "Why is this here?" link in the latest edition. */
   whyHref: string;
@@ -526,6 +527,14 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     account: 'reader',
     label: 'An edition stored by the older renderer',
     resolvePath: (r) => `/editions/${r.legacyEditionId}`,
+  },
+  {
+    page: 'edition',
+    state: 'older',
+    route: '/editions/:id',
+    account: 'stale',
+    label: 'An edition stored before the phone iteration (adapted at serve time)',
+    resolvePath: (r) => `/editions/${r.olderEditionId}`,
   },
   {
     page: 'edition',

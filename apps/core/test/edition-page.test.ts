@@ -75,7 +75,8 @@ test('leads are story articles: h2 sections, h3 stories, h4 Discussion and React
     const first = articles[0]!;
     assert.ok(first.classList.contains('lead') && first.classList.contains('story--splash'));
     assert.equal(first.id, `story-${id(1)}`);
-    for (const part of ['.story__head', '.story__main', '.story__rail', '.story__foot']) assert.ok(first.querySelector(`:scope > * ${part.slice(0, 0)}`) || first.querySelector(`:scope > ${part}`), part);
+    for (const part of ['.story__head', '.story__main', '.story__foot']) assert.ok(first.querySelector(`:scope > ${part}`), part);
+    assert.ok(first.querySelector(':scope > details.lead-more .story__rail'), 'the reactions rail sits inside the lead disclosure');
     assert.equal(first.querySelector('h3.story__title')!.tagName, 'H3');
     assert.deepEqual([...first.querySelectorAll('h4')].map(h => h.textContent), ['Discussion', 'Reactions']);
     // The second lead has nothing beyond its summary: a short lead, without discussion or rail.
@@ -132,7 +133,8 @@ test('in brief: a headline, one line, and the controls on the meta line; long se
     assert.equal(science.querySelector('li.brief p.brief__sum')!.querySelector('a'), null);
     assert.match(html, new RegExp(`<!--lf:why-link:${id(3)}-->`));
   });
-  assert.match(html, /and 2 more/);
+  assert.match(html, /2 left out of Science/);
+  assert.doesNotMatch(html, /and 2 more|left out here/);
 });
 
 test('the colophon previews the tally and links to what was left out; an empty edition says so', () => {
@@ -156,6 +158,119 @@ test('"In this edition" counts each part and links to it; ids are unique', () =>
     assert.deepEqual([...doc.querySelectorAll('.inside ul ul a')].map(a => a.getAttribute('href')), ['#brief-science', '#brief-hacker-news']);
     const ids = [...doc.querySelectorAll('[id]')].map(e => e.id);
     assert.equal(new Set(ids).size, ids.length);
+  });
+});
+
+
+// ── the phone edition (h2n): opening, lead fold, In brief labels ─────────────
+
+test('the phone opening folds a long summary at a boundary, keeps the full summary in the page, and needs no script (I6)', () => {
+  const summary = 'North Sound electric ferries lead today after cutting winter fuel bills 61%, with people you follow praising the buffers and noting refit costs. On the software side, compaction cut tail latency by 80%.';
+  const html = renderEdition(input({ social: { summary, topics: [] } }));
+  assert.doesNotMatch(html, /<script|\son[a-z]+\s*=|style="/i);
+  dom(html, doc => {
+    const peek = doc.querySelector('.opening__text--peek')!;
+    const fold = doc.querySelector('details.opening__full')!;
+    assert.ok(peek, 'the phone preview is shown');
+    assert.ok(fold, 'the full summary is a native disclosure');
+    assert.equal(fold.hasAttribute('open'), false, 'closed by default');
+    assert.equal(fold.querySelector('summary')!.textContent, 'Read the full summary');
+    assert.equal(fold.querySelector('p.opening__text')!.textContent, summary, 'the full summary stays in the page for search, copy and screen readers');
+    const preview = peek.textContent!;
+    assert.ok(summary.startsWith(preview));
+    assert.ok(preview.length > 0 && preview.length < summary.length);
+    const next = summary.slice(preview.length);
+    assert.ok(/[.!?]$/.test(preview) || /^[,;:—–\s]/.test(next), `cut at a sentence or clause boundary, got "${preview}"`);
+    assert.ok(!/[\p{L}\p{N}]/u.test(next[0] ?? ''), 'never cut mid-word');
+  });
+  // A short summary stays one plain paragraph with no disclosure.
+  const short = renderEdition(input({ social: { summary: 'A short summary.', topics: [] } }));
+  assert.match(short, /<p class="opening__text" dir="auto">A short summary\.<\/p>/);
+  assert.doesNotMatch(short, /opening__full/);
+});
+
+test('the edition folds are native details with no script or inline handler (I6)', () => {
+  const summary = 'A long opening summary that goes past the phone preview limit, with a comma boundary in the middle, and then a second sentence that carries on for a while.';
+  const html = renderEdition(input({ social: { summary, topics: [] } }));
+  dom(html, doc => {
+    assert.equal(doc.querySelectorAll('script, style, [onclick], [onchange], [oninput]').length, 0);
+    const folds = [...doc.querySelectorAll('details.opening__full, details.lead-more, details.more-briefs')];
+    assert.ok(folds.length >= 3);
+    for (const fold of folds) {
+      assert.equal(fold.hasAttribute('open'), false, 'closed by default');
+      assert.ok(fold.querySelector(':scope > summary'), 'each fold has its native summary control');
+    }
+    assert.ok(doc.querySelector('details.opening__full > p.opening__text'), 'the full summary is in the page');
+    assert.ok(doc.querySelector('details.lead-more > .story__rail'));
+  });
+});
+
+test('a lead with reactions folds Reactions and extra quotes into one closed disclosure (I6)', () => {
+  dom(renderEdition(input()), doc => {
+    const articles = [...doc.querySelectorAll('article.story')];
+    const first = articles[0]!;
+    assert.equal(first.querySelectorAll(':scope > details.lead-more').length, 1);
+    const fold = first.querySelector(':scope > details.lead-more')!;
+    assert.equal(fold.hasAttribute('open'), false, 'closed by default');
+    assert.equal(fold.querySelector('summary')!.textContent!.replace(/\s+/g, ' ').trim(), 'Reactions and a quote (4)');
+    assert.ok(fold.querySelector('.discussion-rest'), 'the extra discussion quote is in the fold');
+    assert.equal(fold.querySelectorAll('.discussion-rest blockquote.quote').length, 1);
+    assert.equal(fold.querySelectorAll('.story__rail .network').length, 2, 'both reaction networks are in the fold');
+    for (const n of [3, 4, 5, 6, 7]) assert.equal(fold.querySelector(`#story-${id(n)}`), null, 'the fold is per lead, not global');
+    // Headline, summary, discussion link and the feedback controls stay outside the fold.
+    const visible = first.cloneNode(true) as Element;
+    visible.querySelector(':scope > details.lead-more')!.remove();
+    assert.match(visible.textContent!, /Lead 1/);
+    assert.match(visible.textContent!, /Summary of lead 1/);
+    assert.match(visible.textContent!, /Hacker News discussion/);
+    assert.match(visible.textContent!, /Discussion/);
+    assert.match(visible.textContent!, /First quote\./);
+    assert.match(visible.textContent!, /Like/);
+    assert.match(visible.textContent!, /Less like this/);
+    assert.doesNotMatch(visible.textContent!, /Reactions|Bluesky liked it\.|Mastodon/);
+    // The lead with neither reactions nor a quote is a short lead and has no fold.
+    const second = articles[1]!;
+    assert.ok(second.classList.contains('story--short'));
+    assert.equal(second.querySelector('details'), null);
+  });
+  // Reactions with no extra discussion quote still fold behind one summary.
+  const reactionOnly = renderLead(lead(1, { quotes: [], narrative: '' }), 'editorial', true);
+  dom(reactionOnly, doc => {
+    const fold = doc.querySelector('details.lead-more')!;
+    assert.ok(fold);
+    assert.match(fold.querySelector('summary')!.textContent!, /^Reactions \(3\)$/);
+    assert.equal(fold.querySelector('.discussion-rest'), null);
+  });
+});
+
+test('In brief labels its folded stories and its left-out link separately, with and without a left-out page (I7)', () => {
+  dom(renderEdition(input()), doc => {
+    const science = doc.querySelector('section.brief-section#brief-science')!;
+    const fold = science.querySelector(':scope > details.more-briefs')!;
+    assert.equal(fold.hasAttribute('open'), false);
+    assert.match(fold.querySelector('summary')!.textContent!.replace(/\s+/g, ' ').trim(), /^3 more stories in Science$/);
+    const line = science.querySelector(':scope > p.more-line')!;
+    const link = line.querySelector('a')!;
+    assert.equal(link.textContent, '2 left out of Science');
+    assert.match(link.getAttribute('href')!, /\/left-out$/);
+    assert.equal(fold.contains(line), false, 'the left-out label is separate from the disclosure');
+    assert.doesNotMatch(science.textContent!, /and \d+ more|left out here/);
+    const hn = doc.querySelector('#brief-hacker-news')!;
+    assert.equal(hn.querySelector('details.more-briefs'), null, 'a short section keeps one control: none, it shows all its stories');
+    assert.equal(hn.querySelector('p.more-line a')!.textContent, '1 left out of Hacker News');
+  });
+  dom(renderEdition(input({ leftOut: undefined })), doc => {
+    const science = doc.querySelector('#brief-science')!;
+    assert.equal(science.querySelector('p.more-line a'), null);
+    assert.equal(science.querySelector('p.more-line')!.textContent, '2 left out of Science');
+    const hn = doc.querySelector('#brief-hacker-news')!;
+    assert.equal(hn.querySelector('p.more-line a')!.textContent, '1 left out of Hacker News');
+    assert.match(hn.querySelector('p.more-line a')!.getAttribute('href')!, /news\.ycombinator\.com\/front\?day=2026-12-18/);
+  });
+  const noOmitted = input();
+  noOmitted.sections = noOmitted.sections!.map(s => s.name === 'Science' ? { ...s, omittedCount: 0 } : s);
+  dom(renderEdition(noOmitted), doc => {
+    assert.equal(doc.querySelector('#brief-science p.more-line'), null, 'a section with nothing left out gets no left-out label');
   });
 });
 
@@ -290,6 +405,52 @@ test('an edition stored by the older renderer still shows: one column, its day h
   });
 });
 
+
+test('an older stored edition gets the same phone folds and In brief labels at serve time, without rewriting the row (I6, I7)', async () => {
+  const a = await signedIn(t, 'Edition old markup', { enrich: enrichFor(models.url) });
+  const summary = 'An older stored edition keeps its long opening paragraph in the database and still previews about three lines on a phone, with the full summary one tap away, before a comma boundary. A second sentence follows the first one.';
+  const oldHtml = `<!--lf:edition:2-->
+<p class="edition__stats">9 stories · about 4 minutes</p>
+<section class="opening" aria-labelledby="open-h"><div><h2 id="open-h" class="label">At a glance</h2><p class="opening__text" dir="auto">${summary}</p></div></section>
+<section id="front" aria-labelledby="front-h"><h2 id="front-h" class="section-title"><span>Front page</span> <span class="label">1 lead story</span></h2>
+<article class="story lead story--splash" id="story-${id(1)}"><div class="story__head"><h3 class="story__title">Old lead</h3></div>
+<div class="story__main"><p class="story__summary" dir="auto">Old summary.</p><section class="discussion"><h4>Discussion</h4><p dir="auto">Old narrative.</p><blockquote class="quote"><p>“First old quote.”</p></blockquote><details class="more"><summary>One more quote</summary><blockquote class="quote"><p>“Second old quote.”</p></blockquote></details></section></div>
+<aside class="story__rail" aria-label="Reactions from people you follow"><section class="reactions"><h4>Reactions</h4><div class="network"><h5>Bluesky</h5><p>Old gist.</p><blockquote class="rquote"><p>“Reaction one.”</p></blockquote><details class="more"><summary>One more quote</summary><blockquote class="rquote"><p>“Reaction two.”</p></blockquote></details></div><div class="network"><h5>Mastodon</h5><p>Another gist.</p><details class="more"><summary>A quote from Mastodon</summary><blockquote class="rquote"><p>“Reaction three.”</p></blockquote></details></div></section></aside>
+<footer class="story__foot"><p class="votes"><a class="vote" href="http://127.0.0.1:47801/f/oldlike.sig">Like</a></p></footer></article></section>
+<section id="in-brief" class="briefs-wrap"><h2 id="brief-h" class="section-title"><span>In brief</span></h2>
+<section class="brief-section" id="brief-science" aria-labelledby="h-brief-science"><h3 id="h-brief-science"><span dir="auto">Science</span> <span class="label">5 stories</span></h3>
+<ul class="briefs"><li class="brief"><h4>Old brief one</h4></li><li class="brief"><h4>Old brief two</h4></li></ul>
+<details class="more-briefs"><summary><span>3 more stories in <span dir="auto">Science</span></span></summary><ul class="briefs"><li class="brief"><h4>Old brief three</h4></li></ul></details>
+<p class="more-line"><a rel="noopener noreferrer" href="http://127.0.0.1:47801/editions/${id(99)}/left-out">and 2 more</a></p></section></section>
+<section class="colophon" aria-labelledby="colo-h"><div><h2 id="colo-h">How this edition was made</h2><p>Old colophon.</p></div></section>`;
+  const row = await storeEdition(a.workspaceId, '2026-12-16', oldHtml, { stories: [], sectionOrder: ['Hacker News', 'Science'], leftOutCount: 2 });
+  const body = await a.browser.get(`/editions/${row}`);
+  dom(body, doc => {
+    assert.notEqual(doc.querySelector('article#edition')!.className, 'edition edition--legacy');
+    const peek = doc.querySelector('.opening__text--peek')!;
+    const opening = doc.querySelector('details.opening__full')!;
+    assert.ok(peek && opening, 'the old opening gets the phone fold at serve time');
+    assert.equal(opening.hasAttribute('open'), false);
+    assert.equal(opening.querySelector('p.opening__text')!.textContent, summary, 'the full summary is still in the page');
+    const fold = doc.querySelector('article.story.lead > details.lead-more')!;
+    assert.ok(fold, 'the old lead gets one phone disclosure');
+    assert.equal(fold.hasAttribute('open'), false);
+    assert.equal(fold.querySelector('summary')!.textContent!.replace(/\s+/g, ' ').trim(), 'Reactions and a quote (4)');
+    assert.ok(fold.querySelector('details.more.discussion-rest blockquote.quote'));
+    assert.equal(fold.querySelectorAll('.story__rail .network').length, 2);
+    assert.equal(doc.querySelectorAll('details.lead-more').length, 1);
+    const line = doc.querySelector('#brief-science > p.more-line')!;
+    assert.equal(line.querySelector('a')!.textContent, '2 left out of Science');
+    assert.match(line.querySelector('a')!.getAttribute('href')!, /\/editions\/[0-9a-f-]{36}\/left-out$/);
+    assert.ok(doc.querySelector('#brief-science > p.contents-link a[href="#inside-h"]'), 'the old edition gets the quiet Contents link too');
+    assert.doesNotMatch(body, /and 2 more|left out here/);
+    assert.doesNotMatch(doc.querySelector('#edition')!.innerHTML, /<script|\son[a-z]+=/i, 'nothing needs JavaScript');
+  });
+  // The database row is unchanged: the folds are applied only on the way to the page.
+  const stored = (await sql<{ html: string }>`select html from edition where id=${row}`.execute(t.systemDb)).rows[0]!.html;
+  assert.equal(stored, oldHtml);
+});
+
 test('build details fall back into an older stored colophon, and stand alone for a legacy edition without one (S4)', async () => {
   const a = await signedIn(t, 'Edition colophon fallback', { enrich: enrichFor(models.url) });
   const trace = { ...traceOf, social: { builtAt: '2026-12-18T22:30:00.000Z', counts: { posts: 0 }, clusters: [], topics: [], feeds: [], errors: [], settings: {}, usage: {} } };
@@ -355,7 +516,7 @@ test('an imported edition keeps today\'s markup and its slots, and still drops e
   const kept = sanitizeEditionHtml(html);
   const normal = (s: string) => dom(s, d => d.body.innerHTML);
   // The sanitiser rewrites hrefs and adds rel; everything the renderer emits otherwise survives.
-  assert.equal(kept.startsWith('<!--lf:edition:2-->'), true);
+  assert.equal(kept.startsWith('<!--lf:edition:3-->'), true);
   for (const part of ['article class="story lead story--splash"', 'dir="auto"', 'aside class="story__rail"', 'class="tune"', '<!--lf:why:', '<!--lf:why-link:', '<!--lf:why-index-->', '<!--lf:how-->', 'href="#brief-science"', 'aria-labelledby="inside-h"'])
     assert.ok(kept.includes(part) || normal(html).includes(part), part);
   assert.ok(kept.includes('<!--lf:how-->'), 'the build-details slot survives import');
