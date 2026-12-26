@@ -138,17 +138,30 @@ test('an opted-out article is explained on the left-out page', { timeout: 30000 
   }
 });
 
-test('the edition links to the page from "and N more" and a closing line, also from a feed reader', async () => {
+test('the edition links to the page from "N left out of" and a closing line, also from a feed reader', async () => {
   const { reader, editionId, base } = await constructedDay('Left out links');
   const stored = (await sql<{ html: string; trace: { leftOutCount: number } }>`select html, trace from edition where id=${editionId}`.execute(t.systemDb)).rows[0]!;
   const href = `${base}/editions/${editionId}/left-out`;
-  assert.match(stored.html, new RegExp(`<a rel="noopener noreferrer" href="${href}">and \\d+ more</a>`));
+  assert.match(stored.html, new RegExp(`<a rel="noopener noreferrer" href="${href}#left-out-world">\\d+ left out of <span dir="auto">World</span></a>`));
   assert.ok(stored.html.includes(`<a class="btn" href="${href}">Read what was left out (${stored.trace.leftOutCount})</a>`));
   // In the web reader the same links are relative, like the votes.
   const page = await reader.browser.get(`/editions/${editionId}`);
+  let moreHref = '';
   dom(page, document => {
     const links = [...document.querySelectorAll('#edition a')].filter(a => /left out/i.test(a.textContent ?? '') || /more$/.test(a.textContent ?? ''));
-    assert.ok(links.length >= 2 && links.every(a => a.getAttribute('href') === `/editions/${editionId}/left-out`), links.map(a => a.getAttribute('href')).join());
+    assert.ok(links.length >= 2);
+    for (const a of links) {
+      const expected = a.closest('p.more-line') ? `/editions/${editionId}/left-out#left-out-world` : `/editions/${editionId}/left-out`;
+      assert.equal(a.getAttribute('href'), expected);
+      if (a.closest('p.more-line')) moreHref = a.getAttribute('href')!;
+    }
+  });
+  // N1: the section label's fragment points at an anchor that exists on the left-out page.
+  const leftOutPage = await reader.browser.get(`/editions/${editionId}/left-out`);
+  dom(leftOutPage, document => {
+    const hash = moreHref.split('#')[1]!;
+    assert.ok(hash.startsWith('left-out-'));
+    assert.ok(document.getElementById(hash), `#${hash} exists on the left-out page`);
   });
   // A rebuild keeps the edition's id, so the links stay valid.
   const config = readConfig();

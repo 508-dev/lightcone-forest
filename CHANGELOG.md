@@ -15,6 +15,21 @@
   at `@` or `.`; and the feedback confirmation page uses curly quotes, says what the action changes,
   links back to the edition, and matches the wider page layout.
 
+- Phone edition (#42 follow-up to #13): on phones (below 40 em) the opening summary previews
+  about three lines with the full text one tap away in a native disclosure, and "In this edition"
+  is a compact wrapping row of section links with their counts; wider screens show the full summary
+  as before. Each lead folds its reactions and extra quotes behind one closed summary
+  ("Reactions and a quote (4)"); Like, Less like this and "Why is this here?" have 44 px tall
+  targets on phones; quiet Contents links follow the front page, Among people you follow and In
+  brief; and In brief labels its left-out link separately ("5 left out of Science") from the
+  disclosure that opens the remaining stories. Old stored editions get the same folds and labels at
+  serve time without rewriting the database; feed output unwraps the folds and drops web-only links.
+  The 1280 px layout, the "Why is this here?" panel, the edition email and What was left out are
+  unchanged; all folds are native details and need no JavaScript. On browsers older than about
+  late 2025 that lack CSS `::details-content` (for example Firefox 140 ESR and Safari before 18.4),
+  the wide reactions rail and the full opening stay one tap away behind their summary instead of
+  unfolding inline.
+
 - Terms and privacy consent (#32 follow-up): instance admins set the current terms of use and
   privacy policy versions and HTTPS URLs under Settings → Instance → Legal (all blank keeps the
   old self-hosted behaviour and records nothing). Signup, invitations, first-run setup and setup

@@ -1,6 +1,7 @@
 import { localTime, workspaceZone } from './time.ts';
 import { dayInWords, shortDayInWords, editionName, momentInWords, timeInZone } from '../../edition/day.ts';
-import { EDITION_MARKUP, TODAY_MARKER, WHY_INDEX_MARKER, HOW_MARKER } from '../../edition/render.ts';
+import { EDITION_MARKUP, LEGACY_EDITION_MARKUP, TODAY_MARKER, WHY_INDEX_MARKER, HOW_MARKER } from '../../edition/render.ts';
+import { adaptStoredEdition } from './edition-adapt.ts';
 import { whyDisclosure, whyEntry, whyLink, type WhyContext, type WhyStory } from './edition-why.ts';
 import type { Hono } from 'hono';
 import { sql } from 'kysely';
@@ -100,7 +101,10 @@ export function localFeedbackHref(attrs:string,feedbackBase:string):string {
   return attrs.replace(/(\shref=")([^"]*)"/,(whole,prefix:string,href:string)=>{
     // M8: the edition's own "What was left out" page, on the same terms.
     const pageBase=feedbackBase.replace(/\/f\/$/,'/editions/');
-    if(href.startsWith(pageBase)&&/^[0-9a-f-]{36}\/left-out$/.test(href.slice(pageBase.length)))return `${prefix}/editions/${href.slice(pageBase.length)}"`;
+    if(href.startsWith(pageBase)){
+      const page=/^([0-9a-f-]{36}\/left-out)(#[A-Za-z0-9_-]+)?$/.exec(href.slice(pageBase.length));
+      if(page)return `${prefix}/editions/${page[1]}${page[2]??''}"`;
+    }
     if(!href.startsWith(feedbackBase))return whole;
     const token=href.slice(feedbackBase.length);
     return /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?$/.test(token)?`${prefix}/f/${token}"`:whole;
@@ -130,7 +134,9 @@ const LEGACY_DAY=/^\s*<h2>(?:Hacker News — )?\d{4}-\d{2}-\d{2}<\/h2>\s*/;
 export function editionContent(stored:string,feedbackBase:string,stories:WhyStory[],why:WhyContext,sectionOrder:string[]=[],notes?:Html):{html:string;modern:boolean;index:WhyStory[];notesPlaced:boolean} {
   // Only our escaped, CSS-free edition renderer writes this HTML. Also cover editions built before v5.1.
   let out=stored.replace(/<a\b([^>]*?)>/g,(_tag,attrs:string)=>`<a${localFeedbackHref(attrs.replace(/\srel="[^"]*"/g,''),feedbackBase)} rel="noopener noreferrer">`);
-  const modern=out.startsWith(EDITION_MARKUP);
+  const storedV3=out.startsWith(EDITION_MARKUP);
+  const modern=storedV3||out.startsWith(LEGACY_EDITION_MARKUP);
+  if(modern&&!storedV3)out=adaptStoredEdition(out);
   const byId=new Map(stories.map(story=>[story.itemId,story]));
   const withWhy=new Set<string>();
   if(modern){

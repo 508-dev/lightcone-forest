@@ -263,6 +263,19 @@ changing it under Account, signs out every other session.
  - **Delivery:** under **Settings**, `Delivery` holds the schedule when reader
   schedules are on, the editions-by-email setting, and feed reader links. Feed
   reader links create and revoke Atom and JSON Feed links; each is shown once.
+- **Reading an edition:** below 40 em the opening summary previews about three lines, with the full
+  summary in a native disclosure, and "In this edition" is a compact wrapping row of section links
+  with their counts; from 40 em the full summary shows as before. Each lead with reactions folds its
+  reactions and extra quotes behind one summary; In brief sections open their remaining stories in
+  place and show their left-out stories as a separate quiet link ("5 left out of Science"); quiet
+  Contents links follow the front page, Among people you follow and In brief, returning to "In this
+  edition". The folds are native details, work without JavaScript and need no layout shift. On
+  browsers older than about late 2025 that lack `::details-content` (for example Firefox 140 ESR
+  and Safari before 18.4), the wide reactions rail and full opening stay one tap away behind their
+  summary instead of unfolding inline. Older stored editions get the same folds and labels when
+  served on the web, without rewriting their stored HTML. Feed output unwraps the folds and drops
+  the preview paragraph and Contents links. The 1280 px edition and the edition email stay as they
+  were.
 - **Forms:** every field has a visible label. Help text and inline errors are
   tied to their field with `aria-describedby`, a form with errors starts with a
   summary that links to each field, and a redirected successful save renders a

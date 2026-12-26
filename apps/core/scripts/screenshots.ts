@@ -170,6 +170,7 @@ async function discoverDynamicRoutes(
   let latestEditionId = '';
   let emptyEditionId = '';
   let legacyEditionId = '';
+  let olderEditionId = '';
   let thinEditionId = '';
   let whyHref = '';
   let feedbackPath = '';
@@ -217,6 +218,12 @@ async function discoverDynamicRoutes(
     runningRunProgressPath = /data-poll="(\/runs\/[0-9a-f-]{36}\/progress)"/.exec(todayHtml)?.[1] ?? '';
   }
 
+  const stale = cookies.get('stale');
+  if (stale) {
+    const editionsHtml = await fetchPageHtml(baseUrl, '/editions', stale);
+    olderEditionId = new RegExp(`href="/editions/([0-9a-f-]{36})">[^<]*${EDGE_EDITIONS.older.words}`).exec(editionsHtml)?.[1] ?? '';
+  }
+
   const thin = cookies.get('thin');
   if (thin) {
     const editionsHtml = await fetchPageHtml(baseUrl, '/editions', thin);
@@ -227,6 +234,7 @@ async function discoverDynamicRoutes(
     latestEditionId,
     emptyEditionId,
     legacyEditionId,
+    olderEditionId,
     thinEditionId,
     whyHref,
     feedbackPath,
@@ -273,19 +281,22 @@ const fixedDatabaseSize = async () => 15 * 1024 ** 2;
 const EDGE_EDITIONS = {
   empty: { period: '2026-12-03', words: 'Thursday 3 December 2026' },
   legacy: { period: '2026-12-02', words: 'Wednesday 2 December 2026' },
+  older: { period: '2026-12-01', words: 'Tuesday 1 December 2026' },
 };
-async function seedEdgeEditions(systemDb: Kysely<Database>, today: string): Promise<void> {
+async function seedEdgeEditions(systemDb: Kysely<Database>, today: string, baseUrl: string): Promise<void> {
   const reader = (await sql<{ workspace_id: string }>`select u.workspace_id from app_user u join workspace w on w.id = u.workspace_id
     where w.slug = ${DEMO_ACCOUNTS.reader.slug} limit 1`.execute(systemDb)).rows[0]!;
-  const insert = async (period: string, html: string, trace: unknown) => {
+  const stale = (await sql<{ workspace_id: string }>`select u.workspace_id from app_user u join workspace w on w.id = u.workspace_id
+    where w.slug = ${DEMO_ACCOUNTS.stale.slug} limit 1`.execute(systemDb)).rows[0]!;
+  const insert = async (workspaceId: string, period: string, html: string, trace: unknown) => {
     const builtAt = `${period}T22:45:00.000Z`;
     await sql`insert into edition(workspace_id, kind, period, title, html, trace, created_at, updated_at)
-      values (${reader.workspace_id}, 'daily', ${period}, ${`Daily edition — ${period}`}, ${html}, ${JSON.stringify(trace)}, ${builtAt}::timestamptz, ${builtAt}::timestamptz)`.execute(systemDb);
+      values (${workspaceId}, 'daily', ${period}, ${`Daily edition — ${period}`}, ${html}, ${JSON.stringify(trace)}, ${builtAt}::timestamptz, ${builtAt}::timestamptz)`.execute(systemDb);
   };
-  await insert(EDGE_EDITIONS.empty.period, renderEdition({ day: EDGE_EDITIONS.empty.period, leads: [], briefs: [], omittedCount: 0, models: [], style: 'editorial',
+  await insert(reader.workspace_id, EDGE_EDITIONS.empty.period, renderEdition({ day: EDGE_EDITIONS.empty.period, leads: [], briefs: [], omittedCount: 0, models: [], style: 'editorial',
     showThemeLinks: false, storyCount: 0, minutes: 1, sections: [] }), { stories: [], sectionOrder: [], leftOutCount: 0 });
   const id = '00000000-0000-4000-8000-0000000000a1';
-  await insert(EDGE_EDITIONS.legacy.period, `<h2>Hacker News — ${EDGE_EDITIONS.legacy.period}</h2>\n<p>2 stories · about 2 minutes</p>
+  await insert(reader.workspace_id, EDGE_EDITIONS.legacy.period, `<h2>Hacker News — ${EDGE_EDITIONS.legacy.period}</h2>\n<p>2 stories · about 2 minutes</p>
 <h2><a rel="noopener noreferrer" href="https://harbor-ledger.example/2026/12/old">An older edition keeps its plain markup</a></h2>
 <p>harbor-ledger.example · 12 points · 3 comments · <a rel="noopener noreferrer" href="https://news.ycombinator.com/item?id=1">discussion</a></p>
 <p>Editions made before the redesign were stored as flat headings and paragraphs. They still read as one column.</p>
@@ -293,6 +304,34 @@ async function seedEdgeEditions(systemDb: Kysely<Database>, today: string): Prom
 <p><a rel="noopener noreferrer" href="https://harbor-ledger.example/2026/12/brief">A brief from the older renderer</a> — one line (harbor-ledger.example · 8 points)</p>`,
   { sectionOrder: ['Hacker News'], stories: [
     { itemId: id, title: 'An older edition keeps its plain markup', section: 'Hacker News', decision: 'lead', score: 0.8, reasons: ['Hacker News: percentile 1.00 × section weight 1.00', 'coverage 1 source (+0.00)'], coverage: 1 },
+  ] });
+  // A modern edition stored before the phone iteration: the web reader adds the opening fold, the lead
+  // disclosure and the "left out of" labels at serve time. One In brief section has left-out items and
+  // one does not.
+  const olderLeadId = '00000000-0000-4000-8000-0000000000b1';
+  const olderBriefId = '00000000-0000-4000-8000-0000000000b2';
+  const olderLeftId = '00000000-0000-4000-8000-0000000000b9';
+  const olderSummary = 'Harbor ferries cut winter fuel use after quay batteries came online, with riders praising quieter crossings and steadier evening departures. Engineers said the first month of service stayed within the forecast budget.';
+  const olderBrief = (n: number, title: string) => `<li class="brief"><h4><a rel="noopener noreferrer" href="https://harbor-ledger.example/2026/12/older-brief-${n}" dir="auto">${title}</a></h4><p class="brief__sum" dir="auto">A short line about ${title.toLowerCase()}.</p><p class="brief__meta"><span class="brief__src"><span>harbor-ledger.example</span><span class="sep"> · </span><span class="num">${4 + n} points</span></span> <span class="brief__acts"><span class="votes"><a class="vote" rel="noopener noreferrer" href="${baseUrl}/f/olderlike${n}.sig" aria-label="Like: ${title}">Like</a></span></span></p></li>`;
+  await insert(stale.workspace_id, EDGE_EDITIONS.older.period, `<!--lf:edition:2-->
+<p class="edition__stats">12 stories · about 5 minutes</p>
+<section class="opening" aria-labelledby="open-h"><div><h2 id="open-h" class="label">At a glance</h2><p class="opening__text" dir="auto">${olderSummary}</p></div><nav class="inside" aria-labelledby="inside-h"><h2 id="inside-h" class="kicker">In this edition</h2><ul><li><a href="#front"><span>Front page</span> <span class="num">2</span></a></li><li><a href="#in-brief"><span>In brief</span> <span class="num">7</span></a></li><li><a href="${baseUrl}/editions/${olderLeftId}/left-out"><span>What was left out</span> <span class="num">4</span></a></li></ul></nav></section>
+<section id="front" aria-labelledby="front-h"><h2 id="front-h" class="section-title"><span>Front page</span> <span class="label">2 lead stories</span></h2>
+<article class="story lead story--splash" id="story-${olderLeadId}" aria-labelledby="t-story-${olderLeadId}"><div class="story__head"><p class="kicker"><span>Hacker News</span></p><h3 class="story__title" id="t-story-${olderLeadId}"><a rel="noopener noreferrer" href="https://harbor-ledger.example/2026/12/older-ferry" dir="auto">Harbor ferries cut winter fuel use after quay batteries come online</a></h3><p class="byline"><span>harbor-ledger.example</span><span class="sep"> · </span><span class="num">120 points</span><span class="sep"> · </span><span class="num">14 comments</span><span class="sep"> · </span><a rel="noopener noreferrer" href="https://news.ycombinator.com/item?id=2">Hacker News discussion</a></p></div>
+<div class="story__main"><p class="story__summary" dir="auto">A full winter of quay-battery charging kept the crossing reliable and cut fuel costs for the harbor fleet.</p><section class="discussion"><h4>Discussion</h4><p dir="auto">Commenters focused on the shore batteries and the winter timetable.</p><blockquote class="quote"><p dir="auto">“The quay batteries saved the evening timetable.”</p><footer>— <a rel="noopener noreferrer" href="https://news.ycombinator.com/item?id=3">harbor_rider</a></footer></blockquote><details class="more"><summary>One more quote</summary><blockquote class="quote"><p dir="auto">“Refit costs belong on the ledger too.”</p><footer>— <a rel="noopener noreferrer" href="https://news.ycombinator.com/item?id=4">yard_engineer</a></footer></blockquote></details></section></div>
+<aside class="story__rail" aria-label="Reactions from people you follow"><section class="reactions"><h4>Reactions</h4><div class="network"><h5>Bluesky</h5><p dir="auto">People you follow on Bluesky praised the pier-side battery buffers.</p><blockquote class="rquote"><p dir="auto">“Quiet crossings all winter.”</p><footer>— <a rel="noopener noreferrer" href="https://pds.example.test/a/1">@rider.example.test</a></footer></blockquote><details class="more"><summary>One more quote</summary><blockquote class="rquote"><p dir="auto">“The buffer bank is the real hero.”</p><footer>— <a rel="noopener noreferrer" href="https://pds.example.test/a/2">@ferry.example.test</a></footer></blockquote></details></div><div class="network"><h5>Mastodon</h5><p dir="auto">People you follow on Mastodon welcomed the fuel savings.</p><details class="more"><summary>A quote from Mastodon</summary><blockquote class="rquote"><p dir="auto">“Good to see the numbers hold up.”</p><footer>— <a rel="noopener noreferrer" href="https://social.example.test/a/3">@yard.example.test</a></footer></blockquote></details></div></section></aside>
+<footer class="story__foot"><p class="votes"><a class="vote" rel="noopener noreferrer" href="${baseUrl}/f/olderlike.sig" aria-label="Like: Harbor ferries cut winter fuel use after quay batteries come online">Like</a><span class="sep"> · </span><a class="vote vote--less" rel="noopener noreferrer" href="${baseUrl}/f/olderless.sig" aria-label="Less like this: Harbor ferries cut winter fuel use after quay batteries come online">Less like this</a></p><!--lf:why:${olderLeadId}--></footer></article>
+<div class="short-leads"><article class="story story--short" id="story-${olderBriefId}" aria-labelledby="t-story-${olderBriefId}"><div class="story__head"><p class="kicker"><span>Science</span></p><h3 class="story__title" id="t-story-${olderBriefId}"><a rel="noopener noreferrer" href="https://estuary.example.test/2026/12/older-buoy" dir="auto">Estuary buoys report winter salinity through the storms</a></h3><p class="byline"><span>estuary.example.test</span></p></div><div class="story__main"><p class="story__summary" dir="auto">Twelve moored buoys stayed online through the first winter storm.</p></div><footer class="story__foot"><p class="votes"><a class="vote" rel="noopener noreferrer" href="${baseUrl}/f/olderlikeb.sig" aria-label="Like: Estuary buoys report winter salinity through the storms">Like</a><span class="sep"> · </span><a class="vote vote--less" rel="noopener noreferrer" href="${baseUrl}/f/olderlessb.sig" aria-label="Less like this: Estuary buoys report winter salinity through the storms">Less like this</a></p></footer></article></div>
+</section>
+<section id="in-brief" class="briefs-wrap" aria-labelledby="brief-h"><h2 id="brief-h" class="section-title"><span>In brief</span> <span class="label">One sentence each, by section</span></h2>
+<section class="brief-section" id="brief-science" aria-labelledby="h-brief-science"><h3 id="h-brief-science"><span dir="auto">Science</span> <span class="label">5 stories</span></h3><ul class="briefs">${olderBrief(1, 'Winter tide gauges stay online through storms')}${olderBrief(2, 'Estuary volunteers map eelgrass after the storms')}</ul><details class="more-briefs"><summary><span>3 more stories in <span dir="auto">Science</span></span></summary><ul class="briefs">${olderBrief(3, 'Salinity sensors confirm a fresher northern reach')}${olderBrief(4, 'Kelp raft lines hold through three named gales')}${olderBrief(5, 'School weather stations join the estuary network')}</ul></details><p class="more-line"><a rel="noopener noreferrer" href="${baseUrl}/editions/${olderLeftId}/left-out">and 4 more</a></p></section>
+<section class="brief-section" id="brief-cities" aria-labelledby="h-brief-cities"><h3 id="h-brief-cities"><span dir="auto">Cities</span> <span class="label">2 stories</span></h3><ul class="briefs">${olderBrief(6, 'Library extends evening hours through the winter')}${olderBrief(7, 'Bus route adds an early crossing from the quay')}</ul></section>
+</section>
+<section class="colophon" aria-labelledby="colo-h"><div><h2 id="colo-h">How this edition was made</h2><p>Language models wrote the summaries. Ordinary code decided what was grouped, what ranked and what is shown. Quotes are checked against the thread they came from. Like and Less like this steer tomorrow’s ranking; they don’t train a model.</p><!--lf:how--></div></section>`,
+  { leftOutCount: 4, sectionOrder: ['Hacker News', 'Science', 'Cities'], stories: [
+    { itemId: olderLeadId, title: 'Harbor ferries cut winter fuel use after quay batteries come online', section: 'Hacker News', decision: 'lead', score: 0.9,
+      reasons: ['Hacker News: percentile 1.00 × section weight 1.00', 'coverage 1 source (+0.00)'], coverage: 1,
+      features: { engagement: 1, coverage: 0, sectionPercentile: 1, social: 0, storySimilarity: 0, themeSimilarity: 0 }, weights: undefined },
   ] });
 }
 
@@ -807,6 +846,7 @@ async function main(): Promise<void> {
             latestEditionId: '',
             emptyEditionId: '',
             legacyEditionId: '',
+            olderEditionId: '',
             thinEditionId: '',
             whyHref: '',
             feedbackPath: '',
@@ -873,7 +913,7 @@ async function main(): Promise<void> {
       await ensureBillingStarted(systemDb, demoNow());
       await seedForwarding(systemDb, today);
       await seedEditionMail(systemDb, today);
-      await seedEdgeEditions(systemDb, today);
+      await seedEdgeEditions(systemDb, today, baseUrl);
       await seedManagementDemo(systemDb, today);
       await seedConsentDemo(systemDb, today);
       // Give the consent-pending workspace a fixed grace row up front so the console account page

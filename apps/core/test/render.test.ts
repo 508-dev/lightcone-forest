@@ -129,12 +129,16 @@ test('showThemeLinks=false hides theme links', () => {
   assert.equal(without.includes('tune'), false);
 });
 
-test('the omitted footer links to the HN front page', () => {
+test('the omitted footer says how many were left out and links to the left-out page or the HN front page', () => {
   const html = renderEdition(input());
-  assert.match(html, /and 4 more/);
+  assert.match(html, /4 left out of <span dir="auto">In brief<\/span>/);
   assert.ok(html.includes('https://news.ycombinator.com/front?day=2026-12-09'));
+  assert.doesNotMatch(html, /and 4 more|left out here/);
+  const left = renderEdition(input({ leftOut: { count: 4, href: 'http://127.0.0.1:47801/editions/e1/left-out' } }));
+  assert.match(left, /href="http:\/\/127\.0\.0\.1:47801\/editions\/e1\/left-out#left-out-in-brief">4 left out of <span dir="auto">In brief<\/span><\/a>/);
+  assert.doesNotMatch(left, /and 4 more|left out here|news\.ycombinator\.com\/front/);
   const none = renderEdition(input({ omittedCount: 0 }));
-  assert.equal(none.includes('more on the'), false);
+  assert.equal(none.includes('left out of'), false);
 });
 
 test('countWords counts whitespace-separated words', () => {
@@ -214,7 +218,7 @@ test('v2 styles escape sections and source labels, allow only HTTP(S), and round
     for(const a of doc.querySelectorAll('a')) if(!a.getAttribute('href')!.startsWith('#')) assert.match(a.href,/^https?:\/\//);
     assert.match(doc.body.textContent!,/Science <script>&/);
     assert.doesNotMatch(html,/<h3[^>]*>Discussion|<blockquote>|like theme:/);
-    assert.equal([...doc.querySelectorAll('a')].filter(a=>a.textContent?.startsWith('and ')).length,1);
+    assert.equal([...doc.querySelectorAll('a')].filter(a=>a.textContent?.includes('left out of')).length,1);
     const edition:EditionForFeed={id:'v2',workspace_id:'w',kind:'daily',period:'2026-12-10',title:'Daily <&>',html,created_at:new Date('2026-12-11T00:00:00Z')};
     const xml=new JSDOM(renderAtom([edition],'w'),{contentType:'application/xml'});
     assert.equal(xml.window.document.querySelector('content')!.textContent,forFeed(html));assert.notEqual(forFeed(html),html,'the web-only slots are dropped');
