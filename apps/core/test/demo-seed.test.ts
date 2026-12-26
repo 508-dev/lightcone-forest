@@ -255,7 +255,7 @@ describe('demo seed (#8)', () => {
         }
         if (path === '/settings/delivery') {
           const body = await res.text();
-          assert.match(body, /Make the edition every day/);
+          assert.match(body, /Build a new edition every morning at 06:30/);
           assert.match(body, /value="06:30"/);
         }
       }

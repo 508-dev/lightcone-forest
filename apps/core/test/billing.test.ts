@@ -251,7 +251,11 @@ test('subscribe creates one reusable customer, opens Checkout with the minimum a
 
   const activePage = await reader.browser.get('/settings/billing');
   assert.match(activePage, /Active/);
-  assert.match(activePage, /Plan<\/dt><dd>hosted/);
+  assert.match(activePage, /Plan<\/dt><dd>Hosted/);
+  assert.doesNotMatch(activePage, /Plan<\/dt><dd>hosted/);
+  assert.ok(!activePage.includes(createdCustomer.id), 'reader billing page hides the Stripe customer id');
+  assert.ok(!activePage.includes(subscription.id), 'reader billing page hides the Stripe subscription id');
+  assert.ok(!activePage.includes('Billing account'));
   assert.match(activePage, /Renews on/);
   assert.match(activePage, /Manage billing/);
   assert.doesNotMatch(activePage, />Subscribe</);
@@ -294,7 +298,11 @@ test('Manage billing opens the Customer Portal; cancellation at period end stays
   assert.equal(lapsed.subscription_status, 'canceled');
   assert.ok(lapsed.lapse_started_at && lapsed.grace_ends_at);
   assert.equal((await sql<{ plan: string }>`select plan from workspace where id = ${reader.workspaceId}`.execute(t.systemDb)).rows[0]!.plan, 'default');
-  assert.match(await reader.browser.get('/settings/billing'), /Grace period/);
+  const gracePage = await reader.browser.get('/settings/billing');
+  assert.match(gracePage, /Grace period/);
+  assert.match(gracePage, /Plan<\/dt><dd>Free</, 'default plan key maps to its display name');
+  assert.doesNotMatch(gracePage, /Plan<\/dt><dd>default/);
+  assert.doesNotMatch(gracePage, /cus_fake|sub_fake|Billing account/);
 });
 
 test('webhook signatures: good, bad, stale and tampered bodies, multiple v1 values, POST only and body limit', async () => {
@@ -394,6 +402,8 @@ test('comp and uncomp through the console are logged and change the workspace bi
   const detail = await admin.browser.get(`/admin/accounts/${reader.userId}`);
   assert.match(detail, /Active/);
   assert.match(detail, /Comp workspace/);
+  assert.ok(detail.includes(customerId), 'operator console keeps the Stripe customer id');
+  assert.ok(detail.includes(subscription.id), 'operator console keeps the Stripe subscription id');
 
   const csrf = field(await admin.browser.get(`/admin/accounts/${reader.userId}`), 'csrf');
   const comped = await admin.browser.post(`/admin/accounts/${reader.userId}/billing`, {

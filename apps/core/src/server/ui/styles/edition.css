@@ -191,6 +191,8 @@ pre.raw { margin: var(--s-2) 0 0; padding: var(--s-3); background: var(--paper);
 
 /* The "Why?" link on an in-brief story goes to its entry in the index; the entry is highlighted. */
 .why-index { margin-block-start: var(--s-7); }
+.why-index > h2 { font-size: var(--fs-h3); margin-block-end: var(--s-1); }
+.why-index > .label { display: block; margin-block-end: var(--s-3); }
 .why-index details.entry { border-block-end: 1px solid var(--hairline); scroll-margin-block-start: var(--s-6); }
 .why-group > summary { display: flex; align-items: center; gap: var(--s-2); min-block-size: var(--target); font-weight: 650; border-block-end: 1px solid var(--hairline); }
 .why-group > summary .muted { font-weight: 400; font-size: var(--fs-meta); }
@@ -253,7 +255,7 @@ pre.raw { margin: var(--s-2) 0 0; padding: var(--s-3); background: var(--paper);
 .brief__acts .votes { display: inline-flex; }
 .why-link {
   display: inline-flex; align-items: center; min-block-size: var(--target-min); padding: 0 var(--s-3);
-  text-decoration: none; border-radius: var(--radius); border: 1px solid transparent;
+  text-decoration: none; border-radius: var(--radius); border: 1px solid transparent; white-space: nowrap;
 }
 .why-link:hover { background: var(--paper-2); border-color: var(--control-border); text-decoration: none; }
 @media (max-width: 40em), (pointer: coarse) { .brief__acts .vote, .why-link { min-block-size: 2.5rem; } }
@@ -278,7 +280,10 @@ pre.raw { margin: var(--s-2) 0 0; padding: var(--s-3); background: var(--paper);
 @media (min-width: 56em) { .colophon { grid-template-columns: 1fr 1fr; gap: var(--s-7); } }
 .colophon h2 { font-size: var(--fs-h3); margin-block-end: var(--s-3); }
 .colophon p { color: var(--ink-2); font-size: var(--fs-small); max-inline-size: 34rem; }
-.colophon .tally { margin-block: var(--s-5); grid-template-columns: repeat(auto-fit, minmax(6.5rem, 1fr)); }
+.colophon .tally { margin-block: var(--s-5); grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.colophon .tally > div:nth-child(odd) { padding-inline-start: 0; border-inline-start: 0; }
+.colophon .tally > div:nth-child(n+3) { border-block-start: 1px solid var(--hairline); }
+.colophon .trace { margin-block-start: var(--s-5); border-block-start: 1px solid var(--hairline); }
 .colophon .models, .models { color: var(--muted); font-size: var(--fs-meta); margin-block-start: var(--s-4); }
 
 /* ── What was left out ───────────────────────────────────────────────── */
@@ -297,6 +302,7 @@ main > .tally { margin-block: var(--s-4) var(--s-7); }
 .out__title a { color: var(--ink); text-decoration: none; }
 .out__title a:hover { color: var(--accent); text-decoration: underline; }
 .out__src { white-space: nowrap; font-weight: 400; color: var(--muted); font-size: var(--fs-meta); }
+.out__src-wrap { white-space: nowrap; }
 .out__sum { color: var(--ink-2); font-size: var(--fs-small); line-height: 1.5; max-inline-size: var(--measure); margin-block-start: var(--s-1); }
 .out__why { color: var(--ink); font-size: var(--fs-small); line-height: 1.5; max-inline-size: var(--measure); margin-block-start: var(--s-2); }
 .out__effect { color: var(--ink-2); font-size: var(--fs-small); line-height: 1.5; max-inline-size: var(--measure); margin-block-start: var(--s-1); font-weight: 600; }

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- UX polish from the 2026-12-26 audit (#42): notice boxes lose their empty bottom strip; Today's
+  teaser is the first lead's headline; the editions list shows the date once, the story count and
+  reading time, and the lead headline, labels and dims editions with no stories, and moves the feed
+  reader link to the foot; the edition colophon uses the same 2 × 2 tally and holds the build
+  details under "How this edition was made", with "Why these stories?" as an h2 and "Why is this
+  here?" on every story; left-out sections state the word-budget reason once and keep source names
+  with their separator; billing maps plan keys and hides Stripe ids from readers; schedule wording
+  uses the configured time; onboarding names "your first edition" with a small dateline and explains
+  that editions cover the previous day; the empty Feeds page puts starter packs first and hides
+  Export; forwarding addresses sit in their own block with Copy below; console email headings break
+  at `@` or `.`; and the feedback confirmation page uses curly quotes, says what the action changes,
+  links back to the edition, and matches the wider page layout.
+
 - Terms and privacy consent (#32 follow-up): instance admins set the current terms of use and
   privacy policy versions and HTTPS URLs under Settings → Instance → Legal (all blank keeps the
   old self-hosted behaviour and records nothing). Signup, invitations, first-run setup and setup

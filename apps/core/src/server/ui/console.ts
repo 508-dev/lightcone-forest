@@ -14,11 +14,12 @@ import { formatBillingDate, formatBillingDay, loadBillingSettings } from '../../
 import { setWorkspaceComp } from '../../billing/actions.ts';
 import { UiForbidden, UiNotFound } from './system-actions.ts';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
-import { html, join, notices, page, type Html } from './html.ts';
+import { escape, html, join, notices, page, raw, type Html } from './html.ts';
 import { localTimeShort } from './time.ts';
 import { dayInWords } from '../../edition/day.ts';
 
 const PAGE_SIZE = 25;
+const number = (value: number) => new Intl.NumberFormat('en-GB').format(value);
 const SORT_LABELS: Record<AccountSort, string> = {
   email: 'Email', created: 'Created', plan: 'Plan', last_edition: 'Last edition',
   workspaces: 'Workspaces', suspended: 'Status', last_sign_in: 'Last sign-in',
@@ -86,6 +87,8 @@ function sortHeader(q: ListQuery, sort: AccountSort, label: string): Html {
   const current = q.sort === sort ? (q.dir === 'asc' ? ' ↑' : ' ↓') : '';
   return html`<a href="${listPath({ search: q.search, sort, dir: nextDir })}">${label}${current}</a>`;
 }
+
+const emailBreaks = (email: string) => escape(email).replace(/([@.])/g, '$1<wbr>');
 
 export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
   const db = ctx.systemDb;
@@ -298,13 +301,14 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const consents = await accountConsentRecords(db, account.id);
     const usageRows = view.usage.entries.map(entry => {
       const used = entry.limit === null
-        ? `${entry.used} used ${entry.daily ? 'today' : 'now'} · No limit on this plan`
-        : `${entry.used} of ${entry.limit} used ${entry.daily ? 'today' : 'now'}`;
+        ? `${number(entry.used)} used ${entry.daily ? 'today' : 'now'} · No limit on this plan`
+        : `${number(entry.used)} of ${number(entry.limit)} used ${entry.daily ? 'today' : 'now'}`;
       return html`<tr><th scope="row">${entry.label}</th><td data-label="Used">${used}</td><td data-label="Resets">${entry.daily ? 'Resets daily' : 'No daily reset'}</td></tr>`;
     });
     const runRows = view.runs.map(run => html`<tr>
       <td data-label="Date">${localTimeShort(run.created_at, 'UTC')}</td><td data-label="Status">${run.status}</td><td data-label="Steps">${run.steps.length ? run.steps.join(', ') : '—'}</td>
     </tr>`);
+    const heading = html`Account <span class="page-title__email">${raw(emailBreaks(account.email))}</span>`;
     return c.html(page(`Account ${account.email}`, html`${consoleNav('accounts')}${notices(flash)}
       <p><a href="/admin/accounts">Back to accounts</a></p>
       <section class="section" id="account-facts" aria-labelledby="account-facts-heading"><h2 id="account-facts-heading">Account</h2>
@@ -383,7 +387,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         ${runRows.length ? html`<table class="table"><caption>Recent pipeline runs (status, date and step names only)</caption>
           <thead><tr><th scope="col">Date</th><th scope="col">Status</th><th scope="col">Steps</th></tr></thead>
           <tbody>${join(runRows)}</tbody></table>` : html`<div class="notice"><p>No runs yet.</p><p class="actions"><a class="btn btn--text btn--sm" href="/admin/accounts">Back to accounts</a></p></div>`}
-      </section>`, session));
+      </section>`, session, false, 'wide', heading));
   });
 
   app.post('/admin/accounts/:id/suspend', async c => {

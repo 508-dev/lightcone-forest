@@ -193,6 +193,18 @@ test('Sources leads with the reader\'s feeds, badges health and keeps setup fold
   assert.match(page, /<details class="disclosure"[^>]*><summary>Browse starter packs<\/summary>/);
 });
 
+test('empty Sources leads with starter packs, hides Export, and puts Add a feed after packs (F13)', async () => {
+  const a = await fixture('UI empty sources order');
+  const page = await a.browser.get('/sources');
+  const doc = new JSDOM(page).window.document;
+  assert.ok(doc.querySelector('#starter-packs'), 'starter packs are shown');
+  assert.ok(doc.querySelector('#add-feed'), 'add a feed is shown');
+  assert.ok(doc.querySelector('#starter-packs')!.compareDocumentPosition(doc.querySelector('#add-feed')!) & 4, 'starter packs come before Add a feed');
+  assert.equal(doc.querySelector('#export-opml'), null, 'no Export when there is nothing to export');
+  assert.doesNotMatch(doc.querySelector('#opml-panel')?.textContent ?? '', /Export OPML/);
+  assert.match(doc.querySelector('#opml-panel h3')?.textContent ?? '', /Import OPML/);
+});
+
 test('Sources puts Add a feed first, files OPML under Add more sources, and summarises feeds needing attention', async () => {
   const a = await fixture('UI review sources');
   const failing = await a.actions.add(a.session, 'https://example.test/review-broken', { title: 'Broken feed' });

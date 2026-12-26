@@ -105,7 +105,7 @@ const ALLOWED_CLASSES = new Set(['votes', 'vote', 'vote--less', 'vote--mute', 's
 // The ids our renderer gives its landmarks and stories, and nothing else.
 const ALLOWED_ID = /^(?:(?:t-)?story-[A-Za-z0-9_-]{1,80}|(?:h-)?brief-[a-z0-9-]{1,80}|front|front-h|in-brief|among|among-h|brief-h|colo-h|inside-h|open-h)$/;
 // The slots a stored edition keeps for the web page to fill from its trace. Inert on their own.
-const LF_COMMENT = /^lf:(?:edition:2|why-index|today|why:[0-9a-f-]{36}|why-link:[0-9a-f-]{36})$/;
+const LF_COMMENT = /^lf:(?:edition:2|why-index|today|how|why:[0-9a-f-]{36}|why-link:[0-9a-f-]{36})$/;
 /** Imported edition HTML is untrusted: keep only the inert tags and attributes our renderer emits. */
 export interface EditionHtmlSanitizer {
   sanitize(input: string): string;

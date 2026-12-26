@@ -18,6 +18,7 @@
 .manage-row__title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s-2); min-inline-size: 0; }
 .manage-row__name { font-weight: 600; overflow-wrap: anywhere; }
 .manage-row__value { color: var(--muted); font-size: var(--fs-meta); line-height: var(--lh-meta); overflow-wrap: anywhere; }
+.manage-row__value--field { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-2); }
 .manage-row__value > * + *::before { content: "\00b7"; margin-inline: var(--s-2); color: var(--hairline); }
 .manage-row__actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s-1); }
 .manage-row__actions form { margin: 0; }
@@ -40,8 +41,9 @@
 .manage-inline-form .field + button { margin-block-start: 0; }
 .source-opml__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr)); gap: var(--s-5); }
 .source-opml h3, .source-add-more h3 { font-size: var(--fs-h3); margin-block-end: var(--s-2); }
-.source-add-more h4 { font-family: var(--font-text); font-size: 1.0625rem; font-weight: 650; margin-block-end: var(--s-1); }
+.source-add-more h4, .source-packs article > h3 { font-family: var(--font-text); font-size: 1.0625rem; font-weight: 650; margin-block-end: var(--s-1); }
 .source-packs .manage-row__more-item { padding-block: var(--s-4); border-block-end: 1px solid var(--hairline); }
+.source-hn-subscribe { margin-block-start: var(--s-6); }
 .source-packs .manage-row__more-item > * + * { margin-block-start: var(--s-2); }
 
 /* Sources: separate starter packs and the related connection forms. */
@@ -95,6 +97,18 @@ main:has(> #my-schedule) > :not(.page-title):not(.subnav) { max-inline-size: 48r
 .manage-flags { padding-inline-start: 1.25em; list-style: disc; color: var(--muted); font-size: var(--fs-meta); }
 .manage-row__more > h4 { margin-block-start: var(--s-4); }
 
+/* Editions list: title, facts, and the lead headline. */
+.editions-list > li { align-items: start; }
+.edition-row__lead { grid-column: 1; color: var(--ink-2); font-size: var(--fs-small); line-height: var(--lh-meta); overflow-wrap: anywhere; max-inline-size: 42rem; }
+.edition-row--empty .rows__name { color: var(--muted); text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); }
+.edition-row--empty .rows__facts { color: var(--muted); }
+.editions-foot { margin-block-start: var(--s-5); padding-block-start: var(--s-4); border-block-start: 1px dotted var(--hairline); max-inline-size: none; }
+
+/* Forwarding address: its own block, with the Copy control on its own line. */
+.forwarding-address > div { grid-template-columns: 1fr; gap: var(--s-1); }
+.forwarding-address dd { display: grid; gap: var(--s-2); justify-items: start; }
+.forwarding-address code { display: block; overflow-wrap: anywhere; }
+
 .manage-subhead { font-family: var(--font-text); font-size: var(--fs-label); font-weight: 700; font-variant-caps: all-small-caps; letter-spacing: 0.14em; margin-block: var(--s-5) var(--s-2); }
 
 @media (max-width: 40em) {
@@ -108,6 +122,10 @@ main:has(> #my-schedule) > :not(.page-title):not(.subnav) { max-inline-size: 48r
 }
 main.page--narrow:has(.confirm) .page-title { overflow-wrap: break-word; text-wrap: balance; }
 main.page--narrow .confirm { max-inline-size: 100%; }
+main > nav[aria-label="Account"], main > nav[aria-label="Settings"]:not(.subnav) { margin-block-end: var(--s-4); }
+.page-title:has(.page-title__email) { overflow-wrap: normal; }
+.page-title__email { display: inline-block; max-inline-size: 100%; overflow-wrap: anywhere; }
+@media (max-width: 40em) { .page-title:has(.page-title__email) { font-size: 1.3rem; line-height: 1.2; } }
 .confirm .kv > div { grid-template-columns: minmax(0, 8rem) minmax(0, 1fr); }
 .confirm .kv dd { overflow-wrap: anywhere; }
 .kv [data-copy] { justify-self: start; margin-inline-start: var(--s-2); }

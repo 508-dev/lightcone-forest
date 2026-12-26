@@ -152,7 +152,7 @@ test('topic feedback stores the topic and its centroid, and undo works', async (
   const tokens = [...html.matchAll(/\/f\/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?)/g)].map(m => m[1]!);
   const like = tokens.find(token => verifyLinkToken(config.linkSecret, token)?.action === 'like_topic')!;
   assert.ok(like);
-  assert.match(await (await main.app.request(`/f/${like}`)).text(), /More like &quot;Harbor lantern festival&quot;\?/);
+  assert.match(await (await main.app.request(`/f/${like}`)).text(), /More like “Harbor lantern festival”\?/);
   const post = (undo: boolean) => main.app.request(`/f/${like}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: undo ? 'undo=1' : '' });
   assert.match(await (await post(false)).text(), /Saved/);
   const events = async () => (await sql<{ kind: string; theme_text: string; n: number; undone: boolean }>`select kind,theme_text,cardinality(topic_embedding) as n,

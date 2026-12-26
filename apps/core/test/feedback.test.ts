@@ -99,8 +99,9 @@ test('GET shows a confirmation page and never writes', async () => {
   const res = await app.request(`/f/${token}`);
   assert.equal(res.status, 200);
   const body = await res.text();
-  assert.match(body, /Like/);
-  assert.match(body, /A story you might like/);
+  assert.match(body, /Like “A story you might like”?/);
+  assert.match(body, /We’ll show more stories like this\./);
+  assert.match(body, /href="\/editions\/[0-9a-f-]{36}">Back to the edition/);
   assert.equal(await countEvents(), 0);
 });
 

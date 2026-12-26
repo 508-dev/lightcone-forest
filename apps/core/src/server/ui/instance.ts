@@ -77,7 +77,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           ${fieldError(key, flash.errors)}
           ${key === 'signup' && !signupSettings.mailConfigured ? html`<p class="hint" id="signup-mail-note">Mail is not set up, so signup and the waitlist can't be opened. Set up mail below first.</p>` : html``}
           ${key === 'signup' ? html`<p class="hint" id="signup-terms-hint">Terms and privacy links come from the Legal section below; leave all four fields blank to hide the checkbox and record nothing.</p>` : html``}
-          ${overridden ? html`<p class="hint" id="${key}-env-hint">Set by the environment (${FEATURE_ENV[key]}).</p>` : html``}</div>`;
+          ${overridden ? html`<p class="hint" id="${key}-env-hint">Set by the environment (${FEATURE_ENV[key]}). Change it there and restart the core.</p>` : html``}</div>`;
       }))}
       <div class="field"><label for="signup-global-limit">Signups allowed per hour (all addresses)</label>
       <input id="signup-global-limit" name="signupGlobalHourlyLimit" type="number" min="0" max="${MAX_SIGNUP_GLOBAL_HOURLY_LIMIT}" value="${signupSettings.globalLimit.value}" ${invalid('signup-global-limit', flash.errors, 'signup-global-limit-hint')} ${signupSettings.globalLimit.environment ? html`disabled` : html``}>

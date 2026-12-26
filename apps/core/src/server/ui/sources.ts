@@ -126,39 +126,45 @@ export function sourcesRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const feedList = (items: SourceRow[]) => feedTable(items.map(r => feedRow(r, session, settings.timezone, folders, flash.errors)));
     const opmlErrors = Object.keys(flash.errors ?? {}).some(key => key === 'url' || key === 'opml');
     const hnSubscribed = rows.some(r => r.kind === 'hn' && !r.ended_at);
-    return c.html(page('Feeds', html`${notices(flash)}${sourcesSubnav('sources')}
-      ${!rows.length?html`<div class="notice"><p>No feeds yet. Add a feed to start your edition, or import an OPML file.</p><p class="actions"><a class="btn btn--text btn--sm" href="#add-feed">Add a feed</a></p></div>`:html``}
-      ${attention.length?html`<div class="notice notice--warn source-attention" role="status"><h2>${attention.length} ${attention.length===1?'feed needs':'feeds need'} attention</h2><ul>${join(attention.map(r=>html`<li><a href="#feed-${r.id}">${sourceTitle(r)}</a>: ${attentionReason(r.config)}</li>`))}</ul></div>`:html``}
-      <section class="section source-quick-add" id="add-feed" aria-labelledby="add-feed-heading"><h2 id="add-feed-heading">Add a feed</h2>
-      <form class="manage-inline-form" method="post" action="/sources/discover">${hiddenCsrf(session)}
-      <div class="field"><label for="url">Feed or website URL</label><input id="url" name="url" type="url" required maxlength="4096" placeholder="https://example.com/feed" ${invalid('url',flash.errors)}>${fieldError('url',flash.errors)}</div><button class="btn btn--primary">Find feeds</button></form>
-      <p class="source-quick-links"><a href="#starter-packs">Starter packs</a> · <a href="#opml-panel">Import OPML</a></p></section>
-      ${join(groups)}
-      ${rows.some(r=>r.kind==='hn'&&!r.ended_at)?html`<section class="section" id="hacker-news"><h2>Hacker News</h2>${feedList(rows.filter(r=>r.kind==='hn'&&!r.ended_at))}</section>`:html``}
-      ${rows.some(r=>r.platform==='email'&&!r.ended_at)?html`<section class="section"><h2>Newsletters</h2>${feedList(rows.filter(r=>r.platform==='email'&&!r.ended_at))}</section>`:html``}
-      ${rows.some(r=>r.platform==='reddit')?html`<section class="section"><h2>Reddit</h2>${feedList(rows.filter(r=>r.platform==='reddit'))}</section>`:html``}
-      ${rows.some(r=>r.kind==='rss'&&r.ended_at)?html`<section class="section"><h2>Unsubscribed</h2>${feedList(rows.filter(r=>r.kind==='rss'&&r.ended_at))}</section>`:html``}
-      <section class="section source-add-more" id="add-more" aria-labelledby="add-more-heading"><h2 id="add-more-heading">Add more sources</h2>
-        ${packs.length ? html`<section class="source-packs" id="starter-packs" aria-labelledby="starter-packs-heading"><h3 id="starter-packs-heading">Starter packs</h3>${notices(flash, 'starter-packs')}<details class="disclosure" ${flash.message && /starter pack|Tech news|Science|Open source|AI policy|Climate|Cybersecurity|World news/i.test(flash.message) && /feeds (to|from)|Removed|Added/i.test(flash.message) ? html`open` : html``}><summary>Browse starter packs</summary>
+    const canExport = rows.some(r => r.kind === 'rss' && r.platform === 'rss' && !r.ended_at);
+    const packsTitle = rows.length
+      ? html`<h3 id="starter-packs-heading">Starter packs</h3>`
+      : html`<h2 id="starter-packs-heading">Starter packs</h2>`;
+    const packsHtml = packs.length ? html`<section class="source-packs" id="starter-packs" aria-labelledby="starter-packs-heading">${packsTitle}${notices(flash, 'starter-packs')}<details class="disclosure" ${flash.message && /starter pack|Tech news|Science|Open source|AI policy|Climate|Cybersecurity|World news/i.test(flash.message) && /feeds (to|from)|Removed|Added/i.test(flash.message) ? html`open` : html``}><summary>Browse starter packs</summary>
           <p>Add a set of good feeds in one click. Each pack subscribes its public feeds in folders, and shared sources are reused.</p>
-          ${join(packs.map(pack => html`<article class="manage-row__more-item stack"><h4>${pack.name}</h4>
+          ${join(packs.map(pack => html`<article class="manage-row__more-item stack">${rows.length ? html`<h4>${pack.name}</h4>` : html`<h3>${pack.name}</h3>`}
             <p>${pack.description}</p>
             <p>${pack.feedCount} ${pack.feedCount===1?'feed':'feeds'} · ${pack.added?'Added':pack.presentCount>0?`Partly added (${pack.presentCount} of ${pack.feedCount} feeds)`:'Not added'}</p>
             <div class="actions">
               ${!pack.added ? html`<form method="post" action="/sources/packs/${pack.id}/add">${hiddenCsrf(session)}<button aria-label="${pack.presentCount>0?`Add remaining feeds from ${pack.name}`:`Add ${pack.name}`}">${pack.presentCount>0?'Add remaining':'Add'}</button></form>` : html``}
               ${pack.hasPackSubscriptions ? html`<form method="post" action="/sources/packs/${pack.id}/remove">${hiddenCsrf(session)}<button aria-label="Remove ${pack.name}">Remove</button></form>` : html``}
-            </div></article>`))}</details></section>` : html``}
-        <section class="source-opml" id="opml-panel" aria-labelledby="opml-panel-heading"><h3 id="opml-panel-heading">Import and export OPML</h3>
+            </div></article>`))}</details></section>` : html``;
+    const opmlHtml = html`<section class="source-opml" id="opml-panel" aria-labelledby="opml-panel-heading"><h3 id="opml-panel-heading">${canExport ? 'Import and export OPML' : 'Import OPML'}</h3>
           <div class="source-opml__grid">
-          <div id="import-opml" aria-labelledby="import-opml-heading"><h4 id="import-opml-heading">Import OPML</h4><form class="stack" method="post" action="/sources/import" enctype="multipart/form-data">${hiddenCsrf(session)}
+          <div id="import-opml"${canExport ? html` aria-labelledby="import-opml-heading"` : html``}>${canExport ? html`<h4 id="import-opml-heading">Import OPML</h4>` : html``}<form class="stack" method="post" action="/sources/import" enctype="multipart/form-data">${hiddenCsrf(session)}
           <div class="field"><label for="opml">OPML file (up to 1 MB)</label><input type="file" id="opml" name="opml" accept=".opml,.xml,text/xml,application/xml" required ${invalid('opml',flash.errors)}>${fieldError('opml',flash.errors)}</div><button class="btn btn--sm">Import OPML</button></form></div>
-          <div id="export-opml" aria-labelledby="export-opml-heading"><h4 id="export-opml-heading">Export OPML</h4><p>Your subscribed feeds, with their folders and titles, for another reader or install. Newsletters, Reddit, Bluesky, Mastodon and Hacker News are not feeds and are not included, nor is any feed whose address holds a password or token.</p>
+          ${canExport ? html`<div id="export-opml" aria-labelledby="export-opml-heading"><h4 id="export-opml-heading">Export OPML</h4><p>Your subscribed feeds, with their folders and titles, for another reader or install. Newsletters, Reddit, Bluesky, Mastodon and Hacker News are not feeds and are not included, nor is any feed whose address holds a password or token.</p>
           <form class="stack" method="get" action="/sources/export-opml"><label class="choice"><input type="checkbox" name="personal" value="1"><span class="choice__title">Include my personal feeds (their addresses may be private)</span></label>
-          <button class="btn btn--sm">Export OPML</button></form></div>
+          <button class="btn btn--sm">Export OPML</button></form></div>` : html``}
           </div>
-        </section>
-        ${!hnSubscribed?html`<div class="source-hn-subscribe" id="hacker-news"><h3>Hacker News</h3><p>Add the Hacker News front page with discussions as a source.</p><form data-swap="#main" method="post" action="/sources/hn/subscribe">${hiddenCsrf(session)}<button class="btn btn--sm">Subscribe to Hacker News</button></form></div>`:html``}
-      </section>`, session));
+        </section>`;
+    const hnHtml = !hnSubscribed ? html`<div class="source-hn-subscribe" id="hacker-news"><h3>Hacker News</h3><p>Add the Hacker News front page with discussions as a source.</p><form data-swap="#main" method="post" action="/sources/hn/subscribe">${hiddenCsrf(session)}<button class="btn btn--sm">Subscribe to Hacker News</button></form></div>` : html``;
+    const addFeed = html`<section class="section source-quick-add" id="add-feed" aria-labelledby="add-feed-heading"><h2 id="add-feed-heading">Add a feed</h2>
+      <form class="manage-inline-form" method="post" action="/sources/discover">${hiddenCsrf(session)}
+      <div class="field"><label for="url">Feed or website URL</label><input id="url" name="url" type="url" required maxlength="4096" placeholder="https://example.com/feed" ${invalid('url',flash.errors)}>${fieldError('url',flash.errors)}</div><button class="btn btn--primary">Find feeds</button></form>
+      <p class="source-quick-links"><a href="#starter-packs">Starter packs</a> · <a href="#opml-panel">Import OPML</a></p></section>`;
+    const emptySetup = html`${packsHtml ? html`<div class="section">${packsHtml}</div>` : html``}${addFeed}<div class="section">${opmlHtml}${hnHtml}</div>`;
+    const populated = html`${addFeed}
+      ${join(groups)}
+      ${rows.some(r=>r.kind==='hn'&&!r.ended_at)?html`<section class="section" id="hacker-news"><h2>Hacker News</h2>${feedList(rows.filter(r=>r.kind==='hn'&&!r.ended_at))}</section>`:html``}
+      ${rows.some(r=>r.platform==='email'&&!r.ended_at)?html`<section class="section"><h2>Newsletters</h2>${feedList(rows.filter(r=>r.platform==='email'&&!r.ended_at))}</section>`:html``}
+      ${rows.some(r=>r.platform==='reddit')?html`<section class="section"><h2>Reddit</h2>${feedList(rows.filter(r=>r.platform==='reddit'))}</section>`:html``}
+      ${rows.some(r=>r.kind==='rss'&&r.ended_at)?html`<section class="section"><h2>Unsubscribed</h2>${feedList(rows.filter(r=>r.kind==='rss'&&r.ended_at))}</section>`:html``}
+      <section class="section source-add-more" id="add-more" aria-labelledby="add-more-heading"><h2 id="add-more-heading">Add more sources</h2>${packsHtml}${opmlHtml}${hnHtml}</section>`;
+    return c.html(page('Feeds', html`${notices(flash)}${sourcesSubnav('sources')}
+      ${!rows.length?html`<div class="notice"><p>No feeds yet. Add a feed to start your edition, or import an OPML file.</p><p class="actions"><a class="btn btn--text btn--sm" href="#add-feed">Add a feed</a></p></div>`:html``}
+      ${attention.length?html`<div class="notice notice--warn source-attention" role="status"><h2>${attention.length} ${attention.length===1?'feed needs':'feeds need'} attention</h2><ul>${join(attention.map(r=>html`<li><a href="#feed-${r.id}">${sourceTitle(r)}</a>: ${attentionReason(r.config)}</li>`))}</ul></div>`:html``}
+      ${rows.length ? populated : emptySetup}`, session));
   });
   app.post('/sources/hn/subscribe',async c=> {
     await ctx.actions.subscribeHn(c.get('session'));
