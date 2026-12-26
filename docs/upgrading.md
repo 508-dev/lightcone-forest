@@ -20,8 +20,8 @@ Your data stays where it is. One command renames the schema and roles in place.
 
 ## Before you start
 
-- `GF_*` variables are still read for one release when the `LF_*` one is unset, with a warning
-  at start. Rename them in your environment when convenient.
+- `GF_*` variables are still read until 0.3.0 when the `LF_*` one is unset, with a warning at
+  start. Rename them in your environment now.
 - The database keeps its name `gf`. Set `LF_DB_NAME=gf` from now on. `compose.dev.yaml` still
   creates a database called `gf`, so development setups need it too.
 - **The built-in model defaults are gone.** Before 0.1.0, the code assumed a language model at

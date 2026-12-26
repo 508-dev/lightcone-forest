@@ -1,7 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-27
 
+The release for the hosted service: signup and invitations, quotas, editions by email, newsletter
+forwarding addresses, Stripe billing, consent records, the operator console, the public demo
+edition, a deploy kit with off-site backups, and the Broadsheet design. The published image is
+`ghcr.io/508-dev/lightcone-forest:0.2.0`.
+
+- Old `GF_*` environment names are still read when the `LF_*` one is unset, with a warning at
+  start, until 0.3.0. Rename them now.
 - UX polish from the 2026-12-26 audit (#42): notice boxes lose their empty bottom strip; Today's
   teaser is the first lead's headline; the editions list shows the date once, the story count and
   reading time, and the lead headline, labels and dims editions with no stories, and moves the feed

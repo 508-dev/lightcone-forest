@@ -19,8 +19,9 @@ Each edition also records what it left out, and why.
 
 ![What was left out: each story considered and not shown, with the reason and Like / Less like this buttons](docs/images/left-out.png)
 
-**Status:** 0.1.0 is the first release. It runs end to end for one reader or a
-small group.
+**Status:** 0.2.0 is the second release. It runs end to end for one reader or a
+small group, and it adds what a hosted service needs: signup and invitations, quotas, editions by
+email, newsletter forwarding addresses, billing, consent records and a deploy kit.
 
 ## Quick start
 

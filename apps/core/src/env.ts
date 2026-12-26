@@ -1,6 +1,6 @@
 /**
- * Environment names. The prefix is `LF_`. Until the release after 0.1.0, an
- * old `GF_X` is read when `LF_X` is unset, and the core warns once at start-up.
+ * Environment names. The prefix is `LF_`. Until 0.3.0, an old `GF_X` is read
+ * when `LF_X` is unset, and the core warns once at start-up.
  */
 
 const OLD = 'GF_';

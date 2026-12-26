@@ -308,7 +308,7 @@ port 25 open to the world. If you can't do that, keep using IMAP.
      --network <the compose network> -p 25:2525 \
      -e LF_INBOUND_DOMAIN=in.example.net -e LF_INBOUND_TOKEN="$LF_INBOUND_TOKEN" \
      -e LF_INBOUND_CORE_URL=http://core:47801 -e LF_INBOUND_BIND=0.0.0.0 -e LF_INBOUND_PORT=2525 \
-     ghcr.io/508-dev/lightcone-forest:0.1.0 inbound
+     ghcr.io/508-dev/lightcone-forest:0.2.0 inbound
    ```
 
    or from a checkout: `LF_INBOUND_DOMAIN=… LF_INBOUND_TOKEN_FILE=… python3 bridges/inbound/bridge.py`
