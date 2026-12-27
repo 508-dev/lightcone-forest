@@ -24,7 +24,7 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 if [ ! -r "$LF_ENV_FILE" ]; then echo "Cannot read LF_ENV_FILE: $LF_ENV_FILE" >&2; exit 1; fi
 load_env_keys "$LF_ENV_FILE" LF_INBOUND_MX_HOST LF_IMAGE LF_COMPOSE_PROJECT
 : "${LF_INBOUND_MX_HOST:?Set LF_INBOUND_MX_HOST in LF_ENV_FILE}"
-IMAGE=${LF_IMAGE:-ghcr.io/508-dev/lightcone-forest:0.2.0}
+IMAGE=${LF_IMAGE:-ghcr.io/508-dev/lightcone-forest:0.3.0}
 PROJECT=${LF_COMPOSE_PROJECT:-lightcone-forest}
 # The bridge's user. compose.inbound.yaml runs it as this same UID; there is no setting for it, so they cannot differ.
 OWNER=10025
