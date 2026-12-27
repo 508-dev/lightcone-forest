@@ -254,11 +254,16 @@ changing it under Account, signs out every other session.
   personal feeds" is ticked) and any feed whose URL carries a credential, and
   it re-imports to the same feeds and folders.
 - **Settings → Edition:** every workspace `edition.*` and `scoring.*` setting in
-  one form, with per-field "Reset to default", per-section weights and a quiet
-  Up/Down order control, a time zone list, the ranking weights under "Ranking
-  (advanced)", and a folded "Recent changes" list. "Build preview" builds the edition for a date in dry-run
-  mode: existing enrichments only, no fetches or model calls, nothing saved,
-  and links shown as plain text.
+  one form. Each section has a native Less / Normal / More radio group (saving
+  0.5, 1 or 2) and quiet Up/Down order controls; a saved weight outside those
+  three shows as "Custom (value)" and survives an untouched save. The exact
+  numbers live under "Exact weights (advanced)" with one sentence explaining
+  what the number multiplies, and social feed weights live under "Feed weights
+  (advanced)". Also per-field "Reset to default", a time zone list, the ranking
+  weights under "Ranking (advanced)", and a folded "Recent changes" list.
+  "Build preview" builds the edition for a date in dry-run mode: existing
+  enrichments only, no fetches or model calls, nothing saved, and links shown
+  as plain text.
 
 - **Social and newsletters:** under **Sources**, `Social` lists the connected
   Bluesky and Mastodon accounts and their feeds as compact rows, with connection
@@ -475,7 +480,8 @@ The `daily` edition combines active subscriptions and owned newsletters. Old
 metadata and feedback links. Each section ranks its own stories: HN by engagement,
 other sections by distinct-source coverage then publication time. The base score
 is the within-section percentile times `edition.section_weights[section]`
-(default 1). Feedback uses the calibrated floor and margin described above.
+(default 1). The Less / Normal / More control on Settings → Edition saves 0.5,
+1 or 2; the exact number stays under Advanced. Feedback uses the calibrated floor and margin described above.
 Coverage adds `scoring.coverage * (sources - 1) / sources` (default weight 0.15).
 Canonical duplicates appear once, in their highest-scoring section, with an
 “also in” source list.
@@ -978,9 +984,10 @@ database.
 ## Interests and the filter file (M9)
 
 **Settings → Interests** holds the reader's taste as plain-language
-lines ("more: orchard irrigation sensors"), each with a weight. Accepted
-interests act as weighted theme preferences; a click an interest absorbed stops
-counting on its own. **Make proposals** (or `lf interests propose --workspace W`)
+lines ("more: orchard irrigation sensors"), each with a weight. Weight
+multiplies the interest's pull: 1 is normal, higher weighs it more heavily,
+lower less. Accepted interests act as weighted theme preferences; a click an
+interest absorbed stops counting on its own. **Make proposals** (or `lf interests propose --workspace W`)
 groups unreviewed clicks into proposals for review. Nothing changes until the
 reader accepts.
 

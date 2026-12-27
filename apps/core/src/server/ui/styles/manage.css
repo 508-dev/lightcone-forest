@@ -32,7 +32,15 @@
 @media (max-width: 40em) {
   .manage-row { grid-template-columns: minmax(0, 1fr); }
   .manage-row__actions { grid-column: 1; justify-content: flex-start; }
+  .manage-row.section-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .manage-row.section-row > .manage-row__actions { grid-column: 2; grid-row: 1; }
 }
+/* Edition section row. */
+.section-row { align-items: center; column-gap: var(--s-2); }
+.section-row .manage-row__main { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-2); }
+.section-row .manage-row__name { font-size: var(--fs-small); }
+.section-order .btn { min-inline-size: var(--target-min); padding: 0; }
+@media (max-width: 40em), (pointer: coarse) { .section-order .btn { min-block-size: var(--target); } }
 
 /* Sources: inline add form, OPML panel and starter packs. */
 .manage-inline-form { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s-3); max-inline-size: 44rem; }

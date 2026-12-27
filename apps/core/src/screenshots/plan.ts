@@ -82,6 +82,8 @@ export interface ScreenshotTarget {
   expectInView?: string;
   /** Optional form POST made before navigating, so a flash error or saved confirmation is visible. */
   preparePost?: { path?: (routes: DynamicRoutes) => string; values: Record<string, string> };
+  /** Workspace settings applied in the scratch database for this shot only (restored afterwards). */
+  settings?: Record<string, unknown>;
   /** Exact widths for this target, overriding the run's widths (used to always cover 768 px Settings and one 1280 no-JS state). */
   widths?: readonly number[];
 }
@@ -778,6 +780,46 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     widths: [1280],
   },
   {
+    page: 'settings-edition',
+    state: 'customised',
+    route: '/settings/edition',
+    account: 'reader',
+    label: 'Edition — every section customised',
+    resolvePath: () => '/settings/edition',
+    widths: SETTINGS_WIDTHS,
+    settings: { 'edition.section_weights': { 'Hacker News': 2, Science: 0.5, 'Open source': 2, Cities: 0.5, Policy: 2, Newsletters: 0.5, Reddit: 2 } },
+  },
+  {
+    page: 'settings-edition',
+    state: 'custom',
+    route: '/settings/edition',
+    account: 'reader',
+    label: 'Edition — a custom section weight',
+    resolvePath: () => '/settings/edition',
+    widths: SETTINGS_WIDTHS,
+    settings: { 'edition.section_weights': { Science: 2.5 } },
+  },
+  {
+    page: 'settings-edition',
+    state: 'advanced-open',
+    route: '/settings/edition',
+    account: 'reader',
+    label: 'Edition — exact weights open',
+    resolvePath: () => '/settings/edition',
+    prepareJs: `(()=>{const d=[...document.querySelectorAll('details.disclosure')].find(x=>x.querySelector('summary')?.textContent?.includes('Exact weights')); if(d) d.open=true; return true})()`,
+    widths: SETTINGS_WIDTHS,
+  },
+  {
+    page: 'settings-edition',
+    state: 'reader',
+    route: '/settings/edition',
+    account: 'reader',
+    label: 'Edition — reader',
+    resolvePath: () => '/settings/edition',
+    jsOff: true,
+    widths: [360, 1280],
+  },
+  {
     page: 'settings-interests',
     state: 'default',
     route: '/settings/interests',
@@ -794,6 +836,16 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     label: 'Interests & filter file (empty)',
     resolvePath: () => '/settings/interests',
     widths: SETTINGS_WIDTHS,
+  },
+  {
+    page: 'settings-interests',
+    state: 'reader',
+    route: '/settings/interests',
+    account: 'reader',
+    label: 'Interests — reader',
+    resolvePath: () => '/settings/interests',
+    jsOff: true,
+    widths: [360, 1280],
   },
   {
     page: 'settings-models',
