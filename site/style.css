@@ -204,6 +204,15 @@ thead th {
   border-block-end-color: var(--rule);
 }
 
+/* Long legal tables keep their labels alongside each value on narrow screens. */
+@media (max-width: 40em) {
+  .legal-table, .legal-table tbody, .legal-table tr, .legal-table td { display: block; }
+  .legal-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .legal-table tr { border-block-end: 1px solid var(--rule); padding-block: var(--s-2); }
+  .legal-table td { border: 0; padding-block: var(--s-1); }
+  .legal-table td::before { content: attr(data-label) ': '; font-weight: 700; }
+}
+
 /* A box for the one thing on a page that matters most. */
 .note {
   padding: var(--s-1) var(--s-4) var(--s-3);

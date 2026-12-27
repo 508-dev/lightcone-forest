@@ -27,15 +27,20 @@ await mkdir(outDir, { recursive: true });
 
 const server = createServer(async (req, res) => {
   const name = new URL(req.url ?? '/', 'http://localhost').pathname.replace(/^\/+/, '') || 'index.html';
-  const file = resolve(SITE, name);
+  let file = resolve(SITE, name);
   if (!file.startsWith(SITE + '/')) { res.writeHead(403).end(); return; }
-  const body = await readFile(file).catch(() => null);
+  let body = await readFile(file).catch(() => null);
+  // GitHub Pages serves a matching .html file at an extensionless URL.
+  if (!body && !extname(file)) {
+    file += '.html';
+    body = await readFile(file).catch(() => null);
+  }
   if (!body) { res.writeHead(404).end('not found'); return; }
   res.writeHead(200, { 'content-type': SITE_TYPES[extname(file)] ?? 'application/octet-stream' }).end(body);
 });
 await new Promise<void>(done => server.listen(port, '127.0.0.1', done));
 
-const pages = (await readdir(SITE)).filter(name => name.endsWith('.html')).sort();
+const pages = (await readdir(SITE, { recursive: true })).map(String).filter(name => name.endsWith('.html')).sort();
 const problems: string[] = [];
 let shots = 0;
 for (const scheme of ['light', 'dark'] as const) {
@@ -53,7 +58,9 @@ for (const scheme of ['light', 'dark'] as const) {
     for (const page of pages) {
       where = page;
       await ff.setViewport(context, WIDTHS[0]!, 900, 1);
-      await ff.navigate(context, `http://127.0.0.1:${port}/${page}`);
+      const route = page === 'fetch.html' || /^(?:terms|privacy)\/history\.html$/.test(page)
+        ? page.slice(0, -5) : page;
+      await ff.navigate(context, `http://127.0.0.1:${port}/${route}`);
       // Lazy images are only fetched near the viewport; a full-page capture needs them all.
       await ff.value(context, `(async () => { for (const img of document.querySelectorAll('img[loading=lazy]')) { img.loading = 'eager'; await img.decode().catch(() => {}); } })()`);
       for (const width of AUDIT_WIDTHS) {
@@ -63,7 +70,7 @@ for (const scheme of ['light', 'dark'] as const) {
       }
       for (const width of WIDTHS) {
         await ff.setViewport(context, width, 900, 1);
-        await writeFile(join(outDir, `${page.replace(/\.html$/, '')}--${width}--${scheme}.png`), await ff.screenshot(context, { origin: 'document' }));
+        await writeFile(join(outDir, `${page.replace(/\.html$/, '').replaceAll('/', '--')}--${width}--${scheme}.png`), await ff.screenshot(context, { origin: 'document' }));
         shots++;
       }
     }
