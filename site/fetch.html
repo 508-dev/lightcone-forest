@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>About the fetcher | Lightcone Forest</title>
 <link rel="canonical" href="https://lightconeforest.com/fetch">
+
 <link rel="stylesheet" href="/tokens.css">
 <link rel="stylesheet" href="/style.css">
 </head>
@@ -15,13 +16,14 @@
 </ul></nav>
 <main><h1>About the fetcher</h1>
 <p>Version: 2026-12-28 · 28 December 2026</p>
-<h2 id="what-we-fetch">What we fetch</h2>
+<h2 id="what-we-fetch">What we fetch <a class="section-link" href="#what-we-fetch" aria-label="Link to this section">#</a></h2>
 <p>Lightcone Forest fetches feeds readers subscribe to and article pages for their editions. Feed requests do not check <code>robots.txt</code>. Article requests check <code>robots.txt</code> for each redirect host and fetch pages only when allowed. If an article is disallowed, the service may use feed text or an archived copy instead.</p>
-<h2 id="identification">Identification</h2>
-<p>For version 0.2.0, the hosted fetcher identifies guarded requests as <code>LightconeForest/0.2.0 (+https://lightconeforest.com/fetch)</code>. The version number changes with the running release.</p>
-<h2 id="opt-out">Opt out</h2>
-<p>To request that the hosted service stop fetching a host, email <a href="mailto:hello@508.dev">hello@508.dev</a> with the hostname. The operator can add it to the opt-out list. A listed hostname also covers its subdomains; the list is checked on guarded requests and redirects. Article requests also honour <code>robots.txt</code>.</p>
-<h2 id="contact">Contact</h2>
+<h2 id="identification">Identification <a class="section-link" href="#identification" aria-label="Link to this section">#</a></h2>
+<p>The hosted fetcher identifies guarded requests as <code>LightconeForest/&lt;version&gt; (+https://lightconeforest.com/fetch)</code>, where the version is the running release.</p>
+<p>To address this fetcher in robots.txt, use <code>User-agent: LightconeForest</code>. We cache robots.txt for up to 24 hours.</p>
+<h2 id="opt-out">Opt out <a class="section-link" href="#opt-out" aria-label="Link to this section">#</a></h2>
+<p>To request that the hosted service stop fetching a host, email <a href="mailto:hello@508.dev">hello@508.dev</a> with the hostname. The operator can add it to the opt-out list. A listed hostname also covers its subdomains; the list is checked on every article request, including redirects. Article requests also honour <code>robots.txt</code>.</p>
+<h2 id="contact">Contact <a class="section-link" href="#contact" aria-label="Link to this section">#</a></h2>
 <p>Questions or copyright notices: <a href="mailto:hello@508.dev">hello@508.dev</a>. See the <a href="/terms.html#6-content-the-service-fetches-and-summarises">copyright and takedown section of the terms</a>.</p>
 </main>
 <footer>

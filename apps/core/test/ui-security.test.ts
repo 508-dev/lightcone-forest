@@ -19,6 +19,20 @@ before(async () => { t = await setupTestDb(); });
 after(async () => { if (t) await teardownTestDb(t); });
 
 const password = 'a synthetic security password';
+test('createApp uses the configured source URL on signed-out pages', async () => {
+  const previous = process.env.LF_SOURCE_URL;
+  try {
+    process.env.LF_SOURCE_URL = 'https://example.test/our-source';
+    const app = createApp({config: readConfig(), appDb: t.appDb, systemDb: t.systemDb});
+    const response = await app.request('/login');
+    assert.equal(response.status, 200);
+    const doc = new JSDOM(await response.text()).window.document;
+    assert.equal(doc.querySelector('footer a[href="https://example.test/our-source"]')?.textContent, 'Source code');
+  } finally {
+    if (previous === undefined) delete process.env.LF_SOURCE_URL;
+    else process.env.LF_SOURCE_URL = previous;
+  }
+});
 const deps: SsrfDeps = {
   resolveFn: async () => [{address: '93.184.216.34', family: 4}],
   fetchFn: async input => {
