@@ -205,6 +205,7 @@ thead th {
 }
 
 /* Long legal tables keep their labels alongside each value on narrow screens. */
+.section-link { font-size: .75em; margin-inline-start: .25em; }
 @media (max-width: 40em) {
   .legal-table, .legal-table tbody, .legal-table tr, .legal-table td { display: block; }
   .legal-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }

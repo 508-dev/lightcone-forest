@@ -10,6 +10,21 @@ bridge for newsletter forwarding (the same image) and Caddy for TLS.
 Migrations run on deploy, in the core entrypoint, as they do for self-hosting. The deploy script
 waits for `/readyz` before it reports success.
 
+## Notices to readers
+
+For beta ending, new sub-processors, ordinary termination or shutdown notices, use the mail
+provider to send the appropriate notice by email. To list account addresses, connect to the
+system database with an authorised read-only session and run:
+
+```sql
+SELECT DISTINCT email FROM login_identity ORDER BY email;
+```
+
+Handle this list as private account data. Send the notice through the configured mail provider,
+without exposing recipients to one another, and follow the provider's delivery results. During
+an ordinary shutdown notice period, keep the service running and export available for the full
+notice period, subject to the exception stated in the terms.
+
 ## What to prepare before the first deploy
 
 - **Env file outside the repository**, for example `/etc/lightcone-forest/env`, mode `0600`. Copy
@@ -295,6 +310,10 @@ and the robots meta tag apply to `/demo` too. The robots meta tag is emitted at 
 than baked into the cached page, so turning indexing on makes `/demo` indexable immediately, and a
 cold start's first response still matches the header until the indexing cache is warm; see the
 note in [self-hosting.md](self-hosting.md#crawlers-and-search-indexing).
+
+`LF_SOURCE_URL` sets the app footer's corresponding-source link. It must be an HTTPS URL
+without credentials; invalid values fall back to the running release's source link with a
+startup warning. Set it when running modified code.
 
 **What it refuses and what it skips.** Database triggers refuse personal sources, personal items,
 social accounts, mailboxes, forwarding addresses and device/feed tokens on the demo workspace,
