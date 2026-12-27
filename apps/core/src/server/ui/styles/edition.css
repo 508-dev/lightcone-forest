@@ -393,21 +393,23 @@ main > .tally { margin-block: var(--s-4) var(--s-7); }
 /* ── The public demo: banner, day links, foot and read-only feedback notes ───── */
 .demo-banner {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-  gap: var(--s-2) var(--s-5); margin-block: var(--s-3) var(--s-3); padding-block: var(--s-2);
+  gap: var(--s-1) var(--s-5); margin-block: var(--s-2) var(--s-3); padding-block: 0;
   border-block: 1px solid var(--hairline); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--ink-2);
 }
 .demo-banner > p { max-inline-size: 46rem; margin: 0; }
-.demo-banner .btn { flex: none; }
+.demo-banner .btn { flex: none; margin-block-start: 0; }
+@media (max-width: 40em) { .demo-banner__extra { display: none; } }
 .demo-foot {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   gap: var(--s-3) var(--s-5); margin-block-start: var(--s-7); padding-block: var(--s-5);
   border-block-start: 3px solid var(--rule); font-size: var(--fs-body);
 }
 .demo-foot > p { max-inline-size: 34rem; margin: 0; }
-.demo-foot .btn { flex: none; }
+.demo-foot .btn { flex: none; margin-block-start: 0; }
 .demo-days { margin-block: 0 var(--s-5); padding-block: var(--s-3); border-block: 1px solid var(--hairline); }
 .demo-days > .label { display: block; margin-block-end: var(--s-1); }
-.demo-days ul { display: flex; flex-wrap: wrap; gap: 0 var(--s-4); }
+.demo-days ul { display: flex; flex-wrap: wrap; gap: 0 var(--s-3); }
+@media (min-width: 40em) and (max-width: 55.99em) { .demo-days ul { gap: 0 var(--s-2); } }
 .demo-days a { display: inline-flex; align-items: center; min-block-size: var(--target-min); }
 .demo-days a[aria-current="page"] { color: var(--accent); font-weight: 650; text-decoration: none; }
 @media (max-width: 40em), (pointer: coarse) { .demo-days a { min-block-size: var(--target); } }

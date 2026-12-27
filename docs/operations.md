@@ -295,11 +295,13 @@ cookie. The demo follows the instance's **Search indexing** setting (`LF_SEARCH_
 overrides it), which has three values. **Off** (the default) serves the deny-all `robots.txt`,
 `X-Robots-Tag: noindex, nofollow` and the robots meta tag on `/demo` too. **Only the public demo
 edition** lets search engines index only the demo's clean HTML pages under `/demo` and nothing
-else: `/robots.txt` allows `/demo` and disallows the rest, the clean demo pages omit
-`X-Robots-Tag` and carry a `<link rel="canonical">` to their clean URL, and every other response
-(reader pages, sign-in, Settings, the API, feedback links) keeps `noindex, nofollow`. Demo URLs
-with a query string, such as `?why=`, stay `noindex`, and while the demo is off its 404 responses
-are not indexable either. **Everything** keeps the older allow-all behaviour: no `/robots.txt`
+else: `/robots.txt` allows `/demo$`, `/demo/` and `/static/` and disallows the rest, the clean demo
+pages omit `X-Robots-Tag` and carry a `<link rel="canonical">` to their clean URL, and every other
+response (reader pages, sign-in, Settings, the API, feedback links) keeps `noindex, nofollow`.
+Demo URLs with a query string, such as `?why=`, other demo-shaped paths such as `/demo-x`, and
+the demo's placeholder before any edition exists stay `noindex`, and while the demo is off its
+404 responses are not indexable either. An unrecognised or empty `LF_SEARCH_INDEXING` value fails
+closed to Off. **Everything** keeps the older allow-all behaviour: no `/robots.txt`
 (404) and no header or meta tag. Old saved boolean values still mean Off (`false`) and Everything
 (`true`). The robots meta tag is emitted at send time rather than baked into the cached page, so
 turning indexing on or off makes `/demo` indexable or not immediately, and a cold start's first

@@ -94,10 +94,10 @@ export function createApp(ctx: AppContext, uiFeedDeps: SocialDeps = {}, imapDeps
   app.get('/robots.txt', (c) => {
     const mode = cachedSearchIndexing();
     if (mode === 'all') return c.notFound();
-    // Allow is listed before Disallow for crawlers that use first-match; crawlers that use
-    // longest-match (RFC 9309, Google, Bing) prefer Allow: /demo over Disallow: / either way.
+    // Allow lines are listed before Disallow for crawlers that use first-match; crawlers that
+    // use longest-match (RFC 9309, Google, Bing) prefer the specific Allow rules either way.
     const body = mode === 'demo'
-      ? 'User-agent: *\nAllow: /demo\nDisallow: /\n'
+      ? 'User-agent: *\nAllow: /demo$\nAllow: /demo/\nAllow: /static/\nDisallow: /\n'
       : 'User-agent: *\nDisallow: /\n';
     return c.text(body, 200, { 'content-type': 'text/plain; charset=utf-8' });
   });

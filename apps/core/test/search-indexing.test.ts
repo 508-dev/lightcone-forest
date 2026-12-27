@@ -267,8 +267,8 @@ test('with search_indexing demo only, robots allows /demo first and only clean d
     assert.equal(robots.status, 200);
     assert.equal(robots.headers.get('x-robots-tag'), 'noindex, nofollow');
     const robotsText = await robots.text();
-    assert.equal(robotsText, 'User-agent: *\nAllow: /demo\nDisallow: /\n');
-    assert.ok(robotsText.indexOf('Allow: /demo') < robotsText.indexOf('Disallow: /'), 'Allow comes before the broad Disallow');
+    assert.equal(robotsText, 'User-agent: *\nAllow: /demo$\nAllow: /demo/\nAllow: /static/\nDisallow: /\n');
+    assert.ok(robotsText.indexOf('Allow: /demo$') < robotsText.indexOf('Disallow: /'), 'Allow comes before the broad Disallow');
 
     const base = 'http://127.0.0.1:47801';
     for (const [path, canonical] of [
@@ -284,7 +284,13 @@ test('with search_indexing demo only, robots allows /demo first and only clean d
       assert.ok(body.includes(`<link rel="canonical" href="${base}${canonical}">`), `${path} carries its clean canonical URL`);
     }
 
-    for (const path of ['/demo?why=' + demoLeadId, `/demo/${demoPeriod}?why=junk`, '/demo?utm_source=x']) {
+    for (const path of ['/demo', `/demo/${demoPeriod}`, `/demo/${demoPeriod}/left-out`]) {
+      const head = await f.anon.request(path, { method: 'HEAD' });
+      assert.equal(head.status, 200, `HEAD ${path}`);
+      assert.equal(head.headers.get('x-robots-tag'), null, `HEAD ${path} is indexable`);
+    }
+
+    for (const path of ['/demo?why=' + demoLeadId, `/demo/${demoPeriod}?why=junk`, '/demo?utm_source=x', '/demo?x=1']) {
       const variant = await f.anon.request(path);
       assert.equal(variant.status, 200, path);
       assert.equal(variant.headers.get('x-robots-tag'), 'noindex, nofollow', `${path} stays noindex`);
@@ -292,6 +298,35 @@ test('with search_indexing demo only, robots allows /demo first and only clean d
       assert.ok(body.includes(ROBOTS_META), `${path} carries the robots meta`);
       assert.ok(body.includes(`<link rel="canonical" href="${base}${path.split('?')[0]}">`), `${path} points at its clean URL`);
     }
+
+    // Path tricks and other demo-shaped paths never become indexable.
+    const dirtyPaths = [
+      '/demo/', '/demo-x', '/demox', '/DEMO', '/Demo',
+      '/demo/../today', '/demo/%2e%2e/today', '/demo%2F2026-12-18', '/demo//2026-12-18',
+      `/demo/${demoPeriod}/`, `/demo/${demoPeriod}/left-out/`,
+      `/%64emo`, '/demo%2F', '/demo/../', '/demo//',
+      '/demo/2026-12-19', '/demo/2026-13-40',
+    ];
+    for (const path of dirtyPaths) {
+      for (const method of ['GET', 'HEAD'] as const) {
+        const response = await f.anon.request(path, { method });
+        assert.equal(response.headers.get('x-robots-tag'), 'noindex, nofollow', `${method} ${path} stays noindex`);
+      }
+    }
+
+    // Revalidation keeps the same policy: clean demo pages stay indexable, variants stay noindex.
+    const cleanPage = await f.anon.request('/demo');
+    const cleanBody = await cleanPage.text();
+    const cleanEtag = cleanPage.headers.get('etag')!;
+    const clean304 = await f.anon.request('/demo', { headers: { 'if-none-match': cleanEtag } });
+    assert.equal(clean304.status, 304);
+    assert.equal(clean304.headers.get('x-robots-tag'), null);
+    assert.ok(cleanBody.includes('Demo lead'));
+    const whyPage = await f.anon.request(`/demo?why=${demoLeadId}`);
+    await whyPage.text();
+    const why304 = await f.anon.request(`/demo?why=${demoLeadId}`, { headers: { 'if-none-match': whyPage.headers.get('etag')! } });
+    assert.equal(why304.status, 304);
+    assert.equal(why304.headers.get('x-robots-tag'), 'noindex, nofollow');
 
     for (const [label, response, html] of [
       ['reader page', await f.browser.request('/today'), true],
@@ -315,6 +350,19 @@ test('with search_indexing demo only, robots allows /demo first and only clean d
       assert.equal(off.headers.get('x-robots-tag'), 'noindex, nofollow', `${path} is noindex while the demo is off`);
     }
     await saveDemoWorkspace(t.systemDb, demoWorkspaceId, null);
+
+    // While the demo is on but has no edition yet, the placeholder page is not indexable.
+    await sql`delete from edition where workspace_id = ${demoWorkspaceId}`.execute(t.systemDb);
+    resetDemoPageCache();
+    const placeholder = await f.anon.request('/demo');
+    assert.equal(placeholder.status, 200);
+    assert.equal(placeholder.headers.get('x-robots-tag'), 'noindex, nofollow');
+    const placeholderBody = await placeholder.text();
+    assert.ok(placeholderBody.includes(ROBOTS_META), 'the placeholder carries the robots meta tag');
+    assert.ok(placeholderBody.includes('first demo edition is being prepared'));
+    assert.ok(!placeholderBody.includes('rel="canonical"'), 'the placeholder has no canonical link');
+    await sql`delete from edition where workspace_id = ${demoWorkspaceId}`.execute(t.systemDb);
+    demoLeadId = (await storeDemoEdition(demoWorkspaceId, demoPeriod)).leadId;
     resetDemoPageCache();
   } finally {
     await saveDemoWorkspace(t.systemDb, demoWorkspaceId, null);
@@ -323,38 +371,100 @@ test('with search_indexing demo only, robots allows /demo first and only clean d
   }
 });
 
-test('a saved old-style boolean search_indexing row still means true is Everything and false is Off', async () => {
-  const f = await fixture('Search indexing legacy boolean');
+test('saved search_indexing values (old booleans, strings and unknown values) map and behave correctly', async () => {
+  const f = await fixture('Search indexing saved values');
+  const cases: Array<[string, unknown, 'off' | 'demo' | 'all']> = [
+    ['true boolean', true, 'all'],
+    ['false boolean', false, 'off'],
+    ['"true"', 'true', 'all'],
+    ['"false"', 'false', 'off'],
+    ['"on"', 'on', 'all'],
+    ['"off"', 'off', 'off'],
+    ['"demo"', 'demo', 'demo'],
+    ['"all"', 'all', 'all'],
+    ['"banana"', 'banana', 'off'],
+    ['number 1', 1, 'off'],
+    ['null', null, 'off'],
+    ['"DEMO"', 'DEMO', 'off'],
+    ['"demo "', 'demo ', 'off'],
+    ['empty object', {}, 'off'],
+    ['empty array', [], 'off'],
+  ];
   try {
-    await sql`insert into instance_setting(key, value) values ('feature.search_indexing', 'true'::jsonb)
-      on conflict (key) do update set value = 'true'::jsonb`.execute(t.systemDb);
-    assert.equal(await searchIndexingEnabled(t.systemDb, {}), 'all');
-    invalidateSearchIndexingCache();
-    await (await f.anon.request('/robots.txt')).text();
-    await new Promise(resolve => setTimeout(resolve, 20));
-    const allowed = await f.anon.request('/robots.txt');
-    assert.equal(allowed.status, 404);
-    const login = await f.anon.request('/login');
-    assert.equal(login.headers.get('x-robots-tag'), null);
-    assert.ok(!(await login.text()).includes(ROBOTS_META));
-
-    await sql`update instance_setting set value = 'false'::jsonb where key = 'feature.search_indexing'`.execute(t.systemDb);
-    assert.equal(await searchIndexingEnabled(t.systemDb, {}), 'off');
-    invalidateSearchIndexingCache();
-    await (await f.anon.request('/robots.txt')).text();
-    await new Promise(resolve => setTimeout(resolve, 20));
-    const denied = await f.anon.request('/robots.txt');
-    assert.equal(denied.status, 200);
-    assert.equal(denied.headers.get('x-robots-tag'), 'noindex, nofollow');
-    const deniedPage = await f.anon.request('/login');
-    assert.equal(deniedPage.headers.get('x-robots-tag'), 'noindex, nofollow');
-    assert.ok((await deniedPage.text()).includes(ROBOTS_META));
-
-    // LF_SEARCH_INDEXING=demo overrides the saved value.
-    assert.equal((await features(t.systemDb, { LF_SEARCH_INDEXING: 'demo' })).values.search_indexing, 'demo');
-    assert.equal((await features(t.systemDb, { LF_SEARCH_INDEXING: 'on' })).values.search_indexing, 'all');
+    for (const [label, value, expected] of cases) {
+      const json = JSON.stringify(value);
+      await sql`insert into instance_setting(key, value) values ('feature.search_indexing', ${json}::jsonb)
+        on conflict (key) do update set value = excluded.value`.execute(t.systemDb);
+      assert.equal(await searchIndexingEnabled(t.systemDb, {}), expected, `${label} in features()`);
+      assert.equal((await features(t.systemDb, {})).values.search_indexing, expected, `${label} in features()`);
+      invalidateSearchIndexingCache();
+      await (await f.anon.request('/robots.txt')).text();
+      await new Promise(resolve => setTimeout(resolve, 20));
+      const robots = await f.anon.request('/robots.txt');
+      const login = await f.anon.request('/login');
+      if (expected === 'all') {
+        assert.equal(robots.status, 404, `${label}: Everything serves no robots.txt`);
+        assert.equal(robots.headers.get('x-robots-tag'), null, `${label}: no deny header at Everything`);
+        assert.equal(login.headers.get('x-robots-tag'), null, `${label}: login has no deny header at Everything`);
+        assert.ok(!(await login.text()).includes(ROBOTS_META), `${label}: no robots meta at Everything`);
+      } else if (expected === 'demo') {
+        assert.equal(robots.status, 200, `${label}: demo rules are served`);
+        assert.equal(robots.headers.get('x-robots-tag'), 'noindex, nofollow');
+        assert.match(await robots.text(), /^Allow: \/demo\$$/m);
+        assert.equal(login.headers.get('x-robots-tag'), 'noindex, nofollow', `${label}: login stays noindex in demo mode`);
+        assert.ok((await login.text()).includes(ROBOTS_META));
+      } else {
+        assert.equal(robots.status, 200, `${label}: Off serves deny-all robots.txt`);
+        assert.equal(robots.headers.get('x-robots-tag'), 'noindex, nofollow', `${label}: robots.txt carries the deny header`);
+        assert.equal(await robots.text(), 'User-agent: *\nDisallow: /\n', `${label}: deny-all rules`);
+        assert.equal(login.headers.get('x-robots-tag'), 'noindex, nofollow', `${label}: login carries the deny header`);
+        assert.ok((await login.text()).includes(ROBOTS_META), `${label}: login carries the robots meta`);
+      }
+    }
   } finally {
     await sql`delete from instance_setting where key = 'feature.search_indexing'`.execute(t.systemDb);
+    invalidateSearchIndexingCache();
+  }
+});
+
+test('LF_SEARCH_INDEXING fails closed to off for empty and unrecognised values, even when the saved value is Everything', async () => {
+  const f = await fixture('Search indexing env garbage');
+  const previous = process.env.LF_SEARCH_INDEXING;
+  await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: 'all' }, f.userId);
+  try {
+    for (const garbage of ['', '   ', 'maybe', 'DEMO', 'Off', ' demo', 'demo ', 'ALL', 'everything', 'true?']) {
+      process.env.LF_SEARCH_INDEXING = garbage;
+      invalidateSearchIndexingCache();
+      assert.equal((await features(t.systemDb, { LF_SEARCH_INDEXING: garbage })).values.search_indexing, 'off', `features() ${JSON.stringify(garbage)}`);
+      const robots = await f.anon.request('/robots.txt');
+      assert.equal(robots.status, 200, `robots.txt ${JSON.stringify(garbage)}`);
+      assert.equal(robots.headers.get('x-robots-tag'), 'noindex, nofollow', `robots header ${JSON.stringify(garbage)}`);
+      assert.equal(await robots.text(), 'User-agent: *\nDisallow: /\n', `robots body ${JSON.stringify(garbage)}`);
+      const login = await f.anon.request('/login');
+      assert.equal(login.headers.get('x-robots-tag'), 'noindex, nofollow', `login header ${JSON.stringify(garbage)}`);
+      assert.ok((await login.text()).includes(ROBOTS_META), `login meta ${JSON.stringify(garbage)}`);
+    }
+
+    // Valid environment overrides still work: demo and on/all.
+    process.env.LF_SEARCH_INDEXING = 'demo';
+    invalidateSearchIndexingCache();
+    const demoRobots = await f.anon.request('/robots.txt');
+    assert.equal(demoRobots.status, 200);
+    assert.match(await demoRobots.text(), /^Allow: \/demo\$$/m);
+    process.env.LF_SEARCH_INDEXING = 'on';
+    invalidateSearchIndexingCache();
+    assert.equal((await f.anon.request('/robots.txt')).status, 404);
+
+    // Unset falls back to the saved value (Everything).
+    delete process.env.LF_SEARCH_INDEXING;
+    invalidateSearchIndexingCache();
+    await (await f.anon.request('/robots.txt')).text();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal((await f.anon.request('/robots.txt')).status, 404);
+    assert.equal((await f.anon.request('/login')).headers.get('x-robots-tag'), null);
+  } finally {
+    if (previous === undefined) delete process.env.LF_SEARCH_INDEXING; else process.env.LF_SEARCH_INDEXING = previous;
+    await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: 'off' }, f.userId);
     invalidateSearchIndexingCache();
   }
 });

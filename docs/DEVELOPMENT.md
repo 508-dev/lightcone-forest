@@ -1299,7 +1299,7 @@ same GitHub-hosted runner sandbox as the test job.
 | `LF_JOBS`              | unset (`off` starts the core without its job runner) |
 | `LF_PACKS`             | unset (`on` or `off`; overrides the Starter packs instance setting, default on) |
 | `LF_SHARED_PREFETCH`   | unset (feature `shared_prefetch`; `on` or `off`) |
-| `LF_SEARCH_INDEXING`   | unset (feature `search_indexing`; `off`, `demo` or `on`/`all`, default `off`; `on` means Everything) |
+| `LF_SEARCH_INDEXING`   | unset (feature `search_indexing`; `off`, `demo` or `on`/`all`, default `off`; `on` means Everything; unrecognised or empty fails closed to `off`) |
 | `LF_PREFETCH_MODEL_SHARE` | `50` (percent of model slots for the background job) |
 | `LF_PREFETCH_CHAT_RPM` / `LF_PREFETCH_EMBEDDING_RPM` | `60` each (background job requests per minute) |
 | `LF_PUBLIC_BASE_URL`   | `http://127.0.0.1:47801` |

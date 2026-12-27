@@ -37,8 +37,8 @@ function flagValue(raw: string): boolean | undefined {
 }
 
 function searchIndexingValue(raw: string): SearchIndexing | undefined {
-  if (raw === 'demo' || raw === 'demo-only' || raw === 'public-demo') return 'demo';
-  if (raw === 'all' || raw === 'everything') return 'all';
+  if (raw === 'demo') return 'demo';
+  if (raw === 'all') return 'all';
   const flag = flagValue(raw);
   return flag === true ? 'all' : flag === false ? 'off' : undefined;
 }
@@ -51,7 +51,8 @@ let searchIndexingGeneration = 0;
 function envSearchIndexing(env: NodeJS.ProcessEnv): SearchIndexing | undefined {
   const raw = env[FEATURE_ENV.search_indexing];
   if (raw === undefined) return undefined;
-  return searchIndexingValue(raw);
+  // A set but unrecognised value (including an empty string) fails closed to off.
+  return searchIndexingValue(raw) ?? 'off';
 }
 
 /** Cached answer for the request path, without reading the database. Environment wins; otherwise off. */

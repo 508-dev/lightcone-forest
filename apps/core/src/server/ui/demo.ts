@@ -43,6 +43,8 @@ interface DemoEditionMeta {
   signup_mode?: unknown;
   /** The last seven editions' days for this demo workspace, newest first. */
   days: string[];
+  /** The latest demo edition before this one, from the stored editions. */
+  prev_day?: string | null;
 }
 
 interface DemoEditionContent {
@@ -210,7 +212,8 @@ async function loadDemoEditionMeta(db: Kysely<Database>, day?: string): Promise<
       coalesce((select ws.value #>> '{}' from workspace_setting ws
         where ws.workspace_id = e.workspace_id and ws.key = 'edition.timezone'), 'UTC') as timezone,
       (select setting.value from instance_setting setting where setting.key = 'feature.signup') as signup_mode,
-      array(select distinct period from edition where workspace_id = w.id order by period desc limit 7) as days
+      array(select distinct period from edition where workspace_id = w.id order by period desc limit 7) as days,
+      (select max(period) from edition where workspace_id = w.id and period < e.period) as prev_day
     from instance_setting s
     join workspace w on w.id::text = s.value #>> '{}' and w.is_demo
     join edition e on e.workspace_id = w.id
@@ -238,7 +241,7 @@ function demoSignupTargetFor(meta: DemoEditionMeta): string {
 
 function demoBanner(signupTarget: string): Html {
   return html`<aside class="demo-banner" aria-label="Demo edition">
-    <p><strong>Public demo</strong> — a daily edition built from public sources. No account, no tracking.</p>
+    <p><strong>Public demo</strong> — built from public sources<span class="demo-banner__extra">. No account, no tracking</span>.</p>
     <a class="btn" href="${signupTarget}">Make your own edition</a>
   </aside>`;
 }
@@ -327,7 +330,7 @@ const indexGroups = (stories: WhyStory[]): Array<[string, WhyStory[]]> => {
 };
 
 async function renderDemoEdition(row: DemoEditionRow, opts: {
-  publicBaseUrl: string; signupTarget: string; days?: string[]; canonicalPath: string;
+  publicBaseUrl: string; signupTarget: string; days?: string[]; prevDay?: string | null; canonicalPath: string;
 }): Promise<string> {
   const stories = editionStories(row.trace) as unknown as WhyStory[];
   const why = whyContextOf(row.trace);
@@ -338,8 +341,7 @@ async function renderDemoEdition(row: DemoEditionRow, opts: {
   const explained = explainDemoEditionHtml(content.html, row.period);
   const name = editionName(row.kind, row.period, row.title);
   const days = opts.days ?? [];
-  const at = days.indexOf(row.period);
-  const prev = at >= 0 ? days[at + 1] : undefined;
+  const prev = opts.prevDay ?? undefined;
   const masthead = html`<div class="masthead"><div class="nameplate"><a class="nameplate__title" href="/demo">${raw(LOGO)}<span>Lightcone Forest</span></a></div>
     <div class="dateline"><p class="dateline__prev">${prev
       ? html`<a href="/demo/${prev}"><span aria-hidden="true">←</span>&nbsp;${shortDayInWords(prev)}</a>`
@@ -431,17 +433,19 @@ export function demoRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     if (!meta) {
       if (!await enabledDemoWorkspace(db)) return notFound(c);
       const signupTarget = await demoSignupTarget(db);
-      const canonical = canonicalFor(ctx.config.publicBaseUrl, '/demo');
-      return c.html(page('Demo edition', html`${demoBanner(signupTarget)}<div class="notice"><p>The first demo edition is being prepared.</p></div>`, undefined, false, 'wide', undefined, '/demo', canonical));
+      const response = c.html(withSearchIndexing(false, () => page('Demo edition', html`${demoBanner(signupTarget)}<div class="notice"><p>The first demo edition is being prepared.</p></div>`, undefined, false, 'wide', undefined, '/demo')));
+      response.headers.set('X-Robots-Tag', 'noindex, nofollow');
+      return response;
     }
     const signupTarget = demoSignupTargetFor(meta);
     const days = Array.isArray(meta.days) ? meta.days : [];
+    const prevDay = typeof meta.prev_day === 'string' ? meta.prev_day : '';
     const baseUrl = ctx.config.publicBaseUrl;
-    const key = cacheKey(['demo', baseUrl, meta.workspace_id, meta.id, meta.updated_at.toISOString(), signupTarget, days.join(',')]);
+    const key = cacheKey(['demo', baseUrl, meta.workspace_id, meta.id, meta.updated_at.toISOString(), signupTarget, days.join(','), prevDay]);
     const entry = await cached(key, async () => {
       const content = await loadDemoEditionContent(db, meta.id);
       if (!content) throw new Error('Demo edition disappeared while rendering.');
-      return renderDemoEdition({ ...meta, ...content }, { publicBaseUrl: baseUrl, signupTarget, days, canonicalPath: '/demo' });
+      return renderDemoEdition({ ...meta, ...content }, { publicBaseUrl: baseUrl, signupTarget, days, prevDay, canonicalPath: '/demo' });
     }, meta.updated_at);
     return sendCached(c, entry, { whyParam: c.req.query('why'), indexable: searchIndexingAllowed() });
   });
@@ -453,8 +457,9 @@ export function demoRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     if (!meta) return notFound(c);
     const signupTarget = demoSignupTargetFor(meta);
     const days = Array.isArray(meta.days) ? meta.days : [];
+    const prevDay = typeof meta.prev_day === 'string' ? meta.prev_day : '';
     const baseUrl = ctx.config.publicBaseUrl;
-    const key = cacheKey(['demo-left-out', baseUrl, meta.workspace_id, meta.id, meta.updated_at.toISOString(), signupTarget, days.join(',')]);
+    const key = cacheKey(['demo-left-out', baseUrl, meta.workspace_id, meta.id, meta.updated_at.toISOString(), signupTarget, days.join(','), prevDay]);
     const entry = await cached(key, async () => {
       const content = await loadDemoEditionContent(db, meta.id);
       if (!content) throw new Error('Demo edition disappeared while rendering.');
@@ -470,12 +475,13 @@ export function demoRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     if (!meta) return notFound(c);
     const signupTarget = demoSignupTargetFor(meta);
     const days = Array.isArray(meta.days) ? meta.days : [];
+    const prevDay = typeof meta.prev_day === 'string' ? meta.prev_day : '';
     const baseUrl = ctx.config.publicBaseUrl;
-    const key = cacheKey(['demo-day', baseUrl, meta.workspace_id, meta.id, meta.updated_at.toISOString(), signupTarget, days.join(',')]);
+    const key = cacheKey(['demo-day', baseUrl, meta.workspace_id, meta.id, meta.updated_at.toISOString(), signupTarget, days.join(','), prevDay]);
     const entry = await cached(key, async () => {
       const content = await loadDemoEditionContent(db, meta.id);
       if (!content) throw new Error('Demo edition disappeared while rendering.');
-      return renderDemoEdition({ ...meta, ...content }, { publicBaseUrl: baseUrl, signupTarget, days, canonicalPath: `/demo/${meta.period}` });
+      return renderDemoEdition({ ...meta, ...content }, { publicBaseUrl: baseUrl, signupTarget, days, prevDay, canonicalPath: `/demo/${meta.period}` });
     }, meta.updated_at);
     return sendCached(c, entry, { whyParam: c.req.query('why'), indexable: searchIndexingAllowed() });
   });
