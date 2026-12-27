@@ -14,7 +14,7 @@ import { one, parseArgs } from '../src/args.ts';
 import { isNavigationAbortError } from '../src/screenshots/network.ts';
 
 const SITE = resolve(import.meta.dirname, '../../../site');
-const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.woff2': 'font/woff2', '.png': 'image/png', '.svg': 'image/svg+xml' };
+const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.woff2': 'font/woff2', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml' };
 const WIDTHS = [360, 1280];
 
 const { flags: args } = parseArgs(process.argv.slice(2));

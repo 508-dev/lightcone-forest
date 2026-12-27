@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Your Data: Lightcone Forest</title>
-<meta name="description" content="Where your reading goes when you run Lightcone Forest, and what never leaves your machine.">
+<meta name="description" content="Where your reading goes when you run Lightcone Forest yourself or use the hosted beta, and what never leaves your machine.">
+<link rel="canonical" href="https://lightconeforest.com/your-data.html">
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -13,7 +14,7 @@
 
 <header>
   <a class="wordmark" href="./">Lightcone Forest</a>
-  <p class="tagline">A self-hosted information filter for the age of LLM slop</p>
+  <p class="tagline">An information filter for the age of LLM slop</p>
 </header>
 
 <nav class="top" aria-label="Site">
@@ -28,9 +29,15 @@
 <main>
   <h1>Your Data</h1>
   <p>
-    What you read says a lot about you. Lightcone Forest runs on your own computer or server,
-    and keeps what you read, what you voted on, and what you're interested in, all in your own
-    database. Here's everything that leaves it.
+    What you read says a lot about you. When you run Lightcone Forest yourself, it keeps what
+    you read, what you voted on, and what you're interested in, all in your own database. Here's
+    everything that leaves it.
+  </p>
+  <p>
+    The hosted beta at app.lightconeforest.com runs the same code, so your account and reading
+    live on our server instead of your machine. The operator can see account records, usage
+    counts and run status, but not your editions, items, votes, interests, mutes, newsletters,
+    captures or social handles.
   </p>
 
   <h2>What Leaves Your Machine</h2>
@@ -57,11 +64,17 @@
       <td>Read-only requests with the credentials you gave it</td>
       <td>Only if you connect them</td>
     </tr>
+    <tr>
+      <td>The hosted service (beta)</td>
+      <td>Your account, sources, items and editions</td>
+      <td>Only if you use app.lightconeforest.com instead of running it yourself</td>
+    </tr>
   </table>
   </div>
   <div class="note">
-    <p><strong>Nothing is sent to us.</strong> There are no analytics, no telemetry and no
-    accounts with us. Once it's installed, nothing it does reports back to anyone.</p>
+    <p><strong>If you run it yourself, nothing is sent to us.</strong> There are no analytics
+    and no telemetry. On the hosted beta, your account and reading live on the service, and
+    nothing is used for advertising or tracking.</p>
   </div>
 
   <h2 id="choosing-a-model">Choosing a Model</h2>
@@ -83,7 +96,8 @@
   <h2>Secrets</h2>
   <p>
     Mailbox passwords, social tokens and model API keys are stored encrypted, under a key that
-    only lives in your configuration file. Once saved, a secret is never shown again.
+    lives in the environment, never in the database or the repository. Once saved, a secret is
+    never shown again. On the hosted beta the operator holds that key on the server.
   </p>
 
   <h2>Sharing an Instance</h2>
@@ -99,21 +113,29 @@
     Your taste is portable. The <em>filter file</em> exports your interests, mutes and edition
     settings as one JSON file that you can import into any other install. Your sources export as
     OPML, which every feed reader understands. Titles from private sources, like your
-    newsletters, are left out of the export unless you tick a box.
+    newsletters, are left out of the export unless you tick a box. You can also export your
+    whole workspace as an archive, with your editions, votes, interests and settings.
   </p>
 
   <h2>If Something Is Wrong</h2>
   <p>
     Please report security problems privately, as described in the
     <a href="https://github.com/508-dev/lightcone-forest/blob/main/SECURITY.md">security policy</a>.
-    It also covers the threat model in more detail.
+    It also covers the threat model in more detail. For anything else, write to
+    <a href="mailto:hello@508.dev">hello@508.dev</a>.
   </p>
+
+  <div class="cta cta--end">
+    <a class="btn btn--primary btn--big" href="https://app.lightconeforest.com/demo">See a sample edition</a>
+    <p class="cta__alt"><a href="get-it.html">Run it yourself</a>, or join the hosted beta by invitation: write to <a href="mailto:hello@508.dev">hello@508.dev</a>.</p>
+  </div>
 </main>
 
 <footer>
   <span><a href="https://github.com/508-dev/lightcone-forest">Source code</a> |
     <a href="https://github.com/508-dev/lightcone-forest/blob/main/CHANGELOG.md">Changelog</a> |
-    <a href="https://github.com/508-dev/lightcone-forest/blob/main/SECURITY.md">Security</a></span>
+    <a href="https://github.com/508-dev/lightcone-forest/blob/main/SECURITY.md">Security</a> |
+    <a href="mailto:hello@508.dev">hello@508.dev</a></span>
   <span>Made by <a href="https://508.dev">508.dev</a>. AGPL-3.0.</span>
 </footer>
 
