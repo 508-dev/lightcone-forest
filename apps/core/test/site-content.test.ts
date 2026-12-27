@@ -13,6 +13,7 @@ const BASE = 'https://lightconeforest.com';
 
 function pageUrl(page: string): string {
   if (page === 'index.html') return `${BASE}/`;
+  if (/^(terms|privacy)\/index\.html$/.test(page)) return `${BASE}/${page.split('/')[0]}.html`;
   if (page === 'fetch.html' || page === 'terms/history.html' || page === 'privacy/history.html') return `${BASE}/${page.slice(0, -5)}`;
   return `${BASE}/${page}`;
 }
@@ -66,7 +67,8 @@ test('every site page has the right canonical link and the sitemap lists exactly
   const sitemap = readFileSync(new URL('sitemap.xml', site), 'utf8');
   assert.match(sitemap, /<urlset xmlns="http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9">/);
   const locs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => match[1]!);
-  assert.deepEqual([...locs].sort(), pages.map(pageUrl).sort(), 'sitemap lists every site page exactly once');
+  const indexed = pages.filter(page => !docFor(page).querySelector('meta[name="robots"][content="noindex"]'));
+  assert.deepEqual([...locs].sort(), indexed.map(pageUrl).sort(), 'sitemap lists indexable site pages exactly once');
   for (const loc of locs) {
     assert.ok(loc.startsWith(`${BASE}/`), `${loc} is an absolute https URL on the apex domain`);
     assert.equal(new URL(loc).protocol, 'https:');
@@ -165,16 +167,20 @@ test('every page footer links the legal documents', () => {
 
 test('current legal text matches its dated version and history links to it', () => {
   for (const doc of ['terms', 'privacy']) {
+    const dated = pages.filter(page => new RegExp(`^${doc}/\\d{4}-\\d{2}-\\d{2}\\.html$`).test(page)).sort().at(-1);
+    assert.ok(dated, `${doc}: dated version exists`);
     const current = docFor(`${doc}.html`).querySelector('main')!.textContent;
-    const archived = docFor(`${doc}/2026-12-28.html`).querySelector('main')!.textContent;
+    const archived = docFor(dated).querySelector('main')!.textContent;
     assert.equal(current, archived, `${doc}: dated text matches current version`);
-    assert.ok(docFor(`${doc}/history.html`).querySelector(`a[href="/${doc}/2026-12-28.html"]`));
+    assert.ok(docFor(`${doc}/history.html`).querySelector(`a[href="/${dated}"]`));
+    assert.ok(docFor(dated).querySelector('meta[name="robots"][content="noindex"]'));
   }
   for (const page of pages.filter(page => /^(terms|privacy|subprocessors|fetch)/.test(page))) {
     const doc = docFor(page);
-    assert.match(doc.querySelector('main')!.textContent!, /2026-12-28/);
+    if (!page.endsWith('/index.html')) assert.match(doc.querySelector('main')!.textContent!, /\d{4}-\d{2}-\d{2}/);
     assert.doesNotMatch(doc.querySelector('main')!.textContent!, /\[(?:CHECK:|[A-Z][A-Z _]+\])/);
-    for (const heading of doc.querySelectorAll('main h2, main h3')) assert.ok(heading.id, `${page}: section heading has an anchor`);
+    assert.doesNotMatch(doc.querySelector('main')!.textContent!, /not yet (?:verified|confirmed|established)|has not been (?:verified|confirmed|established)|must be disabled|requirements, not/i, page);
+    for (const heading of doc.querySelectorAll('main h2, main h3')) assert.ok(heading.id && heading.querySelector(`a[href="#${heading.id}"][aria-label]`), `${page}: section heading has a link`);
   }
 });
 

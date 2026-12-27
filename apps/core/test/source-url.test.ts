@@ -18,3 +18,8 @@ test('invalid source override falls back and warns once', () => {
   assert.equal(resolveSourceUrl(undefined, message => warnings.push(message)), DEFAULT_SOURCE_URL);
   assert.equal(warnings.length, 1);
 });
+
+test('source override rejects credentials and normalizes a valid URL', () => {
+  assert.equal(resolveSourceUrl('https://user:pass@example.test/source', () => {}), DEFAULT_SOURCE_URL);
+  assert.equal(resolveSourceUrl('https://EXAMPLE.test:443/a/../source'), 'https://example.test/source');
+});
