@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>How It Works: Lightcone Forest</title>
 <meta name="description" content="How Lightcone Forest turns your feeds, newsletters and social timelines into one finite, explained edition a day.">
+<link rel="canonical" href="https://lightconeforest.com/how-it-works.html">
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -13,7 +14,7 @@
 
 <header>
   <a class="wordmark" href="./">Lightcone Forest</a>
-  <p class="tagline">A self-hosted information filter for the age of LLM slop</p>
+  <p class="tagline">An information filter for the age of LLM slop</p>
 </header>
 
 <nav class="top" aria-label="Site">
@@ -41,7 +42,7 @@
     <thead><tr><th>Source</th><th>How it arrives</th></tr></thead>
     <tr><td>Feeds</td><td>RSS, Atom and JSON Feed, added one by one or imported from your feed reader's OPML. Folders become sections of the edition.</td></tr>
     <tr><td>Hacker News</td><td>The day's front page, with each discussion summarized.</td></tr>
-    <tr><td>Newsletters</td><td>Read from one mailbox folder over IMAP, TLS only.</td></tr>
+    <tr><td>Newsletters</td><td>Read from one mailbox folder over IMAP (TLS only), or forwarded to a private address on your instance.</td></tr>
     <tr><td>Bluesky and Mastodon</td><td>As signals, not posts. See below.</td></tr>
     <tr><td>Reddit</td><td>A Firefox add-on sends the posts and comments you actually saw, without usernames.</td></tr>
     <tr><td>Your own scripts</td><td>A small HTTP API takes anything else you want to send it.</td></tr>
@@ -103,9 +104,9 @@
 
   <h2>Reading It</h2>
   <p>
-    Read the edition in Lightcone Forest's own web pages, or subscribe to it in any feed reader
-    as Atom or JSON Feed. Editions are plain HTML with ordinary links, and they don't need
-    JavaScript.
+    Read the edition in Lightcone Forest's own web pages, by email if you turn that on, or
+    subscribe to it in any feed reader as Atom or JSON Feed. Editions are plain HTML with
+    ordinary links, and they don't need JavaScript.
   </p>
 
   <h2>What It Doesn't Do</h2>
@@ -119,12 +120,18 @@
     For the full design, see the
     <a href="https://github.com/508-dev/lightcone-forest/blob/main/ARCHITECTURE.md">architecture notes</a>.
   </p>
+
+  <div class="cta cta--end">
+    <a class="btn btn--primary btn--big" href="https://app.lightconeforest.com/demo">See a sample edition</a>
+    <p class="cta__alt"><a href="get-it.html">Run it yourself</a>, or join the hosted beta by invitation: write to <a href="mailto:hello@508.dev">hello@508.dev</a>.</p>
+  </div>
 </main>
 
 <footer>
   <span><a href="https://github.com/508-dev/lightcone-forest">Source code</a> |
     <a href="https://github.com/508-dev/lightcone-forest/blob/main/CHANGELOG.md">Changelog</a> |
-    <a href="https://github.com/508-dev/lightcone-forest/blob/main/SECURITY.md">Security</a></span>
+    <a href="https://github.com/508-dev/lightcone-forest/blob/main/SECURITY.md">Security</a> |
+    <a href="mailto:hello@508.dev">hello@508.dev</a></span>
   <span>Made by <a href="https://508.dev">508.dev</a>. AGPL-3.0.</span>
 </footer>
 

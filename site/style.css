@@ -213,6 +213,57 @@ thead th {
   border-radius: var(--radius);
 }
 
+/* --- Buttons and call to action --- */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-2);
+  min-block-size: var(--target);
+  max-inline-size: 100%;
+  padding: var(--s-2) var(--s-5);
+  font: inherit;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--ink);
+  background: transparent;
+  border: 2px solid var(--control-border);
+  border-radius: var(--radius);
+  text-decoration: none;
+  cursor: pointer;
+}
+.btn:hover { background: var(--paper-2); border-color: var(--ink); text-decoration: none; }
+.btn--primary { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
+.btn--primary:hover {
+  color: var(--on-accent);
+  background: color-mix(in srgb, var(--accent) 86%, var(--ink));
+  border-color: color-mix(in srgb, var(--accent) 86%, var(--ink));
+}
+.btn--big { min-block-size: 3.25rem; padding-inline: var(--s-6); font-size: 1.1875rem; }
+
+.cta {
+  margin-block-start: var(--s-6);
+  padding: var(--s-5);
+  background: var(--accent-wash);
+  border: 1px solid var(--accent);
+  border-inline-start-width: 4px;
+  border-radius: var(--radius);
+}
+.cta--end { margin-block-start: var(--s-7); }
+.cta .cta__alt {
+  margin-block-start: var(--s-3);
+  max-inline-size: 38rem;
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+}
+
+/* The phone shot is tall, so it sits at a phone-like width on wide screens. */
+figure.phone { max-inline-size: 24rem; margin-inline: auto; }
+figure.phone img { margin-inline: auto; }
+
 /* --- Footer --- */
 
 footer {

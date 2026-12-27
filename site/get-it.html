@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Get It: Lightcone Forest</title>
-<meta name="description" content="What you need to run Lightcone Forest, what it costs, and how to start it.">
+<meta name="description" content="What you need to run Lightcone Forest yourself, what it costs, and how to start it.">
+<link rel="canonical" href="https://lightconeforest.com/get-it.html">
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -13,7 +14,7 @@
 
 <header>
   <a class="wordmark" href="./">Lightcone Forest</a>
-  <p class="tagline">A self-hosted information filter for the age of LLM slop</p>
+  <p class="tagline">An information filter for the age of LLM slop</p>
 </header>
 
 <nav class="top" aria-label="Site">
@@ -29,7 +30,10 @@
   <h1>Get It</h1>
   <p>
     Lightcone Forest is free and open source. You run it yourself, on a computer that's on when
-    you want your edition made: a home server, a small rented server, or your laptop.
+    you want your edition made: a home server, a small rented server, or your laptop. If you'd
+    rather not run it yourself, the hosted beta at app.lightconeforest.com is by invitation:
+    write to <a href="mailto:hello@508.dev">hello@508.dev</a>, or
+    <a href="https://app.lightconeforest.com/demo">see a sample edition</a> first.
   </p>
 
   <h2>What You Need</h2>
@@ -42,8 +46,9 @@
 
   <h2>What It Costs</h2>
   <p>
-    The software costs nothing. The only running cost is your model. With a local model, that's
-    your own electricity. With a hosted one, you pay the provider for what you use.
+    When you run it yourself, the software costs nothing. The only running cost is your model.
+    With a local model, that's your own electricity. With a hosted model provider, you pay them
+    for what you use.
   </p>
   <p>
     For a sense of scale: a day with 150 stories, 40 of them with discussions, and no social
@@ -60,10 +65,11 @@ cp .env.example .env      # fill in the required passwords and secrets
 docker compose up -d --build
 docker compose logs core  # open the one-time setup link printed here</code></pre>
   <p>
-    The setup link creates your account. Then the Today page walks you through connecting a
-    model, adding your sources and making your first edition. By default it only listens on your
-    own machine. To read it from your phone, put it behind a private network like Tailscale or
-    WireGuard, or a reverse proxy with TLS. The self-hosting guide covers both.
+    The setup link creates your workspace and the first account, the instance admin. Then the
+    Today page walks you through connecting a model, adding your sources and making your first
+    edition. By default it only listens on your own machine. To read it from your phone, put it
+    behind a private network like Tailscale or WireGuard, or a reverse proxy with TLS. The
+    self-hosting guide covers both.
   </p>
 
   <h2>The Guides</h2>
@@ -78,15 +84,22 @@ docker compose logs core  # open the one-time setup link printed here</code></pr
   <p>
     Lightcone Forest is a small project with no support staff. If something is broken, please
     <a href="https://github.com/508-dev/lightcone-forest/issues">open an issue</a> with what you
-    did and what happened. If you'd like to help, start with the
+    did and what happened. For general questions, or to ask about the hosted beta, write to
+    <a href="mailto:hello@508.dev">hello@508.dev</a>. If you'd like to help, start with the
     <a href="https://github.com/508-dev/lightcone-forest/blob/main/CONTRIBUTING.md">contributing guide</a>.
   </p>
+
+  <div class="cta cta--end">
+    <a class="btn btn--primary btn--big" href="https://app.lightconeforest.com/demo">See a sample edition</a>
+    <p class="cta__alt">Hosted beta by invitation: write to <a href="mailto:hello@508.dev">hello@508.dev</a>.</p>
+  </div>
 </main>
 
 <footer>
   <span><a href="https://github.com/508-dev/lightcone-forest">Source code</a> |
     <a href="https://github.com/508-dev/lightcone-forest/blob/main/CHANGELOG.md">Changelog</a> |
-    <a href="https://github.com/508-dev/lightcone-forest/blob/main/SECURITY.md">Security</a></span>
+    <a href="https://github.com/508-dev/lightcone-forest/blob/main/SECURITY.md">Security</a> |
+    <a href="mailto:hello@508.dev">hello@508.dev</a></span>
   <span>Made by <a href="https://508.dev">508.dev</a>. AGPL-3.0.</span>
 </footer>
 
