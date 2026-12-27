@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sub-processors — Lightcone Forest hosted service | Lightcone Forest</title>
+<link rel="canonical" href="https://lightconeforest.com/subprocessors.html">
+<link rel="stylesheet" href="/tokens.css">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body><div class="page">
+<header><a class="wordmark" href="/">Lightcone Forest</a><p class="tagline">An information filter for the age of LLM slop</p></header>
+<nav class="top" aria-label="Site"><ul>
+<li><a href="/">Home</a></li><li><a href="/how-it-works.html">How It Works</a></li><li><a href="/your-data.html">Your Data</a></li><li><a href="/get-it.html">Get It</a></li>
+</ul></nav>
+<main><h1>Sub-processors — Lightcone Forest hosted service</h1>
+<p><strong>Version: 2026-12-28 · 28 December 2026</strong></p>
+<p>This is the list of providers used by the hosted service. 508.dev LLC is the controller. Each provider processes data under its data processing agreement. We do not sell data or share it for advertising.</p>
+<p>We will update this list and give readers 30 days’ notice by email and in the app before adding a provider. Contact <a href="mailto:hello@508.dev">hello@508.dev</a> with questions or objections.</p>
+<h2 id="application-hosting">Application hosting: Hetzner Online GmbH</h2>
+<p>Hetzner hosts the application, database, proxy, inbound mail bridge and local backup files in Helsinki, Finland. It can access the service’s account data, sources, content, newsletters, captures, choices, editions, usage, billing identifiers, mail delivery records, sanitised error records and encrypted backups. Hetzner processes data under its data processing agreement.</p>
+<h2 id="outbound-mail-lettermint">Outbound mail: Lettermint</h2>
+<p>Lettermint sends verification, reset, waitlist, service notices and opted-in edition emails. It sees recipient addresses, message contents, subjects, headers and timestamps. Its stated processing location is the Netherlands. It processes data under its data processing agreement. Open and click tracking must be disabled; the provider settings have not yet been verified.</p>
+<h2 id="models-ovhcloud-ai-endpoints">Models: OVHcloud AI Endpoints</h2>
+<p>OVHcloud provides summaries and embeddings. It receives article and newsletter text, Hacker News comments, social posts, titles, summaries, interest, theme and mute text and prompts as needed. The app does not send account email addresses, passwords, session or API tokens, card data or billing identifiers in model requests. Processing is in France; the exact region has not been confirmed. OVHcloud processes data under its data processing agreement. Zero content retention and no training are requirements, not yet confirmed contract terms.</p>
+<h2 id="backups-backblaze-b2">Backups: Backblaze B2</h2>
+<p>Backblaze stores encrypted database backups and encrypted deletion-ledger copies in its <code>us-west-004</code> region in the United States. The database backups contain service data; the ledger contains a time and account id. Files are encrypted on our server before upload; Backblaze receives ciphertext, not the decryption key. It processes data under its data processing agreement. We keep 14 daily and 4 weekly backups, at most 28 days while the backup and off-site prune jobs succeed, and ledger copies for 35 days. If a job fails, older backups remain until it is fixed.</p>
+<h2 id="payments-stripe-test-mode-only">Payments: Stripe — test mode only</h2>
+<p>Stripe is in test mode during the free beta; no live payments are taken. For future payments, the app sends an account email, workspace identifier, price identifier, return URLs and subscription identifier as needed. Stripe collects card details and any required billing or tax information on its own pages; card data does not reach our servers. The processing location and Stripe’s roles for live payment, tax and fraud have not yet been established. Stripe processes data under its data processing agreement.</p>
+<h2 id="dns-gandi">DNS: Gandi</h2>
+<p>Gandi provides DNS for the service’s domain. DNS queries can reveal the requested domain and the address of the querying resolver; Gandi does not receive account contents through DNS. Gandi processes data under its data processing agreement.</p>
+<h2 id="certificates-let-s-encrypt">Certificates: Let&#x27;s Encrypt</h2>
+<p>Let&#x27;s Encrypt issues TLS certificates for service hostnames. It sees the domain names and network addresses involved in certificate issuance or validation, not account content. It processes data under its data processing agreement.</p>
+<h2 id="public-site-github-pages">Public site: GitHub Pages</h2>
+<p>GitHub Pages hosts the public information site. It receives visitors’ network requests, including IP addresses and requested pages; it does not receive hosted-app account or reader content through the public site. GitHub processes data under its data processing agreement.</p>
+<h2 id="inbound-mail">Inbound mail</h2>
+<p>Newsletter forwarding is received by our own mail server on Hetzner. No separate inbound mail provider is used. The server is operated by 508.dev LLC and covered by the hosting entry above.</p>
+<h2 id="self-hosting">Self-hosting</h2>
+<p>A self-hosted install runs on the infrastructure chosen by its operator. The public source code and container image contain no reader data. The public information site has no analytics or third-party scripts.</p>
+<p>Last updated: 28 December 2026.</p>
+</main>
+<footer>
+  <span><a href="/terms.html">Terms</a> | <a href="/privacy.html">Privacy</a> | <a href="/subprocessors.html">Sub-processors</a></span>
+  <span><a href="https://github.com/508-dev/lightcone-forest">Source code</a> | <a href="mailto:hello@508.dev">hello@508.dev</a></span>
+</footer>
+</div></body></html>

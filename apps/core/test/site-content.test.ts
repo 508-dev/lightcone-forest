@@ -2,17 +2,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { extname, resolve } from 'node:path';
+import { dirname, extname, resolve } from 'node:path';
 import { JSDOM } from 'jsdom';
 import { SITE_TYPES } from '../src/screenshots/site-types.ts';
 
 const site = new URL('../../../site/', import.meta.url);
 const siteDir = site.pathname;
-const pages = readdirSync(site).filter((name) => name.endsWith('.html')).sort();
+const pages = readdirSync(site, { recursive: true }).map(String).filter((name) => name.endsWith('.html')).sort();
 const BASE = 'https://lightconeforest.com';
 
 function pageUrl(page: string): string {
-  return page === 'index.html' ? `${BASE}/` : `${BASE}/${page}`;
+  if (page === 'index.html') return `${BASE}/`;
+  if (page === 'fetch.html' || page === 'terms/history.html' || page === 'privacy/history.html') return `${BASE}/${page.slice(0, -5)}`;
+  return `${BASE}/${page}`;
 }
 
 function readWebpSize(buf: Buffer): { width: number; height: number } | null {
@@ -111,7 +113,10 @@ test('internal links, image sources and fragments resolve', () => {
     }
     for (const { where, url } of urls) {
       if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(url)) {
-        if (url.startsWith(`${BASE}/`) || url === BASE) continue;
+        if (url.startsWith(`${BASE}/`) || url === BASE) {
+          urls.push({ where, url: url.slice(BASE.length) || '/' });
+          continue;
+        }
         if (/^(?:https?|mailto|tel):/i.test(url)) continue;
         assert.fail(`${where} uses an unsupported scheme`);
       }
@@ -119,8 +124,9 @@ test('internal links, image sources and fragments resolve', () => {
       const cleanPath = (pathPart ?? '').split('?')[0]!;
       let targetPage = page;
       if (cleanPath !== '' && cleanPath !== './' && cleanPath !== '.') {
-        const file = resolve(siteDir, cleanPath.replace(/^\/+/, ''));
+        let file = cleanPath === '/' ? resolve(siteDir, 'index.html') : cleanPath.startsWith('/') ? resolve(siteDir, cleanPath.slice(1)) : resolve(siteDir, dirname(page), cleanPath);
         assert.ok(file.startsWith(siteDir), `${where} stays inside site/`);
+        if (!existsSync(file) && !extname(file)) file += '.html';
         assert.ok(existsSync(file), `${where} resolves to a file`);
         if (statSync(file).isDirectory()) {
           const index = resolve(file, 'index.html');
@@ -141,10 +147,34 @@ test('internal links, image sources and fragments resolve', () => {
   }
 });
 
-test('site HTML mentions no prices or price words', () => {
-  for (const page of pages) {
+test('marketing HTML mentions no prices or price words', () => {
+  for (const page of ['index.html', 'get-it.html', 'how-it-works.html', 'your-data.html']) {
     const html = readFileSync(new URL(page, site), 'utf8');
     assert.doesNotMatch(html, /[$£€]|\b(?:price|pricing|free trial|per month|per year|per user|subscription|stripe|billing|paid plan)\b/i, `${page} has no price wording`);
+  }
+});
+
+test('every page footer links the legal documents', () => {
+  for (const page of pages) {
+    const footer = docFor(page).querySelector('footer');
+    for (const href of ['/terms.html', '/privacy.html', '/subprocessors.html']) {
+      assert.ok(footer?.querySelector(`a[href="${href}"]`), `${page} links ${href}`);
+    }
+  }
+});
+
+test('current legal text matches its dated version and history links to it', () => {
+  for (const doc of ['terms', 'privacy']) {
+    const current = docFor(`${doc}.html`).querySelector('main')!.textContent;
+    const archived = docFor(`${doc}/2026-12-28.html`).querySelector('main')!.textContent;
+    assert.equal(current, archived, `${doc}: dated text matches current version`);
+    assert.ok(docFor(`${doc}/history.html`).querySelector(`a[href="/${doc}/2026-12-28.html"]`));
+  }
+  for (const page of pages.filter(page => /^(terms|privacy|subprocessors|fetch)/.test(page))) {
+    const doc = docFor(page);
+    assert.match(doc.querySelector('main')!.textContent!, /2026-12-28/);
+    assert.doesNotMatch(doc.querySelector('main')!.textContent!, /\[(?:CHECK:|[A-Z][A-Z _]+\])/);
+    for (const heading of doc.querySelectorAll('main h2, main h3')) assert.ok(heading.id, `${page}: section heading has an anchor`);
   }
 });
 

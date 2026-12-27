@@ -21,9 +21,11 @@ test('the site carries the same font files and licence text, byte for byte', () 
 });
 
 test('every site page loads the tokens before its own stylesheet and no page uses a style attribute or a script', () => {
-  for (const page of readdirSync(site).filter(name => name.endsWith('.html'))) {
+  for (const page of readdirSync(site, { recursive: true }).map(String).filter(name => name.endsWith('.html'))) {
     const html = readFileSync(new URL(page, site), 'utf8');
-    assert.ok(html.indexOf('href="tokens.css"') > 0 && html.indexOf('href="tokens.css"') < html.indexOf('href="style.css"'), `${page} loads tokens.css first`);
+    const tokens = html.search(/href="\/?tokens\.css"/);
+    const styles = html.search(/href="\/?style\.css"/);
+    assert.ok(tokens > 0 && styles > tokens, `${page} loads tokens.css first`);
     assert.doesNotMatch(html, /<script|\sstyle=/i, `${page} has no script or style attribute`);
   }
 });
