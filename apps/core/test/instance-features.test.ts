@@ -151,3 +151,34 @@ test('setup and CLI creation obey the default; invitations do not create workspa
     } finally { await teardownTestDb(scratch); }
   }
 });
+
+test('the Instance page explains all three search indexing choices and saves the demo-only value', async () => {
+  const admin = await signedIn(t, 'Search indexing admin');
+  await sql`update app_user set is_admin = true where id = ${admin.userId}`.execute(t.systemDb);
+  try {
+    const page = await admin.browser.get('/settings/instance');
+    const dom = new JSDOM(page);
+    try {
+      const select = dom.window.document.querySelector('#search_indexing') as HTMLSelectElement;
+      assert.deepEqual([...select.options].map(o => [o.value, o.textContent]), [
+        ['off', 'Off'], ['demo', 'Only the public demo edition'], ['all', 'Everything'],
+      ]);
+      assert.equal(select.value, 'off');
+      const describedBy = select.getAttribute('aria-describedby') ?? '';
+      const hint = dom.window.document.getElementById('search_indexing-hint');
+      assert.ok(hint && describedBy.split(' ').includes('search_indexing-hint'), 'the control is tied to its explanation');
+      assert.match(hint!.textContent!, /Off exposes nothing/i);
+      assert.match(hint!.textContent!, /Only the public demo edition lets search engines index the clean \/demo pages/i);
+      assert.match(hint!.textContent!, /Everything lets search engines index every public page/i);
+    } finally { dom.window.close(); }
+    const saved = await admin.browser.post('/settings/instance', {
+      signup: 'closed', billing: 'off', quotas: 'off', reader_schedules: 'off', packs: 'on', shared_prefetch: 'off',
+      search_indexing: 'demo', edition_mail: 'on',
+    }, admin.csrf);
+    assert.equal(saved.status, 303);
+    assert.equal((await features(t.systemDb, {})).values.search_indexing, 'demo');
+  } finally {
+    await sql`update app_user set is_admin = false where id = ${admin.userId}`.execute(t.systemDb);
+    await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: 'off' }, admin.userId);
+  }
+});
