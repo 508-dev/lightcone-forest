@@ -95,9 +95,24 @@ By default the core tells search engines and crawlers to stay away: it serves a 
 `/robots.txt` (`User-agent: *` / `Disallow: /`), sends `X-Robots-Tag: noindex, nofollow` on every
 response (including errors, feeds and API responses), and every HTML page carries
 `<meta name="robots" content="noindex, nofollow">`. This does not change how the core's own fetcher
-and its handling of other sites' `robots.txt` (#25) work. To let search engines index the instance,
-turn on **Search indexing** under **Settings → Instance** or set `LF_SEARCH_INDEXING=on`. With
-indexing allowed, the core serves no `/robots.txt` (404) and omits the header and meta tag.
+and its handling of other sites' `robots.txt` (#25) work.
+
+**Search indexing** under **Settings → Instance** (or `LF_SEARCH_INDEXING`) has three values:
+
+- **Off** (the default, `LF_SEARCH_INDEXING=off`): the deny-all behaviour above.
+- **Only the public demo edition** (`LF_SEARCH_INDEXING=demo`): search engines may index only the
+  public demo's clean HTML pages (`/demo`, `/demo/YYYY-MM-DD`, `/demo/YYYY-MM-DD/left-out`).
+  `/robots.txt` is `User-agent: *` / `Allow: /demo` / `Disallow: /`, with `Allow` before the broad
+  `Disallow` so both first-match and longest-match crawlers allow `/demo`. Each clean demo page
+  omits `X-Robots-Tag` and the robots meta tag and carries `<link rel="canonical">` to its clean
+  URL. Everything else keeps `noindex, nofollow`: reader pages, sign-in, Settings, the API and
+  feedback links, demo URLs with a query string such as `?why=`, and `/demo`'s 404 responses while
+  the demo is off.
+- **Everything** (`LF_SEARCH_INDEXING=on` or `all`): the core serves no `/robots.txt` (404) and
+  omits the header and meta tag from every response.
+
+Existing saved settings from before the third value keep their meaning: `true` means Everything
+and `false` means Off.
 
 ## Backups
 
@@ -725,8 +740,9 @@ readers missing the current versions. Leave all four fields blank to omit all of
 self-hosted installs record nothing.
 
 The public signup, waitlist and password-reset pages follow the same crawler defaults as the rest
-of the core (`robots.txt`, `X-Robots-Tag` and the robots meta tag unless search indexing is on)
-and work without JavaScript at 360 px.
+of the core (`robots.txt`, `X-Robots-Tag` and the robots meta tag unless search indexing is
+Everything, or is Only the public demo edition for the demo's own clean pages) and work without
+JavaScript at 360 px.
 
 ## Shared sources in the background
 

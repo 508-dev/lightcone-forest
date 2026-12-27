@@ -66,16 +66,21 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <form class="manage-form" id="instance-settings" method="post">${hiddenCsrf(session)}
       ${join(FEATURE_KEYS.map(key => {
         const overridden = view.environment.includes(key);
-        const value = key === 'signup' ? view.values[key] : view.values[key] ? 'on' : 'off';
-        const options: Array<[string, string]> = key === 'signup' ? [['closed', 'Closed'], ['waitlist', 'Waitlist'], ['open', 'Open']] : [['off', 'Off'], ['on', 'On']];
+        const value = key === 'signup' || key === 'search_indexing' ? view.values[key] : view.values[key] ? 'on' : 'off';
+        const options: Array<[string, string]> = key === 'signup'
+          ? [['closed', 'Closed'], ['waitlist', 'Waitlist'], ['open', 'Open']]
+          : key === 'search_indexing'
+            ? [['off', 'Off'], ['demo', 'Only the public demo edition'], ['all', 'Everything']]
+            : [['off', 'Off'], ['on', 'On']];
         const hintIds = [
-          ...(key === 'signup' ? ['signup-terms-hint'] : []),
+          ...(key === 'signup' ? ['signup-terms-hint'] : key === 'search_indexing' ? ['search_indexing-hint'] : []),
           ...(key === 'signup' && !signupSettings.mailConfigured ? ['signup-mail-note'] : []),
           ...(overridden ? [`${key}-env-hint`] : []),
         ];
         return html`<div class="field"><label for="${key}">${labels[key]}</label><select id="${key}" name="${key}" ${invalid(key, flash.errors, hintIds)} ${overridden ? html`disabled` : html``}>
           ${join(options.map(([option, text]) => html`<option value="${option}" ${value === option ? html`selected` : html``}>${text}</option>`))}</select>
           ${fieldError(key, flash.errors)}
+          ${key === 'search_indexing' ? html`<p class="hint" id="search_indexing-hint">Off exposes nothing to search engines: a deny-all <code>/robots.txt</code>, <code>X-Robots-Tag: noindex, nofollow</code> on every response and a robots meta tag. Only the public demo edition lets search engines index the clean <code>/demo</code> pages and nothing else: sign-in, Settings, the API, feedback links and <code>/demo</code> URLs with a query string stay out of the index. Everything lets search engines index every public page on this instance.</p>` : html``}
           ${key === 'signup' && !signupSettings.mailConfigured ? html`<p class="hint" id="signup-mail-note">Mail is not set up, so signup and the waitlist can't be opened. Set up mail below first.</p>` : html``}
           ${key === 'signup' ? html`<p class="hint" id="signup-terms-hint">Terms and privacy links come from the Legal section below; leave all four fields blank to hide the checkbox and record nothing.</p>` : html``}
           ${overridden ? html`<p class="hint" id="${key}-env-hint">Set by the environment (${FEATURE_ENV[key]}). Change it there and restart the core.</p>` : html``}</div>`;
@@ -85,7 +90,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       ${fieldError('signup-global-limit', flash.errors)}
       <p class="hint" id="signup-global-limit-hint">${signupSettings.globalLimit.environment ? html`Set by the environment (${SIGNUP_GLOBAL_LIMIT_ENV}).` : html`A brake for a signup flood; 0 pauses new signups. Self-serve accounts only.`}</p></div>
       <div class="actions"><button class="btn btn--primary">Save</button></div></form>
-      <p>Search indexing is off by default: the core serves a deny-all <code>/robots.txt</code>, sends <code>X-Robots-Tag: noindex, nofollow</code> on every response and adds a robots meta tag to pages. Turn it on only if you want search engines to index this instance.</p>
+      <p>Search indexing is off by default: the core serves a deny-all <code>/robots.txt</code>, sends <code>X-Robots-Tag: noindex, nofollow</code> on every response and adds a robots meta tag to pages. Under <strong>Only the public demo edition</strong>, only the demo’s clean <code>/demo</code> pages are indexable, and only while the demo is on; <strong>Everything</strong> removes the restriction for the whole instance.</p>
       <section class="section"><h2>Fetching</h2>
         <form method="post" action="/settings/instance/fetching">${hiddenCsrf(session)}
           <div class="field"><label for="fetch-info">Information URL for site owners</label>
@@ -427,14 +432,20 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const view = await ctx.actions.instanceFeatures(session);
     const form = c.get('form');
     const signup = view.environment.includes('signup') ? view.values.signup : formText(form, 'signup');
-    const flag = (key: 'billing' | 'quotas' | 'reader_schedules' | 'packs' | 'shared_prefetch' | 'search_indexing' | 'edition_mail'): boolean | null => {
+    const flag = (key: 'billing' | 'quotas' | 'reader_schedules' | 'packs' | 'shared_prefetch' | 'edition_mail'): boolean | null => {
       if (view.environment.includes(key)) return view.values[key];
       const value = formText(form, key);
       if ((key === 'shared_prefetch' || key === 'edition_mail') && value === '') return view.values[key];
       return value === 'on' ? true : value === 'off' ? false : null;
     };
     const billing = flag('billing'), quotas = flag('quotas'), reader_schedules = flag('reader_schedules'), packs = flag('packs');
-    const shared_prefetch = flag('shared_prefetch'), search_indexing = flag('search_indexing'), edition_mail = flag('edition_mail');
+    const shared_prefetch = flag('shared_prefetch'), edition_mail = flag('edition_mail');
+    const searchIndexingRaw = view.environment.includes('search_indexing') ? view.values.search_indexing : formText(form, 'search_indexing');
+    const search_indexing = searchIndexingRaw === 'demo' || searchIndexingRaw === 'demo-only'
+      ? 'demo' as const
+      : searchIndexingRaw === 'all' || searchIndexingRaw === 'on' || searchIndexingRaw === 'true' || searchIndexingRaw === 'everything'
+        ? 'all' as const
+        : searchIndexingRaw === 'off' || searchIndexingRaw === 'false' ? 'off' as const : null;
     if (!['closed', 'waitlist', 'open'].includes(signup) || billing === null || quotas === null || reader_schedules === null || packs === null || shared_prefetch === null || search_indexing === null || edition_mail === null) {
       await ctx.auth.flash(session, { message: 'Choose a valid setting.' });
     } else {

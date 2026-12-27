@@ -34,10 +34,11 @@ export interface DynamicRoutes {
   thinEditionId: string;
   /** The `?why=…#why-…` href of the first "Why is this here?" link in the latest edition. */
   whyHref: string;
-  /** Public demo paths: a past day, a "Why?" entry, the latest left-out page. */
+  /** Public demo paths: a past day, a "Why?" entry, the latest left-out page, and the many-stories day. */
   demoPastPath: string;
   demoWhyHref: string;
   demoLeftOutPath: string;
+  demoManyPath: string;
   feedbackPath: string;
   runningRunProgressPath: string;
   doneRunProgressPath: string;
@@ -388,6 +389,7 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     account: 'anon',
     label: 'Public demo edition — latest',
     resolvePath: () => '/demo',
+    jsOff: true,
   },
   {
     page: 'demo',
@@ -396,6 +398,14 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     account: 'anon',
     label: 'Public demo edition — a past day',
     resolvePath: (r) => r.demoPastPath,
+  },
+  {
+    page: 'demo',
+    state: 'many-stories',
+    route: '/demo/:day',
+    account: 'anon',
+    label: 'Public demo edition — about 50 stories',
+    resolvePath: (r) => r.demoManyPath,
   },
   {
     page: 'demo',

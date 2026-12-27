@@ -178,6 +178,7 @@ async function discoverDynamicRoutes(
   let demoPastPath = '';
   let demoWhyHref = '';
   let demoLeftOutPath = '';
+  let demoManyPath = '';
   let feedbackPath = '';
   let sourceUnsubscribePath = '';
   let socialDisconnectPath = '';
@@ -245,6 +246,8 @@ async function discoverDynamicRoutes(
     const pastDay = days[1] ?? days[0] ?? '';
     demoPastPath = pastDay ? `/demo/${pastDay}` : '/demo';
     demoLeftOutPath = latestDay ? `/demo/${latestDay}/left-out` : '/demo';
+    const manyDay = days.length > 1 ? days[days.length - 1]! : latestDay;
+    demoManyPath = manyDay ? `/demo/${manyDay}` : '/demo';
   } catch { /* no public demo on this base URL */ }
 
   return {
@@ -257,6 +260,7 @@ async function discoverDynamicRoutes(
     demoPastPath,
     demoWhyHref,
     demoLeftOutPath,
+    demoManyPath,
     feedbackPath,
     runningRunProgressPath,
     doneRunProgressPath: `/runs/${demoUuid('run', `reader:${today}`)}/progress`,
@@ -430,6 +434,7 @@ async function seedPublicDemo(systemDb: Kysely<Database>, today: string): Promis
       values (${demo.workspace.id}, 'daily', ${period}, ${`Daily edition — ${period}`}, ${html}, ${JSON.stringify(trace)}::jsonb,
         ${builtAt}::timestamptz, ${builtAt}::timestamptz)`.execute(systemDb);
   }
+  await seedPublicDemoManyStories(systemDb, demo.workspace.id, addDays(today, -5));
   await saveDemoWorkspace(systemDb, demo.workspace.id, null);
   // The public setting is on for the capture; keep its history row out of the deterministic
   // instance-settings screenshot (it would carry the workspace's random id and a wall-clock time).
@@ -437,6 +442,110 @@ async function seedPublicDemo(systemDb: Kysely<Database>, today: string): Promis
   const createdAt = `${today}T05:00:00.000Z`;
   await sql`update workspace set created_at = ${createdAt}::timestamptz, updated_at = ${createdAt}::timestamptz
     where id = ${demo.workspace.id}`.execute(systemDb);
+}
+
+/** A busy public demo day with a lead and 49 briefs across three sections (about 50 stories). */
+async function seedPublicDemoManyStories(systemDb: Kysely<Database>, workspaceId: string, period: string): Promise<void> {
+  const base = 'https://demo.example.test';
+  const editionId = demoUuid('edition', `public-demo:many:${period}`);
+  const leadId = demoUuid('story', `public-demo:many:lead:${period}`);
+  const sectionsData = [
+    {
+      name: 'Technology', source: 'The Verge', domain: 'theverge.com',
+      topics: ['a repairable laptop', 'a local-first notes app', 'a browser-native sync engine', 'a tiny static site generator',
+        'a community mesh router', 'an offline-first calendar', 'a home-lab backup box', 'a plain-text task manager',
+        'a low-power e-ink monitor', 'a self-hosted photo library', 'an open-source font family', 'a hardware security key',
+        'a solar-powered sensor kit', 'a kid-friendly coding toy', 'a modular mechanical keyboard', 'a phone-sized e-reader',
+        'an open firmware router'],
+    },
+    {
+      name: 'Science', source: 'Ars Technica', domain: 'arstechnica.com',
+      topics: ['a winter estuary survey', 'a city tree canopy study', 'a community rain gauge network', 'a moth migration count',
+        'an urban heat map', 'a soil moisture project', 'a night-sky brightness census', 'a coastal erosion watch',
+        'a pollinator corridor trial', 'a river temperature log', 'a seed-library archive', 'a bat roost survey',
+        'a rooftop weather station', 'a tide-gauge repair', 'a glacier melt record', 'a wetland bird count'],
+    },
+    {
+      name: 'Cities', source: 'Rail & Ferry Gazette', domain: 'rail-ferry.example',
+      topics: ['an overnight bus network', 'a library tool-lending desk', 'a protected bike lane trial', 'a neighbourhood compost hub',
+        'a ferry timetable redesign', 'a slow-street pilot', 'a public bench map', 'a night-market permit reform',
+        'a school walking-bus route', 'a repairs café', 'a river-path lighting plan', 'a curbside parcel locker',
+        'a car-share pilot', 'a market-day shuttle', 'a community orchard lease', 'a covered bicycle shelter'],
+    },
+  ] as const;
+  const templates = [
+    (topic: string) => `Inside ${topic}: what the first year taught its builders`,
+    (topic: string) => `${topic[0]!.toUpperCase()}${topic.slice(1)} draws a steady crowd and a long waiting list`,
+    (topic: string) => `A plain, careful take on ${topic} wins quiet fans`,
+    (topic: string) => `Volunteers and staff map ${topic} one week at a time`,
+  ];
+  const lead = {
+    itemId: leadId, anchor: `story-${leadId}`, section: 'Hacker News', rank: 1, isHn: true,
+    title: 'A regional transit trial publishes live charging data for a winter ferry fleet',
+    url: `${base}/many/lead`, domain: 'harbor-ledger.example', points: 312, comments: 118,
+    discussionUrl: 'https://news.ycombinator.com/item?id=1',
+    summary: 'Two electric ferries and a shore-power substation now publish minute-by-minute charging windows, giving dispatchers and riders the same picture of the evening timetable.',
+    keyPoints: ['Charging data is refreshed every minute.', 'The format is plain JSON with a public changelog.', 'Riders can see which departures are most likely to hold their buffer.'],
+    narrative: 'Commenters welcomed the boring, readable feed and compared notes on overnight charging capacity.',
+    quotes: [{ author: 'tidechart', text: 'A timetable that admits its charging windows is easier to trust.', commentId: 'c1' }],
+    likeHref: `${base}/f/many-lead-like`, lessHref: `${base}/f/many-lead-less`,
+    themeLinks: [{ theme: 'Ferries', likeHref: `${base}/f/many-theme-more`, lessHref: `${base}/f/many-theme-less` }],
+    archived: false,
+  };
+  const traceStories: unknown[] = [{
+    itemId: leadId, title: lead.title, section: 'Hacker News', decision: 'lead', score: 0.9, reasons: ['ranked well'],
+    features: { engagement: 0.9, sectionPercentile: 1, coverage: 0, social: 0, storySimilarity: 0, themeSimilarity: 0 },
+    preferences: {}, coverage: 1, group: null, social: null,
+  }];
+  let storyIndex = 0;
+  const sections = sectionsData.map(group => ({
+    name: group.name, isHn: false, omittedCount: 0,
+    briefs: group.topics.map((topic, i) => {
+      const itemId = demoUuid('story', `public-demo:many:${group.name}:${i}:${period}`);
+      const title = templates[(storyIndex + i) % templates.length]!(topic);
+      const score = Math.max(0.1, 0.78 - storyIndex * 0.012);
+      traceStories.push({
+        itemId, title, section: group.name, decision: 'brief', score, reasons: [],
+        features: { engagement: score, sectionPercentile: score, coverage: 0, social: 0, storySimilarity: 0, themeSimilarity: 0 },
+        preferences: {}, coverage: 1, group: null, social: null,
+      });
+      storyIndex++;
+      return {
+        itemId, anchor: `story-${itemId}`, title, url: `${base}/many/${itemId}`, domain: group.domain,
+        sourceTitle: group.source, isHn: false, points: 0, oneLine: `A short line about ${topic}.`,
+        likeHref: `${base}/f/many-like-${itemId}`, lessHref: `${base}/f/many-less-${itemId}`,
+      };
+    }),
+  }));
+  const omitted = [0, 1, 2].map(i => {
+    const itemId = demoUuid('story', `public-demo:many:omitted:${i}:${period}`);
+    traceStories.push({
+      itemId, title: `An extra story from the busy day, number ${i + 1}`, section: 'Technology', decision: 'omitted', score: 0.2 - i * 0.02,
+      reasons: [], features: { engagement: 0.2, sectionPercentile: 0.2, coverage: 0, social: 0, storySimilarity: 0, themeSimilarity: 0 },
+      preferences: {}, coverage: 1, group: null, leftOut: { reason: 'didnt_fit', rank: 2 + i, score: 0.2 - i * 0.02, cut: 0.3 },
+      url: `${base}/many/omitted-${i}`,
+    });
+    return itemId;
+  });
+  const html = renderEdition({
+    day: period, leads: [lead], sections, briefs: [], omittedCount: omitted.length,
+    models: [DEMO_CHAT_MODEL, DEMO_EMBEDDING_MODEL], style: 'editorial', showThemeLinks: true,
+    storyCount: 50, minutes: 12,
+    leftOut: { count: omitted.length, href: `${base}/editions/${editionId}/left-out`, tally: { lowered: 0, notReady: 0, grouped: 0, didntFit: omitted.length, held: 0 } },
+  });
+  const trace = {
+    weights: { engagement: 1, storySimilarity: 1, themeSimilarity: 1 },
+    sectionWeights: { 'Hacker News': 1, Technology: 1, Science: 1, Cities: 1 },
+    coverageWeight: 0.15, socialWeight: 0.1, wordBudget: 3000, wordCount: 900, minutes: 12,
+    leftOutCount: omitted.length, social: null,
+    grouping: { settings: {}, stats: { items: 53, atoms: 53, vectors: 0, centred: false, groups: 53, grouped: 0, ms: 1, pairs: {} }, errors: [], questions: [] },
+    sectionOrder: ['Hacker News', 'Technology', 'Science', 'Cities'],
+    stories: traceStories,
+  };
+  const builtAt = `${period}T06:00:00.000Z`;
+  await sql`insert into edition(workspace_id, kind, period, title, html, trace, created_at, updated_at)
+    values (${workspaceId}, 'daily', ${period}, ${`Daily edition — ${period}`}, ${html}, ${JSON.stringify(trace)}::jsonb,
+      ${builtAt}::timestamptz, ${builtAt}::timestamptz)`.execute(systemDb);
 }
 
 /** Forwarding addresses for the demo: `reader` with two received messages (one a Gmail confirmation), `running` with none. */
@@ -957,6 +1066,7 @@ async function main(): Promise<void> {
             demoPastPath: '',
             demoWhyHref: '',
             demoLeftOutPath: '',
+            demoManyPath: '',
             feedbackPath: '',
             runningRunProgressPath: '',
             doneRunProgressPath: '',

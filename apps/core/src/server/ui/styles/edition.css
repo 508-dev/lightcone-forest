@@ -390,9 +390,21 @@ main > .tally { margin-block: var(--s-4) var(--s-7); }
 .back { margin-block-start: var(--s-7); }
 #muted-topics-left-out { margin-block-start: var(--s-8); }
 
-/* ── The public demo: banner, day links and read-only feedback notes ───── */
-.demo-banner { margin-block: var(--s-4) var(--s-5); }
-.demo-banner > p { max-inline-size: 46rem; margin-block-end: 0; }
+/* ── The public demo: banner, day links, foot and read-only feedback notes ───── */
+.demo-banner {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: var(--s-2) var(--s-5); margin-block: var(--s-3) var(--s-3); padding-block: var(--s-2);
+  border-block: 1px solid var(--hairline); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--ink-2);
+}
+.demo-banner > p { max-inline-size: 46rem; margin: 0; }
+.demo-banner .btn { flex: none; }
+.demo-foot {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: var(--s-3) var(--s-5); margin-block-start: var(--s-7); padding-block: var(--s-5);
+  border-block-start: 3px solid var(--rule); font-size: var(--fs-body);
+}
+.demo-foot > p { max-inline-size: 34rem; margin: 0; }
+.demo-foot .btn { flex: none; }
 .demo-days { margin-block: 0 var(--s-5); padding-block: var(--s-3); border-block: 1px solid var(--hairline); }
 .demo-days > .label { display: block; margin-block-end: var(--s-1); }
 .demo-days ul { display: flex; flex-wrap: wrap; gap: 0 var(--s-4); }

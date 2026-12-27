@@ -169,9 +169,17 @@ test('with the demo on, /demo, a past day, why and left out render without a ses
     const banner = document.querySelector('.demo-banner')!;
     assert.ok(banner, 'banner present');
     assert.match(banner.textContent!, /built from public sources/i);
-    assert.equal(banner.querySelector('a')!.getAttribute('href'), '/signup');
+    const bannerLink = banner.querySelector('a.btn')!;
+    assert.ok(bannerLink, 'the call to action is a .btn');
+    assert.equal(bannerLink.getAttribute('href'), '/signup');
+    assert.equal(bannerLink.textContent, 'Make your own edition');
+    const footLink = document.querySelector('.demo-foot a.btn')!;
+    assert.ok(footLink, 'the call to action repeats at the foot');
+    assert.equal(footLink.getAttribute('href'), '/signup');
+    assert.equal(footLink.textContent, 'Make your own edition');
     const days = [...document.querySelectorAll('.demo-days a')].map(a => a.getAttribute('href'));
     assert.deepEqual(days, ['/demo/2026-12-18', '/demo/2026-12-17', '/demo/2026-12-16']);
+    assert.equal(document.querySelector('.demo-days a[aria-current="page"]')!.getAttribute('href'), '/demo/2026-12-18');
     assert.ok(document.querySelector(`#story-${latest.leadId} details.why`), 'lead has Why is this here?');
     assert.ok(document.querySelector(`details.entry#why-${latest.briefId}`), 'brief has a Why entry');
     const whyLink = document.querySelector('a.why-link')!;
@@ -207,8 +215,11 @@ test('with the demo on, /demo, a past day, why and left out render without a ses
   const pastHtml = await (await app.request(`/demo/${past.period}`)).text();
   dom(pastHtml, document => {
     assert.equal(document.querySelector('h1')!.textContent, 'Daily edition, Thursday 17 December 2026');
-    assert.ok(!document.querySelector('.demo-days'), 'the seven-day nav is on /demo');
-    assert.equal(document.querySelector('.dateline__prev a[href="/demo"]')!.textContent, 'Latest edition');
+    const pastDays = [...document.querySelectorAll('.demo-days a')].map(a => a.getAttribute('href'));
+    assert.deepEqual(pastDays, ['/demo/2026-12-18', '/demo/2026-12-17', '/demo/2026-12-16'], 'the seven-day nav is on a past day too');
+    assert.equal(document.querySelector('.demo-days a[aria-current="page"]')!.getAttribute('href'), '/demo/2026-12-17');
+    assert.ok(document.querySelector('.dateline__prev a[href="/demo/2026-12-16"]'), 'a past day shows the previous day in the dateline');
+    assert.ok(document.querySelector('.demo-foot a.btn[href="/signup"]'));
   });
   const leftOut = await (await app.request(`/demo/${latest.period}/left-out`)).text();
   dom(leftOut, document => {
@@ -217,6 +228,8 @@ test('with the demo on, /demo, a past day, why and left out render without a ses
     assert.match(document.querySelector('p.lede')!.textContent!, /In your own edition, Like and Less like this/);
     assert.equal(document.querySelectorAll('form').length, 0);
     assert.doesNotMatch(document.body.textContent!, /ranker/i);
+    assert.deepEqual([...document.querySelectorAll('.demo-days a')].map(a => a.getAttribute('href')), ['/demo/2026-12-18', '/demo/2026-12-17', '/demo/2026-12-16']);
+    assert.ok(document.querySelector('.demo-days a[aria-current="page"][href="/demo/2026-12-18"]'));
   });
 
   // Nothing under /demo accepts a POST, with or without a session cookie.
@@ -354,7 +367,7 @@ test('a cache hit reads only edition metadata and never loads edition.html or tr
 
 test('the robots meta is emitted at send time and follows indexing on, off and a cold start', async () => {
   const original = (await features(t.systemDb)).values.search_indexing;
-  let release: (value: boolean) => void = () => {};
+  let release: (value: 'off' | 'demo' | 'all') => void = () => {};
   try {
     resetDemoPageCache();
     const off = await app.request('/demo');
@@ -362,13 +375,13 @@ test('the robots meta is emitted at send time and follows indexing on, off and a
     assert.ok((await off.text()).includes(ROBOTS_META));
     const renders = demoRenderCount();
 
-    await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: true }, demoOwnerId);
+    await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: 'all' }, demoOwnerId);
     const on = await app.request('/demo');
     assert.equal(on.headers.get('x-robots-tag'), null);
     assert.ok(!(await on.text()).includes(ROBOTS_META), 'indexing on drops the cached page robots meta');
     assert.equal(demoRenderCount(), renders, 'indexing on did not re-render the edition');
 
-    await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: false }, demoOwnerId);
+    await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: 'off' }, demoOwnerId);
     const offAgain = await app.request('/demo');
     assert.equal(offAgain.headers.get('x-robots-tag'), 'noindex, nofollow');
     assert.ok((await offAgain.text()).includes(ROBOTS_META), 'indexing off restores the cached page robots meta');
@@ -376,7 +389,7 @@ test('the robots meta is emitted at send time and follows indexing on, off and a
 
     invalidateSearchIndexingCache();
     resetDemoPageCache();
-    const gate = new Promise<boolean>(resolve => { release = resolve; });
+    const gate = new Promise<'off' | 'demo' | 'all'>(resolve => { release = resolve; });
     const coldApp = createApp({ config: { ...readConfig(), db: t.config, linkSecret: 'demo-test-secret' }, appDb: t.appDb, systemDb: t.systemDb }, {}, { jobsEnabled: false }, {
       expectsJobs: false,
       searchIndexingLoader: () => gate,
@@ -386,14 +399,14 @@ test('the robots meta is emitted at send time and follows indexing on, off and a
     assert.equal(first.headers.get('x-robots-tag'), 'noindex, nofollow');
     assert.ok((await first.text()).includes(ROBOTS_META), 'the first request after a cold start denies indexing');
     assert.equal(demoRenderCount(), 1);
-    release(true);
+    release('all');
     await new Promise(resolve => setTimeout(resolve, 20));
     const afterBoot = await coldApp.request('/demo');
     assert.equal(afterBoot.headers.get('x-robots-tag'), null);
     assert.ok(!(await afterBoot.text()).includes(ROBOTS_META), 'once indexing is warm the same cached page is indexable');
     assert.equal(demoRenderCount(), 1, 'the indexing warm-up did not re-render the edition');
   } finally {
-    release(true);
+    release('all');
     invalidateSearchIndexingCache();
     try {
       await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: original }, demoOwnerId);
