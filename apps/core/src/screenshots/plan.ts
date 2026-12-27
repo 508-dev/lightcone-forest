@@ -81,7 +81,7 @@ export interface ScreenshotTarget {
   /** A selector that must be inside the first screen once the state is set up (a link that has to scroll to its target). */
   expectInView?: string;
   /** Optional form POST made before navigating, so a flash error or saved confirmation is visible. */
-  preparePost?: { path?: (routes: DynamicRoutes) => string; values: Record<string, string> };
+  preparePost?: { path?: (routes: DynamicRoutes) => string; values: Record<string, string>; mergeForm?: boolean };
   /** Workspace settings applied in the scratch database for this shot only (restored afterwards). */
   settings?: Record<string, unknown>;
   /** Exact widths for this target, overriding the run's widths (used to always cover 768 px Settings and one 1280 no-JS state). */
@@ -798,6 +798,16 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     resolvePath: () => '/settings/edition',
     widths: SETTINGS_WIDTHS,
     settings: { 'edition.section_weights': { Science: 2.5 } },
+  },
+  {
+    page: 'settings-edition',
+    state: 'error',
+    route: '/settings/edition',
+    account: 'reader',
+    label: 'Edition — exact weight error',
+    resolvePath: () => '/settings/edition',
+    preparePost: { path: () => '/settings/edition', values: { 'weight:Science': '-1' }, mergeForm: true },
+    widths: SETTINGS_WIDTHS,
   },
   {
     page: 'settings-edition',

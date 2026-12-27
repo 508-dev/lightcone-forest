@@ -131,7 +131,7 @@ test('the component page is for the instance admin only and shows every componen
   // Every state the brief names is on the page.
   for (const selector of ['.btn--primary', '.btn--text', '.btn--danger', '.btn[disabled]', '.btn[aria-busy="true"]', '.vote[aria-pressed="true"]', '.vote[aria-busy="true"]',
     'details.tune', 'input[type="email"]', 'input[type="password"]', 'input[type="number"]', 'input[type="url"]', 'input[type="file"]', 'select', 'textarea',
-    '.choice input[type="radio"]', '.choice input[type="checkbox"]', '.scale input[type="radio"]', 'fieldset legend', '.hint', '.field__error', '[aria-invalid="true"][aria-describedby]', '.notice--err[role="group"]',
+    '.choice input[type="radio"]', '.choice input[type="checkbox"]', '.scale input[type="radio"]', '.scale-group legend', '.section-order .btn', 'fieldset legend', '.hint', '.field__error', '[aria-invalid="true"][aria-describedby]', '.notice--err[role="group"]',
     '.notice--info', '.notice--ok', '.notice--warn', '.notice--err', '.badge--done', '.badge--run', '.badge--fail', '.badge--wait', '.badge--skip', '.nav [aria-current="page"]',
     '.table td[data-label]', '.kv', 'details.disclosure[open]', '.tag', '.tally', '.ledger', '.story.lead .story__rail', '.story--short', '.brief', '.confirm .btn--danger', '.foot', 'code', 'pre']) {
     assert.ok(d.querySelector(selector), `the component page shows ${selector}`);

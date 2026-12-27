@@ -19,7 +19,7 @@ import { QuotaError } from '../../quotas.ts';
 export function interestFields(i?: Pick<Interest,'text'|'direction'|'weight'|'note'>, prefix = 'new') {
   return html`<div class="field interest-field"><label for="${prefix}-text">Interest</label><input id="${prefix}-text" name="text" maxlength="120" required value="${i?.text??''}"></div>
     <div class="field interest-field"><label for="${prefix}-direction">Direction</label><select id="${prefix}-direction" name="direction"><option value="more" ${i?.direction!=='less'?html`selected`:html``}>More</option><option value="less" ${i?.direction==='less'?html`selected`:html``}>Less</option></select></div>
-    <div class="field interest-field"><label for="${prefix}-weight">Weight</label><input id="${prefix}-weight" name="weight" type="number" min="0.1" max="5" step="0.1" required value="${i?.weight??1}" aria-describedby="${prefix}-weight-hint"><p class="hint" id="${prefix}-weight-hint">Weight multiplies the interest's pull: 1 is normal, higher weighs it more heavily, lower less.</p></div>
+    <div class="field interest-field"><label for="${prefix}-weight">Weight</label><input id="${prefix}-weight" name="weight" type="number" min="0.1" max="5" step="0.1" required value="${i?.weight??1}" aria-describedby="interest-weight-hint"></div>
     <div class="field interest-field"><label for="${prefix}-note">Note (optional)</label><input id="${prefix}-note" name="note" maxlength="1000" value="${i?.note??''}"></div>`;
 }
 export function readInterest(form: Record<string,string|File>) {
@@ -40,7 +40,8 @@ export function interestsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const accepted=data.interests.filter(i=>i.status==='accepted');
     const retired=data.interests.filter(i=>i.status==='retired');
     return c.html(page('Interests',html`${settingsSubnav(session, 'interests', { readerSchedules, usage: !!usage })}${notices(flash)}
-      <p>Interests steer future editions. Weight multiplies an interest's pull: 1 is normal, higher weighs it more heavily, lower less. Retiring an interest releases its supporting clicks; restoring it carries those clicks again.</p>
+      <p>Interests steer future editions. Retiring an interest releases its supporting clicks; restoring it carries those clicks again.</p>
+      <p class="hint" id="interest-weight-hint">Weight multiplies an interest's pull: 1 is normal, higher weighs it more heavily, lower less.</p>
       <section class="section" aria-labelledby="accepted-heading"><h2 id="accepted-heading">Accepted interests</h2>
         ${accepted.length?html`<ul class="manage-list">${join(accepted.map(i=>html`<li class="manage-row">
           <div class="manage-row__main"><div class="manage-row__title"><span class="manage-row__name">${i.text}</span><span class="tag ${i.direction==='more'?'tag--ok':'tag--muted'}">${i.direction==='more'?'More':'Less'}</span></div>

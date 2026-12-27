@@ -1,4 +1,5 @@
 import { createServer } from 'node:net';
+import { JSDOM } from 'jsdom';
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '../src/db/types.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -825,9 +826,18 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
         const csrfPage = await (await fetch(`${originUrl.origin}${path.split('#')[0]}`, { headers })).text();
         const csrf = /name="csrf"\s+value="([^"]+)"/.exec(csrfPage)?.[1];
         if (!csrf) throw new Error(`Could not find a CSRF token for ${target.page}/${target.state}`);
+        let postValues: Record<string, string> = { ...target.preparePost.values };
+        if (target.preparePost.mergeForm) {
+          const dom = new JSDOM(csrfPage);
+          try {
+            const form = dom.window.document.querySelector(`form[action="${postPath.split('?')[0]}"]`) as HTMLFormElement | null;
+            if (!form) throw new Error(`Could not find form[action="${postPath}"] for ${target.page}/${target.state}`);
+            postValues = { ...(Object.fromEntries(new dom.window.FormData(form).entries()) as Record<string, string>), ...postValues };
+          } finally { dom.window.close(); }
+        }
         const posted = await fetch(url, { method: 'POST', redirect: 'manual',
           headers: { ...headers, origin: originUrl.origin, 'content-type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({ ...target.preparePost.values, csrf }) });
+          body: new URLSearchParams({ ...postValues, csrf }) });
         if (posted.status !== 303) throw new Error(`preparePost for ${target.page}/${target.state} returned ${posted.status}`);
       }
       await ff.setViewport(context, targetWidths[0]!, 900, 1);
@@ -979,9 +989,17 @@ async function main(): Promise<void> {
       throw new Error(`Unknown page "${p}" in --only. Valid pages: ${knownPages.join(', ')}`);
     }
   }
-  const selectedTargets = onlyPages.length
+  const explicitBaseUrl = one(flags, 'base-url');
+  let selectedTargets = onlyPages.length
     ? SCREENSHOT_TARGETS.filter((t) => onlyPages.includes(t.page))
     : [...SCREENSHOT_TARGETS];
+  if (explicitBaseUrl) {
+    const skipped = selectedTargets.filter((t) => t.settings);
+    if (skipped.length) {
+      selectedTargets = selectedTargets.filter((t) => !t.settings);
+      console.log(`Note: skipping ${skipped.length} settings override state(s) without a scratch database (--base-url): ${skipped.map((t) => `${t.page}/${t.state}`).join(', ')}`);
+    }
+  }
 
   const widthRaw = parseList(all(flags, 'widths'));
   const widths = widthRaw.length ? widthRaw.map(Number) : [...DEFAULT_WIDTHS];
@@ -1010,7 +1028,6 @@ async function main(): Promise<void> {
   const outDir = resolve('var', 'screenshots', runName);
   await mkdir(outDir, { recursive: true });
 
-  const explicitBaseUrl = one(flags, 'base-url');
   let baseUrl = explicitBaseUrl ?? '';
   let testDb: TestDb | undefined;
   let sessionDb: Kysely<Database> | undefined;

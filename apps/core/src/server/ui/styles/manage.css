@@ -18,7 +18,6 @@
 .manage-row__title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s-2); min-inline-size: 0; }
 .manage-row__name { font-weight: 600; overflow-wrap: anywhere; }
 .manage-row__value { color: var(--muted); font-size: var(--fs-meta); line-height: var(--lh-meta); overflow-wrap: anywhere; }
-.manage-row__value--field { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-2); }
 .manage-row__value > * + *::before { content: "\00b7"; margin-inline: var(--s-2); color: var(--hairline); }
 .manage-row__actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s-1); }
 .manage-row__actions form { margin: 0; }
@@ -38,8 +37,10 @@
 /* Edition section row. */
 .section-row { align-items: center; column-gap: var(--s-2); }
 .section-row .manage-row__main { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-2); }
-.section-row .manage-row__name { font-size: var(--fs-small); }
+.section-row .manage-row__name { font-size: var(--fs-small); min-inline-size: 5.5rem; }
+.section-row legend { float: left; margin: 0; font-variant-caps: normal; letter-spacing: normal; line-height: 1.2; }
 .section-order .btn { min-inline-size: var(--target-min); padding: 0; }
+.section-resets .btn:first-child { margin-inline-start: calc(var(--s-2) * -1); }
 @media (max-width: 40em), (pointer: coarse) { .section-order .btn { min-block-size: var(--target); } }
 
 /* Sources: inline add form, OPML panel and starter packs. */
@@ -158,7 +159,6 @@ main:has(> #my-schedule) > :not(.page-title):not(.subnav) { max-inline-size: 48r
 .forwarding-address dd { display: grid; gap: var(--s-2); justify-items: start; }
 .forwarding-address code { display: block; overflow-wrap: anywhere; }
 
-.manage-subhead { font-family: var(--font-text); font-size: var(--fs-label); font-weight: 700; font-variant-caps: all-small-caps; letter-spacing: 0.14em; margin-block: var(--s-5) var(--s-2); }
 
 /* Confirmation pages: a wider reading measure on desktop, short balanced heading and target row. */
 @media (min-width: 48em) {

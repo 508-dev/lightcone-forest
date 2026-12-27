@@ -96,11 +96,13 @@ Local-first software and sync engines</textarea></div>
         <label class="choice"><input type="checkbox" checked><span class="choice__title">Hacker News</span></label>
         <label class="choice"><input type="checkbox"><span class="choice__title">Bluesky</span><span class="choice__meta">Connect an account first.</span></label></div></fieldset>
       <label class="choice choice--plain"><input type="checkbox"><span>Fetch Hacker News again even if that day is already complete</span></label>`)}
-    ${spec('Weight scale', 'A compact native radio group for Less, Normal or More, with no script. The exact number sits behind Advanced.', html`
-      <fieldset><legend id="c-scale-h">Section weight: Science</legend><div class="scale" role="radiogroup" aria-labelledby="c-scale-h">
+    ${spec('Weight scale', 'A fieldset and legend name the section and say "weight". The radio fills its segment so the whole segment is the target; no script is needed.', html`
+      <fieldset class="manage-row__main scale-group"><legend class="manage-row__name">Science <span class="sr">weight</span></legend><div class="scale">
         <label><input type="radio" name="c-scale" value="less">Less</label>
         <label><input type="radio" name="c-scale" value="normal" checked>Normal</label>
         <label><input type="radio" name="c-scale" value="more">More</label></div></fieldset>`)}
+    ${spec('Section order controls', 'Quiet icon-only Up and Down buttons; each accessible name names the section and direction.', html`
+      <div class="section-order"><button type="button" class="btn btn--text btn--sm" aria-label="Move Science up">↑</button><button type="button" class="btn btn--text btn--sm" aria-label="Move Science down">↓</button></div>`)}
     ${spec('Fieldset and legend', 'Related controls share a fieldset with a legend, so a screen reader announces the group.', html`
       <fieldset><legend>Length</legend>
         <div class="field"><label for="c-min">Minimum leads</label><input id="c-min" type="number" value="3"></div>

@@ -113,6 +113,7 @@ form > fieldset + fieldset, form > .field + fieldset, form > fieldset + .field {
 .choice__body { grid-column: 2; color: var(--ink-2); font-size: var(--fs-small); line-height: var(--lh-meta); }
 .choice__meta { grid-column: 2; color: var(--muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
 /* Inside a table or a dense row the card loses its box but keeps its hit area. */
+.choice:hover, .scale label:hover { background: var(--paper-2); }
 .choice--plain { padding: var(--s-1) 0; border: 0; background: none; min-block-size: var(--target-min); align-items: center; }
 .choice--plain:hover { background: none; }
 .choice--plain:has(input:checked), .choice--plain:has(input:disabled) { background: none; box-shadow: none; border-color: transparent; }
@@ -121,11 +122,11 @@ form > fieldset + fieldset, form > .field + fieldset, form > fieldset + .field {
 .scale { display: inline-flex; flex-wrap: wrap; border: 1.5px solid var(--control-border); border-radius: var(--radius); max-inline-size: 100%; }
 .scale label { position: relative; display: inline-flex; align-items: center; min-block-size: var(--target-min); padding: var(--s-1) 0.25rem; font-size: var(--fs-meta); color: var(--ink-2); cursor: pointer; }
 .scale label + label { border-inline-start: 1px solid var(--hairline); }
-.choice:hover, .scale label:hover { background: var(--paper-2); }
-.scale label:has(input:checked) { color: var(--ink); background: var(--accent-wash); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
+.scale label:has(input:checked) { color: var(--ink); background: var(--accent-wash); box-shadow: inset 3px 0 0 var(--accent); }
 .scale label:has(input:focus-visible) { outline: var(--focus-width) solid var(--focus); outline-offset: 3px; z-index: 1; }
 .scale input { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; margin: 0; opacity: 0; cursor: pointer; }
 @media (max-width: 40em), (pointer: coarse) { .scale label { min-block-size: var(--target); } }
+@media (forced-colors: active) { .scale label:has(input:checked) { outline: 2px solid Highlight; } }
 
 /* ── Notices ─────────────────────────────────────────────────────────────
  * Colour never carries the meaning alone: each kind has a glyph (CSS only) and a left bar.
@@ -288,7 +289,7 @@ details[open] > summary::before { transform: translateY(-0.2em) rotate(45deg); }
 @media (max-width: 40em), (pointer: coarse) { .vote, .tune > summary { min-block-size: var(--target); } }
 
 /* Theme tuning: behind a disclosure, so a story shows two controls, never eight. */
-.tune > summary { display: inline-flex; align-items: center; min-block-size: var(--target-min); font-size: var(--fs-meta); color: var(--ink-2); }
+.tune > summary { display: inline-flex; align-items: center; min-block-size: var(--target-min); font-size: var(--fs-meta); font-weight: 500; color: var(--ink-2); }
 .tune > summary:hover { color: var(--accent); }
 .tune > summary .count { color: var(--muted); margin-inline-start: 0.35em; }
 .tune__note { color: var(--muted); font-size: var(--fs-meta); padding-block: var(--s-2); max-inline-size: 34rem; }

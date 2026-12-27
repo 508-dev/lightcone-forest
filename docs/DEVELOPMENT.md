@@ -256,8 +256,9 @@ changing it under Account, signs out every other session.
 - **Settings → Edition:** every workspace `edition.*` and `scoring.*` setting in
   one form. Each section has a native Less / Normal / More radio group (saving
   0.5, 1 or 2) and quiet Up/Down order controls; a saved weight outside those
-  three shows as "Custom (value)" and survives an untouched save. The exact
-  numbers live under "Exact weights (advanced)" with one sentence explaining
+  three shows as "Custom (value)" and survives an untouched save. If the Less /
+  Normal / More choice and the exact number both change, the number wins. A
+  plain line above the sections and the "Exact weights (advanced)" hint explain
   what the number multiplies, and social feed weights live under "Feed weights
   (advanced)". Also per-field "Reset to default", a time zone list, the ranking
   weights under "Ranking (advanced)", and a folded "Recent changes" list.
@@ -1175,9 +1176,13 @@ By default it creates a throwaway scratch database, seeds the demo data, starts
 a core on a spare loopback port (`47811`–`47819`), captures every page at
 widths `360`, `768` and `1280` in `light` and `dark` (switched with Firefox's
 `layout.css.prefers-color-scheme.content-override` preference), runs a
-JavaScript-off pass on the edition, Today and the feedback confirmation page,
-and drops the scratch database afterwards. The operator console and the component page
-are included. It gives the demo instance a made-up inbound domain and token, and seeds forwarding
+JavaScript-off pass on the edition, Today, the feedback confirmation page and
+the Settings Edition and Interests reader states, and drops the scratch database
+afterwards. Targets with a `settings` override (the Edition section customised
+and custom states) apply those workspace settings in the scratch database for
+that shot only and restore them afterwards; with `--base-url` those targets are
+skipped with one notice because no scratch database is available. The operator
+console and the component page are included. It gives the demo instance a made-up inbound domain and token, and seeds forwarding
 addresses (one with a received message and a Gmail confirmation, one with nothing received), so the
 forwarding states and its two confirmation pages are captured. It also seeds two small
 editions, one with no stories and one stored by the older renderer, so the empty and stored-edition
