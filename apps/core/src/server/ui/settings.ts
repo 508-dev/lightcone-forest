@@ -45,6 +45,16 @@ const hints: Record<string,string> = {
   'grouping.max_hours':'enter a number of hours from 1 to 336.','grouping.model_checks':'enter a whole number from 0 to 200.',
 };
 const PAGE_KEYS = SETTING_KEYS;
+/** Section weight presets: a simple multiplier of the section's base score (1 is normal). */
+export const SECTION_PRESETS = [
+  { id: 'less', label: 'Less', weight: 0.5 },
+  { id: 'normal', label: 'Normal', weight: 1 },
+  { id: 'more', label: 'More', weight: 2 },
+] as const;
+export const SECTION_WEIGHT_HINT = "Weight multiplies the section's base score: 1 is normal, higher weighs it more heavily, lower less.";
+function presetId(weight: number): string {
+  return SECTION_PRESETS.find(p => p.weight === weight)?.id ?? 'custom';
+}
 function friendlyError(key: string): string { return `${labels[key]}: ${hints[key] ?? 'enter a number of 0 or more.'}`; }
 /** JSON with object keys sorted, so reordering a record is not a change. */
 function canonical(value: unknown): string {
@@ -140,24 +150,49 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       <fieldset id="edition.section_weights"><legend>Sections</legend>
       <input type="hidden" name="edition.section_order" value="${JSON.stringify(sections)}">
       ${sections.length?html`<ul class="manage-list">
-      ${join(sections.map((name,i)=>html`<li class="manage-row"><div class="manage-row__main"><div class="manage-row__title"><label class="manage-row__name" for="section-weight-${i}">${name}</label></div>
-        <div class="manage-row__value manage-row__value--field"><span>Weight</span><input id="section-weight-${i}" name="weight:${name}" type="number" min="0" step="any" required value="${flash.values?.[`weight:${name}`] ?? weights[name] ?? 1}" aria-label="Weight for ${name}" ${invalid(`section-weight-${i}`,errors)}>${fieldError(`section-weight-${i}`,errors)}</div></div>
-        <div class="manage-row__actions">${resetButton(`section:${name}`,`weight for ${name}`,weights[name]!==undefined)}
-        <button class="btn btn--text btn--sm" name="order" value="up:${i}" ${i===0?html`disabled`:html``} aria-label="↑ Up: ${name}">↑ Up</button>
-        <button class="btn btn--text btn--sm" name="order" value="down:${i}" ${i===sections.length-1?html`disabled`:html``} aria-label="↓ Down: ${name}">↓ Down</button></div></li>`))}</ul>`:html`<div class="notice"><p>No sections yet. Add a feed or subscribe to Hacker News to create sections.</p><p class="actions"><a class="btn btn--text btn--sm" href="/sources">Open Sources</a></p></div>`}
-      ${fieldError('edition.section_weights',errors)}${resetButton('edition.section_weights','section weights',Object.keys(weights).length>0)}
-      <div id="edition.section_order">${fieldError('edition.section_order',errors)}${resetButton('edition.section_order','section order',storedOrder.length>0)}</div></fieldset>
+      ${join(sections.map((name,i)=>{
+        const stored=weights[name] ?? 1;
+        const submittedWeight=flash.values?.[`weight:${name}`];
+        const shownValue=submittedWeight ?? String(stored);
+        const shownNumber=Number(shownValue);
+        const changedNumber=submittedWeight!==undefined && Number.isFinite(shownNumber) && shownNumber!==stored;
+        const selected=changedNumber ? presetId(shownNumber) : (flash.values?.[`preset:${name}`] ?? presetId(stored));
+        const customNumber=changedNumber ? shownNumber : stored;
+        const showCustom=selected==='custom' || presetId(stored)==='custom';
+        const presetError=errors[`section-preset-${i}`];
+        const radioAttrs=presetError?raw(`aria-invalid="true" aria-describedby="section-preset-${i}-error"`):html``;
+        return html`<li class="manage-row section-row">
+          <div class="manage-row__main">
+            <span class="manage-row__name" id="section-name-${i}">${name}</span>
+            <div class="scale" role="radiogroup" aria-labelledby="section-name-${i}">
+              ${join(SECTION_PRESETS.map(p=>html`<label><input type="radio" name="preset:${name}" value="${p.id}" ${selected===p.id?html`checked`:html``} ${radioAttrs}>${p.label}</label>`))}
+              ${showCustom?html`<label><input type="radio" name="preset:${name}" value="custom" ${selected==='custom'?html`checked`:html``} ${radioAttrs}>Custom (${customNumber})</label>`:html``}
+            </div>
+            ${presetError?html`<p class="field__error" id="section-preset-${i}-error">${presetError}</p>`:html``}
+          </div>
+          <div class="manage-row__actions section-order">
+            <button class="btn btn--text btn--sm" type="submit" name="order" value="up:${i}" ${i===0?html`disabled`:html``} aria-label="Move ${name} up">↑</button>
+            <button class="btn btn--text btn--sm" type="submit" name="order" value="down:${i}" ${i===sections.length-1?html`disabled`:html``} aria-label="Move ${name} down">↓</button>
+          </div></li>`;}))}</ul>`:html`<div class="notice"><p>No sections yet. Add a feed or subscribe to Hacker News to create sections.</p><p class="actions"><a class="btn btn--text btn--sm" href="/sources">Open Sources</a></p></div>`}
+      <div class="actions">${resetButton('edition.section_weights','section weights',Object.keys(weights).length>0)}<span id="edition.section_order">${fieldError('edition.section_order',errors)}${resetButton('edition.section_order','section order',storedOrder.length>0)}</span></div>
+      ${fieldError('edition.section_weights',errors)}
+      ${sections.length?html`<details class="disclosure" ${Object.keys(errors).some(k=>k.startsWith('section-weight-')||k==='edition.section_weights')?html`open`:html``}><summary>Exact weights (advanced)</summary>
+      <p class="hint" id="section-weights-hint">${SECTION_WEIGHT_HINT}</p>
+      <ul class="manage-list">${join(sections.map((name,i)=>html`<li class="manage-row section-row"><div class="manage-row__main"><label class="manage-row__name" for="section-weight-${i}">${name}</label></div>
+        <div class="manage-row__actions"><input id="section-weight-${i}" name="weight:${name}" type="number" min="0" step="any" required value="${flash.values?.[`weight:${name}`] ?? weights[name] ?? 1}" aria-label="Weight for ${name}" ${invalid(`section-weight-${i}`,errors,'section-weights-hint')}>${resetButton(`section:${name}`,`weight for ${name}`,weights[name]!==undefined)}</div>
+        ${fieldError(`section-weight-${i}`,errors)}</li>`))}</ul></details>`:html``}</fieldset>
       <fieldset><legend>Schedule</legend>${field('edition.timezone')}</fieldset>
       <fieldset id="social.feed_weights"><legend>Social signals</legend>
       <p>Bluesky and Mastodon posts from the people you follow add reactions to stories, a few topics and a summary paragraph. Switching a network off keeps fetching its posts but leaves them out of the edition.</p>
       ${field('social.bluesky')}${field('social.mastodon')}${field('edition.summary')}${field('edition.summary_words')}${field('edition.social_topics_max')}${field('scoring.social')}
-      ${feeds.length?html`<h2 class="manage-subhead">Feed weights</h2><ul class="manage-list">${join(feeds.map((f,i)=>html`<li class="manage-row">
+      <details class="disclosure" ${Object.keys(errors).some(k=>k.startsWith('feed-weight-')||k==='social.feed_weights'||k==='social.feed_kind_weights')?html`open`:html``}><summary>Feed weights (advanced)</summary>
+      ${feeds.length?html`<ul class="manage-list">${join(feeds.map((f,i)=>html`<li class="manage-row">
         <div class="manage-row__main"><div class="manage-row__title"><label class="manage-row__name" for="feed-weight-${i}">${f.title}</label></div><div class="manage-row__value"><span>${f.network==='bluesky'?'Bluesky':'Mastodon'}</span><span>${f.kind}</span></div></div>
         <div class="manage-row__actions"><input id="feed-weight-${i}" name="feedweight:${f.id}" type="number" min="0" max="10" step="any" aria-label="Weight for ${f.title}" placeholder="${(values['social.feed_kind_weights'] as Record<string,number>)[f.kind] ?? DEFAULT_FEED_WEIGHTS[f.kind as keyof typeof DEFAULT_FEED_WEIGHTS] ?? 0}" value="${flash.values?.[`feedweight:${f.id}`] ?? feedWeights[f.id] ?? ''}" ${invalid(`feed-weight-${i}`,errors,'feed-weights-hint')}>${fieldError(`feed-weight-${i}`,errors)}${resetButton(`feed:${f.id}`,`weight for ${f.title}`,feedWeights[f.id]!==undefined)}</div>
       </li>`))}</ul><p class="hint" id="feed-weights-hint">Leave a weight empty to use the default for its kind of feed. 0 leaves the feed out.</p>`:html`<div class="notice"><p>No Bluesky or Mastodon feeds yet.</p><p class="actions"><a class="btn btn--text btn--sm" href="/sources/social">Connect an account on Social</a></p></div>`}
       ${fieldError('social.feed_weights',errors)}
       <fieldset id="social.feed_kind_weights"><legend>Default weight by kind of feed</legend><ul class="manage-list">${join(Object.entries(values['social.feed_kind_weights'] as Record<string,number>).map(([kind,weight])=>html`<li class="manage-row"><div class="manage-row__main"><div class="manage-row__title"><label class="manage-row__name" for="kindweight-${kind}">${KIND_LABELS[kind] ?? kind}</label></div></div><div class="manage-row__actions"><input id="kindweight-${kind}" name="kindweight:${kind}" type="number" min="0" max="10" step="any" required aria-label="${KIND_LABELS[kind] ?? kind} weight" value="${weight}" ${invalid('social.feed_kind_weights',errors,'kind-weights-hint')}></div></li>`))}</ul>${fieldError('social.feed_kind_weights',errors)}
-      <p class="hint" id="kind-weights-hint">A feed without its own weight uses the weight for its kind. These are included in a filter file; per-feed weights are not.</p></fieldset>
+      <p class="hint" id="kind-weights-hint">A feed without its own weight uses the weight for its kind. These are included in a filter file; per-feed weights are not.</p></fieldset></details>
       <details class="disclosure" ${Object.keys(errors).some(k=>k.startsWith('social.'))?html`open`:html``}><summary>Matching (advanced)</summary>
       ${join(['social.match_threshold','social.match_band','social.cluster_threshold','social.min_cluster_authors','social.mute_threshold','social.text_mute_threshold'].map(field))}
       <p>Posts at or above the match threshold are matched to a story by meaning; posts within the band below it are matched only if the model agrees. A topic at least as close as the mute closeness to a muted topic is hidden; raise it to hide less. Mutes imported from a filter file have only a title, so they use the imported mute closeness instead.</p></details>
@@ -217,7 +252,16 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       sections.forEach((name,i)=>{
         const text=formText(form,`weight:${name}`);const value=text.trim()?Number(text):NaN;
         const checked=validateSetting('edition.section_weights',{[name]:value});
-        if(!checked.ok) errors[`section-weight-${i}`]=`Weight for ${name}: enter a number of 0 or more.`;else weights[name]=value;
+        if(!checked.ok) errors[`section-weight-${i}`]=`Weight for ${name}: enter a number of 0 or more.`;
+        else {
+          const stored=current['edition.section_weights'] as Record<string,number>;
+          const base=stored && typeof stored==='object' ? (stored[name] ?? 1) : 1;
+          const preset=formText(form,`preset:${name}`);
+          // A changed exact number wins; otherwise use the chosen simple scale.
+          const chosen=value!==base ? value : preset==='less'?0.5:preset==='normal'?1:preset==='more'?2:preset==='custom'?base:null;
+          if(chosen===null) errors[`section-preset-${i}`]=`Weight for ${name}: choose Less, Normal, More or Custom.`;
+          else weights[name]=chosen;
+        }
       });
       proposed['edition.section_weights']=weights;
       // Weights for feeds that no longer exist are dropped; an empty box means the kind's default.
@@ -244,7 +288,7 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       }
       if(!Object.keys(errors).length) for(const key of PAGE_KEYS) await change(db,session,key,proposed[key]);
     });
-    const values=Object.fromEntries(Object.entries(form).filter(([key,value])=>typeof value==='string'&&(PAGE_KEYS.includes(key)||key.startsWith('weight:')||key.startsWith('feedweight:'))).map(([key,value])=>[key,(value as string).replace(/[\u0000-\u001f\u007f]/g,'')])) as Record<string,string>;
+    const values=Object.fromEntries(Object.entries(form).filter(([key,value])=>typeof value==='string'&&(PAGE_KEYS.includes(key)||key.startsWith('weight:')||key.startsWith('preset:')||key.startsWith('feedweight:'))).map(([key,value])=>[key,(value as string).replace(/[\u0000-\u001f\u007f]/g,'')])) as Record<string,string>;
     for(const key of BOOLEAN_KEYS) values[key]=formText(form,key)==='true'?'true':'false';
     if(Object.keys(errors).length) await ctx.auth.flash(session,{errors,values});
     else await ctx.auth.flash(session,{message:reset?'Default restored.':'Edition saved.'});

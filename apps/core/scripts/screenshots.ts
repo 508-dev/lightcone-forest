@@ -293,6 +293,48 @@ interface CapturePassOptions {
   activeBrowsers: Set<BidiFirefoxSession>;
   /** Problems found by the in-page audit and the browser's own error log, for the manifest. */
   problems: PageProblem[];
+  /** Scratch database handle for per-target settings overrides (absent with --base-url). */
+  systemDb?: Kysely<Database>;
+}
+
+// Light and dark passes share the settings pages, so their workspace setting overrides run one target at a time.
+let settingsLockTail: Promise<void> = Promise.resolve();
+async function acquireSettingsLock(): Promise<() => void> {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const previous = settingsLockTail;
+  settingsLockTail = previous.then(() => held);
+  await previous;
+  return release;
+}
+
+/** Apply workspace settings to the reader's demo workspace for one shot, returning a restore function. */
+async function applyWorkspaceSettings(db: Kysely<Database> | undefined, overrides: Record<string, unknown>): Promise<() => Promise<void>> {
+  if (!db) throw new Error('Settings screenshot states need the scratch database; run without --base-url.');
+  const workspace = (await sql<{ workspace_id: string }>`
+    select u.workspace_id from app_user u join workspace w on w.id = u.workspace_id
+    where w.slug = ${DEMO_ACCOUNTS.reader.slug} limit 1`.execute(db)).rows[0]?.workspace_id;
+  if (!workspace) throw new Error('Reader demo workspace not found for a settings screenshot state.');
+  const keys = Object.keys(overrides);
+  const saved: Array<{ key: string; value: unknown; created_at: Date; updated_at: Date }> = [];
+  for (const key of keys) {
+    const row = (await sql<{ key: string; value: unknown; created_at: Date; updated_at: Date }>`
+      select key, value, created_at, updated_at from workspace_setting where workspace_id = ${workspace} and key = ${key}`.execute(db)).rows[0];
+    if (row) saved.push(row);
+  }
+  for (const [key, value] of Object.entries(overrides)) {
+    await sql`insert into workspace_setting(workspace_id, key, value)
+      values (${workspace}, ${key}, ${JSON.stringify(value)}::jsonb)
+      on conflict (workspace_id, key) do update set value = excluded.value`.execute(db);
+  }
+  return async () => {
+    for (const key of keys) {
+      const original = saved.find((row) => row.key === key);
+      if (original) await sql`update workspace_setting set value = ${JSON.stringify(original.value)}::jsonb,
+        created_at = ${original.created_at}, updated_at = ${original.updated_at} where workspace_id = ${workspace} and key = ${key}`.execute(db);
+      else await sql`delete from workspace_setting where workspace_id = ${workspace} and key = ${key}`.execute(db);
+    }
+  };
 }
 
 /**
@@ -759,6 +801,11 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
 
     const deliverySignatures = new Map<string, string>();
     for (const target of targets) {
+      const serialized = target.page === 'settings-edition' || target.page === 'settings-interests';
+      const release = serialized ? await acquireSettingsLock() : () => {};
+      let restoreSettings: (() => Promise<void>) | undefined;
+      try {
+      if (target.settings) restoreSettings = await applyWorkspaceSettings(opts.systemDb, target.settings);
       signal.throwIfAborted();
       const targetWidths = target.widths ? [...target.widths] : widths;
       const path = target.resolvePath(routes);
@@ -870,6 +917,10 @@ async function runCapturePass(opts: CapturePassOptions): Promise<ScreenshotRecor
           overflow,
           durationMs: Math.round(performance.now() - shotStart),
         });
+      }
+      } finally {
+        if (restoreSettings) await restoreSettings();
+        release();
       }
     }
     return records;
@@ -1239,6 +1290,7 @@ async function main(): Promise<void> {
               signal: abort.signal,
               activeBrowsers,
               problems,
+              systemDb: sessionDb,
             }),
           ),
         )
@@ -1261,6 +1313,7 @@ async function main(): Promise<void> {
               signal: abort.signal,
               activeBrowsers,
               problems,
+              systemDb: sessionDb,
             }),
           ),
         )

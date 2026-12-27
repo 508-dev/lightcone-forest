@@ -104,12 +104,11 @@ form > fieldset + fieldset, form > .field + fieldset, form > fieldset + .field {
   font-weight: 400; font-size: var(--fs-body);
   cursor: pointer; max-inline-size: 34rem;
 }
-.choice:hover { background: var(--paper-2); }
 .choice:has(input:checked) { border-color: var(--accent); background: var(--accent-wash); box-shadow: inset 4px 0 0 var(--accent); }
 .choice:has(input:disabled) { cursor: not-allowed; background: var(--paper-2); border-color: var(--hairline); color: var(--muted); }
 .choice input { inline-size: 1.5rem; block-size: 1.5rem; margin: 0.1rem 0 0; accent-color: var(--accent); grid-row: 1 / span 3; }
 .choice:has(input:focus-visible) { outline: var(--focus-width) solid var(--focus); outline-offset: 3px; }
-.choice input:focus-visible { outline: 0; }
+.choice input:focus-visible, .scale input:focus-visible { outline: 0; }
 .choice__title { font-weight: 600; line-height: 1.3; }
 .choice__body { grid-column: 2; color: var(--ink-2); font-size: var(--fs-small); line-height: var(--lh-meta); }
 .choice__meta { grid-column: 2; color: var(--muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
@@ -118,6 +117,15 @@ form > fieldset + fieldset, form > .field + fieldset, form > fieldset + .field {
 .choice--plain:hover { background: none; }
 .choice--plain:has(input:checked), .choice--plain:has(input:disabled) { background: none; box-shadow: none; border-color: transparent; }
 .choice--plain input { margin: 0; grid-row: auto; }
+/* Weight scale: segmented native radio group. */
+.scale { display: inline-flex; flex-wrap: wrap; border: 1.5px solid var(--control-border); border-radius: var(--radius); max-inline-size: 100%; }
+.scale label { position: relative; display: inline-flex; align-items: center; min-block-size: var(--target-min); padding: var(--s-1) 0.25rem; font-size: var(--fs-meta); color: var(--ink-2); cursor: pointer; }
+.scale label + label { border-inline-start: 1px solid var(--hairline); }
+.choice:hover, .scale label:hover { background: var(--paper-2); }
+.scale label:has(input:checked) { color: var(--ink); background: var(--accent-wash); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
+.scale label:has(input:focus-visible) { outline: var(--focus-width) solid var(--focus); outline-offset: 3px; z-index: 1; }
+.scale input { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; margin: 0; opacity: 0; cursor: pointer; }
+@media (max-width: 40em), (pointer: coarse) { .scale label { min-block-size: var(--target); } }
 
 /* ── Notices ─────────────────────────────────────────────────────────────
  * Colour never carries the meaning alone: each kind has a glyph (CSS only) and a left bar.
@@ -280,7 +288,7 @@ details[open] > summary::before { transform: translateY(-0.2em) rotate(45deg); }
 @media (max-width: 40em), (pointer: coarse) { .vote, .tune > summary { min-block-size: var(--target); } }
 
 /* Theme tuning: behind a disclosure, so a story shows two controls, never eight. */
-.tune > summary { display: inline-flex; align-items: center; min-block-size: var(--target-min); font-size: var(--fs-meta); font-weight: 500; color: var(--ink-2); }
+.tune > summary { display: inline-flex; align-items: center; min-block-size: var(--target-min); font-size: var(--fs-meta); color: var(--ink-2); }
 .tune > summary:hover { color: var(--accent); }
 .tune > summary .count { color: var(--muted); margin-inline-start: 0.35em; }
 .tune__note { color: var(--muted); font-size: var(--fs-meta); padding-block: var(--s-2); max-inline-size: 34rem; }

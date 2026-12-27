@@ -7,9 +7,10 @@ import { createLoginAuth, inviteUser } from '../src/login-auth.ts';
 import { withSystem, withUserScope } from '../src/db/scope.ts';
 import { readConfig } from '../src/config.ts';
 import { createSystemActions } from '../src/server/ui/system-actions.ts';
-import { getSetting } from '../src/edition/settings.ts';
+import { getSetting, setSetting } from '../src/edition/settings.ts';
 import { yesterdayInZone } from '../src/server/ui/settings.ts';
 import { Browser, field, formValues } from './ui-helpers.ts';
+import { JSDOM } from 'jsdom';
 
 let t:TestDb;
 before(async()=>{t=await setupTestDb();});
@@ -124,4 +125,91 @@ test('errors read as plain words; reordering is not a weights change; history na
   assert.deepEqual(await getSetting(t.systemDb,a.workspaceId,'edition.section_order'),['Two','One']);
   page=await a.browser.get(path);
   assert.match(page,/You: Section order/);assert.match(page,/You: Section weights/);assert.doesNotMatch(page,/reader: /);
+});
+
+test('section scale presets save the numbers they advertise',async()=>{
+  const a=await fixture('UI section presets');
+  await a.actions.add(a.session,'https://example.test/preset-one',{folder:'Science',folderOrder:0});
+  await a.actions.add(a.session,'https://example.test/preset-two',{folder:'Culture',folderOrder:1});
+  let values=formValues(await a.browser.get(path),path);
+  assert.equal(values['preset:Science'],'normal');assert.equal(values['preset:Culture'],'normal');
+  values['preset:Science']='more';values['preset:Culture']='less';
+  await a.browser.post(path,values,values.csrf!);
+  assert.deepEqual(await getSetting(t.systemDb,a.workspaceId,'edition.section_weights'),{Science:2,Culture:0.5});
+  values=formValues(await a.browser.get(path),path);
+  values['preset:Science']='normal';
+  await a.browser.post(path,values,values.csrf!);
+  assert.deepEqual(await getSetting(t.systemDb,a.workspaceId,'edition.section_weights'),{Science:1,Culture:0.5});
+});
+
+test('a saved custom section weight shows as Custom and survives an untouched save',async()=>{
+  const a=await fixture('UI section custom');
+  await a.actions.add(a.session,'https://example.test/custom-one',{folder:'Science',folderOrder:0});
+  await setSetting(t.systemDb,a.workspaceId,'edition.section_weights',{Science:2.5});
+  let page=await a.browser.get(path);
+  assert.match(page,/Custom \(2\.5\)/);
+  let values=formValues(page,path);
+  assert.equal(values['preset:Science'],'custom');assert.equal(values['weight:Science'],'2.5');
+  await a.browser.post(path,values,values.csrf!);
+  assert.deepEqual(await getSetting(t.systemDb,a.workspaceId,'edition.section_weights'),{Science:2.5});
+  page=await a.browser.get(path);
+  assert.match(page,/Custom \(2\.5\)/);
+  // Picking a preset still works from a custom value.
+  values=formValues(page,path);values['preset:Science']='more';
+  await a.browser.post(path,values,values.csrf!);
+  assert.deepEqual(await getSetting(t.systemDb,a.workspaceId,'edition.section_weights'),{Science:2});
+});
+
+test('the advanced exact number still works and wins when changed',async()=>{
+  const a=await fixture('UI section advanced');
+  await a.actions.add(a.session,'https://example.test/advanced-one',{folder:'Science',folderOrder:0});
+  let values=formValues(await a.browser.get(path),path);
+  values['preset:Science']='less';values['weight:Science']='1.75';
+  await a.browser.post(path,values,values.csrf!);
+  assert.deepEqual(await getSetting(t.systemDb,a.workspaceId,'edition.section_weights'),{Science:1.75});
+  const page=await a.browser.get(path);
+  assert.match(page,/Custom \(1\.75\)/);
+  // Round trip without touching anything keeps 1.75.
+  values=formValues(page,path);
+  await a.browser.post(path,values,values.csrf!);
+  assert.deepEqual(await getSetting(t.systemDb,a.workspaceId,'edition.section_weights'),{Science:1.75});
+  // Invalid exact numbers still read as plain words and open Advanced.
+  values=formValues(await a.browser.get(path),path);values['weight:Science']='-2';
+  await a.browser.post(path,values,values.csrf!);
+  const bad=await a.browser.get(path);
+  assert.match(bad,/Weight for Science: enter a number of 0 or more\./);
+  assert.match(bad,/Exact weights \(advanced\)/);assert.match(bad,/<details class="disclosure" open/);
+});
+
+test('section order buttons reorder without JavaScript and the controls are native',async()=>{
+  const a=await fixture('UI section nojs');
+  await a.actions.add(a.session,'https://example.test/nojs-one',{folder:'One',folderOrder:0});
+  await a.actions.add(a.session,'https://example.test/nojs-two',{folder:'Two',folderOrder:1});
+  const html=await a.browser.get(path);
+  const dom=new JSDOM(html);const doc=dom.window.document;
+  assert.equal(doc.querySelectorAll('script:not([src]), [onclick], [onchange], [onsubmit], [oninput]').length,0);
+  const group=doc.querySelector('[role="radiogroup"][aria-labelledby]')!;
+  assert.equal(doc.getElementById(group.getAttribute('aria-labelledby')!)!.textContent,'One');
+  const radios=[...group.querySelectorAll('input[type="radio"]')];
+  assert.deepEqual(radios.map(r=>r.getAttribute('value')),['less','normal','more']);
+  assert.equal((radios.find(r=>(r as HTMLInputElement).checked) as HTMLInputElement).value,'normal');
+  const hint=doc.getElementById('section-weights-hint')!;
+  assert.match(hint.textContent!,/Weight multiplies the section's base score: 1 is normal, higher weighs it more heavily, lower less\./);
+  const weights=[...doc.querySelectorAll('input[type="number"][name^="weight:"]')];
+  assert.ok(weights.every(w=>w.getAttribute('aria-describedby')?.includes('section-weights-hint')));
+  const details=[...doc.querySelectorAll('details.disclosure')].find(d=>d.querySelector('summary')?.textContent?.includes('Exact weights'));
+  assert.ok(details);assert.equal((details as HTMLDetailsElement).open,false);
+  assert.equal(doc.querySelectorAll('button[name="order"]').length,4);
+  const values=formValues(html,path);values.order='up:1';
+  await a.browser.post(path,values,values.csrf!);
+  assert.deepEqual(await getSetting(t.systemDb,a.workspaceId,'edition.section_order'),['Two','One']);
+  dom.window.close();
+});
+
+test('Interests explains weight in the same words',async()=>{
+  const a=await fixture('UI interest weight words');
+  const html=await a.browser.get('/settings/interests');
+  assert.match(html,/Weight multiplies an interest's pull: 1 is normal, higher weighs it more heavily, lower less\./);
+  assert.match(html,/aria-describedby="new-weight-hint"/);
+  assert.match(html,/id="new-weight-hint">Weight multiplies the interest's pull: 1 is normal, higher weighs it more heavily, lower less\./);
 });

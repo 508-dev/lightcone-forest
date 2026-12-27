@@ -96,6 +96,11 @@ Local-first software and sync engines</textarea></div>
         <label class="choice"><input type="checkbox" checked><span class="choice__title">Hacker News</span></label>
         <label class="choice"><input type="checkbox"><span class="choice__title">Bluesky</span><span class="choice__meta">Connect an account first.</span></label></div></fieldset>
       <label class="choice choice--plain"><input type="checkbox"><span>Fetch Hacker News again even if that day is already complete</span></label>`)}
+    ${spec('Weight scale', 'A compact native radio group for Less, Normal or More, with no script. The exact number sits behind Advanced.', html`
+      <fieldset><legend id="c-scale-h">Section weight: Science</legend><div class="scale" role="radiogroup" aria-labelledby="c-scale-h">
+        <label><input type="radio" name="c-scale" value="less">Less</label>
+        <label><input type="radio" name="c-scale" value="normal" checked>Normal</label>
+        <label><input type="radio" name="c-scale" value="more">More</label></div></fieldset>`)}
     ${spec('Fieldset and legend', 'Related controls share a fieldset with a legend, so a screen reader announces the group.', html`
       <fieldset><legend>Length</legend>
         <div class="field"><label for="c-min">Minimum leads</label><input id="c-min" type="number" value="3"></div>
