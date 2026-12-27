@@ -215,7 +215,7 @@ thead th {
 
 /* --- Buttons and call to action --- */
 
-.btn {
+.btn--primary {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -227,19 +227,18 @@ thead th {
   font-size: 1.0625rem;
   font-weight: 600;
   line-height: 1.2;
-  color: var(--ink);
-  background: transparent;
-  border: 2px solid var(--control-border);
+  color: var(--on-accent);
+  background: var(--accent);
+  border: 2px solid var(--accent);
   border-radius: var(--radius);
   text-decoration: none;
   cursor: pointer;
 }
-.btn:hover { background: var(--paper-2); border-color: var(--ink); text-decoration: none; }
-.btn--primary { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
 .btn--primary:hover {
   color: var(--on-accent);
   background: color-mix(in srgb, var(--accent) 86%, var(--ink));
   border-color: color-mix(in srgb, var(--accent) 86%, var(--ink));
+  text-decoration: none;
 }
 .btn--big { min-block-size: 3.25rem; padding-inline: var(--s-6); font-size: 1.1875rem; }
 
@@ -260,9 +259,7 @@ thead th {
   line-height: var(--lh-meta);
 }
 
-/* The phone shot is tall, so it sits at a phone-like width on wide screens. */
-figure.phone { max-inline-size: 24rem; margin-inline: auto; }
-figure.phone img { margin-inline: auto; }
+figure picture { display: block; }
 
 /* --- Footer --- */
 
