@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-28
 
+Clearer Settings and Sources navigation, and an edition that reads well on a phone. The published
+image is `ghcr.io/508-dev/lightcone-forest:0.3.0`.
+
+- Old `GF_*` environment names are still read when the `LF_*` one is unset, with a warning at
+  start, now until 0.4.0 (extended from 0.3.0, because 0.3.0 follows 0.2.0 by a day). Rename them.
 - Settings, Sources, Account and Devices navigation (#42): Settings is two groups, "Your edition"
   (Edition, Interests, Delivery, Usage) and, for admins only, "This instance" (Models, Instance
   schedule, Instance, Operator console). Readers keep one row of links at every width; admins get
