@@ -1,5 +1,9 @@
 # Self-hosting
 
+The app footer links to the source for its release by default. If you run modified code, set
+`LF_SOURCE_URL` to an HTTPS URL for the corresponding source. Invalid values fall back to the
+release link with a startup warning.
+
 Lightcone Forest is one core process and one Postgres database. `compose.yaml` runs both. This page
 covers what you need, the first start, exposing it safely, backups, upgrades, the daily schedule
 and logs.

@@ -9,6 +9,7 @@ import { withSystem, withUserScope } from '../src/db/scope.ts';
 import { checkBindAddress, readConfig } from '../src/config.ts';
 import { createSystemActions } from '../src/server/ui/system-actions.ts';
 import { assertUiOrigin, CSP } from '../src/server/ui/protection.ts';
+import { DEFAULT_SOURCE_URL } from '../src/server/ui/source-url.ts';
 import { getSetting } from '../src/edition/settings.ts';
 import type { SsrfDeps } from '../src/enrich/ssrf.ts';
 import { Browser, field, formData, formValues } from './ui-helpers.ts';
@@ -244,7 +245,8 @@ function assertSafePage(path: string, response: Response, body: string, origin: 
         const target = new URL(value, origin + path);
         // Feed titles link to the feed's site; nothing else may leave the origin.
         const siteLink = element.tagName === 'A' && element.closest('table.table td[data-label="Source"]') && element.getAttribute('rel') === 'noreferrer';
-        if (!siteLink) assert.equal(target.origin, origin, `${path}: ${element.tagName} ${attribute}=${value}`);
+        const sourceLink = element.matches('footer.foot a[rel="noopener noreferrer"]') && element.textContent === 'Source code' && target.href === DEFAULT_SOURCE_URL;
+        if (!siteLink && !sourceLink) assert.equal(target.origin, origin, `${path}: ${element.tagName} ${attribute}=${value}`);
       }
     }
   } finally { dom.window.close(); }

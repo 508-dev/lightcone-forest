@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Flash, Session } from '../../login-auth.ts';
 import { stylesheetHref } from './assets.ts';
+import { currentSourceUrl } from './source-url.ts';
 const searchIndexing = new AsyncLocalStorage<boolean>();
 const requestPath = new AsyncLocalStorage<string>();
 const pageBanner = new AsyncLocalStorage<Html>();
@@ -111,7 +112,7 @@ export function page(title: string, body: Html, session?: Session, refresh = fal
       ? html`<nav aria-label="Settings"><a href="/settings">All settings</a></nav>`
       : html``;
   const banner = pageBanner.getStore() ?? html``;
-  return html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark">${raw(robots)}<script type="module" src="/static/app.js"></script><meta name="viewport" content="width=device-width, initial-scale=1">${refresh?html`<noscript><meta http-equiv="refresh" content="5"></noscript>`:html``}<title>${title} · Lightcone Forest</title><link rel="icon" href="/favicon.ico" type="image/x-icon">${canonical ? html`<link rel="canonical" href="${canonical}">` : html``}<link rel="stylesheet" href="${stylesheetHref}"></head><body><a class="skip" href="#main">Skip to content</a><div class="sheet"><header class="top${own ? ' top--bare' : ''}">${own ? html`` : html`<a class="brand" href="${homeHref}">${raw(LOGO)}<span>Lightcone Forest</span></a>`}${session ? nav(session) : html``}</header><p id="live-status" class="sr" role="status" aria-live="polite" aria-atomic="true"></p><main id="main" tabindex="-1"${layout === 'narrow' ? raw(' class="page--narrow"') : raw('')}>${own ? html`` : html`<h1 class="page-title">${titleMarkup ?? title}</h1>`}${back}${banner}${body}</main><footer class="foot"><p>Your sources. Your edition.</p></footer></div></body></html>`.value;
+  return html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark">${raw(robots)}<script type="module" src="/static/app.js"></script><meta name="viewport" content="width=device-width, initial-scale=1">${refresh?html`<noscript><meta http-equiv="refresh" content="5"></noscript>`:html``}<title>${title} · Lightcone Forest</title><link rel="icon" href="/favicon.ico" type="image/x-icon">${canonical ? html`<link rel="canonical" href="${canonical}">` : html``}<link rel="stylesheet" href="${stylesheetHref}"></head><body><a class="skip" href="#main">Skip to content</a><div class="sheet"><header class="top${own ? ' top--bare' : ''}">${own ? html`` : html`<a class="brand" href="${homeHref}">${raw(LOGO)}<span>Lightcone Forest</span></a>`}${session ? nav(session) : html``}</header><p id="live-status" class="sr" role="status" aria-live="polite" aria-atomic="true"></p><main id="main" tabindex="-1"${layout === 'narrow' ? raw(' class="page--narrow"') : raw('')}>${own ? html`` : html`<h1 class="page-title">${titleMarkup ?? title}</h1>`}${back}${banner}${body}</main><footer class="foot"><p>Your sources. Your edition. · <a href="${currentSourceUrl()}" rel="noopener noreferrer">Source code</a></p></footer></div></body></html>`.value;
 }
 
 const NOTICE_KINDS = { info: 'info', ok: 'ok', warn: 'warn', err: 'err' } as const;
