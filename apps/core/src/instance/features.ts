@@ -26,8 +26,9 @@ function valid(key: FeatureKey, value: unknown): boolean {
 
 /** Saved before the setting had three values: true meant everything was indexable, false meant nothing. */
 function normalizeSearchIndexing(value: unknown): unknown {
-  if (value === true) return 'all';
-  if (value === false) return 'off';
+  if (value === true || value === 'on' || value === 'true') return 'all';
+  if (value === false || value === 'off' || value === 'false') return 'off';
+  if (value === 'demo' || value === 'all') return value;
   return value;
 }
 
@@ -36,7 +37,7 @@ function flagValue(raw: string): boolean | undefined {
 }
 
 function searchIndexingValue(raw: string): SearchIndexing | undefined {
-  if (raw === 'demo') return 'demo';
+  if (raw === 'demo' || raw === 'demo-only' || raw === 'public-demo') return 'demo';
   if (raw === 'all' || raw === 'everything') return 'all';
   const flag = flagValue(raw);
   return flag === true ? 'all' : flag === false ? 'off' : undefined;
