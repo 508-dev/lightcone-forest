@@ -20,6 +20,7 @@ import { clientAddress, equal, isLoopbackAddress } from './ui/protection.ts';
 import { withLegacyEnv } from '../env.ts';
 import { cachedSearchIndexing, refreshSearchIndexing, searchIndexingEnabled, type SearchIndexing } from '../instance/features.ts';
 import { withSearchIndexing } from './ui/html.ts';
+import { resolveSourceUrl, withSourceUrl } from './ui/source-url.ts';
 
 export interface CreateAppOptions {
   /** Whether this process is expected to run jobs and hold the runner lease. Defaults to LF_JOBS !== 'off'. */
@@ -71,6 +72,7 @@ function metricsAccessAllowed(c: Context, publicBaseUrl: string): boolean {
 
 export function createApp(ctx: AppContext, uiFeedDeps: SocialDeps = {}, imapDeps: UiOptions = {}, options: CreateAppOptions = {}): Hono {
   const app = new Hono();
+  const sourceUrl = resolveSourceUrl(process.env.LF_SOURCE_URL);
   const expectsJobs = options.expectsJobs ?? (withLegacyEnv(process.env).LF_JOBS !== 'off');
   const loadSearchIndexing = options.searchIndexingLoader ?? (() => searchIndexingEnabled(ctx.systemDb));
   app.use('*', async (c, next) => {
@@ -79,7 +81,7 @@ export function createApp(ctx: AppContext, uiFeedDeps: SocialDeps = {}, imapDeps
     const mode = cachedSearchIndexing();
     const indexable = requestIsIndexable(c, mode);
     if (!indexable) c.header('X-Robots-Tag', 'noindex, nofollow');
-    await withSearchIndexing(indexable, () => next());
+    await withSourceUrl(sourceUrl, () => withSearchIndexing(indexable, () => next()));
     // Handlers that return a raw Response discard headers set before next().
     c.res.headers.set('X-Content-Type-Options', 'nosniff');
     if (mode === 'all') return;
