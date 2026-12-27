@@ -747,3 +747,28 @@ test('the scheduler queues the demo daily run with billing on and zero-limit quo
     await teardownTestDb(scratch);
   }
 });
+
+test('the previous-day link comes from the stored editions, including the 7th day and older days', async () => {
+  const periods = ['2026-12-15', '2026-12-14', '2026-12-13', '2026-12-12', '2026-12-11', '2026-12-10'];
+  try {
+    for (const period of periods) await storeDemoEdition(t.systemDb, demo.workspace.id, period);
+    resetDemoPageCache();
+    const day7 = await (await app.request('/demo/2026-12-12')).text();
+    dom(day7, document => {
+      const days = [...document.querySelectorAll('.demo-days a')].map(a => a.getAttribute('href'));
+      assert.deepEqual(days, ['/demo/2026-12-18', '/demo/2026-12-17', '/demo/2026-12-16', '/demo/2026-12-15', '/demo/2026-12-14', '/demo/2026-12-13', '/demo/2026-12-12']);
+      assert.equal(document.querySelector('.dateline__prev a')!.getAttribute('href'), '/demo/2026-12-11', 'the 7th day links to the day before it');
+    });
+    const older = await (await app.request('/demo/2026-12-11')).text();
+    dom(older, document => {
+      assert.equal(document.querySelector('.dateline__prev a')!.getAttribute('href'), '/demo/2026-12-10', 'a day older than the strip still links to its previous day');
+    });
+    const oldest = await (await app.request('/demo/2026-12-10')).text();
+    dom(oldest, document => {
+      assert.equal(document.querySelector('.dateline__prev a'), null, 'the oldest stored day has no previous-day link');
+    });
+  } finally {
+    await sql`delete from edition where workspace_id = ${demo.workspace.id} and period = any(${periods}::text[])`.execute(t.systemDb);
+    resetDemoPageCache();
+  }
+});

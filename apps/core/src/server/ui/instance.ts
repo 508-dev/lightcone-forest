@@ -441,9 +441,9 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
     const billing = flag('billing'), quotas = flag('quotas'), reader_schedules = flag('reader_schedules'), packs = flag('packs');
     const shared_prefetch = flag('shared_prefetch'), edition_mail = flag('edition_mail');
     const searchIndexingRaw = view.environment.includes('search_indexing') ? view.values.search_indexing : formText(form, 'search_indexing');
-    const search_indexing = searchIndexingRaw === 'demo' || searchIndexingRaw === 'demo-only'
+    const search_indexing = searchIndexingRaw === 'demo'
       ? 'demo' as const
-      : searchIndexingRaw === 'all' || searchIndexingRaw === 'on' || searchIndexingRaw === 'true' || searchIndexingRaw === 'everything'
+      : searchIndexingRaw === 'all' || searchIndexingRaw === 'on' || searchIndexingRaw === 'true'
         ? 'all' as const
         : searchIndexingRaw === 'off' || searchIndexingRaw === 'false' ? 'off' as const : null;
     if (!['closed', 'waitlist', 'open'].includes(signup) || billing === null || quotas === null || reader_schedules === null || packs === null || shared_prefetch === null || search_indexing === null || edition_mail === null) {

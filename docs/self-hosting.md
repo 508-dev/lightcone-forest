@@ -102,17 +102,21 @@ and its handling of other sites' `robots.txt` (#25) work.
 - **Off** (the default, `LF_SEARCH_INDEXING=off`): the deny-all behaviour above.
 - **Only the public demo edition** (`LF_SEARCH_INDEXING=demo`): search engines may index only the
   public demo's clean HTML pages (`/demo`, `/demo/YYYY-MM-DD`, `/demo/YYYY-MM-DD/left-out`).
-  `/robots.txt` is `User-agent: *` / `Allow: /demo` / `Disallow: /`, with `Allow` before the broad
-  `Disallow` so both first-match and longest-match crawlers allow `/demo`. Each clean demo page
-  omits `X-Robots-Tag` and the robots meta tag and carries `<link rel="canonical">` to its clean
-  URL. Everything else keeps `noindex, nofollow`: reader pages, sign-in, Settings, the API and
-  feedback links, demo URLs with a query string such as `?why=`, and `/demo`'s 404 responses while
-  the demo is off.
+  `/robots.txt` is `User-agent: *` / `Allow: /demo$` / `Allow: /demo/` / `Allow: /static/` /
+  `Disallow: /`, with `Allow` before the broad `Disallow` so both first-match and longest-match
+  crawlers allow the clean demo pages, and `/static/` so crawlers can fetch the demo's stylesheet
+  and fonts (those responses still carry `noindex`). Each clean demo page omits `X-Robots-Tag` and
+  the robots meta tag and carries `<link rel="canonical">` to its clean URL. Everything else keeps
+  `noindex, nofollow`: reader pages, sign-in, Settings, the API and feedback links, demo URLs with
+  a query string such as `?why=`, `/demo-x` and other demo-shaped paths, and `/demo`'s 404
+  responses while the demo is off.
 - **Everything** (`LF_SEARCH_INDEXING=on` or `all`): the core serves no `/robots.txt` (404) and
   omits the header and meta tag from every response.
 
 Existing saved settings from before the third value keep their meaning: `true` means Everything
-and `false` means Off.
+and `false` means Off. For `LF_SEARCH_INDEXING`, `off` (or `false`/`0`), `demo`, and `on`/`all`
+(or `true`/`1`) are recognised; any other value — including an empty value or wrong case — is
+unrecognised and fails closed to Off.
 
 ## Backups
 
@@ -618,10 +622,12 @@ Starter packs are on by default. Setting them to off hides them on Sources and T
 makes their add and remove routes refuse requests.
 
 Environment variables override the saved settings: `LF_SIGNUP` is `closed`, `waitlist`, or `open`;
-`LF_BILLING`, `LF_QUOTAS`, `LF_READER_SCHEDULES`, `LF_PACKS`, `LF_SHARED_PREFETCH`,
-`LF_SEARCH_INDEXING`, and `LF_EDITION_MAIL` are `on` or `off`. Invalid
-values fail closed. The settings page identifies environment overrides. Changes to saved settings
-are recorded in the instance setting history.
+`LF_BILLING`, `LF_QUOTAS`, `LF_READER_SCHEDULES`, `LF_PACKS`, `LF_SHARED_PREFETCH`, and
+`LF_EDITION_MAIL` are `on` or `off`. `LF_SEARCH_INDEXING` is `off` (the default), `demo` (only the
+public demo edition's clean pages), or `on`/`all` (Everything). Invalid values fail closed;
+an unrecognised or empty `LF_SEARCH_INDEXING` means `off`, not the saved setting. The settings
+page identifies environment overrides. Changes to saved settings are recorded in the instance
+setting history.
 
 ## Signup, waitlist and password reset
 
