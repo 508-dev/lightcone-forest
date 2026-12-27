@@ -1,7 +1,8 @@
 /**
- * Screenshots and checks for the static public site (site/): every page at 360 and 1280 px, light and
- * dark, with the same in-page audit the app harness runs (overflow at 320 and 360, targets, headings,
- * fonts) and the browser's own error log. Serves site/ on a loopback port; needs no database.
+ * Screenshots and checks for the static public site (site/): every page at 360, 768 and 1280 px,
+ * light and dark, with the same in-page audit the app harness runs (overflow at 320 and 360,
+ * targets, headings, fonts) and the browser's own error log. Serves site/ on a loopback port; needs
+ * no database.
  *
  *   pnpm site:screenshots [--run <name>] [--port 47812]
  */
@@ -12,10 +13,10 @@ import { launchBidiFirefox } from '../../browser-extension/test/firefox.mjs';
 import { AUDIT_WIDTHS, TARGET_CHECK_WIDTH, auditExpression, auditIssues, type PageAudit } from '../src/screenshots/audit.ts';
 import { one, parseArgs } from '../src/args.ts';
 import { isNavigationAbortError } from '../src/screenshots/network.ts';
+import { SITE_TYPES } from '../src/screenshots/site-types.ts';
 
 const SITE = resolve(import.meta.dirname, '../../../site');
-const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.woff2': 'font/woff2', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml' };
-const WIDTHS = [360, 1280];
+const WIDTHS = [360, 768, 1280];
 
 const { flags: args } = parseArgs(process.argv.slice(2));
 const run = one(args, 'run') ?? 'site';
@@ -30,7 +31,7 @@ const server = createServer(async (req, res) => {
   if (!file.startsWith(SITE + '/')) { res.writeHead(403).end(); return; }
   const body = await readFile(file).catch(() => null);
   if (!body) { res.writeHead(404).end('not found'); return; }
-  res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' }).end(body);
+  res.writeHead(200, { 'content-type': SITE_TYPES[extname(file)] ?? 'application/octet-stream' }).end(body);
 });
 await new Promise<void>(done => server.listen(port, '127.0.0.1', done));
 

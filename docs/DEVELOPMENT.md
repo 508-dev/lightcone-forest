@@ -1153,8 +1153,11 @@ Checks that keep it honest:
   scripts, CSP errors and fonts that fail to load.
 - `site-tokens.test.ts` fails if `site/tokens.css` or `site/fonts/` differ from the app's by
   a single byte. After editing `tokens.css` or the fonts, copy them into `site/`.
+- `site-content.test.ts` checks the site's canonical links, `robots.txt` and `sitemap.xml`
+  (every page must be listed, so add a new page to the sitemap), image dimensions against the
+  files, internal links, and that no price words appear.
 
-`pnpm site:screenshots` captures every page of the static site (`site/`) at 360 and 1280 px,
+`pnpm site:screenshots` captures every page of the static site (`site/`) at 360, 768 and 1280 px,
 light and dark, with the same checks. It serves `site/` on a loopback port and needs no database.
 
 ## Screenshot harness

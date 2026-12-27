@@ -2,7 +2,7 @@
 
 *Formerly great-filter.*
 
-A self-hosted information filter for the age of LLM slop. It collects what you choose to read
+An information filter for the age of LLM slop. It collects what you choose to read
 (feeds, newsletters, Hacker News, Bluesky and Mastodon, the Reddit posts you scroll past), groups
 it into stories, ranks it by rules you own and can inspect, and makes one finite edition a day.
 Each edition also records what it left out, and why.
@@ -60,7 +60,7 @@ connecting a model and your sources and making your first edition. The core list
 ## License
 
 [AGPL-3.0-or-later](LICENSE). There is no contributor licence agreement, and the hosted
-service the maintainers plan to run uses this same code.
+beta the maintainers run uses this same code.
 
 The pages are set in Newsreader (Production Type), served from the core and from `site/`. It is under the
 [SIL Open Font License 1.1](apps/core/src/server/ui/fonts/OFL-Newsreader.txt); the authors are listed in
