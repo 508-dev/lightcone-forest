@@ -18,18 +18,38 @@ import { renderMetrics } from '../operations/metrics.ts';
 import { recordErrorSafely, routePlace } from '../operations/errors.ts';
 import { clientAddress, equal, isLoopbackAddress } from './ui/protection.ts';
 import { withLegacyEnv } from '../env.ts';
-import { cachedSearchIndexing, refreshSearchIndexing, searchIndexingEnabled } from '../instance/features.ts';
+import { cachedSearchIndexing, refreshSearchIndexing, searchIndexingEnabled, type SearchIndexing } from '../instance/features.ts';
 import { withSearchIndexing } from './ui/html.ts';
 
 export interface CreateAppOptions {
   /** Whether this process is expected to run jobs and hold the runner lease. Defaults to LF_JOBS !== 'off'. */
   expectsJobs?: boolean;
   /** Test hook for the background search_indexing feature read. */
-  searchIndexingLoader?: () => Promise<boolean>;
+  searchIndexingLoader?: () => Promise<SearchIndexing>;
 }
 
 function readsSearchIndexing(path: string): boolean {
   return path !== '/healthz' && path !== '/readyz' && path !== '/metrics' && path !== '/favicon.ico' && !path.startsWith('/static/');
+}
+
+/** The public demo's HTML pages: /demo, /demo/YYYY-MM-DD and /demo/YYYY-MM-DD/left-out. */
+function isDemoHtmlPath(path: string): boolean {
+  return path === '/demo' || /^\/demo\/\d{4}-\d{2}-\d{2}(?:\/left-out)?$/.test(path);
+}
+
+/**
+ * Whether this request may be indexed. With "Only the public demo edition", only the demo's clean
+ * HTML URLs (GET or HEAD, no query string) are indexable; every query variant and every other path
+ * stays noindex.
+ */
+function requestIsIndexable(c: Context, mode: SearchIndexing): boolean {
+  if (mode === 'all') return true;
+  if (mode !== 'demo') return false;
+  if (c.req.method !== 'GET' && c.req.method !== 'HEAD') return false;
+  let path = c.req.path;
+  try { path = new URL(c.req.url).pathname; } catch { /* use Hono's path */ }
+  if (!isDemoHtmlPath(path)) return false;
+  try { return new URL(c.req.url).search === ''; } catch { return false; }
 }
 
 function hasForwardedHeaders(c: Context): boolean {
@@ -56,16 +76,30 @@ export function createApp(ctx: AppContext, uiFeedDeps: SocialDeps = {}, imapDeps
   app.use('*', async (c, next) => {
     c.header('X-Content-Type-Options', 'nosniff');
     if (readsSearchIndexing(c.req.path)) refreshSearchIndexing(loadSearchIndexing);
-    const allowed = cachedSearchIndexing();
-    if (!allowed) c.header('X-Robots-Tag', 'noindex, nofollow');
-    await withSearchIndexing(allowed, () => next());
+    const mode = cachedSearchIndexing();
+    const indexable = requestIsIndexable(c, mode);
+    if (!indexable) c.header('X-Robots-Tag', 'noindex, nofollow');
+    await withSearchIndexing(indexable, () => next());
     // Handlers that return a raw Response discard headers set before next().
     c.res.headers.set('X-Content-Type-Options', 'nosniff');
-    if (!allowed) c.res.headers.set('X-Robots-Tag', 'noindex, nofollow');
+    if (mode === 'all') return;
+    if (indexable) {
+      // A clean demo URL that is a 404 (demo off, unknown day) or not HTML stays out of the index.
+      const status = c.res.status;
+      const type = c.res.headers.get('content-type') ?? '';
+      if (status === 304 || (status === 200 && type.includes('text/html'))) return;
+    }
+    c.res.headers.set('X-Robots-Tag', 'noindex, nofollow');
   });
   app.get('/robots.txt', (c) => {
-    if (cachedSearchIndexing()) return c.notFound();
-    return c.text('User-agent: *\nDisallow: /\n', 200, { 'content-type': 'text/plain; charset=utf-8' });
+    const mode = cachedSearchIndexing();
+    if (mode === 'all') return c.notFound();
+    // Allow is listed before Disallow for crawlers that use first-match; crawlers that use
+    // longest-match (RFC 9309, Google, Bing) prefer Allow: /demo over Disallow: / either way.
+    const body = mode === 'demo'
+      ? 'User-agent: *\nAllow: /demo\nDisallow: /\n'
+      : 'User-agent: *\nDisallow: /\n';
+    return c.text(body, 200, { 'content-type': 'text/plain; charset=utf-8' });
   });
   app.get('/healthz', (c) => c.json({ ok: true }));
   app.get('/readyz', async (c) => {

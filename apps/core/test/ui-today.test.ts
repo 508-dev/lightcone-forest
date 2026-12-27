@@ -148,7 +148,7 @@ test('jobs-off next-edition line has no stray punctuation, and reader schedule l
   const admin = await signedIn(t, 'Reader schedule feature admin', { enrich: enrichFor(models.url), jobsEnabled: true, now: pinnedNow });
   await sql`update app_user set is_admin=true where id=${admin.session.userId}`.execute(t.systemDb);
   await saveFeatures(t.systemDb, {
-    signup: 'closed', billing: false, quotas: false, reader_schedules: true, packs: true, shared_prefetch: false, search_indexing: false, edition_mail: false,
+    signup: 'closed', billing: false, quotas: false, reader_schedules: true, packs: true, shared_prefetch: false, search_indexing: 'off', edition_mail: false,
   }, admin.session.userId);
   try {
     const reader = await signedIn(t, 'Reader schedule reader', { enrich: enrichFor(models.url), jobsEnabled: true, now: pinnedNow });
@@ -164,7 +164,7 @@ test('jobs-off next-edition line has no stray punctuation, and reader schedule l
     assert.match(parse(readerOffHtml).words, /No edition arrives by itself while the schedule is off\. Turn it on/);
   } finally {
     await saveFeatures(t.systemDb, {
-      signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: false, edition_mail: false,
+      signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: 'off', edition_mail: false,
     }, admin.session.userId);
   }
 
@@ -295,7 +295,7 @@ test('hosted readers never see model settings, env vars, or self-hosted operator
     fromAddress: 'noreply@example.test', fromName: '', replyTo: '', allowSelfSigned: false,
   }, null, {});
   await saveFeatures(t.systemDb, {
-    signup: 'open', billing: true, quotas: true, reader_schedules: true, packs: true, shared_prefetch: false, search_indexing: false, edition_mail: false,
+    signup: 'open', billing: true, quotas: true, reader_schedules: true, packs: true, shared_prefetch: false, search_indexing: 'off', edition_mail: false,
   }, admin.session.userId);
   try {
     const reader = await signedIn(t, 'Hosted reader', { enrich: enrichFor(models.url), jobsEnabled: true });
@@ -348,14 +348,14 @@ test('hosted readers never see model settings, env vars, or self-hosted operator
 
     // Opening signup alone (billing=false, quotas=false) on a self-hosted instance does NOT make it hosted (P4).
     await saveFeatures(t.systemDb, {
-      signup: 'open', billing: false, quotas: false, reader_schedules: true, packs: true, shared_prefetch: false, search_indexing: false, edition_mail: false,
+      signup: 'open', billing: false, quotas: false, reader_schedules: true, packs: true, shared_prefetch: false, search_indexing: 'off', edition_mail: false,
     }, admin.session.userId);
     const selfHostedOpenWords = parse(await hostedJobsOff.browser.get('/today')).words;
     assert.match(selfHostedOpenWords, /Ask whoever runs this instance\./);
     assert.doesNotMatch(selfHostedOpenWords, /Try again in a moment\./);
   } finally {
     await saveFeatures(t.systemDb, {
-      signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: false, edition_mail: false,
+      signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: 'off', edition_mail: false,
     }, admin.session.userId);
   }
 });
@@ -635,7 +635,7 @@ test('self-hosted first-run guided flow: steps, skip/continue, completion notice
   // S7: failed starter-pack add shows an error and returns to /start/sources instead of failing silently.
   await sql`insert into quota_plan(name,limits) values('tiny-pack-test','{"active_feeds":0}'::jsonb) on conflict (name) do update set limits=excluded.limits`.execute(t.systemDb);
   await saveFeatures(t.systemDb, {
-    signup: 'closed', billing: false, quotas: true, reader_schedules: true, packs: true, shared_prefetch: false, search_indexing: false, edition_mail: false,
+    signup: 'closed', billing: false, quotas: true, reader_schedules: true, packs: true, shared_prefetch: false, search_indexing: 'off', edition_mail: false,
   }, admin.session.userId);
   try {
     const capped = await signedIn(t, 'Pack quota reader', { enrich: enrichFor(models.url), jobsEnabled: true });
@@ -648,7 +648,7 @@ test('self-hosted first-run guided flow: steps, skip/continue, completion notice
     assert.match(packErrWords, /limit of 0 active feeds/i);
   } finally {
     await saveFeatures(t.systemDb, {
-      signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: false, edition_mail: false,
+      signup: 'closed', billing: false, quotas: false, reader_schedules: false, packs: true, shared_prefetch: false, search_indexing: 'off', edition_mail: false,
     }, admin.session.userId);
   }
 });

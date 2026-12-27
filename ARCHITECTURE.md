@@ -514,19 +514,24 @@ sign-in." The `is_demo` marker is immutable after creation.
   the public pages on; absent or blank is off (the default) and `/demo` is a 404. `/demo` shows the
   latest edition, `/demo/:day` any past edition and `/demo/:day/left-out` its "What was left out".
   They render before the session middleware: no session, no cookies, no CSRF, no tracking, and no
-  POST (405). The edition page and design system are reused from §5; the only additions are a short
-  demo banner with the `/signup` or `/waitlist` link, and read-only feedback disclosures that
-  explain what each control would do in a reader's own edition.
+  POST (405). The edition page and design system are reused from §5; the additions are a slim demo
+  bar with a `.btn` "Make your own edition" link (`/signup`, or `/waitlist`) repeated at the foot
+  of the edition, the seven-day strip on every demo page, the previous-day link in a past day's
+  dateline, and read-only feedback disclosures that explain what each control would do in a
+  reader's own edition.
 - **Caching and crawlers.** Each page is rendered once per process and cached in an LRU with a
-  32 MiB byte cap and 200-page cap, keyed by the edition's workspace, id, `updated_at` and sign-up
-  target. `?why=` never drives the cache: an id found in the cached page is patched open at send
-  time, and junk values are ignored. The hot-path query reads only edition metadata (`id`,
-  `workspace_id`, `period`, `updated_at` and the time zone); HTML and trace load only on a miss.
-  Responses carry `ETag`, `Last-Modified` and a short public `Cache-Control`, answer matching
-  revalidation with 304, and anonymous bursts never reach the model or the pipeline. The robots
-  meta tag is emitted at send time from the effective `search_indexing` value (§8 and
-  `docs/self-hosting.md`), so changing indexing or the first request after a cold start takes
-  effect without waiting for a new edition; no new crawler switch is added.
+  32 MiB byte cap and 200-page cap, keyed by the edition's workspace, id, `updated_at`, sign-up
+  target, public base URL and recent days. `?why=` never drives the cache: an id found in the
+  cached page is patched open at send time, and junk values are ignored. The hot-path query reads
+  only edition metadata (`id`, `workspace_id`, `period`, `updated_at`, the time zone and the last
+  seven days); HTML and trace load only on a miss. Responses carry `ETag`, `Last-Modified` and a
+  short public `Cache-Control`, answer matching revalidation with 304, and anonymous bursts never
+  reach the model or the pipeline. The robots meta tag is emitted at send time from the effective
+  `search_indexing` value (§8 and `docs/self-hosting.md`), so changing indexing or the first
+  request after a cold start takes effect without waiting for a new edition; no new crawler switch
+  is added. Under **Only the public demo edition**, only the demo's clean HTML pages are indexable
+  and every other response stays `noindex`; each clean demo page carries a canonical link to its
+  clean URL.
 - **Exemptions.** The demo is built for readers, not as an account: billing maintenance skips it
   (it is never paused or deleted by the lapse path, and billing never blocks its runs); console
   comp and plan actions refuse it; quota limits never refuse its daily build or model calls; the

@@ -263,10 +263,12 @@ overview shows the demo workspace separately from accounts and links to the sett
 
 **What it serves.** `/demo` shows the latest edition, `/demo/YYYY-MM-DD` shows any past day, and
 `/demo/YYYY-MM-DD/left-out` is its "What was left out" page. "Why is this here?" works from the
-stored trace. The edition layout and design system are unchanged apart from a short demo banner
-with a sign-up link (`/signup`, or `/waitlist` when waitlist mode is on) and the feedback controls,
-which are read-only explanations of what each would do in a reader's own edition. There is no
-sign-in, no cookie, no CSRF, no tracking and nothing under `/demo` accepts a POST.
+stored trace. The edition layout and design system are unchanged apart from a slim demo bar with a
+"Make your own edition" button linking to `/signup` (or `/waitlist` when waitlist mode is on),
+repeated at the foot of the edition, and read-only feedback controls that explain what each would
+do in a reader's own edition. The seven-day strip shows on every demo page, and a past day's
+dateline carries its previous day. There is no sign-in, no cookie, no CSRF, no tracking and
+nothing under `/demo` accepts a POST.
 
 **What it costs.** The demo follows only shared sources: Hacker News and the pack's public feeds.
 Shared items are fetched and summarised once for every workspace, so the demo's cost depends on
@@ -281,20 +283,28 @@ once per demo reader. The public pages never call a model or start a run.
 
 **Serving under load.** Each edition page is rendered once and cached in memory in an LRU cache
 with a 32 MiB byte cap and at most 200 pages, keyed by the edition's workspace, id, last change
-(`updated_at`) and sign-up target. `?why=` never becomes a cache key: an id that is present in the
-cached page is patched open at send time, and junk values are ignored. A repeat or a burst of
-requests is answered from cache with `ETag`, `Last-Modified` and `Cache-Control: public,
-max-age=60`, and matching revalidation gets a 304. The per-request query reads only `id`,
-`workspace_id`, `period`, `updated_at` and the time zone; the stored HTML and trace are read only
-on a cache miss.
+(`updated_at`), sign-up target, public base URL and the recent days in the strip. `?why=` never
+becomes a cache key: an id that is present in the cached page is patched open at send time, and
+junk values are ignored. A repeat or a burst of requests is answered from cache with `ETag`,
+`Last-Modified` and `Cache-Control: public, max-age=60`, and matching revalidation gets a 304.
+The per-request query reads only `id`, `workspace_id`, `period`, `updated_at`, the time zone and
+the last seven days; the stored HTML and trace are read only on a cache miss.
 
 **Privacy and crawlers.** Nothing about a visitor is stored, and no response under `/demo` sets a
-cookie. The demo follows the instance's existing **Search indexing** setting (`LF_SEARCH_INDEXING`
-overrides it): off by default means the deny-all `robots.txt`, `X-Robots-Tag: noindex, nofollow`
-and the robots meta tag apply to `/demo` too. The robots meta tag is emitted at send time rather
-than baked into the cached page, so turning indexing on makes `/demo` indexable immediately, and a
-cold start's first response still matches the header until the indexing cache is warm; see the
-note in [self-hosting.md](self-hosting.md#crawlers-and-search-indexing).
+cookie. The demo follows the instance's **Search indexing** setting (`LF_SEARCH_INDEXING`
+overrides it), which has three values. **Off** (the default) serves the deny-all `robots.txt`,
+`X-Robots-Tag: noindex, nofollow` and the robots meta tag on `/demo` too. **Only the public demo
+edition** lets search engines index only the demo's clean HTML pages under `/demo` and nothing
+else: `/robots.txt` allows `/demo` and disallows the rest, the clean demo pages omit
+`X-Robots-Tag` and carry a `<link rel="canonical">` to their clean URL, and every other response
+(reader pages, sign-in, Settings, the API, feedback links) keeps `noindex, nofollow`. Demo URLs
+with a query string, such as `?why=`, stay `noindex`, and while the demo is off its 404 responses
+are not indexable either. **Everything** keeps the older allow-all behaviour: no `/robots.txt`
+(404) and no header or meta tag. Old saved boolean values still mean Off (`false`) and Everything
+(`true`). The robots meta tag is emitted at send time rather than baked into the cached page, so
+turning indexing on or off makes `/demo` indexable or not immediately, and a cold start's first
+response still matches the header until the indexing cache is warm; see the note in
+[self-hosting.md](self-hosting.md#crawlers-and-search-indexing).
 
 **What it refuses and what it skips.** Database triggers refuse personal sources, personal items,
 social accounts, mailboxes, forwarding addresses and device/feed tokens on the demo workspace,

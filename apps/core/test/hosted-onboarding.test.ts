@@ -72,7 +72,7 @@ async function setHostedMode(on: boolean, opts: { signup?: 'closed' | 'open'; re
     reader_schedules: opts.readerSchedules ?? on,
     packs: true,
     shared_prefetch: opts.sharedPrefetch ?? false,
-    search_indexing: false,
+    search_indexing: 'off',
     edition_mail: false,
   }, adminUserId);
 }

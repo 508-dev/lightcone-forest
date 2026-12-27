@@ -1,16 +1,67 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { setupTestDb, teardownTestDb, makeToken, type TestDb } from './helpers.ts';
 import { signedIn } from './run-fixtures.ts';
-import { features, invalidateSearchIndexingCache, saveFeatures } from '../src/instance/features.ts';
+import { features, invalidateSearchIndexingCache, saveFeatures, searchIndexingEnabled } from '../src/instance/features.ts';
 import { createApp } from '../src/server/app.ts';
 import { readConfig } from '../src/config.ts';
 import { createKysely, createPool } from '../src/db/pool.ts';
 import { Browser } from './ui-helpers.ts';
+import { sql } from 'kysely';
+import { initDemoWorkspace } from '../src/demo/workspace.ts';
+import { DEMO_WORKSPACE_SETTING, saveDemoWorkspace } from '../src/instance/demo.ts';
+import { renderEdition } from '../src/edition/render.ts';
+import { resetDemoPageCache } from '../src/server/ui/demo.ts';
 
 let t: TestDb;
-before(async () => { t = await setupTestDb(); });
+let demoWorkspaceId = '';
+let demoOwnerId = '';
+let demoPeriod = '';
+let demoLeadId = '';
+
+async function storeDemoEdition(workspaceId: string, period: string): Promise<{ leadId: string }> {
+  const editionId = randomUUID();
+  const leadId = randomUUID();
+  const base = 'http://127.0.0.1:47801';
+  const html = renderEdition({
+    day: period,
+    leads: [{
+      itemId: leadId, anchor: `story-${leadId}`, section: 'Hacker News', rank: 1,
+      title: `Demo lead ${period}`, url: `https://demo.example.test/lead/${period}`, domain: 'demo.example.test',
+      points: 10, comments: 2, discussionUrl: 'https://news.ycombinator.com/item?id=1',
+      summary: 'A summary of the demo lead.', keyPoints: [], narrative: 'Commenters discussed it.', quotes: [],
+      likeHref: `${base}/f/like-${period}`, lessHref: `${base}/f/less-${period}`,
+      themeLinks: [], archived: false,
+    }],
+    sections: [], briefs: [], omittedCount: 0, models: ['test-model'], style: 'editorial',
+    showThemeLinks: false, storyCount: 1, minutes: 1,
+    leftOut: { count: 0, href: `${base}/editions/${editionId}/left-out` },
+  });
+  const trace = {
+    weights: { engagement: 1, storySimilarity: 1, themeSimilarity: 1 }, sectionWeights: { 'Hacker News': 1 },
+    sectionOrder: ['Hacker News'], coverageWeight: 0.15, socialWeight: 0.1, wordBudget: 3000, wordCount: 60,
+    minutes: 1, leftOutCount: 0, social: null,
+    grouping: { settings: {}, stats: { items: 1, atoms: 1, vectors: 0, centred: false, groups: 1, grouped: 0, ms: 1, pairs: {} }, errors: [], questions: [] },
+    stories: [{ itemId: leadId, title: `Demo lead ${period}`, section: 'Hacker News', decision: 'lead', score: 1, reasons: ['ranked well'],
+      features: { engagement: 1, sectionPercentile: 1, coverage: 0, social: 0, storySimilarity: 0, themeSimilarity: 0 }, preferences: {}, coverage: 1, group: null, social: null }],
+  };
+  await sql`insert into edition(id, workspace_id, kind, period, title, html, trace)
+    values (${editionId}, ${workspaceId}, 'daily', ${period}, ${`Daily edition — ${period}`}, ${html}, ${JSON.stringify(trace)}::jsonb)`.execute(t.systemDb);
+  return { leadId };
+}
+
+before(async () => {
+  t = await setupTestDb();
+  const demo = await initDemoWorkspace(t.systemDb, { pack: 'tech-news', now: new Date('2026-12-20T00:00:00Z') });
+  demoWorkspaceId = demo.workspace.id;
+  demoOwnerId = demo.owner.id;
+  demoPeriod = '2026-12-18';
+  demoLeadId = (await storeDemoEdition(demoWorkspaceId, demoPeriod)).leadId;
+  await saveDemoWorkspace(t.systemDb, demoWorkspaceId, null);
+  resetDemoPageCache();
+});
 after(async () => { if (t) await teardownTestDb(t); });
 
 const ROBOTS_META = '<meta name="robots" content="noindex, nofollow">';
@@ -58,7 +109,7 @@ test('by default crawlers are told to stay away on every response and in pages',
 
 test('with search_indexing on the core serves no robots.txt and omits the header and meta tag', async () => {
   const f = await fixture('Search indexing on');
-  await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: true }, f.userId);
+  await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: 'all' }, f.userId);
   try {
     const robots = await f.anon.request('/robots.txt');
     assert.equal(robots.status, 404);
@@ -77,7 +128,7 @@ test('with search_indexing on the core serves no robots.txt and omits the header
       else assert.ok(!body.includes(ROBOTS_META), `${label} is not HTML`);
     }
   } finally {
-    await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: false }, f.userId);
+    await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: 'off' }, f.userId);
   }
 });
 
@@ -92,7 +143,7 @@ test('LF_SEARCH_INDEXING overrides the saved setting both ways', async () => {
     assert.ok(!(await allowed.text()).includes(ROBOTS_META));
 
     delete process.env.LF_SEARCH_INDEXING;
-    await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: true }, f.userId);
+    await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: 'all' }, f.userId);
     process.env.LF_SEARCH_INDEXING = 'off';
     const denied = await f.anon.request('/robots.txt');
     assert.equal(denied.status, 200);
@@ -102,7 +153,7 @@ test('LF_SEARCH_INDEXING overrides the saved setting both ways', async () => {
     assert.ok((await page.text()).includes(ROBOTS_META));
   } finally {
     delete process.env.LF_SEARCH_INDEXING;
-    await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: false }, f.userId);
+    await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: 'off' }, f.userId);
     if (previous === undefined) delete process.env.LF_SEARCH_INDEXING; else process.env.LF_SEARCH_INDEXING = previous;
   }
 });
@@ -130,7 +181,7 @@ test('/healthz answers quickly with the deny header while the database is unreac
 test('health, readiness, metrics and static requests do not trigger a features read even when it hangs', async () => {
   invalidateSearchIndexingCache();
   let reads = 0;
-  const hangs: Promise<boolean> = new Promise(() => {});
+  const hangs: Promise<'off' | 'demo' | 'all'> = new Promise(() => {});
   const app = createApp({ config: readConfig({}), appDb: t.appDb, systemDb: t.systemDb }, {}, {}, {
     expectsJobs: false,
     searchIndexingLoader: () => { reads++; return hangs; },
@@ -165,7 +216,7 @@ test('saving search_indexing takes effect on the next request without waiting fo
     assert.equal(initial.status, 200);
     await new Promise(resolve => setTimeout(resolve, 20));
 
-    await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: true }, f.userId);
+    await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: 'all' }, f.userId);
     const allowed = await f.anon.request('/robots.txt');
     assert.equal(allowed.status, 404);
     assert.equal(allowed.headers.get('x-robots-tag'), null);
@@ -173,7 +224,7 @@ test('saving search_indexing takes effect on the next request without waiting fo
     assert.equal(page.headers.get('x-robots-tag'), null);
     assert.ok(!(await page.text()).includes(ROBOTS_META));
 
-    await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: false }, f.userId);
+    await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: 'off' }, f.userId);
     const denied = await f.anon.request('/robots.txt');
     assert.equal(denied.status, 200);
     assert.equal(denied.headers.get('x-robots-tag'), 'noindex, nofollow');
@@ -185,8 +236,8 @@ test('saving search_indexing takes effect on the next request without waiting fo
 test('a burst of requests causes at most one features read per TTL', async () => {
   invalidateSearchIndexingCache();
   let reads = 0;
-  let release!: (value: boolean) => void;
-  const gate = new Promise<boolean>(resolve => { release = resolve; });
+  let release!: (value: 'off' | 'demo' | 'all') => void;
+  const gate = new Promise<'off' | 'demo' | 'all'>(resolve => { release = resolve; });
   const app = createApp({ config: readConfig({}), appDb: t.appDb, systemDb: t.systemDb }, {}, {}, {
     expectsJobs: false,
     searchIndexingLoader: () => { reads++; return gate; },
@@ -195,14 +246,115 @@ test('a burst of requests causes at most one features read per TTL', async () =>
     const first = await Promise.all(Array.from({ length: 20 }, () => app.request('/robots.txt')));
     for (const response of first) assert.equal(response.headers.get('x-robots-tag'), 'noindex, nofollow');
     assert.equal(reads, 1, 'concurrent requests shared one in-flight read');
-    release(false);
+    release('off');
     await new Promise(resolve => setTimeout(resolve, 20));
 
     const more = await Promise.all(Array.from({ length: 20 }, () => app.request('/robots.txt')));
     for (const response of more) assert.equal(response.headers.get('x-robots-tag'), 'noindex, nofollow');
     assert.equal(reads, 1, 'requests inside the TTL reused the cached value');
   } finally {
-    release(false);
+    release('off');
+    invalidateSearchIndexingCache();
+  }
+});
+
+test('with search_indexing demo only, robots allows /demo first and only clean demo pages are indexable', async () => {
+  const f = await fixture('Search indexing demo');
+  await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: 'demo' }, f.userId);
+  try {
+    resetDemoPageCache();
+    const robots = await f.anon.request('/robots.txt');
+    assert.equal(robots.status, 200);
+    assert.equal(robots.headers.get('x-robots-tag'), 'noindex, nofollow');
+    const robotsText = await robots.text();
+    assert.equal(robotsText, 'User-agent: *\nAllow: /demo\nDisallow: /\n');
+    assert.ok(robotsText.indexOf('Allow: /demo') < robotsText.indexOf('Disallow: /'), 'Allow comes before the broad Disallow');
+
+    const base = 'http://127.0.0.1:47801';
+    for (const [path, canonical] of [
+      ['/demo', '/demo'],
+      [`/demo/${demoPeriod}`, `/demo/${demoPeriod}`],
+      [`/demo/${demoPeriod}/left-out`, `/demo/${demoPeriod}/left-out`],
+    ] as const) {
+      const page = await f.anon.request(path);
+      assert.equal(page.status, 200, path);
+      assert.equal(page.headers.get('x-robots-tag'), null, `${path} is indexable`);
+      const body = await page.text();
+      assert.ok(!body.includes(ROBOTS_META), `${path} has no robots meta`);
+      assert.ok(body.includes(`<link rel="canonical" href="${base}${canonical}">`), `${path} carries its clean canonical URL`);
+    }
+
+    for (const path of ['/demo?why=' + demoLeadId, `/demo/${demoPeriod}?why=junk`, '/demo?utm_source=x']) {
+      const variant = await f.anon.request(path);
+      assert.equal(variant.status, 200, path);
+      assert.equal(variant.headers.get('x-robots-tag'), 'noindex, nofollow', `${path} stays noindex`);
+      const body = await variant.text();
+      assert.ok(body.includes(ROBOTS_META), `${path} carries the robots meta`);
+      assert.ok(body.includes(`<link rel="canonical" href="${base}${path.split('?')[0]}">`), `${path} points at its clean URL`);
+    }
+
+    for (const [label, response, html] of [
+      ['reader page', await f.browser.request('/today'), true],
+      ['settings page', await f.browser.request('/settings/instance'), true],
+      ['sign-in', await f.anon.request('/login'), true],
+      ['feedback link', await f.anon.request('/f/invalid'), true],
+      ['API error', await f.browser.request('/api/v1/ingest', { method: 'POST' }), false],
+    ] as Array<[string, Response, boolean]>) {
+      assert.equal(response.headers.get('x-robots-tag'), 'noindex, nofollow', label);
+      const body = await response.text();
+      if (html) assert.ok(body.includes(ROBOTS_META), `${label} carries the robots meta tag`);
+      else assert.ok(!body.includes(ROBOTS_META), `${label} is not HTML`);
+    }
+
+    // With the demo off, clean demo URLs answer 404 and stay out of the index.
+    await sql`delete from instance_setting where key = ${DEMO_WORKSPACE_SETTING}`.execute(t.systemDb);
+    resetDemoPageCache();
+    for (const path of ['/demo', `/demo/${demoPeriod}`, `/demo/${demoPeriod}/left-out`]) {
+      const off = await f.anon.request(path);
+      assert.equal(off.status, 404, path);
+      assert.equal(off.headers.get('x-robots-tag'), 'noindex, nofollow', `${path} is noindex while the demo is off`);
+    }
+    await saveDemoWorkspace(t.systemDb, demoWorkspaceId, null);
+    resetDemoPageCache();
+  } finally {
+    await saveDemoWorkspace(t.systemDb, demoWorkspaceId, null);
+    await saveFeatures(t.systemDb, { ...(await features(t.systemDb)).values, search_indexing: 'off' }, f.userId);
+    resetDemoPageCache();
+  }
+});
+
+test('a saved old-style boolean search_indexing row still means true is Everything and false is Off', async () => {
+  const f = await fixture('Search indexing legacy boolean');
+  try {
+    await sql`insert into instance_setting(key, value) values ('feature.search_indexing', 'true'::jsonb)
+      on conflict (key) do update set value = 'true'::jsonb`.execute(t.systemDb);
+    assert.equal(await searchIndexingEnabled(t.systemDb, {}), 'all');
+    invalidateSearchIndexingCache();
+    await (await f.anon.request('/robots.txt')).text();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const allowed = await f.anon.request('/robots.txt');
+    assert.equal(allowed.status, 404);
+    const login = await f.anon.request('/login');
+    assert.equal(login.headers.get('x-robots-tag'), null);
+    assert.ok(!(await login.text()).includes(ROBOTS_META));
+
+    await sql`update instance_setting set value = 'false'::jsonb where key = 'feature.search_indexing'`.execute(t.systemDb);
+    assert.equal(await searchIndexingEnabled(t.systemDb, {}), 'off');
+    invalidateSearchIndexingCache();
+    await (await f.anon.request('/robots.txt')).text();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const denied = await f.anon.request('/robots.txt');
+    assert.equal(denied.status, 200);
+    assert.equal(denied.headers.get('x-robots-tag'), 'noindex, nofollow');
+    const deniedPage = await f.anon.request('/login');
+    assert.equal(deniedPage.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.ok((await deniedPage.text()).includes(ROBOTS_META));
+
+    // LF_SEARCH_INDEXING=demo overrides the saved value.
+    assert.equal((await features(t.systemDb, { LF_SEARCH_INDEXING: 'demo' })).values.search_indexing, 'demo');
+    assert.equal((await features(t.systemDb, { LF_SEARCH_INDEXING: 'on' })).values.search_indexing, 'all');
+  } finally {
+    await sql`delete from instance_setting where key = 'feature.search_indexing'`.execute(t.systemDb);
     invalidateSearchIndexingCache();
   }
 });
