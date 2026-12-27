@@ -188,13 +188,19 @@ test('section order buttons reorder without JavaScript and the controls are nati
   const html=await a.browser.get(path);
   const dom=new JSDOM(html);const doc=dom.window.document;
   assert.equal(doc.querySelectorAll('script:not([src]), [onclick], [onchange], [onsubmit], [oninput]').length,0);
-  const group=doc.querySelector('[role="radiogroup"][aria-labelledby]')!;
-  assert.equal(doc.getElementById(group.getAttribute('aria-labelledby')!)!.textContent,'One');
-  const radios=[...group.querySelectorAll('input[type="radio"]')];
+  const groups=[...doc.querySelectorAll('fieldset.scale-group')];
+  assert.equal(groups.length,2);
+  const first=groups[0]!;
+  assert.equal(first.querySelector('legend')!.textContent!.trim().replace(/\s+/g,' '),'One weight');
+  const radios=[...first.querySelectorAll('input[type="radio"]')];
   assert.deepEqual(radios.map(r=>r.getAttribute('value')),['less','normal','more']);
   assert.equal((radios.find(r=>(r as HTMLInputElement).checked) as HTMLInputElement).value,'normal');
+  const scaleHint=doc.getElementById('section-scale-hint')!;
+  assert.match(scaleHint.textContent!,/Weight multiplies the section's base score: Less is 0\.5, Normal is 1 and More is 2; higher weighs it more heavily and lower less\. The exact number is under Advanced\./);
+  assert.ok(radios.every(r=>r.getAttribute('aria-describedby')?.includes('section-scale-hint')));
   const hint=doc.getElementById('section-weights-hint')!;
   assert.match(hint.textContent!,/Weight multiplies the section's base score: 1 is normal, higher weighs it more heavily, lower less\./);
+  assert.match(hint.textContent!,/If you change a number here, it is used instead of the Less \/ Normal \/ More choice\./);
   const weights=[...doc.querySelectorAll('input[type="number"][name^="weight:"]')];
   assert.ok(weights.every(w=>w.getAttribute('aria-describedby')?.includes('section-weights-hint')));
   const details=[...doc.querySelectorAll('details.disclosure')].find(d=>d.querySelector('summary')?.textContent?.includes('Exact weights'));
@@ -210,6 +216,98 @@ test('Interests explains weight in the same words',async()=>{
   const a=await fixture('UI interest weight words');
   const html=await a.browser.get('/settings/interests');
   assert.match(html,/Weight multiplies an interest's pull: 1 is normal, higher weighs it more heavily, lower less\./);
-  assert.match(html,/aria-describedby="new-weight-hint"/);
-  assert.match(html,/id="new-weight-hint">Weight multiplies the interest's pull: 1 is normal, higher weighs it more heavily, lower less\./);
+  assert.match(html,/aria-describedby="interest-weight-hint"/);
+  assert.match(html,/id="interest-weight-hint">Weight multiplies an interest's pull: 1 is normal, higher weighs it more heavily, lower less\./);
+  assert.equal((html.match(/id="interest-weight-hint"/g) ?? []).length,1);
+  assert.doesNotMatch(html,/new-weight-hint/);
+});
+
+test('custom section weights of every scale survive an untouched save exactly',async()=>{
+  const a=await fixture('UI section precision');
+  await a.actions.add(a.session,'https://example.test/precision',{folder:'Science',folderOrder:0});
+  for(const weight of [0,0.1+0.2,1e-7,123456.789,100,5e-324,1e21,0.5,2]){
+    await setSetting(t.systemDb,a.workspaceId,'edition.section_weights',{Science:weight});
+    const page=await a.browser.get(path);
+    const values=formValues(page,path);
+    await a.browser.post(path,values,values.csrf!);
+    const saved=await getSetting(t.systemDb,a.workspaceId,'edition.section_weights') as Record<string,number>;
+    assert.equal(saved.Science,weight,`kept ${weight}`);
+  }
+  await setSetting(t.systemDb,a.workspaceId,'edition.section_weights',{Science:0.1+0.2});
+  const page=await a.browser.get(path);
+  assert.match(page,/Custom \(0\.3\)/);
+  assert.equal(formValues(page,path)['weight:Science'],'0.30000000000000004');
+});
+
+test('a missing preset keeps the saved weight; unknown presets are refused',async()=>{
+  const a=await fixture('UI section missing preset');
+  await a.actions.add(a.session,'https://example.test/missing-preset',{folder:'Science',folderOrder:0});
+  await setSetting(t.systemDb,a.workspaceId,'edition.section_weights',{Science:2.5});
+  let values=formValues(await a.browser.get(path),path);
+  for(const key of Object.keys(values)) if(key.startsWith('preset:')) delete values[key];
+  await a.browser.post(path,values,values.csrf!);
+  assert.deepEqual(await getSetting(t.systemDb,a.workspaceId,'edition.section_weights'),{Science:2.5});
+  let page=await a.browser.get(path);
+  assert.doesNotMatch(page,/choose Less, Normal, More or Custom/);
+  values=formValues(page,path);
+  for(const key of Object.keys(values)) if(key.startsWith('preset:')) delete values[key];
+  values['weight:Science']='3';
+  await a.browser.post(path,values,values.csrf!);
+  assert.deepEqual(await getSetting(t.systemDb,a.workspaceId,'edition.section_weights'),{Science:3});
+  values=formValues(await a.browser.get(path),path);values['preset:Science']='bogus';
+  await a.browser.post(path,values,values.csrf!);
+  page=await a.browser.get(path);
+  assert.match(page,/Weight for Science: choose Less, Normal, More or Custom\./);
+  assert.deepEqual(await getSetting(t.systemDb,a.workspaceId,'edition.section_weights'),{Science:3});
+});
+
+test('both inputs changed: the advanced number wins; an unchanged number leaves the radio in charge',async()=>{
+  const a=await fixture('UI section both changed');
+  await a.actions.add(a.session,'https://example.test/both-one',{folder:'Science',folderOrder:0});
+  await setSetting(t.systemDb,a.workspaceId,'edition.section_weights',{Science:2});
+  let values=formValues(await a.browser.get(path),path);
+  assert.equal(values['preset:Science'],'more');assert.equal(values['weight:Science'],'2');
+  values['preset:Science']='less';
+  await a.browser.post(path,values,values.csrf!);
+  assert.deepEqual(await getSetting(t.systemDb,a.workspaceId,'edition.section_weights'),{Science:0.5});
+  await setSetting(t.systemDb,a.workspaceId,'edition.section_weights',{Science:2});
+  values=formValues(await a.browser.get(path),path);
+  values['preset:Science']='less';values['weight:Science']='3';
+  await a.browser.post(path,values,values.csrf!);
+  assert.deepEqual(await getSetting(t.systemDb,a.workspaceId,'edition.section_weights'),{Science:3});
+  // An error elsewhere redisplays the radio the reader chose.
+  values=formValues(await a.browser.get(path),path);
+  values['preset:Science']='less';values['edition.word_budget']='bad';
+  await a.browser.post(path,values,values.csrf!);
+  const page=await a.browser.get(path);
+  const dom=new JSDOM(page);const doc=dom.window.document;
+  const checked=doc.querySelector('fieldset.scale-group input[name="preset:Science"]:checked') as HTMLInputElement | null;
+  assert.equal(checked?.value,'less');
+  dom.window.close();
+  assert.deepEqual(await getSetting(t.systemDb,a.workspaceId,'edition.section_weights'),{Science:3});
+});
+
+test('zero and one sections save cleanly and show only the controls they have',async()=>{
+  const a=await fixture('UI section counts');
+  let page=await a.browser.get(path);
+  let dom=new JSDOM(page);let doc=dom.window.document;
+  assert.equal(doc.querySelectorAll('fieldset.scale-group').length,0);
+  assert.equal(doc.querySelectorAll('button[name="order"]').length,0);
+  assert.equal(doc.getElementById('section-scale-hint'),null);
+  assert.doesNotMatch(page,/Exact weights/);
+  let values=formValues(page,path);values['edition.word_budget']='1200';
+  await a.browser.post(path,values,values.csrf!);
+  assert.equal(await getSetting(t.systemDb,a.workspaceId,'edition.word_budget'),1200);
+  dom.window.close();
+  await a.actions.add(a.session,'https://example.test/one-section',{folder:'Science',folderOrder:0});
+  page=await a.browser.get(path);
+  dom=new JSDOM(page);doc=dom.window.document;
+  assert.equal(doc.querySelectorAll('fieldset.scale-group').length,1);
+  const order=[...doc.querySelectorAll('button[name="order"]')];
+  assert.equal(order.length,2);assert.ok(order.every(b=>(b as HTMLButtonElement).disabled));
+  values=formValues(page,path);values['preset:Science']='more';
+  await a.browser.post(path,values,values.csrf!);
+  assert.deepEqual(await getSetting(t.systemDb,a.workspaceId,'edition.section_weights'),{Science:2});
+  assert.match(await a.browser.get(path),/Reset weights/);
+  dom.window.close();
 });

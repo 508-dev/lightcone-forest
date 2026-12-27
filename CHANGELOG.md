@@ -3,12 +3,13 @@
 ## Unreleased
 
 - Edition settings and Interests from the UX audit (#42): each section on Settings → Edition has a
-  native Less / Normal / More radio group (0.5, 1 and 2) and quiet icon Up/Down order controls.
-  Exact section weights and social feed weights sit behind closed "advanced" disclosures, with one
-  plain sentence explaining what a section weight multiplies; a saved weight outside the presets
-  shows as "Custom (value)" and is kept exactly when the form is saved untouched. The page is about
-  3,700 px tall at 360 px (from about 5,400 px). Interests explains what Weight does in the same
-  words. Everything is native HTML and works without JavaScript.
+  native Less / Normal / More radio group (shown low to high; 0.5, 1 and 2) and quiet icon Up/Down
+  order controls. Exact section weights and social feed weights sit behind closed "advanced"
+  disclosures, with a plain line above the sections and a hint inside Advanced explaining what a
+  section weight multiplies; if both the scale and the exact number change, the number wins. A
+  saved weight outside the presets shows as "Custom (value)" and is kept exactly when the form is
+  saved untouched. Interests explains what Weight does in the same words. Everything is native
+  HTML and works without JavaScript.
 
 ## 0.3.0 — 2026-12-28
 

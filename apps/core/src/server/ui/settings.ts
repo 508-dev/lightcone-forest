@@ -51,9 +51,13 @@ export const SECTION_PRESETS = [
   { id: 'normal', label: 'Normal', weight: 1 },
   { id: 'more', label: 'More', weight: 2 },
 ] as const;
-export const SECTION_WEIGHT_HINT = "Weight multiplies the section's base score: 1 is normal, higher weighs it more heavily, lower less.";
+export const SECTION_SCALE_HINT = "Weight multiplies the section's base score: Less is 0.5, Normal is 1 and More is 2; higher weighs it more heavily and lower less. The exact number is under Advanced.";
+export const SECTION_WEIGHT_HINT = "Weight multiplies the section's base score: 1 is normal, higher weighs it more heavily, lower less. If you change a number here, it is used instead of the Less / Normal / More choice.";
 function presetId(weight: number): string {
   return SECTION_PRESETS.find(p => p.weight === weight)?.id ?? 'custom';
+}
+function displayWeight(weight: number): string {
+  return Number.isFinite(weight) ? String(Number(weight.toPrecision(10))) : String(weight);
 }
 function friendlyError(key: string): string { return `${labels[key]}: ${hints[key] ?? 'enter a number of 0 or more.'}`; }
 /** JSON with object keys sorted, so reordering a record is not a change. */
@@ -97,8 +101,8 @@ async function change(db: Kysely<Database>, session: Session, key: string, value
   await sql`insert into setting_change(workspace_id,user_id,key,old_value,new_value)
     values (${session.workspaceId},${session.userId},${key},${JSON.stringify(old)}::jsonb,${JSON.stringify(value)}::jsonb)`.execute(db);
 }
-function resetButton(key: string, label: string, show = true): Html {
-  return show ? html`<button class="btn btn--text btn--sm" name="reset" value="${key}" formnovalidate aria-label="Reset ${label} to default">Reset to default</button>` : html``;
+function resetButton(key: string, label: string, show = true, text = 'Reset to default'): Html {
+  return show ? html`<button class="btn btn--text btn--sm" name="reset" value="${key}" formnovalidate aria-label="Reset ${label} to default">${text}</button>` : html``;
 }
 
 export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
@@ -149,7 +153,7 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       <fieldset><legend>Style</legend>${field('edition.style')}${field('edition.show_theme_links')}</fieldset>
       <fieldset id="edition.section_weights"><legend>Sections</legend>
       <input type="hidden" name="edition.section_order" value="${JSON.stringify(sections)}">
-      ${sections.length?html`<ul class="manage-list">
+      ${sections.length?html`<p class="hint" id="section-scale-hint">${SECTION_SCALE_HINT}</p><ul class="manage-list">
       ${join(sections.map((name,i)=>{
         const stored=weights[name] ?? 1;
         const submittedWeight=flash.values?.[`weight:${name}`];
@@ -160,21 +164,22 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
         const customNumber=changedNumber ? shownNumber : stored;
         const showCustom=selected==='custom' || presetId(stored)==='custom';
         const presetError=errors[`section-preset-${i}`];
-        const radioAttrs=presetError?raw(`aria-invalid="true" aria-describedby="section-preset-${i}-error"`):html``;
+        const described=presetError ? `section-scale-hint section-preset-${i}-error` : 'section-scale-hint';
+        const radioAttrs=html`aria-describedby="${described}"${presetError?raw(' aria-invalid="true"'):html``}`;
         return html`<li class="manage-row section-row">
-          <div class="manage-row__main">
-            <span class="manage-row__name" id="section-name-${i}">${name}</span>
-            <div class="scale" role="radiogroup" aria-labelledby="section-name-${i}">
+          <fieldset class="manage-row__main scale-group">
+            <legend class="manage-row__name">${name} <span class="sr">weight</span></legend>
+            <div class="scale">
               ${join(SECTION_PRESETS.map(p=>html`<label><input type="radio" name="preset:${name}" value="${p.id}" ${selected===p.id?html`checked`:html``} ${radioAttrs}>${p.label}</label>`))}
-              ${showCustom?html`<label><input type="radio" name="preset:${name}" value="custom" ${selected==='custom'?html`checked`:html``} ${radioAttrs}>Custom (${customNumber})</label>`:html``}
+              ${showCustom?html`<label><input type="radio" name="preset:${name}" value="custom" ${selected==='custom'?html`checked`:html``} ${radioAttrs}>Custom (${displayWeight(customNumber)})</label>`:html``}
             </div>
             ${presetError?html`<p class="field__error" id="section-preset-${i}-error">${presetError}</p>`:html``}
-          </div>
+          </fieldset>
           <div class="manage-row__actions section-order">
             <button class="btn btn--text btn--sm" type="submit" name="order" value="up:${i}" ${i===0?html`disabled`:html``} aria-label="Move ${name} up">↑</button>
             <button class="btn btn--text btn--sm" type="submit" name="order" value="down:${i}" ${i===sections.length-1?html`disabled`:html``} aria-label="Move ${name} down">↓</button>
           </div></li>`;}))}</ul>`:html`<div class="notice"><p>No sections yet. Add a feed or subscribe to Hacker News to create sections.</p><p class="actions"><a class="btn btn--text btn--sm" href="/sources">Open Sources</a></p></div>`}
-      <div class="actions">${resetButton('edition.section_weights','section weights',Object.keys(weights).length>0)}<span id="edition.section_order">${fieldError('edition.section_order',errors)}${resetButton('edition.section_order','section order',storedOrder.length>0)}</span></div>
+      <div class="actions section-resets">${resetButton('edition.section_weights','weights',Object.keys(weights).length>0,'Reset weights')}<span id="edition.section_order">${fieldError('edition.section_order',errors)}${resetButton('edition.section_order','order',storedOrder.length>0,'Reset order')}</span></div>
       ${fieldError('edition.section_weights',errors)}
       ${sections.length?html`<details class="disclosure" ${Object.keys(errors).some(k=>k.startsWith('section-weight-')||k==='edition.section_weights')?html`open`:html``}><summary>Exact weights (advanced)</summary>
       <p class="hint" id="section-weights-hint">${SECTION_WEIGHT_HINT}</p>
@@ -257,9 +262,10 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
           const stored=current['edition.section_weights'] as Record<string,number>;
           const base=stored && typeof stored==='object' ? (stored[name] ?? 1) : 1;
           const preset=formText(form,`preset:${name}`);
-          // A changed exact number wins; otherwise use the chosen simple scale.
-          const chosen=value!==base ? value : preset==='less'?0.5:preset==='normal'?1:preset==='more'?2:preset==='custom'?base:null;
-          if(chosen===null) errors[`section-preset-${i}`]=`Weight for ${name}: choose Less, Normal, More or Custom.`;
+          const known=preset===''||preset==='less'||preset==='normal'||preset==='more'||preset==='custom';
+          // A changed exact number wins; otherwise use the chosen simple scale, or keep the saved value if no preset was sent.
+          const chosen=value!==base ? value : preset==='' ? base : preset==='less'?0.5:preset==='normal'?1:preset==='more'?2:preset==='custom'?base:null;
+          if(!known||chosen===null) errors[`section-preset-${i}`]=`Weight for ${name}: choose Less, Normal, More or Custom.`;
           else weights[name]=chosen;
         }
       });
