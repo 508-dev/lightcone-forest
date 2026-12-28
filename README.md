@@ -19,7 +19,7 @@ Each edition also records what it left out, and why.
 
 ![What was left out: each story considered and not shown, with the reason and Like / Less like this buttons](docs/images/left-out.png)
 
-**Status:** 0.3.0 is the third release. It runs end to end for one reader or a
+**Status:** 0.4.0 is the fourth release. It runs end to end for one reader or a
 small group, and it adds what a hosted service needs: signup and invitations, quotas, editions by
 email, newsletter forwarding addresses, billing, consent records and a deploy kit.
 

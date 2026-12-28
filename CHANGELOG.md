@@ -1,7 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-29
 
+The public demo edition, simpler Edition settings, and a link to the running source. The published
+image is `ghcr.io/508-dev/lightcone-forest:0.4.0`.
+
+- Old `GF_*` environment names are still read when the `LF_*` one is unset, with a warning at
+  start, now until 0.5.0. Rename them.
+- Source code link (#35): every app page's footer links to the source of the running release,
+  `github.com/508-dev/lightcone-forest/tree/v<version>`, for network users under the AGPL.
+  `LF_SOURCE_URL` points it elsewhere for a modified deployment; it must be an `https` URL without
+  credentials, and an invalid value falls back to the release link with one startup warning.
+- Public demo (#33, #35): the large demo notice is a slim bar with a "Make your own edition"
+  button, repeated at the foot. The seven-day strip shows on every demo page, past days included,
+  and a past day links to the day before it from the stored demo editions.
+- Search indexing has three values (Off, Only the public demo edition, Everything) under
+  Settings → Instance, and `LF_SEARCH_INDEXING` takes `off`, `demo` or `all`. In demo mode
+  `robots.txt` allows only `/demo` and `/static/`, and only the demo's HTML pages drop
+  `X-Robots-Tag: noindex`. Saved `true`/`"on"` mean Everything, `false`/`"off"` mean Off, and an
+  unrecognised value fails closed to Off.
 - Edition settings and Interests from the UX audit (#42): each section on Settings → Edition has a
   native Less / Normal / More radio group (shown low to high; 0.5, 1 and 2) and quiet icon Up/Down
   order controls. Exact section weights and social feed weights sit behind closed "advanced"
