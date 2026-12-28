@@ -1,5 +1,5 @@
 /**
- * Environment names. The prefix is `LF_`. Until 0.4.0, an old `GF_X` is read
+ * Environment names. The prefix is `LF_`. Until 0.5.0, an old `GF_X` is read
  * when `LF_X` is unset, and the core warns once at start-up.
  */
 
