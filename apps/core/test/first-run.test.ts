@@ -36,7 +36,7 @@ test('the setup link: printed while no account exists, refused when wrong, expir
   for (const path of ['/setup', '/setup?token=', `/setup?token=${token.slice(0, -1)}x`]) {
     const refused = await b.request(path);
     assert.equal(refused.status, 403, path);
-    assert.match(await refused.text(), /wrong, expired or already used/);
+    assert.match(await refused.text(), /wrong, expired, or already used/);
   }
   const page = await b.get(`/setup?token=${token}`);
   assert.match(page, /Set up Lightcone Forest/);

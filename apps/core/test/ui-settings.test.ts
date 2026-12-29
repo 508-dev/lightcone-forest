@@ -196,7 +196,7 @@ test('section order buttons reorder without JavaScript and the controls are nati
   assert.deepEqual(radios.map(r=>r.getAttribute('value')),['less','normal','more']);
   assert.equal((radios.find(r=>(r as HTMLInputElement).checked) as HTMLInputElement).value,'normal');
   const scaleHint=doc.getElementById('section-scale-hint')!;
-  assert.match(scaleHint.textContent!,/Weight multiplies the section's base score: Less is 0\.5, Normal is 1 and More is 2; higher weighs it more heavily and lower less\. The exact number is under Advanced\./);
+  assert.match(scaleHint.textContent!,/Weight multiplies the section's base score: Less is 0\.5, Normal is 1, and More is 2; higher weighs it more heavily and lower less\. The exact number is under Advanced\./);
   assert.ok(radios.every(r=>r.getAttribute('aria-describedby')?.includes('section-scale-hint')));
   const hint=doc.getElementById('section-weights-hint')!;
   assert.match(hint.textContent!,/Weight multiplies the section's base score: 1 is normal, higher weighs it more heavily, lower less\./);
@@ -248,7 +248,7 @@ test('a missing preset keeps the saved weight; unknown presets are refused',asyn
   await a.browser.post(path,values,values.csrf!);
   assert.deepEqual(await getSetting(t.systemDb,a.workspaceId,'edition.section_weights'),{Science:2.5});
   let page=await a.browser.get(path);
-  assert.doesNotMatch(page,/choose Less, Normal, More or Custom/);
+  assert.doesNotMatch(page,/choose Less, Normal, More, or Custom/);
   values=formValues(page,path);
   for(const key of Object.keys(values)) if(key.startsWith('preset:')) delete values[key];
   values['weight:Science']='3';
@@ -257,7 +257,7 @@ test('a missing preset keeps the saved weight; unknown presets are refused',asyn
   values=formValues(await a.browser.get(path),path);values['preset:Science']='bogus';
   await a.browser.post(path,values,values.csrf!);
   page=await a.browser.get(path);
-  assert.match(page,/Weight for Science: choose Less, Normal, More or Custom\./);
+  assert.match(page,/Weight for Science: choose Less, Normal, More, or Custom\./);
   assert.deepEqual(await getSetting(t.systemDb,a.workspaceId,'edition.section_weights'),{Science:3});
 });
 

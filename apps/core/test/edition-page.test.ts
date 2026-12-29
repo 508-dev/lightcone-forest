@@ -332,7 +332,7 @@ test('the ledger adds up to the score, in words, with no ids; an old trace falls
   assert.equal(ledgerOf(whyStory(), {}), null, 'no weights, no ledger');
   const turnedDown = ledgerOf(whyStory({ score: 1.476 - 2 * 0.264, features: { engagement: 1, coverage: 0.75, social: 1, themeSimilarity: -0.88 }, preferences: { themeLess: { theme: 'Gadget launches', similarity: 0.85, interest: true } } }), ctx)!;
   assert.equal(turnedDown[2]!.text, 'Matches a topic you have turned down “Gadget launches”', 'the same words as the lede, not "your interest"');
-  assert.equal(ledeOf(whyStory()), 'Shown as a lead in Hacker News. It was carried by 4 sources, matches your interest “Regional ferries” and was discussed by 6 people you follow.');
+  assert.equal(ledeOf(whyStory()), 'Shown as a lead in Hacker News. It was carried by 4 sources, matches your interest “Regional ferries”, and was discussed by 6 people you follow.');
   assert.equal(ledeOf(whyStory({ coverage: 1, features: { engagement: 1 }, social: null })), 'Shown as a lead in Hacker News. It ranked well in its section on its own.');
 });
 

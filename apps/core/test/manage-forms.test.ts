@@ -174,7 +174,6 @@ test('empty management lists show a next-action notice with a single action', as
   const reader = await signedIn(t, 'Manage empty states', { jobsEnabled: false });
   for (const [path, text] of [
     ['/sources', 'No feeds yet'],
-    ['/sources/social', 'Connect an account'],
     ['/account/devices', 'No connected devices yet'],
     ['/settings/delivery', 'No feed reader links yet'],
     ['/settings/interests', 'no accepted interests yet'],
@@ -186,6 +185,9 @@ test('empty management lists show a next-action notice with a single action', as
     assert.ok((match.textContent ?? '').trim().length > 20, `${path}: notice text is not blank`);
     assert.equal(match.querySelectorAll('a, button').length, 1, `${path}: notice has one next action`);
   }
+  const social = new JSDOM(await reader.browser.get('/sources/social')).window.document;
+  assert.equal(social.querySelector('#connect-social')?.hasAttribute('open'), true);
+  assert.doesNotMatch(social.querySelector('#main')?.textContent ?? '', /No social accounts yet/);
 });
 
 test('Interests only offers Back to accepted interests when an accepted interest exists', async () => {
