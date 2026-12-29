@@ -35,7 +35,7 @@ notice period, subject to the exception stated in the terms.
 - **Inbound mail records and port 25.** Newsletter forwarding needs its own domain, an MX host, an
   inbound token, and port 25 open to the world. See [Inbound mail](#inbound-mail-newsletter-forwarding).
 - **Image registry access.** The core runs `LF_IMAGE`, default
-  `ghcr.io/508-dev/lightcone-forest:0.4.1`. The operator must be able to pull it.
+  `ghcr.io/508-dev/lightcone-forest:0.4.2`. The operator must be able to pull it.
 - **Off-site backup target.** Either an SSH account on another machine and a directory for encrypted
   backups, set as `LF_BACKUP_OFFSITE` (`user@host:/path`), or a Backblaze B2 bucket, set as
   `LF_BACKUP_OFFSITE` (`s3://bucket/prefix`). SSH runs with `BatchMode=yes`, so install a key on the

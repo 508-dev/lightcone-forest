@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.2 — 2026-12-30
+
+Enter saves Settings forms, Hacker News stories lost to a transient failure come back, clearer
+theme tuning, and serial commas throughout. The published image is
+`ghcr.io/508-dev/lightcone-forest:0.4.2`.
+
+- Old `GF_*` environment names are still read when the `LF_*` one is unset, with a warning at start,
+  until 0.5.0. Rename them.
+- Enter in a Settings field (#102) performs the form's main action. Before, it could press the
+  first "Reset to default" button on Settings → Edition, which reset that setting and discarded the
+  edit. Settings → Edition and both model endpoint forms start with a hidden default submit button.
+- Hacker News refill (#108): a story skipped because both APIs failed after retries is retried on
+  later runs. A day with such skips stays open, saying how many stories couldn't be fetched. It
+  settles on a clean fetch, after 3 attempts once final, or when it's more than 3 days old. Runs
+  fetch their own day first, then open days inside that window. Migration `0047_hn_refill` adds
+  `hn_fetch_claim.refill_attempts`.
+- Tune themes (#107): each theme is a row with More / Less in one aligned column, a hairline
+  between rows, and a highlight on the row whose control has focus. On phones the controls sit under
+  every theme.
+- Serial commas (#95) in app and mail copy, the public site (apart from the legal pages), the
+  README, and the docs.
+
 ## 0.4.1 — 2026-12-30
 
 More faithful summaries, a Hacker News step that survives one bad story, scoring you can adjust, and
