@@ -653,6 +653,45 @@ test('self-hosted first-run guided flow: steps, skip/continue, completion notice
   }
 });
 
+test('while today’s edition is being made, a duplicate or concurrent press queues nothing more', async () => {
+  const a = await signedIn(t, 'Today duplicate press', { enrich: enrichFor(models.url), jobsEnabled: true, now: () => new Date('2026-03-05T12:00:00Z') });
+  const jobs = async () => Number((await sql<{ n: string }>`select count(*) as n from graphile_worker._private_jobs where key like 'pipeline:%' and payload->>'runId' in (select id::text from pipeline_run where workspace_id = ${a.workspaceId})`.execute(t.systemDb)).rows[0]?.n ?? 0);
+  const presses = await Promise.all([1, 2, 3].map(() => a.browser.post('/runs', { day: '2026-03-04' }, a.csrf)));
+  const all = await runs(a.workspaceId);
+  assert.equal(all.length, 1, 'three simultaneous presses make one run');
+  assert.deepEqual(new Set(presses.map(r => r.headers.get('location'))), new Set([`/today?run=${all[0]!.id}`]));
+  assert.equal(await jobs(), 1, 'and queue one job');
+  for (const values of [{ day: '2026-03-04' }, { day: '2026-03-04', step: 'build' }, { day: '2026-03-01' }] as Array<Record<string, string>>) {
+    await a.browser.post('/runs', values, a.csrf);
+  }
+  assert.equal((await runs(a.workspaceId)).length, 1);
+  assert.equal(await jobs(), 1);
+  // A finished run leaves the button available again.
+  await sql`update pipeline_run set status='done',finished_at=now() where id=${all[0]!.id}`.execute(t.systemDb);
+  assert.doesNotMatch(await a.browser.get('/editions'), /Making today’s edition/);
+});
+
+test('the Making label names the day when the active build is not today’s edition', async () => {
+  const a = await signedIn(t, 'Today historical build', { enrich: enrichFor(models.url), jobsEnabled: true, now: () => new Date('2026-03-05T12:00:00Z') });
+  const first = await a.browser.post('/runs', { day: '2026-03-01' }, a.csrf);
+  const body = await a.browser.get(first.headers.get('location')!);
+  assert.match(body, /<button class="btn" disabled>Making the edition for Sunday 1 March…<\/button>/);
+  assert.match(body, /<p role="status">The edition for Sunday 1 March is being made\.<\/p>/);
+  assert.doesNotMatch(body, /Making today’s edition|Your edition is being made/);
+  const progress = await a.browser.get(`/runs/${(await runs(a.workspaceId))[0]!.id}/progress`);
+  assert.match(progress, /Making the edition for Sunday 1 March…/);
+  // The empty Editions page only claims today's edition; a historical build leaves its link to Today.
+  const editions = await a.browser.get('/editions');
+  assert.doesNotMatch(editions, /Making today’s edition|disabled/);
+  assert.match(editions, /href="\/today">Make one on Today/);
+  assert.doesNotMatch(editions, refreshTag);
+  // A build that only fetches (no build step) is not an edition being made.
+  await sql`update pipeline_run set status='done' where workspace_id=${a.workspaceId}`.execute(t.systemDb);
+  await a.browser.post('/runs', { day: '2026-03-04', step: 'enrich' }, a.csrf);
+  assert.doesNotMatch(await a.browser.get('/editions'), /Making today’s edition/);
+  assert.doesNotMatch(await a.browser.get('/today'), /Making (today’s|the) edition/);
+});
+
 test('a run: the refresh tag only while active, a second press shows it, Stop, and workspace isolation', async () => {
   const a = await signedIn(t, 'Today runs', { enrich: enrichFor(models.url), jobsEnabled: true, now: () => new Date('2026-03-05T12:00:00Z') });
   const b = await signedIn(t, 'Today other', { enrich: enrichFor(models.url), jobsEnabled: true });
@@ -665,9 +704,9 @@ test('a run: the refresh tag only while active, a second press shows it, Stop, a
   let body = await a.browser.get(first.headers.get('location')!);
   assert.match(body, refreshTag);
   assert.match(parse(body).words, /Waiting to start · 1 of 7/);
-  assert.match(body, /<button class="btn" disabled>Making today's edition…<\/button>/);
+  assert.match(body, /<button class="btn" disabled>Making today’s edition…<\/button>/);
   const editions = await a.browser.get('/editions');
-  assert.match(editions, /disabled>Making today's edition…<\/button>/);
+  assert.match(editions, /disabled>Making today’s edition…<\/button>/);
   assert.match(editions, /role="status"/);
   assert.match(editions, refreshTag);
   assert.match(parse(body).words, /Building Wednesday’s edition/);

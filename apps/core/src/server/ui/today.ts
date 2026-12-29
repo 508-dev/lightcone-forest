@@ -637,7 +637,7 @@ export function runSection(
     return html`<section class="today-hero today-hero--running" id="run-progress" tabindex="-1" aria-labelledby="run-heading" data-poll="/runs/${run.id}/progress"${opts.pollFinishUrl ? html` data-poll-finish="${opts.pollFinishUrl}"` : html``}${opts.landOnEdition ? html` data-poll-land="edition"` : html``}>
       <div class="today-hero__status" data-result><span class="badge badge--run">${statusLabel}</span></div>
       <h2 id="run-heading">${opts.firstEdition ? 'Building your first edition' : `Building ${dayWeekday}’s edition`}</h2>
-      ${run.requested_steps.includes('build') ? html`<p role="status">Your edition is being made.</p><button class="btn" disabled>Making today's edition…</button>` : html``}
+      ${run.requested_steps.includes('build') ? html`<p role="status">${run.day === opts.todayDay ? 'Your edition is being made.' : `The edition for ${formatDayWeekdayDate(run.day)} is being made.`}</p><button class="btn" disabled>${run.day === opts.todayDay ? 'Making today’s edition…' : `Making the edition for ${formatDayWeekdayDate(run.day)}…`}</button>` : html``}
       <p class="today-hero__meta"><span class="today-hero__dateline">${dayLong}</span>${startedText}</p>
       <p class="small muted">This page updates automatically until the build ends. You can leave it open or come back later.</p>
       <progress class="run-progress" value="${plainRows ? plainDone : doneCount}" max="${stageTotal}" aria-label="Build progress: step ${stageIdx + 1} of ${stageTotal}">${stageIdx + 1} of ${stageTotal}</progress>
@@ -927,6 +927,7 @@ export function todayRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       hero = runSection(session, data.run, data.steps, data.runEdition, zone, {
         canConfigureModels: isAdmin,
         hosted,
+        todayDay: yesterday,
         pollFinishUrl: `/today?run=${data.run.id}`,
       });
       if (data.latest) secondary = earlierEditionBlock(data.latest);
