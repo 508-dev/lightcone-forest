@@ -178,8 +178,8 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
       return html`<li class="edition-row${noStories?' edition-row--empty':''}"><a class="rows__name" href="/editions/${row.id}">${title}</a><span class="rows__facts">${facts}</span>${!noStories&&meta.leadTitle?html`<span class="edition-row__lead" dir="auto">${meta.leadTitle}</span>`:html``}</li>`;
     });
     return c.html(page('Editions',html`${rows.length?html`<ul class="rows editions-list">${join(listRows)}</ul>`:
-        html`<div class="notice"><p>No editions yet.</p><p class="actions">${active ? html`<button class="btn btn--primary" disabled>Making today's edition…</button>` : html`<a class="btn btn--primary" href="/today">Make one on Today</a>`}</p>${active ? html`<p role="status">Your edition is being made. Check Today for progress.</p>` : html``}</div>`}
-      <p class="small muted editions-foot"><a href="/settings/delivery#feed-reader">Read in a feed reader</a></p>`,session,active));
+        html`<div class="notice"><p>No editions yet.</p><p class="actions">${active ? html`<button class="btn btn--primary" disabled>Making today’s edition…</button>` : html`<a class="btn btn--primary" href="/today">Make one on Today</a>`}</p>${active ? html`<p role="status">Your edition is being made. Check Today for progress.</p>` : html``}</div>`}
+      <p class="small muted editions-foot"><a href="/settings/delivery#feed-reader">Read in a feed reader</a></p>`,session,active&&!rows.length));
   });
   app.get('/editions/:id',async c=> {
     const session=c.get('session'); const zone=await workspaceZone(ctx,session);

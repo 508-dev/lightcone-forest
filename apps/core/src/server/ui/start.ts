@@ -999,6 +999,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
                 hideStop: true,
                 firstEdition: true,
                 pollFinishUrl: `/start/first-edition?run=${showRun.run.id}`,
+                todayDay: yesterday,
                 landOnEdition: true,
                 retryAction: '/start/first-edition',
                 sourceCount,
