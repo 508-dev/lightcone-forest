@@ -96,7 +96,7 @@ function countComments(comments: AlgoliaComment[]): number {
  *
  * Either source may be absent when the other API failed transiently. Firebase
  * supplies the story and the comment order; Algolia supplies the comment tree
- * and a fallback for the story fields. A deleted/dead Firebase item or a story
+ * and a fallback for the story fields. A deleted/dead Firebase item or an Algolia-only story
  * without a title cannot be represented and maps to no items.
  */
 export function mapStory(
@@ -111,6 +111,7 @@ export function mapStory(
   const storyId = fb?.id ?? ag?.id;
   if (storyId == null) return [];
   const title = fb?.title ?? ag?.title ?? undefined;
+  if (!fb && (title == null || title === '')) return []; // an Algolia-only story needs its title to be shown
   const rawUrl = fb?.url ?? ag?.url ?? undefined;
   const text = fb?.text ?? ag?.text ?? undefined;
   const author = fb?.by ?? ag?.author ?? undefined;

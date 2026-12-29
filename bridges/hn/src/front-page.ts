@@ -25,13 +25,27 @@ type SourceResult<T> =
   | { status: 'missing' }
   | { status: 'failed' };
 
-function fatalError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  if (error.name === 'AbortError') return true;
+/**
+ * Errors that must stop the whole fetch instead of skipping one story: the caller stopped the run,
+ * or a fetch policy check (such as an opted-out host) refused the request. A request timeout is
+ * an ordinary per-story failure.
+ */
+function fatalError(error: unknown, signal: AbortSignal | undefined): boolean {
+  if (signal?.aborted) return true;
+  if (!(error instanceof Error) || error instanceof HttpError) return false;
   return 'retryable' in error && (error as { retryable?: unknown }).retryable === false;
 }
 
+/** A missing item is final: do not spend the retry backoff on it. */
+async function notFoundIsFinal<T>(run: () => Promise<T>): Promise<T> {
+  try { return await run(); } catch (error) {
+    if (error instanceof HttpError && error.status === 404) error.retryable = false;
+    throw error;
+  }
+}
+
 async function fetchSource<T>(
+  signal: AbortSignal | undefined,
   run: () => Promise<T | null>,
   isMissing: (value: T) => boolean = () => false,
 ): Promise<SourceResult<T>> {
@@ -41,7 +55,7 @@ async function fetchSource<T>(
     return { status: 'ok', value };
   } catch (error) {
     if (error instanceof HttpError && error.status === 404) return { status: 'missing' };
-    if (fatalError(error)) throw error;
+    if (fatalError(error, signal)) throw error;
     return { status: 'failed' };
   }
 }
@@ -61,12 +75,12 @@ export async function fetchHnFrontPage(day: string, deps: HnDeps = {}) {
   const perStory = await mapWithConcurrency(stories,Math.min(4,deps.concurrency??4),async story=> {
     await check();
     const [firebaseResult, algoliaResult] = await Promise.all([
-      fetchSource(
-        () => withRetry(async()=>{await check();return fetchJson<FirebaseItem | null>(`${firebaseBase}/v0/item/${story.id}.json`,{signal:deps.signal,userAgent:deps.userAgent,checkUrl:deps.checkUrl});}),
+      fetchSource(deps.signal,
+        () => withRetry(()=>notFoundIsFinal(async()=>{await check();return fetchJson<FirebaseItem | null>(`${firebaseBase}/v0/item/${story.id}.json`,{signal:deps.signal,userAgent:deps.userAgent,checkUrl:deps.checkUrl});})),
         item => item.deleted === true || item.dead === true,
       ),
-      fetchSource(
-        () => withRetry(async()=>{await check();return fetchJson<AlgoliaItem | null>(`${algoliaBase}/api/v1/items/${story.id}`,{signal:deps.signal,userAgent:deps.userAgent,checkUrl:deps.checkUrl});}),
+      fetchSource(deps.signal,
+        () => withRetry(()=>notFoundIsFinal(async()=>{await check();return fetchJson<AlgoliaItem | null>(`${algoliaBase}/api/v1/items/${story.id}`,{signal:deps.signal,userAgent:deps.userAgent,checkUrl:deps.checkUrl});})),
       ),
     ]);
     if (firebaseResult.status === 'missing' || algoliaResult.status === 'missing') {

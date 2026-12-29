@@ -132,3 +132,33 @@ test('deleted comments are skipped but their children are still walked', () => {
   assert.equal(reply.sourceId, '3');
   assert.equal(reply.thread.parent, '2');
 });
+
+test('mapStory builds a story and its comments from Algolia alone', () => {
+  const items = mapStory(null, { ...algolia, created_at_i: 1734000000 }, FETCHED_AT) as Any[];
+  assert.equal(items.length, 4, 'the story and three comments');
+  const story = items[0]!;
+  assert.equal(story.sourceId, '40000001');
+  assert.equal(story.title, 'Synthetic first story');
+  assert.equal(story.url, 'https://example.com/first');
+  assert.equal(story.published, '2024-12-12T10:40:00.000Z');
+  assert.equal(story.engagement.points, 42);
+  assert.equal(story.engagement.comments, 3, 'counted from the comment tree, nested replies included');
+  assert.deepEqual(items.slice(1).map(item => item.engagement.siblingRank), [1, 1, 2], 'Algolia order stands in for Firebase kids');
+});
+
+test('mapStory builds the story alone from Firebase, with its own comment count', () => {
+  const items = mapStory(firebase, null, FETCHED_AT) as Any[];
+  assert.equal(items.length, 1);
+  assert.equal(items[0]!.engagement.comments, 2);
+  assert.equal(items[0]!.engagement.points, 42);
+});
+
+test('mapStory maps a story missing every field it cannot do without to nothing', () => {
+  assert.deepEqual(mapStory(null, null, FETCHED_AT), []);
+  assert.deepEqual(mapStory({ id: 1, deleted: true }, algolia, FETCHED_AT), []);
+  assert.deepEqual(mapStory(undefined, { id: 1, children: [] }, FETCHED_AT), [], 'no title');
+  const noScoreOrTime = mapStory({ id: 2, title: 'Bare' }, null, FETCHED_AT) as Any[];
+  assert.equal(noScoreOrTime[0]!.engagement.points, 0);
+  assert.equal(noScoreOrTime[0]!.engagement.comments, 0);
+  assert.equal(noScoreOrTime[0]!.published, undefined);
+});

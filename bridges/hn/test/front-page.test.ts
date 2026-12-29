@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { fetchHnFrontPage } from '../src/front-page.ts';
+import { fetchText } from '../src/fetch.ts';
 import { fakeHn } from '../../../apps/core/test/hn-fixtures.ts';
 
 test('a story whose Firebase fetch fails is kept from Algolia', { timeout: 30000 }, async () => {
@@ -84,5 +86,55 @@ test('a story whose two APIs both fail every retry is skipped', { timeout: 30000
     assert.equal(page.items.length, 2, 'only the other story and its comment');
   } finally {
     await fake.close();
+  }
+});
+
+test('a missing item is final: no retries for a 404, but the front page keeps its retries', { timeout: 30000 }, async () => {
+  const fake = await fakeHn({ stories: [41000001, 41000002], algolia: { 41000001: '404' } });
+  try {
+    const page = await fetchHnFrontPage('2026-03-01', fake.deps);
+    assert.deepEqual(page.counts, { kept: 1, partial: 0, skipped: 1 });
+    assert.equal(fake.requests.filter(request => request === '/api/v1/items/41000001').length, 1);
+  } finally {
+    await fake.close();
+  }
+  const flaky = await fakeHn({ frontReply: '404' });
+  try {
+    await assert.rejects(fetchHnFrontPage('2026-03-01', flaky.deps), /HTTP 404/);
+    assert.equal(flaky.fronts().length, 4, 'one try and three retries');
+  } finally {
+    await flaky.close();
+  }
+});
+
+test('a story fetch stopped by the caller fails the page instead of being skipped', async () => {
+  const fake = await fakeHn({ stories: [41000001, 41000002] });
+  const controller = new AbortController();
+  let calls = 0;
+  const check = async () => {
+    calls += 1;
+    if (calls > 2) controller.abort();
+    controller.signal.throwIfAborted();
+  };
+  try {
+    await assert.rejects(fetchHnFrontPage('2026-03-01', { ...fake.deps, signal: controller.signal, check }), { name: 'AbortError' });
+  } finally {
+    await fake.close();
+  }
+});
+
+test('a request that times out is a retryable failure, not a caller abort', async () => {
+  const server = createServer(() => { /* never answers */ });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/x`;
+    await assert.rejects(fetchText(url, { timeoutMs: 50 }), (error: Error) => error.name === 'TimeoutError' && !('retryable' in error));
+    const controller = new AbortController();
+    const pending = fetchText(url, { timeoutMs: 5000, signal: controller.signal });
+    controller.abort();
+    await assert.rejects(pending, { name: 'AbortError' });
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
