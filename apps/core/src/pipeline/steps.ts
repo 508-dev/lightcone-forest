@@ -38,6 +38,14 @@ export function hnDayFinal(day: string, startedAt: Date): boolean {
 }
 /** HN listings are UTC calendar pages, not the workspace's publication window. */
 export function hnListingDays(day:string): string[] { validateDay(day);return [day]; }
+/** A day with transient skips settles after this many final fetches. */
+export const HN_REFILL_ATTEMPTS = 3;
+/** ... or once the day is more than this many days old. */
+export const HN_REFILL_MAX_AGE_MS = 3 * 86_400_000;
+export function hnDayPastRetryWindow(day: string, startedAt: Date): boolean {
+  validateDay(day);
+  return startedAt.getTime() - Date.parse(`${day}T00:00:00.000Z`) > HN_REFILL_MAX_AGE_MS;
+}
 const plural=(n:number,noun:string)=>`${n} ${noun}${n===1?'':'s'}`;
 /** A Feeds step fails only when every due feed failed; some failures are reported, and the run goes on. */
 export function feedsStatus(polled:number,failed:number):'done'|'skipped'|'failed' {
@@ -82,8 +90,14 @@ export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:Pipeli
         where s.scope='shared' and s.key='hn:front' and sub.workspace_id=${ctx.run.workspace_id}
         and sub.ended_at is null`.execute(db)).rows[0];
       if (!source) return {status:'skipped',message:'Subscribe to Hacker News on Sources → Feeds first.'};
-      let fetched=0,added=0,stories=0,partial=0,skipped=0;const unfinished:string[]=[];
-      for (const day of hnListingDays(ctx.run.day)) {
+      let fetched=0,added=0,stories=0,partial=0,skipped=0,transient=0;
+      const unfinished:string[]=[];const retrying:Array<{day:string;transient:number}>=[];
+      // Later runs also retry days left open by transient skips, so the next scheduled run or
+      // a manual "Make today's edition" reaches them without a scheduler of their own.
+      const openDays=(await sql<{day:string}>`select day from hn_fetch_claim
+        where completed_at is null and run_id is null and refill_attempts > 0 and day < ${ctx.run.day}
+        order by day`.execute(db)).rows.map(row=>row.day);
+      for (const day of [...openDays,...hnListingDays(ctx.run.day)]) {
         await ctx.check();
         if (!await claimHn(db,day,ctx.run)) continue;
         try {
@@ -106,8 +120,8 @@ export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:Pipeli
             if (ctx.signal.aborted) throw error;
             throw new StepFailure(HN_UNREACHABLE_MESSAGE, HN_FETCH_FAILED_CODE);
           }
-          stories+=page.counts.kept;partial+=page.counts.partial;skipped+=page.counts.skipped;
-          const counts={fetched,new:added,stories,partial,skipped};
+          stories+=page.counts.kept;partial+=page.counts.partial;skipped+=page.counts.skipped;transient+=page.counts.transient;
+          const counts={fetched,new:added,stories,partial,skipped,transient};
           if (!page.counts.kept) throw new StepFailure(HN_UNREACHABLE_MESSAGE, HN_FETCH_FAILED_CODE, counts);
           for (let i=0;i<page.items.length;i+=500) {
             await ctx.check();
@@ -115,19 +129,32 @@ export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:Pipeli
               items:page.items.slice(i,i+500),listings:i+500>=page.items.length?[page.listing]:[]});
             if (result.rejected) throw new StepFailure('Some Hacker News items could not be stored. Try again.');
             fetched+=result.accepted+result.updated;added+=result.accepted;
-            await ctx.progress({fetched,new:added,stories,partial,skipped},'Saving Hacker News stories and comments.');
+            await ctx.progress({fetched,new:added,stories,partial,skipped,transient},'Saving Hacker News stories and comments.');
           }
-          // Store what was fetched either way; only a settled day is marked complete.
-          if (hnDayFinal(day,startedAt)) await sql`update hn_fetch_claim set completed_at=now() where day=${day} and run_id=${ctx.run.id}`.execute(db);
-          else unfinished.push(day);
+          // Store what was fetched either way; a final day with transient skips stays open to retry.
+          if (!hnDayFinal(day,startedAt)) unfinished.push(day);
+          else if (!page.counts.transient) await sql`update hn_fetch_claim set completed_at=now() where day=${day} and run_id=${ctx.run.id}`.execute(db);
+          else {
+            const attempts=(await sql<{refill_attempts:number}>`update hn_fetch_claim set refill_attempts=refill_attempts+1
+              where day=${day} and run_id=${ctx.run.id} returning refill_attempts`.execute(db)).rows[0]?.refill_attempts ?? 1;
+            if (attempts>=HN_REFILL_ATTEMPTS || hnDayPastRetryWindow(day,startedAt))
+              await sql`update hn_fetch_claim set completed_at=now() where day=${day} and run_id=${ctx.run.id}`.execute(db);
+            else retrying.push({day,transient:page.counts.transient});
+          }
         } finally { await sql`update hn_fetch_claim set run_id=null where day=${day} and run_id=${ctx.run.id}`.execute(db); }
       }
       let message=hnStoriesMessage(stories,skipped);
-      if (unfinished.length) {
-        const note=`Hacker News for ${unfinished.join(', ')} isn't final yet; it will update on a later run.`;
+      const notes:string[]=[];
+      if (unfinished.length) notes.push(`Hacker News for ${unfinished.join(', ')} isn't final yet; it will update on a later run.`);
+      if (retrying.length) {
+        const n=retrying.reduce((total,item)=>total+item.transient,0);
+        notes.push(`${n} Hacker News ${n===1?'story':'stories'} couldn't be fetched; a later run will try again.`);
+      }
+      if (notes.length) {
+        const note=notes.join(' ');
         message=fetched ? (skipped ? `${message} ${note}` : note) : note;
       }
-      const counts={fetched,new:added,stories,partial,skipped};
+      const counts={fetched,new:added,stories,partial,skipped,transient};
       return {status:fetched?'done':'skipped',message:fetched?message:'The HN day is already complete or another run is fetching it.',counts};
     },
     feeds:async ctx=> {

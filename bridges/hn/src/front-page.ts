@@ -18,6 +18,8 @@ export interface HnStoryCounts {
   partial: number;
   /** Stories skipped because they were deleted, missing, or both APIs failed. */
   skipped: number;
+  /** Skipped stories whose details both APIs failed to return after retries. */
+  transient: number;
 }
 
 type SourceResult<T> =
@@ -84,22 +86,23 @@ export async function fetchHnFrontPage(day: string, deps: HnDeps = {}) {
       ),
     ]);
     if (firebaseResult.status === 'missing' || algoliaResult.status === 'missing') {
-      return { story, items: [], partial: false, skipped: true };
+      return { story, items: [], partial: false, skipped: true, transient: false };
     }
     if (firebaseResult.status === 'failed' && algoliaResult.status === 'failed') {
-      return { story, items: [], partial: false, skipped: true };
+      return { story, items: [], partial: false, skipped: true, transient: true };
     }
     const items = mapStory(
       firebaseResult.status === 'ok' ? firebaseResult.value : null,
       algoliaResult.status === 'ok' ? algoliaResult.value : null,
       fetchAt,
     );
-    if (!items.length) return { story, items: [], partial: false, skipped: true };
+    if (!items.length) return { story, items: [], partial: false, skipped: true, transient: false };
     return {
       story,
       items,
       partial: firebaseResult.status === 'failed' || algoliaResult.status === 'failed',
       skipped: false,
+      transient: false,
     };
   });
   const kept = perStory.filter(result => !result.skipped);
@@ -109,6 +112,7 @@ export async function fetchHnFrontPage(day: string, deps: HnDeps = {}) {
     kept: kept.length,
     partial: kept.filter(result => result.partial).length,
     skipped: perStory.length - kept.length,
+    transient: perStory.filter(result => result.transient).length,
   };
   const listing:Listing={key:`hn:front:${day}`,entries:keptStories.map(s=>({sourceId:s.id,rank:s.rank}))};
   return {items:keptPerStory.flat(),listing,stories:keptStories,perStory:keptPerStory,counts};
