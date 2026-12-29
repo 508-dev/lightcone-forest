@@ -168,9 +168,9 @@ export const ACCOUNT_INVENTORY: Readonly<Record<string, TableInventory>> = {
   // Items and shared catalogue.
   item: {
     link: 'workspace when personal; shared items belong to no one',
-    export: { mode: 'include', note: 'Personal captures in captures.json, newsletter items in newsletters.json, and enough item data for votes in votes.json. Shared items are not exported.' },
+    export: { mode: 'include', note: 'Personal captures, including Reddit and Instagram posts with author handles, in captures.json; newsletter items in newsletters.json; and enough item data for votes in votes.json. Shared items are not exported.' },
     delete: 'delete',
-    note: 'Personal items of a deleted workspace go; shared items and their enrichments stay.',
+    note: 'Personal items of a deleted workspace, including Instagram captures, go; shared items and their enrichments stay.',
   },
   listing: {
     link: 'source (shared catalogue)',

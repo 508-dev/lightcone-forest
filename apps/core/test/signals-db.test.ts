@@ -288,10 +288,16 @@ test('the Social signals settings fieldset validates, saves, resets and records 
   const path = '/settings/edition';
   let page = await s.browser.get(path);
   assert.match(page, /<legend>Social signals<\/legend>/);
+  assert.match(page, /Use Bluesky/);
+  assert.match(page, /Use Mastodon/);
+  assert.match(page, /Use Instagram/);
+  assert.match(page, /posts from the people you follow add reactions to stories/);
+  assert.match(page, /Instagram posts come from the browser extension and count without being quoted/);
   assert.match(page, /Weight for Invented custom feed/);
   assert.match(page, new RegExp(`name="feedweight:${bsky.id}"[^>]*placeholder="0.6"`));
   let values = formValues(page, path);
   assert.equal(values['social.bluesky'], 'true');
+  assert.equal(values['social.instagram'], 'true');
   values['social.match_threshold'] = '1.5';
   values[`feedweight:${bsky.id}`] = '11';
   await s.browser.post(path, values, values.csrf!);
@@ -305,15 +311,18 @@ test('the Social signals settings fieldset validates, saves, resets and records 
   values[`feedweight:${bsky.id}`] = '2';
   values['edition.summary_words'] = '80';
   delete values['social.mastodon'];
+  delete values['social.instagram'];
   await s.browser.post(path, values, values.csrf!);
   assert.equal(await getSetting(t.systemDb, s.workspaceId, 'social.match_threshold'), 0.55);
   assert.deepEqual(await getSetting(t.systemDb, s.workspaceId, 'social.feed_weights'), { [bsky.id]: 2 });
   assert.equal(await getSetting(t.systemDb, s.workspaceId, 'social.mastodon'), false);
+  assert.equal(await getSetting(t.systemDb, s.workspaceId, 'social.instagram'), false);
   assert.equal(await getSetting(t.systemDb, s.workspaceId, 'edition.summary_words'), 80);
   page = await s.browser.get(path);
   assert.match(page, /Edition saved/);
   assert.match(page, /Match threshold/); assert.match(page, /0\.6 → 0\.55/);
   assert.match(page, /Use Mastodon/); assert.match(page, /true → false/);
+  assert.match(page, /Use Instagram/);
 
   values = formValues(page, path); values.reset = `feed:${bsky.id}`;
   await s.browser.post(path, values, values.csrf!);
@@ -322,7 +331,7 @@ test('the Social signals settings fieldset validates, saves, resets and records 
   await s.browser.post(path, values, values.csrf!);
   assert.equal(await getSetting(t.systemDb, s.workspaceId, 'social.match_threshold'), 0.6);
   const history = (await sql<{ key: string }>`select key from setting_change where workspace_id=${s.workspaceId}`.execute(t.systemDb)).rows.map(r => r.key);
-  for (const key of ['social.match_threshold', 'social.feed_weights', 'social.mastodon', 'edition.summary_words']) assert.ok(history.includes(key), key);
+  for (const key of ['social.match_threshold', 'social.feed_weights', 'social.mastodon', 'social.instagram', 'edition.summary_words']) assert.ok(history.includes(key), key);
 });
 test('over the token limit, signals model calls are skipped and the step says so', { timeout: 30000 }, async () => {
   await createPlan(t.systemDb, 'signals-quota', { model_tokens_per_day: 0 });

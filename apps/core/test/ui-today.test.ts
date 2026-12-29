@@ -219,7 +219,7 @@ test('failed build collapses the log, shows the error once, and groups all skipp
     assert.ok(doc.querySelector('.today-hero--failed')!.nextElementSibling?.classList.contains('today-previous'));
     const skippedOwn = doc.querySelectorAll('li.step--skipped:not(.step--grouped)');
     assert.equal(skippedOwn.length, 2, 'steps skipped on purpose stay their own rows');
-    assert.match(doc.querySelectorAll('li.step--skipped:not(.step--grouped)')[0]!.textContent!, /Fetch Bluesky and Mastodon[\s\S]*No connected social accounts\./);
+    assert.match(doc.querySelectorAll('li.step--skipped:not(.step--grouped)')[0]!.textContent!, /Fetch social feeds[\s\S]*No connected social accounts\./);
     assert.match(doc.querySelectorAll('li.step--skipped:not(.step--grouped)')[1]!.textContent!, /Fetch newsletters[\s\S]*No mailbox connected\./);
     const grouped = doc.querySelectorAll('li.step--grouped');
     assert.equal(grouped.length, 1, 'steps never reached after the failure are grouped into one row');
