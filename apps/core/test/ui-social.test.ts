@@ -7,7 +7,7 @@ import { createLoginAuth, inviteUser } from '../src/login-auth.ts';
 import { withSystem, withUserScope } from '../src/db/scope.ts';
 import { readConfig } from '../src/config.ts';
 import { createSystemActions } from '../src/server/ui/system-actions.ts';
-import { generateSecretsKey } from '../src/social/crypto.ts';
+import { generateSecretsKey, decryptSecret } from '../src/social/crypto.ts';
 import { FakeSocial, APP_PASSWORD, MASTODON_TOKEN, FEED_URI } from './social-fixtures.ts';
 import { Browser, field } from './ui-helpers.ts';
 import type { SocialDeps } from '../src/social/http.ts';
@@ -59,6 +59,31 @@ test('connect forms, PRG, CSRF, escaping and secrets absent from pages and captu
       assert.ok(!body.includes(secret));assert.ok(!lists.includes(secret));assert.ok(!serialized.includes(secret));assert.ok(!logs.join('\n').includes(secret));
     }
   } finally {Object.assign(console,original);fake.timelineStatus=200;}
+});
+test('connect trims leading and trailing whitespace and zero-width characters from Mastodon tokens and Bluesky app passwords',async()=> {
+  const a=await fixture('Trimmed social credentials');
+  const csrf=field(await a.browser.get('/sources/social'),'csrf');
+  assert.equal((await a.browser.post('/social/connect/mastodon',{identity:'https://social.example.test',secret:`\u200B ${MASTODON_TOKEN} \u00A0`},csrf)).status,303);
+  assert.equal((await a.browser.post('/social/connect/bluesky',{identity:'alice.example.test',secret:`\t ${APP_PASSWORD}  `},csrf)).status,303);
+  const accounts=(await a.actions.socialList(a.session)).accounts;
+  assert.equal(accounts.length,2);
+  const expected: Array<{network:'mastodon'|'bluesky';secret:string}>=[{network:'mastodon',secret:MASTODON_TOKEN},{network:'bluesky',secret:APP_PASSWORD}];
+  for(const item of expected) {
+    const account=accounts.find(a=>a.network===item.network)!;
+    const stored=(await sql<{secret:string|null}>`select secret from source_credential where id=${account.id}`.execute(t.systemDb)).rows[0]!;
+    assert.equal(decryptSecret(stored.secret!,{workspaceId:a.workspaceId,id:account.id,network:item.network}),item.secret);
+  }
+});
+test('a 403 from the fake Mastodon server explains the missing scopes',async()=> {
+  const a=await fixture('Mastodon forbidden scopes');
+  const csrf=field(await a.browser.get('/sources/social'),'csrf');
+  fake.mastodonForbidden=true;
+  try {
+    assert.equal((await a.browser.post('/social/connect/mastodon',{identity:'https://social.example.test',secret:MASTODON_TOKEN},csrf)).status,303);
+    const doc=new JSDOM(await a.browser.get('/sources/social')).window.document;
+    assert.equal(doc.getElementById('mastodon-token-error')?.textContent,"That token can't read your account. Create the application again with read:statuses, read:lists, and read:accounts ticked, and copy its access token.");
+    assert.equal((await a.actions.socialList(a.session)).accounts.length,0);
+  } finally {fake.mastodonForbidden=false;}
 });
 test('missing key disables forms and refuses storing or contacting a network',async()=> {
   const a=await fixture('Missing social key');const key=process.env.LF_SECRETS_KEY;delete process.env.LF_SECRETS_KEY;
@@ -202,10 +227,10 @@ test('each Mastodon connection error comes through the real form and echoes noth
     for(const identity of ['10.0.0.5','https://192.168.1.10','169.254.169.254','https://[::1]','http://127.0.0.1','internal.example.test']) {
       assert.equal(errorOf(await attempt(identity,false),'mastodon-server'),"We couldn't reach that server.",identity);
     }
-    for(const status of ['401','403'] as const) {
-      mode=status;
-      assert.equal(errorOf(await attempt('https://social.example.test',true),'mastodon-token'),"That server didn't accept the access token. Check you copied all of it.");
-    }
+    mode='401';
+    assert.equal(errorOf(await attempt('https://social.example.test',true),'mastodon-token'),"That server didn't accept the access token. Copy “Your access token”, not the client key or client secret.");
+    mode='403';
+    assert.equal(errorOf(await attempt('https://social.example.test',true),'mastodon-token'),"That token can't read your account. Create the application again with read:statuses, read:lists, and read:accounts ticked, and copy its access token.");
     for(const failing of ['500','network'] as const) {
       mode=failing;
       assert.equal(errorOf(await attempt('social.example.test',true),'mastodon-server'),"We couldn't reach that server.",failing);

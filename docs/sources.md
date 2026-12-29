@@ -137,7 +137,7 @@ newsletters become stories exactly like mailbox ones, and count toward the same 
 
 1. On your server, open **Preferences → Development → New application**. Clear every scope that
    is ticked by default, tick only `read:statuses`, `read:lists` and `read:accounts`, and copy
-   **Your access token**.
+   **Your access token**, not the client key or client secret.
 2. On **Sources → Social** → **Connect Mastodon**, enter your server's `https://` address and the
    token.
 3. Your **Home** timeline is added automatically. Add lists and hashtags there too.

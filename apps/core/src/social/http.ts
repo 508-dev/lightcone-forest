@@ -54,10 +54,13 @@ export function mastodonServerUrl(input: string): string {
 export function mastodonTokenRefused(error: unknown): boolean {
   return error instanceof SocialError && !(error instanceof SocialInputError) && (error.status === 401 || error.status === 403);
 }
-/** One of three fixed messages; nothing from the token, a response body, or the underlying error is included. */
+/** One of four fixed messages; nothing from the token, a response body, or the underlying error is included. */
 export function mastodonConnectError(error: unknown): string {
   if (error instanceof SocialInputError) return "Enter your server's address, like mastodon.social.";
-  if (mastodonTokenRefused(error)) return "That server didn't accept the access token. Check you copied all of it.";
+  if (error instanceof SocialError && !(error instanceof SocialInputError) && error.status === 401)
+    return "That server didn't accept the access token. Copy “Your access token”, not the client key or client secret.";
+  if (error instanceof SocialError && !(error instanceof SocialInputError) && error.status === 403)
+    return "That token can't read your account. Create the application again with read:statuses, read:lists, and read:accounts ticked, and copy its access token.";
   return "We couldn't reach that server.";
 }
 export function rateReset(headers: Headers): Date | undefined {

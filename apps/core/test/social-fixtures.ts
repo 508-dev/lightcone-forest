@@ -39,6 +39,7 @@ export class FakeSocial {
   failRefresh=false;
   creates=0;refreshes=0;
   timelineStatus=200;
+  mastodonForbidden=false;
   exhaustRate=false;
   hiddenLabels:string[]=[];
   /** Reject any request that carries a resume cursor (Bluesky cursor, Mastodon max_id). */
@@ -113,7 +114,8 @@ export class FakeSocial {
       }
     } else {
       if(token!==`Bearer ${MASTODON_TOKEN}`)return send({error:MASTODON_TOKEN},401);
-      if(path==='/api/v1/accounts/verify_credentials')return send({id:'1',acct:'alice.example.test',display_name:'Alice'});
+      if(path==='/api/v1/accounts/verify_credentials')return this.mastodonForbidden?
+        send({error:'This action is outside the authorized scopes'},403):send({id:'1',acct:'alice.example.test',display_name:'Alice'});
       if(path==='/api/v1/lists')return send([{id:'7',title:'Science <list>'}]);
       if(path.startsWith('/api/v1/timelines/')) {
         if(this.timelineStatus!==200)return send({error:MASTODON_TOKEN},this.timelineStatus,{'retry-after':'600','x-ratelimit-remaining':'0','x-ratelimit-reset':new Date(Date.now()+600_000).toISOString()});
