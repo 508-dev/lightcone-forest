@@ -44,11 +44,20 @@ const coreOrigin = `http://127.0.0.1:${core.address().port}`;
 const R = 'https://www.reddit.com';
 function route(href) {
   const url = new URL(href);
-  if (url.hostname !== 'www.reddit.com') return 'excluded.html';
-  if (url.pathname === '/' || url.pathname === '/new/') return 'home.html';
-  if (/^\/r\/FixtureGarden\/(?:new\/|hot\/)?$/.test(url.pathname)) return 'listing.html';
-  if (url.pathname.startsWith('/r/FixtureGarden/comments/thread1/')) return 'post.html';
-  if (url.pathname === '/r/EmptyFixture/') return 'unrecognized.html';
+  if (url.hostname === 'www.reddit.com') {
+    if (url.pathname === '/' || url.pathname === '/new/') return 'home.html';
+    if (/^\/r\/FixtureGarden\/(?:new\/|hot\/)?$/.test(url.pathname)) return 'listing.html';
+    if (url.pathname.startsWith('/r/FixtureGarden/comments/thread1/')) return 'post.html';
+    if (url.pathname.startsWith('/r/ExampleGarden/comments/oldthread1/')) return 'old-post.html';
+    if (url.pathname === '/r/EmptyFixture/') return 'unrecognized.html';
+    return 'excluded.html';
+  }
+  if (url.hostname === 'old.reddit.com') {
+    if (/^\/r\/ExampleGarden\/(?:new\/|hot\/)?$/.test(url.pathname)) return 'old-home.html';
+    if (url.pathname.startsWith('/r/ExampleGarden/comments/oldthread1/')) return 'old-post.html';
+    if (url.pathname === '/r/EmptyFixture/') return 'unrecognized.html';
+    return 'excluded.html';
+  }
   return 'excluded.html';
 }
 
@@ -135,6 +144,45 @@ try {
     assert.ok(!receivedIds().has(id), `${id} is skipped`);
   }
 
+  step('old Reddit: old.reddit.com listing and www old-design comments capture in the same shape');
+  await ff.navigate(tab, 'https://old.reddit.com/r/ExampleGarden/new/');
+  await until('old listing', () => ['t3_oldhome1', 't3_oldhome2'].every(id => receivedIds().has(id)), { timeout: 20_000 });
+  const oldHome = Object.fromEntries(received().map(item => [item.sourceId, item]));
+  assert.equal(oldHome.t3_oldhome1.url, `${R}/r/ExampleGarden/comments/oldhome1/`);
+  assert.equal(oldHome.t3_oldhome1.title, 'An invented old link post');
+  assert.equal(oldHome.t3_oldhome1.published, '2026-12-10T08:00:00.000Z');
+  assert.deepEqual(oldHome.t3_oldhome1.engagement, { score: 42, comments: 7 });
+  assert.equal(oldHome.t3_oldhome1.capture.outboundUrl, 'https://example.test/old-article');
+  assert.equal(oldHome.t3_oldhome2.content, undefined, 'collapsed listing self text is not taken');
+  assert.equal(oldHome.t3_oldhome2.capture.outboundUrl, undefined);
+  for (const id of ['t3_oldpromo1', 't3_oldnsfw1', 't3_oldspoil1', 't3_oldcross1', 't3_oldblock1']) {
+    assert.ok(!receivedIds().has(id), `${id} is skipped`);
+  }
+  await delay(5500);
+  assert.equal((await status()).rulesWarning, false, 'an old-Reddit page with posts does not warn');
+
+  await ff.navigate(tab, `${R}/r/ExampleGarden/comments/oldthread1/an_invented_old_thread/?sort=top`);
+  await until('old comments', () => ['t3_oldthread1', 't1_oldtop1', 't1_oldreply1', 't1_olddeep1']
+    .every(id => receivedIds().has(id)), { timeout: 25_000 });
+  const oldThread = Object.fromEntries(received().map(item => [item.sourceId, item]));
+  assert.equal(oldThread.t3_oldthread1.content, "The old thread's invented body.");
+  assert.equal(oldThread.t3_oldthread1.published, '2026-12-10T07:00:00.000Z');
+  assert.equal(oldThread.t3_oldthread1.capture.outboundUrl, undefined);
+  assert.deepEqual(oldThread.t1_oldtop1.thread, { root: 't3_oldthread1', parent: 't3_oldthread1' });
+  assert.equal(oldThread.t1_oldtop1.content, 'An invented old top-level comment.');
+  assert.deepEqual(oldThread.t1_oldtop1.engagement, { score: 10 });
+  assert.deepEqual(oldThread.t1_oldreply1.thread, { root: 't3_oldthread1', parent: 't1_oldtop1' });
+  assert.deepEqual(oldThread.t1_olddeep1.thread, { root: 't3_oldthread1', parent: 't1_oldreply1' });
+  assert.equal(oldThread.t1_olddeep1.content, 'An invented old deeper reply.');
+  assert.equal(oldThread.t1_olddeep1.url, `${R}/r/ExampleGarden/comments/oldthread1/_/olddeep1/`);
+  assert.deepEqual(oldThread.t1_olddeep1.engagement, { score: -1 });
+  for (const id of ['t1_oldmod1', 't1_oldmodreply', 't1_oldsticky1', 't1_oldundersticky1', 't1_oldcollapsed1',
+    't1_oldundercollapsed1', 't1_olddeleted1', 't1_oldremoved1', 't1_oldhidden1', 't1_oldhidden2']) {
+    assert.ok(!receivedIds().has(id), `${id} is skipped`);
+  }
+  assert.equal((await status()).rulesWarning, false);
+  await until('old captures drained', async () => (await status()).queued === 0, { timeout: 20_000 });
+
   step('excluded routes and hosts are never read, including single-page navigation');
   const before = await status();
   for (const path of ['/user/fixture-user/', '/message/inbox/', '/chat', '/notifications', '/settings/', '/submit',
@@ -142,7 +190,8 @@ try {
     await ff.navigate(tab, R + path);
     await delay(400);
   }
-  for (const href of ['https://old.reddit.com/r/FixtureGarden/', 'https://sh.reddit.com/']) {
+  for (const href of ['https://old.reddit.com/user/fixture-user/', 'https://old.reddit.com/r/FixtureGarden/about/',
+    'https://sh.reddit.com/']) {
     await ff.navigate(tab, href);
     await delay(400);
   }
@@ -223,7 +272,8 @@ try {
   assert.ok(requests.every(request => !request.headers.cookie && request.headers.authorization === `Bearer ${TOKEN}`));
   assert.ok(!JSON.stringify(batches).includes('fixture-author'));
   assert.ok(!receivedIds().has('t3_excl1') && !receivedIds().has('t1_excl1') && !receivedIds().has('t3_spa1'));
-  for (const id of ['t3_nsfw1', 't3_blur1', 't3_ad1', 't3_promo1', 't3_spoil1', 't3_cross1', 't3_quar1', 't3_block1', 't3_hidden1', 't3_wrongid', 't3_outside']) {
+  for (const id of ['t3_nsfw1', 't3_blur1', 't3_ad1', 't3_promo1', 't3_spoil1', 't3_cross1', 't3_quar1', 't3_block1',
+    't3_hidden1', 't3_wrongid', 't3_outside', 't3_oldpromo1', 't3_oldnsfw1', 't3_oldspoil1', 't3_oldcross1', 't3_oldblock1']) {
     assert.ok(!receivedIds().has(id), `${id} is skipped`);
   }
   assert.ok(ff.served.every(url => /^https:\/\/(?:www|old|sh)\.reddit\.com\//.test(url)), 'only fixture URLs were requested by the tab');

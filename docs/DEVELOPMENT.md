@@ -584,15 +584,19 @@ temporary add-on, so nothing is uploaded to Mozilla.
    Reddit and in the settings page's preview.
 
 If Firefox does not run the add-on on Reddit, check that **Access your data
-for www.reddit.com** is allowed under the add-on's Permissions in `about:addons`.
+for www.reddit.com** and **Access your data for old.reddit.com** are allowed under the
+add-on's Permissions in `about:addons`. When updating an existing installation, Firefox may ask
+you to approve the new `old.reddit.com` access.
 
 ### What is and isn't captured
 
-- **Pages:** only `https://www.reddit.com`: the home feed (`/`, `/best/`,
-  `/hot/`, `/new/`, `/top/`, `/rising/`), subreddit listings (`/r/<name>/` with
-  those sorts), and post pages. Nothing is read anywhere else: not profiles,
-  messages, chat, notifications, settings, submit, search, wikis, mod tools,
-  `/r/all`, `/r/popular`, `old.`, or `sh.reddit.com`.
+- **Pages:** only `https://www.reddit.com` and `https://old.reddit.com`: the home
+  feed (`/`, `/best/`, `/hot/`, `/new/`, `/top/`, `/rising/`), subreddit
+  listings (`/r/<name>/` with those sorts), and post pages. Both Reddit's current
+  design and old Reddit are recognized, including old Reddit's design preference
+  on `www.reddit.com`. Nothing is read anywhere else: not profiles, messages,
+  chat, notifications, settings, submit, search, wikis, mod tools, `/r/all`,
+  `/r/popular`, or `sh.reddit.com`.
 - **Only what is on screen** in a visible tab. The add-on never scrolls,
   clicks, expands threads, or fetches anything from Reddit.
 - **Posts:** title, visible text (up to 8,000 characters), subreddit,

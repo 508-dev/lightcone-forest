@@ -1129,7 +1129,7 @@ and stored hashed.
 `apps/browser-extension/` is plain JavaScript with no build step.
 
 - It captures Reddit while the reader browses signed in: the home feed, subreddit listings, and
-  post pages on `www.reddit.com`.
+  post pages on `www.reddit.com` and `old.reddit.com`, in Reddit's current design or old Reddit.
 - It reads only what is on screen. It never scrolls, clicks, or fetches anything from Reddit.
 - Each post sends its title, text, subreddit, permalink, outbound link, time, score, and comment
   count, plus the visible comments on a post page. It never sends usernames.

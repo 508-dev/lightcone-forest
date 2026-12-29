@@ -9,7 +9,7 @@ Plain JavaScript with no build step:
 | File | Role |
 |---|---|
 | `scope.js` | Route allowlist, permalinks and the capture wire shape (shared by every part and the Node tests) |
-| `rules.js` | Every Reddit selector and attribute name, and the skip rules |
+| `rules.js` | Every Reddit selector and attribute name for the new and old layouts, layout detection, and the skip rules |
 | `capture.js` | Content script: visible-only capture with IntersectionObserver and MutationObserver |
 | `queue.js` | The capture queue as plain data: cap, batching and backoff |
 | `relay.js` | Event page: re-validates, queues in `storage.local`, syncs to the server |
