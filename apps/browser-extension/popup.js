@@ -9,15 +9,21 @@ async function refresh() {
   byId('on').disabled = !s.paired;
   set('posts', s.posts);
   set('comments', s.comments);
+  set('instagram-posts', s.instagramPosts ?? 0);
   set('queued', s.queued);
   set('dropped', s.dropped);
   set('rejected', s.rejected);
   set('overlimit', s.overLimit ?? 0);
   set('sync', s.lastSync ?? 'Never');
   set('result', s.lastResult);
-  set('warning', s.rulesWarning
-    ? 'Reddit’s page layout was not recognized on an open tab, so nothing from it is being sent. The capture rules need updating.'
-    : '');
+  const sites = s.rulesWarningSites ?? [];
+  const labels = sites.map(site => site === 'instagram' ? 'Instagram' : 'Reddit');
+  const warning = labels.length === 1
+    ? `${labels[0]}’s page layout was not recognized on an open tab, so nothing from it is being sent. The capture rules need updating.`
+    : labels.length > 1
+      ? `${labels.join(' and ')} page layouts were not recognized on open tabs, so nothing from them is being sent. The capture rules need updating.`
+      : '';
+  set('warning', warning);
 }
 
 byId('on').addEventListener('change', async () => {

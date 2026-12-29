@@ -1,12 +1,14 @@
-// Passive capture: observe what Reddit has rendered on screen. Never scroll,
-// click, expand, open or fetch anything. Out-of-scope routes read no DOM.
+// Passive capture: observe what Reddit or Instagram has rendered on screen.
+// Never scroll, click, expand, open or fetch anything. Out-of-scope routes and
+// sites toggled off read no DOM.
 (() => {
   const RULES_GRACE_MS = 5000;
-  let settings = { paused: true, blocklist: [] };
+  let settings = { paused: true, enabled: false, blocklist: [] };
   let current = null;      // the URL being observed, or null when out of scope
   let page = null;
   let arrivedAt = 0;
   let scheduled = false;
+  let watching = false;
   let warning = null;      // null until reported, so the relay always hears this page's state
   const observed = new Set();
   const inView = new Set();
@@ -27,6 +29,7 @@
   function reset() {
     intersections.disconnect();
     mutations.disconnect();
+    watching = false;
     observed.clear();
     inView.clear();
     sent.clear();
@@ -39,12 +42,17 @@
     browser.runtime.sendMessage({ kind: 'rules-warning', warning }).catch(() => {});
   }
 
+  const rulesFor = value => value?.platform === 'instagram' ? globalThis.GFinstagramRules : globalThis.GFrules;
+
   function capture() {
-    if (!page || settings.paused || document.visibilityState !== 'visible') return { items: [], results: 0, broken: 0 };
+    if (!page || settings.paused || !settings.enabled || document.visibilityState !== 'visible') {
+      return { items: [], results: 0, broken: 0 };
+    }
+    const rules = rulesFor(page);
     const items = [];
     let results = 0, broken = 0;
     for (const card of inView) {
-      const result = GFrules.extract(card, page, settings.blocklist);
+      const result = rules.extract(card, page, settings.blocklist);
       if (result.skip === 'not-visible') continue;
       results++;
       if (result.broken) broken++;
@@ -78,10 +86,20 @@
       current = location.href;
       page = GFscope.route(current);
       arrivedAt = performance.now();
-      if (page) mutations.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
     }
     if (!page) { setWarning(false); return; }
-    const cards = new Set(GFrules.cards(page));
+    if (!settings.enabled) {
+      for (const card of observed) intersections.unobserve(card);
+      observed.clear();
+      inView.clear();
+      setWarning(false);
+      return;
+    }
+    if (!watching) {
+      mutations.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+      watching = true;
+    }
+    const cards = new Set(rulesFor(page).cards(page));
     for (const card of observed) {
       if (cards.has(card)) continue;
       intersections.unobserve(card);
@@ -108,8 +126,9 @@
 
   function configure(value) {
     if (!value || typeof value !== 'object') return;
-    settings = { paused: !!value.paused, blocklist: Array.isArray(value.blocklist) ? value.blocklist : [] };
-    if (settings.paused) sent.clear();
+    settings = { paused: !!value.paused, enabled: value.enabled !== false,
+      blocklist: Array.isArray(value.blocklist) ? value.blocklist : [] };
+    if (settings.paused || !settings.enabled) sent.clear();
     schedule();
   }
   const loadSettings = () => browser.runtime.sendMessage({ kind: 'capture-settings' }).then(configure).catch(() => {});

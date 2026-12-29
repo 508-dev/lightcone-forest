@@ -7,6 +7,8 @@ async function load() {
   const status = await send({ kind: 'status' });
   byId('server').value = status.server;
   byId('paused').checked = status.paused;
+  byId('capture-reddit').checked = status.captureReddit;
+  byId('capture-instagram').checked = status.captureInstagram;
   byId('blocklist').value = status.blocklist.join('\n');
   byId('token').value = '';
   byId('paired').textContent = status.paired
@@ -34,6 +36,40 @@ byId('pair').addEventListener('submit', async event => {
 byId('paused').addEventListener('change', async () => {
   const result = await send({ kind: 'pause', paused: byId('paused').checked });
   say(result.message);
+  await load();
+});
+
+byId('capture-reddit').addEventListener('change', async () => {
+  const result = await send({ kind: 'site', site: 'reddit', enabled: byId('capture-reddit').checked });
+  say(result.message ?? (result.ok ? 'Saved.' : 'Could not save.'));
+  await load();
+});
+
+byId('capture-instagram').addEventListener('change', async () => {
+  const enabled = byId('capture-instagram').checked;
+  if (enabled) {
+    let granted = false;
+    try {
+      // Ask while this click still counts as user input.
+      granted = await browser.permissions.request({ origins: [GFscope.INSTAGRAM_PERMISSION] });
+    } catch {
+      granted = false;
+    }
+    if (!granted) {
+      byId('capture-instagram').checked = false;
+      say('Permission for Instagram was not granted.');
+      return;
+    }
+  }
+  const result = await send({ kind: 'site', site: 'instagram', enabled });
+  if (!enabled) {
+    try {
+      await browser.permissions.remove({ origins: [GFscope.INSTAGRAM_PERMISSION] });
+    } catch {
+      // The toggle is off either way, so captures from Instagram will not be sent.
+    }
+  }
+  say(result.message ?? (result.ok ? 'Saved.' : 'Could not save.'));
   await load();
 });
 
