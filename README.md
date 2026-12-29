@@ -3,7 +3,7 @@
 *Formerly great-filter.*
 
 An information filter for the age of LLM slop. It collects what you choose to read
-(feeds, newsletters, Hacker News, Bluesky and Mastodon, the Reddit posts you scroll past), groups
+(feeds, newsletters, Hacker News, Bluesky and Mastodon, and the Reddit posts you scroll past), groups
 it into stories, ranks it by rules you own and can inspect, and makes one finite edition a day.
 Each edition also records what it left out, and why.
 
@@ -15,13 +15,13 @@ Each edition also records what it left out, and why.
 - **Signals, not more feeds:** posts from people you follow aren't listed on their own; they show
   which stories they shared and what they said.
 
-![An edition: a lead story with its summary, discussion and feedback buttons, then what people you follow are discussing](docs/images/edition.png)
+![An edition: a lead story with its summary, discussion, and feedback buttons, then what people you follow are discussing](docs/images/edition.png)
 
 ![What was left out: each story considered and not shown, with the reason and Like / Less like this buttons](docs/images/left-out.png)
 
 **Status:** 0.4.0 is the fourth release. It runs end to end for one reader or a
 small group, and it adds what a hosted service needs: signup and invitations, quotas, editions by
-email, newsletter forwarding addresses, billing, consent records and a deploy kit.
+email, newsletter forwarding addresses, billing, consent records, and a deploy kit.
 
 ## Quick start
 
@@ -44,8 +44,8 @@ connecting a model and your sources and making your first edition. The core list
 ## Documentation
 
 - [Self-hosting](docs/self-hosting.md): requirements, compose, exposing it safely, backups,
-  upgrades, the daily schedule, logs, health, metrics and checks.
-- [Operations runbook](docs/operations.md): hosted deploy, rollback, encrypted backups and restore,
+  upgrades, the daily schedule, logs, health, metrics, and checks.
+- [Operations runbook](docs/operations.md): hosted deploy, rollback, encrypted backups, and restore,
   secret rotation and incident handling.
 - [Models](docs/models.md): hosted and local set-ups, the embedding prefix, changing models, what
   each feature costs.

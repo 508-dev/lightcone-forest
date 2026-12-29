@@ -1139,6 +1139,8 @@ vary between runs are:
 
 ## Design system
 
+Use the Oxford comma in lists of three or more items.
+
 The look is "Broadsheet": warm newsprint and warm black, a forest-green accent, Newsreader
 (SIL OFL 1.1, self-hosted) for everything, small-caps labels and rules instead of boxes.
 Everything lives in `apps/core/src/server/ui/styles/` and is served as one stylesheet,
