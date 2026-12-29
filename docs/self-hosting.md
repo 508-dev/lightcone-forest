@@ -749,7 +749,7 @@ exempt from the block but see the notice. The console shows accepted versions an
 readers missing the current versions. Leave all four fields blank to omit all of this entirely;
 self-hosted installs record nothing.
 
-The public signup, waitlist and password-reset pages follow the same crawler defaults as the rest
+The public signup, waitlist, and password-reset pages follow the same crawler defaults as the rest
 of the core (`robots.txt`, `X-Robots-Tag`, and the robots meta tag unless search indexing is
 Everything, or is Only the public demo edition for the demo's own clean pages) and work without
 JavaScript at 360 px.

@@ -263,7 +263,7 @@ changing it under Account, signs out every other session.
   (advanced)". **How stories are scored** (`#scoring`) has the same radio
   scales for the five parts of the ledger: Base, Coverage, Preference, Interests
   and themes, and Social. Each scale is relative to that part's default: Off is
-  0, Less is half the default, Normal is the default and More is twice it; Base
+  0, Less is half the default, Normal is the default, and More is twice it; Base
   has no Off. A stored value outside those steps shows as "Custom (value)".
   Their exact numbers and `scoring.min_similarity` are under "Exact numbers
   (advanced)", and "Reset scoring" restores the five weights without changing

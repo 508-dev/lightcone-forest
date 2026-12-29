@@ -457,7 +457,7 @@ through the same account-deletion code path as `lf account delete`, with the del
 (it never goes straight to deletion). Each step queues one mail for every active, verified member
 through the mail module and shows a plain notice on Today and Billing; maintenance is idempotent and
 safe if it runs late. The grace mail has payment wording for a real payment lapse and free-period
-wording (“The free period … has ended”, with a Subscribe link) for a trial, free beta or the
+wording (“The free period … has ended”, with a Subscribe link) for a trial, free beta, or the
 no-billing-state fallback. The three lapse mail kinds are critical account-state notices: they are
 exempt from the global per-kind mail cap (the per-recipient limit stays), and a step is marked
 notified only in the same transaction that queues its mail, so a failed queue (for example SMTP not
@@ -572,7 +572,7 @@ deploy/hosted/deploy.sh
 1. takes and ships an encrypted, timestamped backup with `backup.sh` (it stops if that fails);
 2. records the newest applied migration name before the deploy;
 3. runs `docker compose pull` and `docker compose up -d --remove-orphans`; the core entrypoint
-   bootstraps the database roles, runs migrations and starts the core;
+   bootstraps the database roles, runs migrations, and starts the core;
 4. waits until `/readyz` answers, for `LF_DEPLOY_READY_TIMEOUT_SECONDS` (default 180; raise it for a
    long migration);
 5. prints the schema version before and after, and says plainly when a migration ran.
