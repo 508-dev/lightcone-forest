@@ -12,6 +12,7 @@ import { html, join, raw, page, notices, LOGO, sourcesSubnav, type Html } from '
 import { UiNotFound } from './system-actions.ts';
 import { leftOutRoutes } from './left-out.ts';
 import { editionMeta } from './today.ts';
+import { yesterdayInZone } from './settings.ts';
 interface StoryTrace {
   itemId:string;title:string;decision:string;section?:string;score:number;reasons:string[];
   coverage?:number;alsoIn?:string[];features?:unknown;group?:GroupTrace|null;
@@ -162,6 +163,10 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
   const scoped=<T>(s:Session,fn:Parameters<typeof withUserScope<T>>[3])=>withUserScope(ctx.appDb,s.userId,s.workspaceId,fn);
   app.get('/editions',async c=> {
     const session=c.get('session');
+    const zone = await workspaceZone(ctx, session);
+    const day = yesterdayInZone(zone, ctx.actions.now());
+    const active = (await scoped(session, db => sql`select 1 from pipeline_run where workspace_id=${session.workspaceId}
+      and day=${day} and status in ('queued','running','cancelling') and 'build' = any(requested_steps) limit 1`.execute(db))).rows.length > 0;
     const rows=(await scoped(session,db=>sql<EditionListRow>`select id,kind,period,title,updated_at,trace,
       regexp_match(html, '<p(?: class="edition__stats")?>([0-9]+) stor(?:y|ies) · about ([0-9]+) minutes?</p>') as stats
       from edition where workspace_id=${session.workspaceId} order by period desc,updated_at desc`.execute(db))).rows;
@@ -173,8 +178,8 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
       return html`<li class="edition-row${noStories?' edition-row--empty':''}"><a class="rows__name" href="/editions/${row.id}">${title}</a><span class="rows__facts">${facts}</span>${!noStories&&meta.leadTitle?html`<span class="edition-row__lead" dir="auto">${meta.leadTitle}</span>`:html``}</li>`;
     });
     return c.html(page('Editions',html`${rows.length?html`<ul class="rows editions-list">${join(listRows)}</ul>`:
-        html`<div class="notice"><p>No editions yet.</p><p class="actions"><a class="btn btn--primary" href="/today">Make one on Today</a></p></div>`}
-      <p class="small muted editions-foot"><a href="/settings/delivery#feed-reader">Read in a feed reader</a></p>`,session));
+        html`<div class="notice"><p>No editions yet.</p><p class="actions">${active ? html`<button class="btn btn--primary" disabled>Making today's edition…</button>` : html`<a class="btn btn--primary" href="/today">Make one on Today</a>`}</p>${active ? html`<p role="status">Your edition is being made. Check Today for progress.</p>` : html``}</div>`}
+      <p class="small muted editions-foot"><a href="/settings/delivery#feed-reader">Read in a feed reader</a></p>`,session,active));
   });
   app.get('/editions/:id',async c=> {
     const session=c.get('session'); const zone=await workspaceZone(ctx,session);
