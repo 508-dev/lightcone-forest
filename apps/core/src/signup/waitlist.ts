@@ -27,7 +27,7 @@ export interface WaitlistRow {
 export class WaitlistInviteError extends Error {
   readonly reason: 'invalid' | 'email';
   constructor(reason: 'invalid' | 'email') {
-    super(reason === 'email' ? 'Use the address this invitation was sent to.' : 'This invitation link is invalid, expired or already used.');
+    super(reason === 'email' ? 'Use the address this invitation was sent to.' : 'This invitation link is invalid, expired, or already used.');
     this.name = 'WaitlistInviteError';
     this.reason = reason;
   }

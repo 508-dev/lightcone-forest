@@ -131,10 +131,10 @@ export function createLoginAuth(systemDb: Kysely<Database>, verify = verifyPassw
         // login and disable without letting a concurrent login escape revocation.
         const row = (await sql<Identity>`select l.* from login_identity l join setup_token t on t.user_id=l.user_id
           where t.token_hash=${hashToken(token)} and t.purpose in ('setup','reset') for update of l`.execute(db)).rows[0];
-        if (!row || row.disabled_at) return 'This link is invalid, expired or already used.';
+        if (!row || row.disabled_at) return 'This link is invalid, expired, or already used.';
         const active = (await sql`select id from setup_token where token_hash=${hashToken(token)}
           and purpose in ('setup','reset') and used_at is null and expires_at>now() for update`.execute(db)).rows[0];
-        if (!active) return 'This link is invalid, expired or already used.';
+        if (!active) return 'This link is invalid, expired, or already used.';
         const legal = await loadLegalSettings(db);
         if (isConsentActive(legal)) {
           if (opts.accept !== true) return ACCEPT_MESSAGE;
@@ -155,10 +155,10 @@ export function createLoginAuth(systemDb: Kysely<Database>, verify = verifyPassw
       return systemDb.transaction().execute(async db => {
         const row = (await sql<Identity>`select l.* from login_identity l join setup_token t on t.user_id=l.user_id
           where t.token_hash=${hashToken(token)} and t.purpose='verify' for update of l`.execute(db)).rows[0];
-        if (!row || row.disabled_at) return 'This link is invalid, expired or already used.';
+        if (!row || row.disabled_at) return 'This link is invalid, expired, or already used.';
         const active = (await sql`select id from setup_token where token_hash=${hashToken(token)}
           and purpose='verify' and used_at is null and expires_at>now() for update`.execute(db)).rows[0];
-        if (!active) return 'This link is invalid, expired or already used.';
+        if (!active) return 'This link is invalid, expired, or already used.';
         await sql`update login_identity set email_verified_at=coalesce(email_verified_at,now()),updated_at=now()
           where user_id=${row.user_id}`.execute(db);
         await sql`update setup_token set used_at=now() where user_id=${row.user_id} and used_at is null
@@ -170,10 +170,10 @@ export function createLoginAuth(systemDb: Kysely<Database>, verify = verifyPassw
       return systemDb.transaction().execute(async db => {
         const row = (await sql<Identity>`select l.* from login_identity l join setup_token t on t.user_id=l.user_id
           where t.token_hash=${hashToken(token)} and t.purpose='password_reset' for update of l`.execute(db)).rows[0];
-        if (!row || row.disabled_at) return 'This link is invalid, expired or already used.';
+        if (!row || row.disabled_at) return 'This link is invalid, expired, or already used.';
         const active = (await sql`select id from setup_token where token_hash=${hashToken(token)}
           and purpose='password_reset' and used_at is null and expires_at>now() for update`.execute(db)).rows[0];
-        if (!active) return 'This link is invalid, expired or already used.';
+        if (!active) return 'This link is invalid, expired, or already used.';
         const error = passwordError(password, row.email);
         if (error) return error;
         await sql`update login_identity set password_hash=${await hashPassword(password)},password_changed_at=now(),

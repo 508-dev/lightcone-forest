@@ -186,7 +186,7 @@ test('empty management lists show a next-action notice with a single action', as
     assert.equal(match.querySelectorAll('a, button').length, 1, `${path}: notice has one next action`);
   }
   const social = new JSDOM(await reader.browser.get('/sources/social')).window.document;
-  assert.equal(social.querySelector('#connect-social')?.hasAttribute('open'), true);
+  assert.match(social.querySelector('#main')?.textContent ?? '', /Set LF_SECRETS_KEY to connect accounts/);
   assert.doesNotMatch(social.querySelector('#main')?.textContent ?? '', /No social accounts yet/);
 });
 

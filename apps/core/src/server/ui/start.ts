@@ -699,10 +699,10 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
                         <legend>Connect Mastodon</legend>
                         <div class="field">
                           <label for="onboarding-masto-server">Your Mastodon server</label>
-                          <input id="onboarding-masto-server" type="text" inputmode="url" autocomplete="off" spellcheck="false" name="identity" required maxlength="4096" placeholder="mastodon.social" ${invalid('onboarding-masto-server', flash.errors, 'onboarding-masto-hint')}>
+                          <input id="onboarding-masto-server" type="text" inputmode="url" autocomplete="off" spellcheck="false" name="identity" required maxlength="4096" placeholder="mastodon.social" ${invalid('onboarding-masto-server', flash.errors, ['onboarding-masto-hint', 'onboarding-masto-scopes'])}>
                           ${fieldError('onboarding-masto-server', flash.errors)}
                           <p class="hint" id="onboarding-masto-hint">The part after the second @ in your handle, for example mastodon.social for @alice@mastodon.social.</p>
-                          <p class="hint">Read-only. Create an app with only read:statuses, read:lists, and read:accounts scopes.</p>
+                          <p class="hint" id="onboarding-masto-scopes">Read-only. Create an app with only read:statuses, read:lists, and read:accounts scopes.</p>
                         </div>
                         <div class="field">
                           <label for="onboarding-masto-token">Access token</label>

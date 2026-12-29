@@ -70,7 +70,7 @@ export async function signUpAccount(db: Kysely<Database>, input: SignupInput): P
   const inviteToken = input.inviteToken?.trim() ?? '';
   if (inviteToken) {
     const info = await waitlistInviteInfo(db, inviteToken);
-    if (!info) throw new SignupFieldError('invite', 'This invitation link is invalid, expired or already used.');
+    if (!info) throw new SignupFieldError('invite', 'This invitation link is invalid, expired, or already used.');
     if (info.email !== email) throw new SignupFieldError('email', 'Use the address this invitation was sent to.');
   }
   // Hash before looking the address up, so a known and an unknown address take about the same time.
