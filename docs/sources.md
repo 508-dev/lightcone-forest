@@ -151,10 +151,11 @@ a topic from the edition.
 
 The Firefox add-on in `apps/browser-extension/` sends the Reddit posts and comments you see to
 your server, where they become the edition's Reddit section. It reads only what is on screen on
-`www.reddit.com` (the home feed, subreddit listings, and post pages), never scrolls or fetches
-anything itself, and never sends usernames. Firefox asks you at install to allow it to send
-website content and browsing activity (which Reddit posts you saw); it sends them only to the
-server you pair it with.
+`www.reddit.com` and `old.reddit.com` (the home feed, subreddit listings, and post pages), never
+scrolls or fetches anything itself, and never sends usernames. Reddit's current design and old
+Reddit are both supported: old Reddit as the account's old-design preference on `www.reddit.com`,
+and on `old.reddit.com`. Firefox asks you at install to allow it to send website content and
+browsing activity (which Reddit posts you saw); it sends them only to the server you pair it with.
 
 1. On **Account → Devices**, add a device and copy its token (shown once).
 2. In Firefox 140 or newer, open `about:debugging#/runtime/this-firefox`, choose **Load Temporary

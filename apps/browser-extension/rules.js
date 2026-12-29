@@ -60,6 +60,138 @@
     return flag ?? (/^automoderator$/i.test(get(attrs.author) ?? '') ? 'bot' : null);
   }
 
+  // Old Reddit's markup. The page layout is #siteTable for listings and the post;
+  // comments are under .commentarea. Authors are read only to reject bots and
+  // deleted accounts; data-author-fullname is never read.
+  const oldSelectors = Object.freeze({
+    layout: '#siteTable, .commentarea',
+    feedPost: '#siteTable div.thing.link',
+    postInPage: '#siteTable div.thing.link',
+    post: 'div.thing.link',
+    comment: 'div.thing.comment',
+    commentsInPage: '.commentarea div.thing.comment',
+    postTitle: 'p.title > a.title',
+    postBody: '.expando .usertext-body .md',
+    commentBody: ':scope > .entry .usertext-body .md',
+    commentScore: ':scope > .entry .tagline .score.unvoted',
+    promoted: '.promoted',
+    nsfw: '.over18',
+    spoiler: '.spoiler',
+    crosspost: '.crosspost',
+    stickied: '.stickied',
+    collapsed: '.collapsed',
+    noncollapsed: '.noncollapsed',
+    deleted: '.deleted',
+    removed: '.removed',
+    morechildren: '.morechildren',
+    // Guessed from old Reddit's interstitial conventions, not the skeleton. If a
+    // page shows any of these, old posts on it are skipped (fail closed).
+    quarantinePage: '.interstitial-page, .quarantine-interstitial, .quarantine-page, body.quarantine, body.quarantined',
+  });
+  const oldAttrs = Object.freeze({
+    id: ['data-fullname'], subreddit: ['data-subreddit-prefixed', 'data-subreddit'], permalink: 'data-permalink',
+    outbound: 'data-url', published: 'data-timestamp', score: 'data-score', comments: 'data-comments-count',
+    author: 'data-author', subredditType: 'data-subreddit-type', promoted: 'data-promoted', nsfw: 'data-nsfw',
+    spoiler: 'data-spoiler',
+    // A crosspost has data-target-root-fullname and data-crosspost-root-* attributes.
+    // data-num-crossposts is how often this post was crossposted, not that it is one.
+    crosspost: ['data-target-root-fullname', 'data-target-parent-fullname', 'data-crosspost-root-title',
+      'data-crosspost-root-score', 'data-crosspost-root-num-comments', 'data-crosspost-root-author',
+      'data-crosspost-root-subreddit', 'data-crosspost-root-time'],
+  });
+  const newLayout = 'shreddit-app, shreddit-feed, shreddit-post, shreddit-comment, shreddit-comment-tree, ' +
+    'shreddit-ad-post, shreddit-quarantine-interstitial, shreddit-blurred-container, shreddit-spoiler';
+
+  function oldPostSkipReason(get, blocklist, hasClass = () => false) {
+    if (flagged(get, oldAttrs.promoted) || hasClass('promoted')) return 'promoted';
+    if (flagged(get, oldAttrs.nsfw) || hasClass('over18')) return 'nsfw';
+    if (flagged(get, oldAttrs.spoiler) || hasClass('spoiler')) return 'spoiler';
+    if (oldAttrs.crosspost.some(name => get(name) != null) || hasClass('crosspost')) return 'crosspost';
+    if ((get(oldAttrs.subredditType) ?? '').toLowerCase() === 'quarantined') return 'quarantined';
+    const subreddit = normalizeSubreddit(first(get, oldAttrs.subreddit)).toLowerCase();
+    if (subreddit && blocklist.includes(subreddit)) return 'blocklist';
+    return null;
+  }
+
+  function oldCommentSkipReason(get, hasClass = () => false) {
+    if (hasClass('collapsed') || !hasClass('noncollapsed')) return 'collapsed';
+    if (hasClass('stickied')) return 'stickied';
+    if (hasClass('deleted')) return 'deleted';
+    if (hasClass('removed')) return 'removed';
+    if (botAuthors.test(get(oldAttrs.author) ?? '')) return 'bot-or-deleted';
+    return null;
+  }
+
+  function oldAncestorSkipReason(get, hasClass = () => false) {
+    if (hasClass('collapsed') || !hasClass('noncollapsed')) return 'collapsed';
+    if (hasClass('stickied')) return 'stickied';
+    return /^automoderator$/i.test(get(oldAttrs.author) ?? '') ? 'bot' : null;
+  }
+
+  const classCheck = element => name => element.matches(`.${name}`);
+
+  function oldDomPostSkip(card, blocklist) {
+    if (card.ownerDocument?.querySelector(oldSelectors.quarantinePage) || card.closest(oldSelectors.quarantinePage)) return 'quarantined';
+    const hasClass = name => card.matches(`.${name}`) || (['promoted', 'over18', 'spoiler'].includes(name) && !!card.closest(`.${name}`));
+    return oldPostSkipReason(getter(card), blocklist, hasClass);
+  }
+
+  function oldPostItem(card, page, blocklist) {
+    if (card.parentElement?.closest(oldSelectors.post)) return { skip: 'nested' };
+    if (!visible(card)) return { skip: 'not-visible' };
+    const skip = oldDomPostSkip(card, blocklist);
+    if (skip) return { skip };
+    const get = getter(card);
+    const subreddit = normalizeSubreddit(first(get, oldAttrs.subreddit)) || page.subreddit || '';
+    const sourceId = first(get, oldAttrs.id);
+    const url = GFscope.permalink(get(oldAttrs.permalink), subreddit, sourceId);
+    const title = GFscope.capText((card.querySelector(oldSelectors.postTitle)?.textContent ?? '').trim(), GFscope.LIMITS.title).trim();
+    const score = integer(get(oldAttrs.score));
+    const comments = integer(get(oldAttrs.comments));
+    if (!url || !title || score === null || comments === null) return { broken: 'post-fields' };
+    const body = card.querySelector(oldSelectors.postBody);
+    const content = visible(body) ? GFscope.capText(body.innerText.trim(), GFscope.LIMITS.postText) : '';
+    const outboundUrl = GFscope.outbound(get(oldAttrs.outbound));
+    const published = GFscope.publishedAtEpoch(get(oldAttrs.published));
+    const item = GFscope.cleanItem({ sourcePlatform: 'reddit', sourceId, title, url, content, published,
+      engagement: { score, comments }, capture: { kind: 'post', subreddit, ...(outboundUrl ? { outboundUrl } : {}) } }, page);
+    return item ? { item } : { skip: 'out-of-scope' };
+  }
+
+  function oldCommentItem(card, page, blocklist, post) {
+    if (!visible(card)) return { skip: 'not-visible' };
+    // Never capture comments under a skipped, blocked or unrecognized thread.
+    if (!post) return { broken: 'no-post' };
+    if (oldDomPostSkip(post, blocklist)) return { skip: 'thread-skipped' };
+    const get = getter(card);
+    const own = oldCommentSkipReason(get, classCheck(card));
+    if (own) return { skip: own };
+    for (let node = card.parentElement?.closest(oldSelectors.comment); node; node = node.parentElement?.closest(oldSelectors.comment)) {
+      const skip = oldAncestorSkipReason(getter(node), classCheck(node));
+      if (skip) return { skip: `parent-${skip}` };
+    }
+    const body = card.querySelector(oldSelectors.commentBody);
+    if (!body) return { broken: 'comment-body' };
+    if (!visible(body)) return { skip: 'not-visible' };
+    const content = GFscope.capText(body.innerText.trim(), GFscope.LIMITS.commentText);
+    if (!content || /^\[(?:deleted|removed)\]$/i.test(content)) return { skip: 'deleted' };
+    const scoreElement = card.querySelector(oldSelectors.commentScore);
+    const score = scoreElement ? integer(scoreElement.getAttribute('title')) : null;
+    if (score === null) return { skip: 'score-hidden' };
+    const parentCard = card.parentElement?.closest(oldSelectors.comment);
+    const parent = (parentCard ? first(getter(parentCard), oldAttrs.id) : '') || page.root;
+    // Use the post card's subreddit so the comment permalink matches the post's casing.
+    const subreddit = normalizeSubreddit(first(getter(post), oldAttrs.subreddit)) || page.subreddit;
+    const item = GFscope.cleanItem({ sourcePlatform: 'reddit', sourceId: first(get, oldAttrs.id), content,
+      thread: { root: page.root, parent }, engagement: { score }, capture: { kind: 'comment', subreddit } }, page);
+    return item ? { item } : { broken: 'comment-fields' };
+  }
+
+  function oldThreadPost(page) {
+    return [...document.querySelectorAll(oldSelectors.postInPage)].find(card =>
+      first(getter(card), oldAttrs.id) === page.root && !card.parentElement?.closest(oldSelectors.post)) ?? null;
+  }
+
   const getter = element => name => element.getAttribute(name);
 
   function visible(element) {
@@ -126,8 +258,22 @@
     return item ? { item } : { broken: 'comment-fields' };
   }
 
+  /** Which Reddit layout the page uses: 'old', 'new' or null when neither is present. */
+  function layout(doc = globalThis.document) {
+    if (!doc?.querySelector) return null;
+    if (doc.querySelector(oldSelectors.layout)) return 'old';
+    if (doc.querySelector(newLayout)) return 'new';
+    if (typeof doc.querySelectorAll === 'function' &&
+        [...doc.querySelectorAll('*')].some(element => element.localName?.startsWith('shreddit-'))) return 'new';
+    return null;
+  }
+
   /** Candidate elements for a page in scope. Only called after GFscope.route() accepted the URL. */
   function cards(page) {
+    if (layout() === 'old') {
+      if (page.kind !== 'post') return [...document.querySelectorAll(oldSelectors.feedPost)];
+      return [...document.querySelectorAll(`${oldSelectors.postInPage}, ${oldSelectors.commentsInPage}`)];
+    }
     if (page.kind !== 'post') return [...document.querySelectorAll(selectors.feedPost)];
     return [...document.querySelectorAll(`${selectors.post}, ${selectors.comment}`)];
   }
@@ -138,10 +284,19 @@
   }
 
   function extract(card, page, blocklist) {
+    if (layout() === 'old') {
+      if (card.matches(oldSelectors.post)) return oldPostItem(card, page, blocklist);
+      if (card.matches(oldSelectors.comment)) {
+        if (page.kind !== 'post') return { skip: 'not-a-post-page' };
+        return oldCommentItem(card, page, blocklist, oldThreadPost(page));
+      }
+      return { skip: 'not-a-card' };
+    }
     if (card.matches(selectors.post)) return extractPost(card, page, blocklist);
     if (page.kind !== 'post') return { skip: 'not-a-post-page' };
     return extractComment(card, page, blocklist, threadPost(page));
   }
 
-  globalThis.GFrules = Object.freeze({ selectors, attrs, postSkipReason, commentSkipReason, ancestorSkipReason, integer, normalizeSubreddit, cards, extract, visible });
+  globalThis.GFrules = Object.freeze({ selectors, attrs, oldSelectors, oldAttrs, postSkipReason, commentSkipReason, ancestorSkipReason,
+    oldPostSkipReason, oldCommentSkipReason, oldAncestorSkipReason, integer, normalizeSubreddit, layout, cards, extract, visible });
 })();

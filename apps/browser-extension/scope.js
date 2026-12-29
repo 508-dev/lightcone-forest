@@ -2,6 +2,7 @@
 // options page and the Node unit tests. Nothing outside this allowlist is read.
 (() => {
   const origin = 'https://www.reddit.com';
+  const origins = new Set([origin, 'https://old.reddit.com']);
   const LIMITS = Object.freeze({ title: 300, postText: 8000, commentText: 2000, commentsPerPost: 200, url: 4096 });
   const sorts = '(?:best|hot|new|top|rising)';
   const sub = '([A-Za-z0-9_]{2,21})';
@@ -24,7 +25,7 @@
   /** The capture scope of a page URL: home feed, subreddit listing, post page, or null. */
   function route(href) {
     const url = URL.parse(href);
-    if (!url || url.origin !== origin || url.username || url.password) return null;
+    if (!url || !origins.has(url.origin) || url.username || url.password) return null;
     if (homePattern.test(url.pathname)) return { kind: 'home' };
     const listing = listingPattern.exec(url.pathname);
     if (listing) return aggregates.has(listing[1].toLowerCase()) ? null : { kind: 'listing', subreddit: listing[1] };
@@ -96,6 +97,15 @@
     return Number.isFinite(millis) ? new Date(millis).toISOString() : null;
   }
 
+  /** Old Reddit's data-timestamp (epoch milliseconds) as toISOString(), or null. */
+  function publishedAtEpoch(value) {
+    if (!/^\d{1,15}$/.test(String(value ?? ''))) return null;
+    const millis = Number(value);
+    if (!Number.isSafeInteger(millis)) return null;
+    const date = new Date(millis);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+  }
+
   /** Cap text without splitting a UTF-16 surrogate pair. */
   function capText(text, limit) {
     const capped = String(text ?? '').slice(0, limit);
@@ -148,6 +158,6 @@
   }
 
   globalThis.GFscope = Object.freeze({
-    LIMITS, REDDIT_DOMAINS, route, permalink, commentPermalink, redditHost, outbound, serverOrigin, permissionPattern, publishedAt, capText, cleanItem,
+    LIMITS, REDDIT_DOMAINS, route, permalink, commentPermalink, redditHost, outbound, serverOrigin, permissionPattern, publishedAt, publishedAtEpoch, capText, cleanItem,
   });
 })();

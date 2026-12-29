@@ -8,6 +8,8 @@ await import('../rules.js');
 await import('../queue.js');
 const { GFscope: scope, GFrules: rules, GFqueue: queue } = globalThis;
 const R = 'https://www.reddit.com';
+globalThis.innerHeight = 900;
+globalThis.innerWidth = 1200;
 
 test('route accepts the home feed, subreddit listings and post pages', () => {
   for (const path of ['/', '/best/', '/hot', '/new/', '/top/?t=week', '/rising/', '/?feed=home']) {
@@ -22,6 +24,10 @@ test('route accepts the home feed, subreddit listings and post pages', () => {
     '/r/FixtureGarden/comments/abc123/slug/def456/', '/r/FixtureGarden/comments/abc123/slug/comment/def456/']) {
     assert.equal(scope.route(R + path)?.root, 't3_abc123', path);
   }
+  assert.deepEqual(scope.route('https://old.reddit.com/'), { kind: 'home' });
+  assert.equal(scope.route('https://old.reddit.com/r/FixtureGarden/new/')?.kind, 'listing');
+  assert.deepEqual(scope.route('https://old.reddit.com/r/FixtureGarden/comments/abc123/a_slug/'),
+    { kind: 'post', subreddit: 'FixtureGarden', root: 't3_abc123' });
 });
 
 test('route rejects every excluded path, host and scheme', () => {
@@ -38,10 +44,11 @@ test('route rejects every excluded path, host and scheme', () => {
     '/subreddits/', '/explore/', '/answers/', '/drafts/', '/saved/', '/report',
   ];
   for (const path of excluded) assert.equal(scope.route(R + path), null, path);
-  for (const href of ['https://old.reddit.com/', 'https://old.reddit.com/r/FixtureGarden/', 'https://sh.reddit.com/',
-    'https://sh.reddit.com/r/FixtureGarden/', 'https://new.reddit.com/', 'https://np.reddit.com/r/FixtureGarden/',
-    'https://reddit.com/', 'http://www.reddit.com/', 'https://www.reddit.com:8443/', 'https://user:pw@www.reddit.com/',
-    'https://www.reddit.com.example.test/', 'https://example.test/r/FixtureGarden/', 'about:blank', 'not a url', '']) {
+  for (const href of ['https://sh.reddit.com/', 'https://sh.reddit.com/r/FixtureGarden/', 'https://new.reddit.com/',
+    'https://np.reddit.com/r/FixtureGarden/', 'http://old.reddit.com/', 'https://reddit.com/', 'http://www.reddit.com/',
+    'https://www.reddit.com:8443/', 'https://user:pw@www.reddit.com/', 'https://user:pw@old.reddit.com/',
+    'https://www.reddit.com.example.test/', 'https://old.reddit.com.example.test/', 'https://example.test/r/FixtureGarden/',
+    'about:blank', 'not a url', '']) {
     assert.equal(scope.route(href), null, href);
   }
 });
@@ -49,13 +56,14 @@ test('route rejects every excluded path, host and scheme', () => {
 test('permalinks are canonicalized and must match the id and subreddit', () => {
   const canonical = `${R}/r/FixtureGarden/comments/abc123/`;
   for (const href of ['/r/FixtureGarden/comments/abc123/a_slug/?utm_source=x', '/r/fixturegarden/comments/abc123',
-    `${R}/r/FixtureGarden/comments/abc123/slug/#top`, '/r/FixtureGarden/comments/abc123/slug/comment/def/']) {
+    `${R}/r/FixtureGarden/comments/abc123/slug/#top`, '/r/FixtureGarden/comments/abc123/slug/comment/def/',
+    'https://old.reddit.com/r/FixtureGarden/comments/abc123/a_slug/?utm_source=x']) {
     assert.equal(scope.permalink(href, 'FixtureGarden', 't3_abc123'), canonical, href);
   }
   for (const [href, sub, id] of [
     ['/r/FixtureGarden/comments/zzz/', 'FixtureGarden', 't3_abc123'],
     ['/r/OtherFixture/comments/abc123/', 'FixtureGarden', 't3_abc123'],
-    ['https://old.reddit.com/r/FixtureGarden/comments/abc123/', 'FixtureGarden', 't3_abc123'],
+    ['https://sh.reddit.com/r/FixtureGarden/comments/abc123/', 'FixtureGarden', 't3_abc123'],
     ['https://example.test/r/FixtureGarden/comments/abc123/', 'FixtureGarden', 't3_abc123'],
     ['/r/FixtureGarden/comments/abc123/', 'FixtureGarden', 't1_abc123'],
     ['/r/FixtureGarden/comments/abc123/', 'FixtureGarden', 'abc123'],
@@ -89,6 +97,8 @@ test('timestamps and text caps', () => {
   assert.equal(scope.publishedAt('2026-12-10T12:00:00+02:00'), '2026-12-10T10:00:00.000Z');
   assert.equal(scope.publishedAt('2026-12-10T12:00:00.000Z'), '2026-12-10T12:00:00.000Z');
   for (const value of ['yesterday', '2026-12-10', '2026-12-10T12:00:00', null]) assert.equal(scope.publishedAt(value), null);
+  assert.equal(scope.publishedAtEpoch('1796889600000'), '2026-12-10T08:00:00.000Z');
+  for (const value of ['', null, 'yesterday', '1796889600.5', '-1', '9999999999999999']) assert.equal(scope.publishedAtEpoch(value), null);
   assert.equal(scope.capText('ab\u{1F600}', 3), 'ab');
   assert.equal(scope.capText('abc', 2), 'ab');
 });
@@ -176,6 +186,213 @@ test('comment skip rules: deleted, removed, collapsed, stickies and bots', () =>
   assert.equal(rules.ancestorSkipReason(attributes({ deleted: '' })), null, 'a reply to a deleted comment is still captured');
   assert.equal(rules.integer('-12'), -12);
   for (const value of ['1.5', '1k', '', null, '12345678901']) assert.equal(rules.integer(value), null);
+});
+
+const classSet = (...names) => { const set = new Set(names); return name => set.has(name); };
+
+test('old Reddit post skip rules: flags, classes, crossposts, quarantine and the blocklist', () => {
+  assert.equal(rules.oldPostSkipReason(attributes({ 'data-promoted': 'true' }), []), 'promoted');
+  assert.equal(rules.oldPostSkipReason(attributes({ 'data-promoted': 'false' }), []), null);
+  assert.equal(rules.oldPostSkipReason(attributes({ 'data-nsfw': 'true' }), []), 'nsfw');
+  assert.equal(rules.oldPostSkipReason(attributes({ 'data-spoiler': 'true' }), []), 'spoiler');
+  assert.equal(rules.oldPostSkipReason(attributes({}), [], classSet('promoted')), 'promoted');
+  assert.equal(rules.oldPostSkipReason(attributes({}), [], classSet('over18')), 'nsfw');
+  assert.equal(rules.oldPostSkipReason(attributes({}), [], classSet('spoiler')), 'spoiler');
+  assert.equal(rules.oldPostSkipReason(attributes({}), [], classSet('crosspost')), 'crosspost');
+  assert.equal(rules.oldPostSkipReason(attributes({ 'data-target-root-fullname': 't3_source' }), []), 'crosspost');
+  assert.equal(rules.oldPostSkipReason(attributes({ 'data-crosspost-root-title': 'An original' }), []), 'crosspost');
+  assert.equal(rules.oldPostSkipReason(attributes({ 'data-num-crossposts': '9' }), []), null,
+    'data-num-crossposts counts how often the post was crossposted, not that it is one');
+  assert.equal(rules.oldPostSkipReason(attributes({ 'data-subreddit-type': 'quarantined' }), []), 'quarantined');
+  assert.equal(rules.oldPostSkipReason(attributes({ 'data-subreddit-prefixed': 'r/BlockedFixture' }), ['blockedfixture']), 'blocklist');
+  assert.equal(rules.oldPostSkipReason(attributes({ 'data-subreddit': 'BlockedFixture' }), ['blockedfixture']), 'blocklist');
+  assert.equal(rules.oldPostSkipReason(attributes({ 'data-subreddit-prefixed': 'r/ExampleGarden',
+    'data-subreddit-type': 'public', 'data-promoted': 'false', 'data-nsfw': 'false', 'data-spoiler': 'false' }), ['blockedfixture']), null);
+});
+
+test('old Reddit comment skip rules: collapsed, stickied, deleted, removed and bots', () => {
+  assert.equal(rules.oldCommentSkipReason(attributes({ 'data-author': 'someone' }), classSet('noncollapsed')), null);
+  assert.equal(rules.oldCommentSkipReason(attributes({ 'data-author': 'someone' }), classSet('collapsed')), 'collapsed');
+  assert.equal(rules.oldCommentSkipReason(attributes({ 'data-author': 'someone' }), classSet()), 'collapsed');
+  assert.equal(rules.oldCommentSkipReason(attributes({ 'data-author': 'someone' }), classSet('noncollapsed', 'stickied')), 'stickied');
+  assert.equal(rules.oldCommentSkipReason(attributes({ 'data-author': '[deleted]' }), classSet('noncollapsed', 'deleted')), 'deleted');
+  assert.equal(rules.oldCommentSkipReason(attributes({ 'data-author': 'someone' }), classSet('noncollapsed', 'removed')), 'removed');
+  for (const author of ['AutoModerator', 'automoderator', '[deleted]', '[removed]']) {
+    assert.equal(rules.oldCommentSkipReason(attributes({ 'data-author': author }), classSet('noncollapsed')), 'bot-or-deleted', author);
+  }
+  assert.equal(rules.oldAncestorSkipReason(attributes({ 'data-author': 'someone' }), classSet('noncollapsed')), null);
+  assert.equal(rules.oldAncestorSkipReason(attributes({ 'data-author': 'someone' }), classSet('collapsed')), 'collapsed');
+  assert.equal(rules.oldAncestorSkipReason(attributes({ 'data-author': 'someone' }), classSet('noncollapsed', 'stickied')), 'stickied');
+  assert.equal(rules.oldAncestorSkipReason(attributes({ 'data-author': 'AutoModerator' }), classSet('noncollapsed')), 'bot');
+  assert.equal(rules.oldAncestorSkipReason(attributes({ 'data-author': '[deleted]' }), classSet('noncollapsed', 'deleted')), null,
+    'a reply to a deleted comment is still captured');
+});
+
+function fakeTextElement(text, visible = true) {
+  return {
+    innerText: text,
+    closest: () => null,
+    checkVisibility: () => visible,
+    getBoundingClientRect: () => ({ width: 10, height: 10, top: 1, left: 1, bottom: 11, right: 11 }),
+  };
+}
+function fakeDocument({ oldLayout = true, quarantine = false } = {}) {
+  const doc = {
+    posts: [],
+    querySelector(selector) {
+      if (selector === rules.oldSelectors.layout) return oldLayout ? {} : null;
+      if (selector === rules.oldSelectors.quarantinePage) return quarantine ? {} : null;
+      if (selector.includes('shreddit-')) return null;
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector === rules.oldSelectors.postInPage || selector === rules.oldSelectors.feedPost) return doc.posts;
+      return [];
+    },
+  };
+  return doc;
+}
+function fakeElement(doc, { classes = [], attrs = {}, parent = null, title = null, body = null, bodyVisible = true, score } = {}) {
+  const classesSet = new Set(classes);
+  const element = {
+    ownerDocument: doc,
+    parentElement: parent,
+    innerText: body,
+    getAttribute: name => (Object.hasOwn(attrs, name) ? String(attrs[name]) : null),
+    matches(selector) {
+      if (selector === rules.oldSelectors.post) return classesSet.has('thing') && classesSet.has('link');
+      if (selector === rules.oldSelectors.comment) return classesSet.has('thing') && classesSet.has('comment');
+      if (selector.startsWith('.')) return selector.slice(1).split('.').every(name => classesSet.has(name));
+      return false;
+    },
+    closest(selector) {
+      if (selector.includes(',')) return null;
+      for (let node = element; node; node = node.parentElement) if (node.matches(selector)) return node;
+      return null;
+    },
+    querySelector(selector) {
+      if (selector === rules.oldSelectors.postTitle) return title === null ? null : { textContent: title };
+      if (selector === rules.oldSelectors.postBody || selector === rules.oldSelectors.commentBody) {
+        return body === null ? null : fakeTextElement(body, bodyVisible);
+      }
+      if (selector === rules.oldSelectors.commentScore) {
+        return score === null ? null : { getAttribute: name => (name === 'title' ? score : null) };
+      }
+      return null;
+    },
+    checkVisibility: () => true,
+    getBoundingClientRect: () => ({ width: 10, height: 10, top: 1, left: 1, bottom: 11, right: 11 }),
+  };
+  if (parent) parent.children ??= [];
+  return element;
+}
+function fakePost(doc, { attrs = {}, classes = ['thing', 'link'], title = 'An invented old post', body = null,
+  bodyVisible = true, fullname = 't3_old1', subreddit = 'ExampleGarden' } = {}) {
+  const post = fakeElement(doc, { classes, attrs: {
+    'data-fullname': fullname, 'data-subreddit': subreddit, 'data-subreddit-prefixed': `r/${subreddit}`,
+    'data-subreddit-type': 'public', 'data-author': 'old-fixture-author', 'data-author-fullname': 't2_oldfullname',
+    'data-timestamp': '1796889600000', 'data-score': '42', 'data-comments-count': '7',
+    'data-permalink': `/r/${subreddit}/comments/${fullname.slice(3)}/a_slug/`,
+    'data-url': `https://www.reddit.com/r/${subreddit}/comments/${fullname.slice(3)}/a_slug/`,
+    ...attrs }, title, body, bodyVisible });
+  doc.posts.push(post);
+  return post;
+}
+function fakeComment(doc, { attrs = {}, classes = ['thing', 'comment', 'noncollapsed'], parent = null,
+  body = 'An invented old comment.', bodyVisible = true, score = '1', fullname = 't1_old' } = {}) {
+  return fakeElement(doc, { classes, parent, body, bodyVisible, score, attrs: {
+    'data-fullname': fullname, 'data-subreddit': 'ExampleGarden', 'data-subreddit-type': 'public',
+    'data-author': 'old-fixture-author', 'data-author-fullname': 't2_oldfullname', ...attrs } });
+}
+
+test('old Reddit captures posts in the new design shape, without authors', () => {
+  const doc = fakeDocument();
+  const post = fakePost(doc, { title: '  An invented old post  ', body: 'Invented old body.' });
+  globalThis.document = doc;
+  try {
+    const result = rules.extract(post, { kind: 'home' }, []);
+    assert.ok(result.item, JSON.stringify(result));
+    assert.deepEqual(result.item.capture, { kind: 'post', subreddit: 'ExampleGarden',
+      capturedAt: result.item.capture.capturedAt });
+    assert.equal(result.item.sourceId, 't3_old1');
+    assert.equal(result.item.title, 'An invented old post');
+    assert.equal(result.item.url, `${R}/r/ExampleGarden/comments/old1/`);
+    assert.equal(result.item.published, '2026-12-10T08:00:00.000Z');
+    assert.deepEqual(result.item.engagement, { score: 42, comments: 7 });
+    assert.equal(result.item.content, 'Invented old body.');
+    const expected = scope.cleanItem({ sourcePlatform: 'reddit', sourceId: 't3_old1', title: 'An invented old post',
+      url: `${R}/r/ExampleGarden/comments/old1/`, content: 'Invented old body.', published: '2026-12-10T08:00:00.000Z',
+      engagement: { score: 42, comments: 7 }, capture: { kind: 'post', subreddit: 'ExampleGarden' } }, { kind: 'home' });
+    assert.deepEqual({ ...result.item, fetchedAt: undefined, capture: { ...result.item.capture, capturedAt: undefined } },
+      { ...expected, fetchedAt: undefined, capture: { ...expected.capture, capturedAt: undefined } });
+    assert.ok(ingestItemSchema.safeParse(result.item).success);
+    assert.ok(!JSON.stringify(result.item).includes('old-fixture-author'));
+    assert.ok(!JSON.stringify(result.item).includes('oldfullname'));
+
+    const link = fakePost(doc, { fullname: 't3_old2', attrs: { 'data-url': 'https://example.test/old-article' } });
+    const linked = rules.extract(link, { kind: 'home' }, []);
+    assert.equal(linked.item.capture.outboundUrl, 'https://example.test/old-article');
+
+    const selfCollapsed = fakePost(doc, { fullname: 't3_old3', body: 'Hidden old self text.', bodyVisible: false });
+    const selfResult = rules.extract(selfCollapsed, { kind: 'home' }, []);
+    assert.equal('content' in selfResult.item, false);
+    assert.equal('outboundUrl' in selfResult.item.capture, false);
+
+    const blocked = fakePost(doc, { fullname: 't3_old4', subreddit: 'BlockedFixture' });
+    assert.deepEqual(rules.extract(blocked, { kind: 'home' }, ['blockedfixture']), { skip: 'blocklist' });
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('old Reddit captures comments with thread parents and skips hidden scores and dropped comments', () => {
+  const doc = fakeDocument();
+  const post = fakePost(doc, { fullname: 't3_thread', attrs: { 'data-permalink': '/r/ExampleGarden/comments/thread/a_slug/' } });
+  const page = { kind: 'post', subreddit: 'ExampleGarden', root: 't3_thread' };
+  const top = fakeComment(doc, { fullname: 't1_top', score: '10', body: 'An invented old top-level comment.' });
+  const reply = fakeComment(doc, { fullname: 't1_reply', parent: top, score: '4', body: 'An invented old nested reply.' });
+  globalThis.document = doc;
+  try {
+    const topResult = rules.extract(top, page, []);
+    assert.equal(topResult.item.content, 'An invented old top-level comment.');
+    assert.deepEqual(topResult.item.thread, { root: 't3_thread', parent: 't3_thread' });
+    assert.deepEqual(topResult.item.engagement, { score: 10 });
+    assert.equal(topResult.item.url, `${R}/r/ExampleGarden/comments/thread/_/top/`);
+    assert.ok(ingestItemSchema.safeParse(topResult.item).success);
+    const replyResult = rules.extract(reply, page, []);
+    assert.equal(replyResult.item.content, 'An invented old nested reply.');
+    assert.deepEqual(replyResult.item.thread, { root: 't3_thread', parent: 't1_top' });
+    assert.equal(replyResult.item.engagement.score, 4);
+    for (const result of [topResult, replyResult]) {
+      assert.ok(!JSON.stringify(result.item).includes('old-fixture-author'));
+      assert.ok(!JSON.stringify(result.item).includes('oldfullname'));
+    }
+
+    const skipped = [
+      [fakeComment(doc, { fullname: 't1_hiddenmissing', score: null }), 'score-hidden'],
+      [fakeComment(doc, { fullname: 't1_hiddenmasked', score: '•' }), 'score-hidden'],
+      [fakeComment(doc, { fullname: 't1_collapsed', classes: ['thing', 'comment', 'collapsed'] }), 'collapsed'],
+      [fakeComment(doc, { fullname: 't1_sticky', classes: ['thing', 'comment', 'noncollapsed', 'stickied'] }), 'stickied'],
+      [fakeComment(doc, { fullname: 't1_deleted', classes: ['thing', 'comment', 'noncollapsed', 'deleted'],
+        attrs: { 'data-author': '[deleted]' }, body: '[deleted]' }), 'deleted'],
+      [fakeComment(doc, { fullname: 't1_removed', classes: ['thing', 'comment', 'noncollapsed', 'removed'], body: '[removed]' }), 'removed'],
+      [fakeComment(doc, { fullname: 't1_bot', attrs: { 'data-author': 'AutoModerator' } }), 'bot-or-deleted'],
+      [fakeComment(doc, { fullname: 't1_bodydeleted', body: '[deleted]' }), 'deleted'],
+    ];
+    for (const [card, reason] of skipped) {
+      assert.deepEqual(rules.extract(card, page, []), { skip: reason }, card.getAttribute('data-fullname'));
+    }
+    const collapsedParent = fakeComment(doc, { fullname: 't1_collapsedparent', classes: ['thing', 'comment', 'collapsed'] });
+    const stickyParent = fakeComment(doc, { fullname: 't1_stickyparent', classes: ['thing', 'comment', 'noncollapsed', 'stickied'] });
+    const botParent = fakeComment(doc, { fullname: 't1_botparent', attrs: { 'data-author': 'AutoModerator' } });
+    assert.deepEqual(rules.extract(fakeComment(doc, { fullname: 't1_under1', parent: collapsedParent }), page, []), { skip: 'parent-collapsed' });
+    assert.deepEqual(rules.extract(fakeComment(doc, { fullname: 't1_under2', parent: stickyParent }), page, []), { skip: 'parent-stickied' });
+    assert.deepEqual(rules.extract(fakeComment(doc, { fullname: 't1_under3', parent: botParent }), page, []), { skip: 'parent-bot' });
+    const more = fakeElement(doc, { classes: ['thing', 'morechildren'], attrs: { 'data-fullname': 't1_more' } });
+    assert.deepEqual(rules.extract(more, page, []), { skip: 'not-a-card' });
+  } finally {
+    delete globalThis.document;
+  }
 });
 
 const item = (id, kind = 'post') => ({ sourceId: id, capture: { kind } });
@@ -273,7 +490,9 @@ test('manifest keeps the permission surface narrow', async () => {
   for (const banned of ['<all_urls>', 'cookies', 'identity', 'webRequest', 'tabs', 'scripting', 'content_security_policy']) {
     assert.ok(!text.includes(banned), banned);
   }
-  assert.deepEqual(manifest.content_scripts.map(script => script.matches), [['https://www.reddit.com/*']]);
+  assert.equal(manifest.version, '0.7.0');
+  assert.deepEqual(manifest.content_scripts.map(script => script.matches),
+    [['https://www.reddit.com/*', 'https://old.reddit.com/*']]);
   assert.deepEqual(manifest.optional_host_permissions.sort(), ['http://*/*', 'https://*/*']);
   const { readdir } = await import('node:fs/promises');
   for (const file of (await readdir(new URL('..', import.meta.url))).filter(name => /\.(js|html)$/.test(name))) {
