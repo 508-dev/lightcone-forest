@@ -1,4 +1,13 @@
 import type { IngestItem } from '@lightcone-forest/schema';
+
+/** Every platform whose posts feed the social signals step. Credentials exist only for Bluesky and Mastodon. */
+export const SOCIAL_PLATFORMS = ['bluesky', 'mastodon', 'instagram'] as const;
+export type SocialPlatform = (typeof SOCIAL_PLATFORMS)[number];
+export const SOCIAL_PLATFORM_LABELS: Record<SocialPlatform, string> = { bluesky: 'Bluesky', mastodon: 'Mastodon', instagram: 'Instagram' };
+export function isSocialPlatform(value: string): value is SocialPlatform {
+  return (SOCIAL_PLATFORMS as readonly string[]).includes(value);
+}
+
 export interface SocialActor { id: string; handle: string; name?: string }
 export interface SocialData {
   localId?: string; server?: string;
