@@ -174,7 +174,7 @@ hn → feeds → social → newsletters → enrich → signals → build
   call and deletes it when done; no transaction or connection is held across the call. A second
   workspace polls with an abortable wait whose delay backs off from 250 ms towards 1 s with
   jitter, adopts a stored `done` or `unsupported` result, or takes over when the lease is gone or
-  expires. Only item-specific failures (invalid JSON, an empty or malformed vector) are negatively
+  expires. Only item-specific failures (invalid JSON, an answer cut off at the output ceiling, an empty or malformed vector) are negatively
   cached for a day; configuration, network, timeout and 5xx failures are retried. A holder checks
   it still owns the lease before writing a result, and a renewal failure is logged. At job
   concurrency 1 claims are skipped because the single runner already guarantees no overlap.

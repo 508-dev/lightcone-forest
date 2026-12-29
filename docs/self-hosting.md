@@ -217,7 +217,7 @@ alone.
   Settings → Models Test uses a small reserved slot so it does not wait behind pipeline calls.
 - Shared items are enriched once: a second workspace that needs the same item waits for the first
   and picks up the stored result, and shared theme caches and grouping answers for shared-item
-  pairs are claimed the same way. Item-specific failures (invalid JSON, an empty vector) are
+  pairs are claimed the same way. Item-specific failures (invalid JSON, an answer cut off at the output ceiling, an empty vector) are
   remembered for about a day; configuration, network, timeout and server failures are retried.
   Shared feeds and Hacker News days keep their existing fetch claims. The optional shared-sources
   background job (`shared_prefetch`, `LF_SHARED_PREFETCH`) uses the same claims, model caps and
