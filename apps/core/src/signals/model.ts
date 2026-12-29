@@ -24,7 +24,7 @@ export function signalModel(db: Kysely<Database>, workspaceId: string, cfg: LlmF
   const usage: ModelUsage = { calls: 0, inputTokens: 0, outputTokens: 0, byFeature: {} };
   return {
     usage,
-    async json(feature, messages, schema, maxTokens = 600, callOpts: { enforceBudget?: boolean } = {}) {
+    async json(feature, messages, schema, maxTokens = 2048, callOpts: { enforceBudget?: boolean } = {}) {
       if (opts.maxCalls !== undefined && usage.calls >= opts.maxCalls) throw new ModelBudgetExceeded();
       const start = Date.now();
       try {

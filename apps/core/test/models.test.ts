@@ -4,7 +4,8 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { sql } from 'kysely';
 import { setupTestDb, teardownTestDb, createWorkspaceUser, type TestDb } from './helpers.ts';
 import { readEnrichConfig, type EnrichConfig } from '../src/enrich/config.ts';
-import { chatLlm, forgetQuirks, knownChatQuirks } from '../src/enrich/llm.ts';
+import { chatLlm, forgetQuirks, knownChatQuirks, ModelTruncatedError } from '../src/enrich/llm.ts';
+import { modelErrorCode } from '../src/enrich/errors.ts';
 import { completeJson, parseJsonContent } from '../src/enrich/complete.ts';
 import { embedMany, embedsOneAtATime, ensureStoryQueryEmbeddings, ensureThemeQueryEmbeddings, forgetEmbeddingQuirks,
   queryEmbeddingInput, QWEN3_QUERY_TEMPLATE, runStoryEmbedding } from '../src/enrich/embedding.ts';
@@ -153,10 +154,22 @@ test('the Test buttons report works, cannot connect, unauthorized, model not fou
     if (req.headers.authorization === 'Bearer wrong') return { status: 401, json: { error: { message: 'Incorrect API key provided: wrong' } } };
     if (body.model === 'missing') return { status: 404, json: { error: { message: 'The model `missing` does not exist' } } };
     if (path === '/embeddings') return embeddingReply(body);
+    if (body.model === 'reasoning-chat') {
+      return { json: { choices: [{ finish_reason: 'stop', message: { content: 'OK', reasoning_content: 'Let me think. '.repeat(30) } }], usage: { prompt_tokens: 3, completion_tokens: 92 } } };
+    }
+    if (body.model === 'reasoning-only') {
+      return { json: { choices: [{ finish_reason: 'length', message: { content: '', reasoning_content: 'Let me think. '.repeat(40) } }], usage: { prompt_tokens: 3, completion_tokens: Number(body.max_tokens) } } };
+    }
     return chatReply('OK');
   });
   try {
     assert.deepEqual(await checkChat({ baseUrl: server.url, model: 'chat-a' }), { ok: true, kind: 'works', message: 'Works: chat-a answered.' });
+    assert.deepEqual(await checkChat({ baseUrl: server.url, model: 'reasoning-chat' }), { ok: true, kind: 'works', message: 'Works: reasoning-chat answered.' });
+    const reasoningOnly = await checkChat({ baseUrl: server.url, model: 'reasoning-only' });
+    assert.equal(reasoningOnly.ok, false);
+    assert.equal(reasoningOnly.kind, 'answer');
+    assert.equal(reasoningOnly.message, 'The model ran out of output tokens before answering.');
+    assert.doesNotMatch(reasoningOnly.message, /unexpected reply/i);
     const embedding = await checkEmbedding({ baseUrl: server.url, model: 'embed-a' });
     assert.equal(embedding.ok, true);
     assert.equal(embedding.dimensions, 4);
@@ -170,7 +183,8 @@ test('the Test buttons report works, cannot connect, unauthorized, model not fou
     assert.equal(dead.kind, 'connect');
     assert.match(dead.message, /Can't connect/);
     assert.equal((await checkChat({ baseUrl: '', model: '' })).kind, 'unset');
-    assert.equal(server.seen.find((s) => s.path === '/chat/completions')!.body.max_tokens, 5, 'one tiny request');
+    assert.equal(server.seen.find((s) => s.path === '/chat/completions' && s.body.model === 'chat-a')!.body.max_tokens, 512, 'a small ceiling, not a tiny one');
+    assert.deepEqual(server.seen.filter((s) => s.path === '/chat/completions' && s.body.model === 'reasoning-only').map((s) => s.body.max_tokens), [512, 1024], 'truncated check retries once at double the ceiling');
 
     // Through the page, with unsaved form values, for the admin only.
     const a = await asAdmin();
@@ -257,6 +271,41 @@ test('provider quirks: temperature, max_completion_tokens, code fences and reaso
     assert.deepEqual(parseJsonContent('Sure! {"a":[1,2]} Hope that helps.'), { a: [1, 2] });
     assert.equal(parseJsonContent('no json here'), null);
   } finally { await server.close(); }
+});
+
+test('a cut-off reasoning reply gets its own error and retries once with double the ceiling', async () => {
+  const server = await fakeServer((_path, body) => {
+    const maxTokens = Number(body.max_tokens ?? 0);
+    if (maxTokens < 4096) {
+      return { json: { choices: [{ finish_reason: 'length', message: { content: '', reasoning_content: 'Thinking without an answer. '.repeat(20) } }],
+        usage: { prompt_tokens: 3, completion_tokens: maxTokens } } };
+    }
+    return { json: { choices: [{ finish_reason: 'length', message: { content: '<think>plan the answer</think>\n{"answer":"yes"}', reasoning_content: 'plan the answer' } }],
+      usage: { prompt_tokens: 3, completion_tokens: 20 } } };
+  });
+  const alwaysTruncated = await fakeServer((_path, body) => ({ json: {
+    choices: [{ finish_reason: 'length', message: { content: '', reasoning_content: 'Thinking forever. '.repeat(50) } }],
+    usage: { prompt_tokens: 3, completion_tokens: Number(body.max_tokens) },
+  } }));
+  try {
+    const schema = z.object({ answer: z.enum(['yes', 'no']) });
+    const cfg = { baseUrl: server.url, model: 'reasoner' };
+    assert.deepEqual(await completeJson(t.systemDb, 'truncated-retry', cfg, [{ role: 'user', content: 'q' }], schema,
+      { record: false, maxTokens: 2048 }), { answer: 'yes' });
+    assert.deepEqual(server.seen.map((s) => s.body.max_tokens), [2048, 4096], 'retried once with double the ceiling');
+    assert.ok(server.seen.every((s) => s.body.temperature === 0));
+
+    const alwaysCfg = { baseUrl: alwaysTruncated.url, model: 'reasoner' };
+    await assert.rejects(
+      completeJson(t.systemDb, 'truncated-fail', alwaysCfg, [{ role: 'user', content: 'q' }], schema, { record: false }),
+      (error: unknown) => error instanceof ModelTruncatedError && error.message === 'The model ran out of output tokens before answering.',
+    );
+    assert.deepEqual(alwaysTruncated.seen.map((s) => s.body.max_tokens), [8192, 16384], 'default ceiling doubles and stops at 16,384');
+    assert.equal(modelErrorCode(new ModelTruncatedError()), 'model-truncated');
+  } finally {
+    await server.close();
+    await alwaysTruncated.close();
+  }
 });
 
 test('embedding usage records reported tokens and estimates a batch whose usage is omitted', async () => {

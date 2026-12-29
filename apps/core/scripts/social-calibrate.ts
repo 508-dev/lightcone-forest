@@ -94,7 +94,7 @@ async function chat(messages: ChatMessage[]): Promise<string | undefined> {
   return timed('llm', 1, async signal => {
     const res = await fetch(`${models.articleSummary.baseUrl}/chat/completions`, { method: 'POST', signal,
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ model: models.articleSummary.model, messages, max_tokens: 64, temperature: 0 }) });
+      body: JSON.stringify({ model: models.articleSummary.model, messages, max_tokens: 1024, temperature: 0 }) });
     if (!res.ok) throw new Error(`LLM HTTP ${res.status}`);
     return ((await res.json()) as { choices: Array<{ message: { content: string } }> }).choices[0]?.message.content ?? '';
   });

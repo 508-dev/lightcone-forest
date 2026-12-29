@@ -324,7 +324,7 @@ export async function modelErrors24h(db: Kysely<Database>): Promise<Array<{ code
     select error as code, count(*)::int as count
     from enrichment
     where updated_at >= now() - interval '24 hours'
-      and (error in ('model-error','model-timeout','model-invalid-json','model-not-set','model-no-vector','model-bad-vectors')
+      and (error in ('model-error','model-timeout','model-invalid-json','model-not-set','model-no-vector','model-bad-vectors','model-truncated')
         or error ~ '^model-http-[1-5][0-9][0-9]$')
     group by error
     order by count desc, code asc
