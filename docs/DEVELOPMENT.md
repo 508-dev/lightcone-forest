@@ -679,7 +679,7 @@ job polls and enriches them, and the workspace editions run as a burst at the
 end. It reports shared model requests made by the background job against those
 made by runs, the background job's peak requests per minute against its budgets,
 and the time until all editions are ready. `--prefetch-share` (default 50, in
-percent), `--prefetch-chat-rpm`, and `--prefetch-embedding-rpm` (default 120
+percent), `--prefetch-chat-rpm` and `--prefetch-embedding-rpm` (default 120
 each), and `--day-steps` (default 6) change the scenario.
 
 **The tests share the cluster's roles.** Postgres roles belong to the whole
@@ -1276,7 +1276,7 @@ artifact and job summary but never fail on their own.
 The job writes a short summary to the step summary (the count and names of changed shots, plus the
 raw noise figures and near misses) and uploads the `visual-diff` workflow artifact. Open
 `index.html` from the artifact: each changed shot shows base, head, and a highlighted diff (changed
-pixels in magenta over a faded base), with new shots and removed shots listed separately, and any
+pixels in magenta over a faded base), with new shots and removed shots listed separately and any
 accessibility problems underneath. The `diff.json` file has the same counts and noise figures in
 machine-readable form. Maintainers should create the `visual-change` label and make `visual` a
 required check, alongside `test`; review changes to the workflows, `visual-diff.ts`, `decision.ts`

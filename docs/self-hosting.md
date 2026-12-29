@@ -111,7 +111,7 @@ and its handling of other sites' `robots.txt` (#25) work.
   crawlers allow the clean demo pages, and `/static/` so crawlers can fetch the demo's stylesheet
   and fonts (those responses still carry `noindex`). Each clean demo page omits `X-Robots-Tag` and
   the robots meta tag and carries `<link rel="canonical">` to its clean URL. Everything else keeps
-  `noindex, nofollow`: reader pages, sign-in, Settings, the API, and feedback links, demo URLs with
+  `noindex, nofollow`: reader pages, sign-in, Settings, the API and feedback links, demo URLs with
   a query string such as `?why=`, `/demo-x`, and other demo-shaped paths, and `/demo`'s 404
   responses while the demo is off.
 - **Everything** (`LF_SEARCH_INDEXING=on` or `all`): the core serves no `/robots.txt` (404) and
