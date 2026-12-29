@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { isoUtcSchema } from './iso.ts';
+import { instagramItemSchema } from './instagram.ts';
 import { redditItemSchema } from './reddit.ts';
 
 export const ITEM_TYPES = ['note', 'article', 'image', 'video', 'event', 'profile'] as const;
@@ -60,8 +61,14 @@ const hasNul = (value: unknown): boolean => {
 
 export const ingestItemSchema = z.unknown().transform((value, ctx) => {
   if (hasNul(value)) { ctx.addIssue({ code: 'custom', message: 'text must not contain NUL characters' }); return z.NEVER; }
-  const reddit = value != null && typeof value === 'object' && 'sourcePlatform' in value && typeof value.sourcePlatform === 'string' && value.sourcePlatform.trim() === 'reddit';
-  const parsed = (reddit ? redditItemSchema : generalItemSchema).safeParse(reddit ? {...value as Record<string,unknown>,sourcePlatform:'reddit'} : value);
+  const platform = value != null && typeof value === 'object' && 'sourcePlatform' in value && typeof value.sourcePlatform === 'string'
+    ? value.sourcePlatform.trim() : '';
+  const reddit = platform === 'reddit';
+  const instagram = platform === 'instagram';
+  const schema = instagram ? instagramItemSchema : reddit ? redditItemSchema : generalItemSchema;
+  const normalized = reddit ? { ...value as Record<string, unknown>, sourcePlatform: 'reddit' }
+    : instagram ? { ...value as Record<string, unknown>, sourcePlatform: 'instagram' } : value;
+  const parsed = schema.safeParse(normalized);
   if (!parsed.success) {
     for (const issue of parsed.error.issues) ctx.addIssue({code:'custom',path:issue.path,message:issue.message});
     return z.NEVER;
