@@ -641,6 +641,37 @@ fixture pages in `apps/browser-extension/test/fixtures/`, and points Firefox at
 a dead proxy so nothing else leaves the machine. A local fake core receives
 the batches and validates them with the core's own schema.
 
+## Instagram capture ingest
+
+Instagram posts are captured by the browser extension on the reader's
+Instagram home feed and sent to `POST /api/v1/ingest` with a device token, like
+Reddit captures. The extension's install and pairing steps live with the
+extension documentation. The server validates every item with a strict schema:
+one post per shortcode, its canonical `https://www.instagram.com/p/<shortcode>/`
+permalink, the trimmed caption (up to 4,000 characters, possibly empty), the
+author's handle and profile URL (no display name or avatar), the post time,
+optional visible like and comment counts, the image alt texts, and up to ten
+http(s) links found in the caption. Unknown fields, image or media URLs, and
+anything outside that contract are rejected.
+
+Captured posts are stored in the workspace's personal `capture:instagram`
+source with the author handle kept. The source stores no images and the core
+never contacts Instagram: the stored item carries the caption, alt text,
+permalink, timestamp, engagement snapshot and device provenance, plus a
+`raw.social` payload whose links are canonicalised like social links. Its
+visibility is `private`, the existing followers-only value: the feed does not
+say whether the account is private, so Instagram posts are signals only,
+never edition stories, and never quoted verbatim in an edition. They still
+count toward stories, topics and the summary, and match stories by caption
+links or embeddings. Embeddings use the caption and alt text.
+
+A re-capture refreshes engagement, and replaces the caption and alt text when
+they changed; a shorter caption (for example a collapsed "more" truncation)
+never overwrites a longer one. Instagram posts count toward
+`captures_per_day` even though they carry `raw.social`; posts over the limit
+are stored with the captures quota hold and skipped by signals. They appear in
+`captures.json` exports with their handle and are deleted with the workspace.
+
 ## Tests
 
 Tests run against a real Postgres. Start Postgres first, then:
@@ -832,7 +863,7 @@ and Today says why and disables its buttons. Since M10 the daily schedule
 (below) also runs here; `worker.ts` and the crontab were removed.
 
 A run (`pipeline_run`, `pipeline_step`) fetches Hacker News, polls feeds,
-fetches Bluesky and Mastodon, fetches newsletters, enriches the day, computes
+fetches social feeds (Bluesky and Mastodon), fetches newsletters, enriches the day, computes
 social signals (v6, below), and builds the edition. A failed fetch is reported and the run carries on; a failed enrich
 or build ends it. Enrich first checks both model endpoints and points to
 Settings → Models if one isn't set or doesn't answer.
@@ -857,11 +888,15 @@ loopback fakes and a scratch database, saving every page and a log under
 ## Social signals (v6)
 
 The `signals` step runs after enrich and before build. It reads the day's
-Bluesky and Mastodon posts (first seen that day, in the edition's time zone)
-and the stories the edition would consider, and stores one `social_digest` row
-per workspace and day. The build reads only a digest whose status is `done`.
-Social signals are additive: if the step fails or is skipped, the edition is
-built exactly as before, without them.
+Bluesky, Mastodon and Instagram posts (first seen that day, in the edition's
+time zone) and the stories the edition would consider, and stores one
+`social_digest` row per workspace and day. Instagram posts come from the
+workspace's personal `capture:instagram` source, with no `item_appearance`:
+their first-seen day is `item.created_at`, they get the home feed weight, and
+they count toward the daily capture quota (held items are skipped). The build
+reads only a digest whose status is `done`. Social signals are additive: if
+the step fails or is skipped, the edition is built exactly as before, without
+them.
 
 What the step does, in order:
 
@@ -905,14 +940,18 @@ What the step does, in order:
      topics;
    - "Bluesky users"-style wording is rewritten to "people you follow on…";
    - Hacker News and Reddit may be named only as where a story came from, in a
-     sentence that attributes no reaction or stance; Bluesky and Mastodon only
-     when the digest has reactions or topics from them;
+     sentence that attributes no reaction or stance; Bluesky, Mastodon and
+     Instagram only when the digest has reactions or topics from them;
    - failing sentences are dropped, and if more than half fail, a plain
      template summary is used instead.
 
    Followers-only, sensitive, and content-warned posts count but are never
-   quoted or linked, and their text never enters a trace. Bluesky labels fall
-   into three classes:
+   quoted or linked, and their text never enters a trace. Instagram posts are
+   always non-public: the home feed doesn't show whether the author's account
+   is private, so they are stored with the followers-only visibility and count
+   without ever being quoted or linked. They still match stories by caption
+   links or meaning, count toward reactions and topics, and their handles are
+   kept. Bluesky labels fall into three classes:
    - content warnings (`porn`, `sexual`, `nudity`, `graphic-media`, `gore`,
      `nsfl`, or any label your Bluesky content-label preferences set to warn)
      make a post sensitive: summarized only in neutral terms;
@@ -957,6 +996,7 @@ are scored**; all are also available via `pnpm lf settings set`:
 | Key | Default | What it does |
 |-----|---------|--------------|
 | `social.bluesky`, `social.mastodon` | `true` | Use this network's posts. Off keeps fetching but leaves them out; applies to an existing digest at build time. |
+| `social.instagram` | `true` | Use Instagram posts captured by the browser extension. Off leaves them out; applies to an existing digest at build time. |
 | `social.feed_weights` | `{}` | Per-feed weight, 0–10, by feed id. Unset feeds use their kind's default: Following, home, and lists 1, custom feeds 0.6, hashtags 0.5. 0 leaves a feed out. |
 | `social.match_threshold` | `0.6` | Cosine at or above which a post matches a story by meaning. |
 | `social.match_band` | `0.1` | Width of the band below the threshold where the model decides. |
