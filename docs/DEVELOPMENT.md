@@ -7,7 +7,7 @@ no build step; type-checking is `tsc --noEmit`.
 
 ## Quick start
 
-With Node 22, pnpm, Docker and Python 3 installed, and Postgres started (see
+With Node 22, pnpm, Docker, and Python 3 installed, and Postgres started (see
 [Start Postgres](#start-postgres)):
 
 ```sh
@@ -21,10 +21,8 @@ pnpm lf users invite --workspace my-workspace --email you@example.com
 `invite` prints a one-time setup link. (On a database with no accounts you can
 skip both commands: `pnpm core` prints a one-time `/setup?token=…` link that
 creates the workspace and the first account in the browser.) Optionally set
-`LF_SECRETS_KEY` (from `pnpm lf secrets generate-key`) so newsletters, Bluesky
-and Mastodon can be connected. There are no built-in models: set
-`LF_LLM_BASE_URL`, `LF_LLM_MODEL`, `LF_EMBEDDING_BASE_URL` and
-`LF_EMBEDDING_MODEL`, or set them later under Settings → Models. Then:
+`LF_SECRETS_KEY` (from `pnpm lf secrets generate-key`) so newsletters, Bluesky, and Mastodon can be connected. There are no built-in models: set
+`LF_LLM_BASE_URL`, `LF_LLM_MODEL`, `LF_EMBEDDING_BASE_URL`, and `LF_EMBEDDING_MODEL`, or set them later under Settings → Models. Then:
 
 ```sh
 pnpm core            # http://127.0.0.1:47801
@@ -32,7 +30,7 @@ pnpm core            # http://127.0.0.1:47801
 
 Open the setup link, choose a password, and you land on **Today**. On a fresh
 workspace, Today guides you through connecting models (for the instance admin),
-adding sources, setting a schedule and making your first edition. Once built,
+adding sources, setting a schedule, and making your first edition. Once built,
 Today leads with the latest edition, shows the next edition time (or that the schedule is off)
 under the main card, and folds "Make another edition" and the build log underneath once an
 edition exists. Nothing runs on its own unless the instance admin turns on a workspace's
@@ -141,19 +139,15 @@ With the opt-out the server logs a warning at start-up, and a louder one if
 
 The core serves a small server-rendered admin UI next to the API. The main
 navigation has five destinations: **Today** (`/today`), **Editions**
-(`/editions`), **Sources** (`/sources`), **Settings** (`/settings`) and
-**Account** (`/account`, sign out, password, devices, export and deletion).
+(`/editions`), **Sources** (`/sources`), **Settings** (`/settings`), and **Account** (`/account`, sign out, password, devices, export, and deletion).
 When hosted Stripe billing is configured, **Billing** (`/settings/billing`) is
-reachable from Account, marks Account in the navigation and links back to
-Account; see [operations.md](operations.md#billing-with-stripe) and
-`ARCHITECTURE.md` §8. There is no JavaScript required, no build step and
-nothing loaded from other sites. Signup is closed: the first account comes
+reachable from Account, marks Account in the navigation, and links back to Account; see [operations.md](operations.md#billing-with-stripe) and
+`ARCHITECTURE.md` §8. There is no JavaScript required, no build step, and nothing loaded from other sites. Signup is closed: the first account comes
 from the one-time `/setup?token=…` link the core prints while there are no
 accounts, and later ones from the CLI, which prints a one-time link, so a
 password never passes through the shell. The first account is the instance
 admin and alone sees the **This instance** group in Settings: **Models**
-(`/settings/models`), **Schedule** (`/settings/schedule`), **Instance**
-(`/settings/instance`) and the operator console (`/admin`).
+(`/settings/models`), **Schedule** (`/settings/schedule`), **Instance** (`/settings/instance`), and the operator console (`/admin`).
 
 ### Sign in for the first time
 
@@ -164,12 +158,11 @@ pnpm core                                          # http://127.0.0.1:47801
 ```
 
 `invite` prints `{"link": "http://127.0.0.1:47801/setup/…", "expiresIn": "24 hours"}`.
-Open the link, choose a password (12–256 characters, anything except your
-email address) and you are signed in. Opening the link does not use it up;
+Open the link, choose a password (12–256 characters, anything except your email address), and you are signed in. Opening the link does not use it up;
 setting the password does. Later visits sign in at `/login`.
 
 If the workspace has exactly one user without a login, the invite attaches to
-that user (so existing feeds, settings and feedback stay theirs); otherwise it
+that user (so existing feeds, settings, and feedback stay theirs); otherwise it
 creates a new user with an owner membership. Links point at
 `LF_PUBLIC_BASE_URL`.
 
@@ -204,10 +197,10 @@ changing it under Account, signs out every other session.
 - Sessions last 14 days idle and 30 days at most; signing out revokes the
   session. Each sign-in creates a new session.
 - Wrong passwords back off per account (1 s, doubling to 15 minutes, reset on
-  success), and sign-in, setup and password-change attempts are limited to
+  success), and sign-in, setup, and password-change attempts are limited to
   about 10 a minute per client address. The message is always "Email or
   password is incorrect."; there is no permanent lockout.
-- Feed discovery, adding a feed and "Fetch now" make the server fetch a URL:
+- Feed discovery, adding a feed, and "Fetch now" make the server fetch a URL:
   about 10 a minute per user and per address, one request at a time per host,
   through the same SSRF guard as the poller. "Fetch now" runs at most once
   every 5 minutes per feed and respects the feed's error backoff.
@@ -218,19 +211,18 @@ changing it under Account, signs out every other session.
 
 - The main navigation groups reading under **Today** and **Editions**, sources under **Sources**,
   and reader and instance preferences under **Settings**. **Account** contains sign out at the
-  top, then password, billing when on, devices and data export and deletion. Under **Sources**,
+  top, then password, billing when on, devices, data export, and deletion. Under **Sources**,
   the second-level navigation opens feeds (`/sources`, titled **Sources** with **Feeds** as its
-  section), social accounts (`/sources/social`) and email newsletters and forwarding
+  section), social accounts (`/sources/social`), and email newsletters and forwarding
   (`/sources/newsletters`). The old `/social` and `/newsletters` addresses redirect to those
   pages, so old bookmarks and links in past editions continue to work. Under **Settings**, the
   second-level navigation is split into **Your edition** (Edition at `/settings/edition`,
   Interests at `/settings/interests`, Delivery at `/settings/delivery`: when your edition is
   built, editions by email and feed reader links, and Usage when quotas are on) and, for the
-  instance admin only, a separate **This instance** group (Models, Instance schedule, Instance and
-  the operator console). Readers keep one row of tabs at every width; for the instance admin the
+  instance admin only, a separate **This instance** group (Models, Instance schedule, Instance, and the operator console). Readers keep one row of tabs at every width; for the instance admin the
   navigation is a native menu on phones (showing the current page) and two labelled tab groups
   from 40em up, without needing JavaScript. The old `/settings/my-schedule`,
-  `/sources/feed-reader` and `/feed-reader` addresses redirect into Delivery. Readers never see
+  `/sources/feed-reader`, and `/feed-reader` addresses redirect into Delivery. Readers never see
   model settings, hosted or self-hosted.
 - **Account → Devices** (`/account/devices`): pairing the browser extension and other API
   tokens belongs with the account, not with sources. It lists your tokens (name, scopes, created,
@@ -246,23 +238,20 @@ changing it under Account, signs out every other session.
   and actions (unsubscribe, move, fetch). **Add more sources** holds starter
   packs and **Import and export OPML** in separate sections. With no feeds,
   starter packs come before **Add a feed** and Export is hidden. Move feeds between
-  folders, rename and reorder folders, fetch now, unsubscribe (with a
-  confirmation) and resubscribe from the "Unsubscribed" list. Personal feed URLs
+  folders, rename and reorder folders, fetch now, unsubscribe (with a confirmation), and resubscribe from the "Unsubscribed" list. Personal feed URLs
   are shown with query values masked. **Export OPML** downloads the subscribed
   feeds with their folders and titles. It leaves out newsletters, Reddit,
   Bluesky, Mastodon, Hacker News, feeds marked personal (unless "Include my
-  personal feeds" is ticked) and any feed whose URL carries a credential, and
+  personal feeds" is ticked), and any feed whose URL carries a credential, and
   it re-imports to the same feeds and folders.
 - **Settings → Edition:** every workspace `edition.*` and `scoring.*` setting in
-  one form. Each section has a native Less / Normal / More radio group (saving
-  0.5, 1 or 2) and quiet Up/Down order controls; a saved weight outside those
+  one form. Each section has a native Less / Normal / More radio group (saving 0.5, 1, or 2) and quiet Up/Down order controls; a saved weight outside those
   three shows as "Custom (value)" and survives an untouched save. If the Less /
   Normal / More choice and the exact number both change, the number wins. A
   plain line above the sections and the "Exact weights (advanced)" hint explain
   what the number multiplies, and social feed weights live under "Feed weights
   (advanced)". **How stories are scored** (`#scoring`) has the same radio
-  scales for the five parts of the ledger: Base, Coverage, Preference, Interests
-  and themes and Social. Each scale is relative to that part's default: Off is
+  scales for the five parts of the ledger: Base, Coverage, Preference, Interests and themes, and Social. Each scale is relative to that part's default: Off is
   0, Less is half the default, Normal is the default and More is twice it; Base
   has no Off. A stored value outside those steps shows as "Custom (value)".
   Their exact numbers and `scoring.min_similarity` are under "Exact numbers
@@ -308,8 +297,8 @@ changing it under Account, signs out every other session.
   with their counts; from 40 em the full summary shows as before. Each lead with reactions folds its
   reactions and extra quotes behind one summary; In brief sections open their remaining stories in
   place and show their left-out stories as a separate quiet link ("5 left out of Science"); quiet
-  Contents links follow the front page, Among people you follow and In brief, returning to "In this
-  edition". The folds are native details, work without JavaScript and need no layout shift. On
+  Contents links follow the front page, Among people you follow, and In brief, returning to "In this
+  edition". The folds are native details, work without JavaScript, and need no layout shift. On
   browsers older than about late 2025 that lack `::details-content` (for example Firefox 140 ESR
   and Safari before 18.4), the wide reactions rail and full opening stay one tap away behind their
   summary instead of unfolding inline. Older stored editions get the same folds and labels when
@@ -351,7 +340,7 @@ D's page). The bridge fetches the front page once per run (30 s crawl delay
 before an optional `--page2`), then each story from the Firebase and Algolia
 APIs at a concurrency of ≤ 4 with retries and backoff. A story whose details
 fail on one API after retries is kept with what the other returned; a deleted
-or missing story is skipped. The step reports kept, partial and skipped stories
+or missing story is skipped. The step reports kept, partial, and skipped stories
 and fails only when the front page cannot be fetched or parsed, or when every
 story is skipped. `HN_CORE_URL` defaults to `http://127.0.0.1:47801`.
 
@@ -402,7 +391,7 @@ without a worker or schedule. Editions are served as Atom / JSON Feed at
 
 ## Lead scoring
 
-The features, weights and scoring live in `apps/core/src/edition/score.ts`;
+The features, weights, and scoring live in `apps/core/src/edition/score.ts`;
 defaults come from `edition.weight.*` settings. v1.1 fixed "a like barely moves
 a story against engagement" with two changes, chosen after measuring the real
 2026-12-09 and 2026-12-10 data (run `node apps/core/src/measure.ts <slug>` and
@@ -465,7 +454,7 @@ Weights remain 1:1:1. The floor is independently configurable through
 cover an entirely unrelated day on all four sides and a genuine match moving
 a mid-pack story into the leads.
 
-## RSS, newsletters and daily editions (v2)
+## RSS, newsletters, and daily editions (v2)
 
 These commands run once and exit; they do not start a worker or schedule:
 
@@ -488,18 +477,14 @@ listing convention. See `bridges/imap/README.md` for the TLS-only newsletter
 bridge, bound personal token setup, and `pnpm bridge:imap --once` configuration.
 
 The `daily` edition combines active subscriptions and owned newsletters. Old
-`hn` editions remain intact. Its default word budget is 3000, including headings,
-metadata and feedback links. Each section ranks its own stories: HN by engagement,
+`hn` editions remain intact. Its default word budget is 3000, including headings, metadata, and feedback links. Each section ranks its own stories: HN by engagement,
 other sections by distinct-source coverage then publication time. The base score
 is the within-section percentile times `edition.section_weights[section]`
-(default 1). The Less / Normal / More control on Settings → Edition saves 0.5,
-1 or 2; the exact number stays under Advanced. Feedback uses the calibrated floor and margin described above.
+(default 1). The Less / Normal / More control on Settings → Edition saves 0.5, 1, or 2; the exact number stays under Advanced. Feedback uses the calibrated floor and margin described above.
 Coverage adds `scoring.coverage * (sources - 1) / sources` (default weight 0.15).
 The **How stories are scored** scales change Base (`edition.weight.engagement`),
-Coverage (`scoring.coverage`), Preference (`edition.weight.story`), Interests
-and themes (`edition.weight.theme`) and Social (`scoring.social`) relative to
-their defaults; Off stores 0, Less half the default, Normal the default and
-More twice it.
+Coverage (`scoring.coverage`), Preference (`edition.weight.story`), Interests and themes (`edition.weight.theme`), and Social (`scoring.social`) relative to
+their defaults; Off stores 0, Less half the default, Normal the default, and More twice it.
 Canonical duplicates appear once, in their highest-scoring section, with an
 “also in” source list.
 
@@ -517,15 +502,15 @@ word count, reading time, and enrichment provenance.
 The v2 suite covers all feed formats, conditional requests, failures, guarded
 redirects, size/deadline limits, four-request and per-host concurrency (including
 redirect destinations), OPML folders, workspace isolation, theme cache privacy,
-canonical grouping, section allocation and both rendering styles. It also
+canonical grouping, section allocation, and both rendering styles. It also
 validates actual Python email payloads against the core wire schema and posts
-the generated feedback links for HN, feeds and newsletters. Atom is parsed as
+the generated feedback links for HN, feeds, and newsletters. Atom is parsed as
 XML and JSON Feed content round-trips exactly.
 
 GreenMail integration is opt-in through `LF_TEST_GREENMAIL=1`,
-`IMAP_ALLOW_PRIVATE_HOSTS=1` and `IMAP_CA_FILE`; see the bridge README. Stop the
+`IMAP_ALLOW_PRIVATE_HOSTS=1`, and `IMAP_CA_FILE`; see the bridge README. Stop the
 existing test container after a run. The real-run HTML outputs and detailed
-per-source counts, failures, timings and decision traces belong only in ignored
+per-source counts, failures, timings, and decision traces belong only in ignored
 `var/`: `edition-2026-12-10.v2.html`, `edition-newsletters-demo.html`,
 `b9-report.json` and `b9-newsletter-report.json`. Never commit their contents.
 
@@ -538,10 +523,9 @@ library, with no pip packages. GreenMail is a test-only Apache-2.0 dependency.
 Link-digest newsletters (M7) become one story per entry. The bridge also sends
 an HTML issue's markup (up to 2 MB); the core reads it once at ingest, never
 stores it, and detects digests deterministically: at least three repeated blocks
-of a linked heading, bold title or list-item lead link plus a short paragraph,
+of a linked heading, bold title, or list-item lead link plus a short paragraph,
 making up a good part of the issue. Each entry is stored as its own item with the
-issue as its thread root, its own title, its blurb (used as the summary, with no
-model call) and its link. Tracking redirects are decoded from the URL itself
+issue as its thread root, its own title, its blurb (used as the summary, with no model call), and its link. Tracking redirects are decoded from the URL itself
 (query parameters, encoded path segments, base64), never requested; an entry
 whose destination can't be decoded is kept without a link. Decoded links go
 through the usual canonicalization, so an entry and the same story from HN or a
@@ -566,20 +550,19 @@ temporary add-on, so nothing is uploaded to Mozilla.
 ### Install and pair
 
 1. Start the core (`pnpm lf migrate` first if the database is behind, then
-   `pnpm core`), sign in, open **Account → Devices** and add a device, for
+   `pnpm core`), sign in, open **Account → Devices**, and add a device, for
    example "Firefox on desktop". Copy the token now; it is shown only once.
 2. In Firefox 140 or newer, open `about:debugging#/runtime/this-firefox`,
-   choose **Load Temporary Add-on** and pick `apps/browser-extension/manifest.json`.
+   choose **Load Temporary Add-on**, and pick `apps/browser-extension/manifest.json`.
    Firefox removes temporary add-ons when it restarts; load it again after a
    restart, and pair again if the options page says "Not paired".
 3. The options page opens on first install (or use the toolbar button, then
    **Options**). Enter the server address, `http://127.0.0.1:47801` by
-   default, paste the token and choose **Save and allow this server**. Firefox
+   default, paste the token, and choose **Save and allow this server**. Firefox
    asks to allow access to that host; the add-on has no other network access.
    **Test connection** checks the token without sending anything.
-4. Browse Reddit. The toolbar badge shows `on`, `off` (paused) or an amber `!`.
-   The popup shows today's post and comment counts, the queue, drops, server
-   rejections and the last sync. Captures appear on **Sources → Feeds** under
+4. Browse Reddit. The toolbar badge shows `on`, `off` (paused), or an amber `!`.
+   The popup shows today's post and comment counts, the queue, drops, server rejections, and the last sync. Captures appear on **Sources → Feeds** under
    Reddit and in the settings page's preview.
 
 If Firefox does not run the add-on on Reddit, check that **Access your data
@@ -589,18 +572,16 @@ for www.reddit.com** is allowed under the add-on's Permissions in `about:addons`
 
 - **Pages:** only `https://www.reddit.com`: the home feed (`/`, `/best/`,
   `/hot/`, `/new/`, `/top/`, `/rising/`), subreddit listings (`/r/<name>/` with
-  those sorts) and post pages. Nothing is read anywhere else: not profiles,
-  messages, chat, notifications, settings, submit, search, wikis, mod tools,
-  `/r/all` or `/r/popular`, or `old.` and `sh.reddit.com`.
-- **Only what is on screen** in a visible tab. The add-on never scrolls,
-  clicks, expands threads or fetches anything from Reddit.
+  those sorts), and post pages. Nothing is read anywhere else: not profiles,
+  messages, chat, notifications, settings, submit, search, wikis, mod tools, `/r/all`, `/r/popular`, `old.`, or `sh.reddit.com`.
+- **Only what is on screen** in a visible tab. The add-on never scrolls, clicks, expands threads, or fetches anything from Reddit.
 - **Posts:** title, visible text (up to 8,000 characters), subreddit,
-  permalink, external link, time, score and comment count.
+  permalink, external link, time, score, and comment count.
 - **Comments,** on post pages: visible text (up to 2,000 characters), parent,
   score; at most 200 per post.
 - **Never:** usernames, for posts or comments. Skipped: NSFW, promoted,
-  spoiler, crossposted and quarantined posts, subreddits on the blocklist, and
-  deleted, removed, collapsed and bot or moderator sticky comments.
+  spoiler, crossposted, and quarantined posts, subreddits on the blocklist, and
+  deleted, removed, collapsed, and bot or moderator sticky comments.
 - When Reddit's markup isn't recognized on a supported page, nothing is sent
   and the badge turns amber. The selectors live in `rules.js`.
 
@@ -662,13 +643,10 @@ tests do not touch your own database's data.
 
 `pnpm loadtest` is a separate load test for many workspaces at once: it creates
 a scratch database, loopback fake feed and model servers, and runs the real
-pipeline with 200 workspaces by default at job concurrency 16, four chat slots
-and two embedding slots, with realistic latency (1.5 s chat, 0.3 s embedding).
-It includes shared Hacker News items with themes, uncertain shared pairs, one
-item that always fails and one that returns a 503 first. It reports the time
-until every edition is ready, model calls per item and kind, peak concurrent
-model requests and server-side Postgres sessions, then drops the scratch
-database. Flags change the concurrency, slot counts and latencies, and `--fast`
+pipeline with 200 workspaces by default at job concurrency 16, four chat slots, and two embedding slots, with realistic latency (1.5 s chat, 0.3 s embedding).
+It includes shared Hacker News items with themes, uncertain shared pairs, one item that always fails, and one that returns a 503 first. It reports the time
+until every edition is ready, model calls per item and kind, peak concurrent model requests, and server-side Postgres sessions, then drops the scratch
+database. Flags change the concurrency, slot counts, and latencies, and `--fast`
 uses short latencies for quick development runs. It is not part of `pnpm test`.
 Very small scenarios lengthen the fake Hacker News text posts so there are enough
 vectors to exercise the centred story-pair check.
@@ -679,12 +657,11 @@ job polls and enriches them, and the workspace editions run as a burst at the
 end. It reports shared model requests made by the background job against those
 made by runs, the background job's peak requests per minute against its budgets,
 and the time until all editions are ready. `--prefetch-share` (default 50, in
-percent), `--prefetch-chat-rpm` and `--prefetch-embedding-rpm` (default 120
-each), and `--day-steps` (default 6) change the scenario.
+percent), `--prefetch-chat-rpm`, and `--prefetch-embedding-rpm` (default 120 each), and `--day-steps` (default 6) change the scenario.
 
 **The tests share the cluster's roles.** Postgres roles belong to the whole
 server, not to one database, so the test databases are owned by and granted to
-the same `lf_owner`, `lf_app` and `lf_system` roles as any Lightcone Forest
+the same `lf_owner`, `lf_app`, and `lf_system` roles as any Lightcone Forest
 database on that server, created with the development passwords if they don't
 exist yet. A test run that is interrupted can leave `lf_test_*` databases
 behind, and those keep the roles in use. If the server also holds an instance
@@ -723,8 +700,7 @@ key, the connect forms say "Set LF_SECRETS_KEY to connect accounts" and
 nothing is stored.
 
 Keep a secure backup of the key: losing it means reconnecting every account.
-Credentials use AES-256-GCM with a fresh nonce per encryption, and the
-workspace, network and credential id are authenticated, so a ciphertext can't
+Credentials use AES-256-GCM with a fresh nonce per encryption, and the workspace, network, and credential id are authenticated, so a ciphertext can't
 be moved to another row. Key rotation and a re-encryption command are a later
 task; don't replace the key while connected accounts depend on it.
 
@@ -781,8 +757,7 @@ pnpm lf social fetch --workspace W --feed ID
 - **Fetched:** each enabled feed. An account or feed can be fetched at most
   every five minutes, and server rate-limit headers and 429 backoff are
   respected.
-  - **Chronological feeds** (Bluesky Following and lists; Mastodon home, lists
-    and hashtags) are read back to where the last fetch stopped, at most 1,000
+  - **Chronological feeds** (Bluesky Following and lists; Mastodon home, lists, and hashtags) are read back to where the last fetch stopped, at most 1,000
     posts per feed per fetch; a saved continuation picks up a larger backlog
     next time. The **first** fetch of a feed goes back about 48 hours, not
     through all history. If the server later rejects a saved continuation,
@@ -808,14 +783,12 @@ pnpm lf social fetch --workspace W --feed ID
 - **Kept but flagged:** Mastodon followers-only posts are marked private (v6
   must never quote them); sensitive posts and content warnings are marked.
 - **Never fetched:** images, and the pages posts link to. v6 doesn't fetch
-  them either: it matches posts by their links, link-card titles and text.
+  them either: it matches posts by their links, link-card titles, and text.
 
 ### Demo
 
 `pnpm demo:social` runs the whole flow against fake Bluesky and Mastodon
-servers on loopback, with invented accounts, a scratch `lf_test_*` database
-and a throwaway key. It saves the Sources page, the `loadSocialWindow` output
-and a log under `var/social-demo/`, then stops everything and drops the
+servers on loopback, with invented accounts, a scratch `lf_test_*` database, and a throwaway key. It saves the Sources page, the `loadSocialWindow` output, and a log under `var/social-demo/`, then stops everything and drops the
 scratch database. It contacts no real service.
 
 ## Run everything from the admin UI (v5.1)
@@ -827,8 +800,7 @@ and Today says why and disables its buttons. Since M10 the daily schedule
 (below) also runs here; `worker.ts` and the crontab were removed.
 
 A run (`pipeline_run`, `pipeline_step`) fetches Hacker News, polls feeds,
-fetches Bluesky and Mastodon, fetches newsletters, enriches the day, computes
-social signals (v6, below) and builds the edition. A failed fetch is reported and the run carries on; a failed enrich
+fetches Bluesky and Mastodon, fetches newsletters, enriches the day, computes social signals (v6, below), and builds the edition. A failed fetch is reported and the run carries on; a failed enrich
 or build ends it. Enrich first checks both model endpoints and points to
 Settings → Models if one isn't set or doesn't answer.
 One run is active per workspace; a second press shows it. Stop ends the
@@ -866,7 +838,7 @@ What the step does, in order:
      `social.match_threshold` it matches. Within `social.match_band` below the
      threshold, the model is asked "is this post about this story?". Below the
      band it doesn't match.
-   - Posts under five words (text, link-card title and quoted text together)
+   - Posts under five words (text, link-card title, and quoted text together)
      are never matched or grouped by meaning; they still match by link or
      through their parent.
 2. **Group the rest into topics.**
@@ -877,8 +849,7 @@ What the step does, in order:
      dropped, and close groups are merged.
    - A group whose centre is close to a story gets one model check, and joins
      that story if the model agrees; it's never joined automatically.
-3. **Rank.** Each story gets a social feature: distinct people weighted by feed
-   weight, log-scaled and multiplied by `scoring.social`. The trace shows it as
+3. **Rank.** Each story gets a social feature: distinct people weighted by feed weight, log-scaled, and multiplied by `scoring.social`. The trace shows it as
    `social: N people you follow (weighted x, +y)`.
    Topics rank by weighted people, plus engagement (log), plus a nudge towards
    topics close to ones you liked and away from ones you marked "less".
@@ -891,8 +862,7 @@ What the step does, in order:
    - Then the summary paragraph, written only from the digest.
 5. **Check.** Code verifies everything the model wrote:
    - quotes must be verbatim from a public post;
-   - gists and summary sentences may only state numbers, networks and quoted
-     titles that are in the digest, and must be about one of its stories or
+   - gists and summary sentences may only state numbers, networks, and quoted titles that are in the digest, and must be about one of its stories or
      topics;
    - "Bluesky users"-style wording is rewritten to "people you follow on…";
    - Hacker News and Reddit may be named only as where a story came from, in a
@@ -901,7 +871,7 @@ What the step does, in order:
    - failing sentences are dropped, and if more than half fail, a plain
      template summary is used instead.
 
-   Followers-only, sensitive and content-warned posts count but are never
+   Followers-only, sensitive, and content-warned posts count but are never
    quoted or linked, and their text never enters a trace. Bluesky labels fall
    into three classes:
    - content warnings (`porn`, `sexual`, `nudity`, `graphic-media`, `gore`,
@@ -948,7 +918,7 @@ are scored**; all are also available via `pnpm lf settings set`:
 | Key | Default | What it does |
 |-----|---------|--------------|
 | `social.bluesky`, `social.mastodon` | `true` | Use this network's posts. Off keeps fetching but leaves them out; applies to an existing digest at build time. |
-| `social.feed_weights` | `{}` | Per-feed weight, 0–10, by feed id. Unset feeds use their kind's default: Following, home and lists 1, custom feeds 0.6, hashtags 0.5. 0 leaves a feed out. |
+| `social.feed_weights` | `{}` | Per-feed weight, 0–10, by feed id. Unset feeds use their kind's default: Following, home, and lists 1, custom feeds 0.6, hashtags 0.5. 0 leaves a feed out. |
 | `social.match_threshold` | `0.6` | Cosine at or above which a post matches a story by meaning. |
 | `social.match_band` | `0.1` | Width of the band below the threshold where the model decides. |
 | `social.cluster_threshold` | `0.35` | Average similarity (on day-centred vectors) at which posts group into a topic. |
@@ -994,8 +964,7 @@ call counted in `var/v6-calibration/model-calls.json`. It renders that day's
 edition with its trace to `var/v6-calibration/edition-<day>.html`.
 
 `pnpm demo:signals` goes from sign-in to an edition with social signals
-through the UI, against loopback fakes for a feed, Bluesky, Mastodon and the
-models, on a scratch database. It needs no GreenMail. It saves every page and
+through the UI, against loopback fakes for a feed, Bluesky, Mastodon, and the models, on a scratch database. It needs no GreenMail. It saves every page and
 a log under `var/v6-demo/`, then stops everything and drops the scratch
 database.
 
@@ -1016,8 +985,7 @@ reader accepts.
   edition and social settings that mean the same on any install. Example titles
   from private sources (newsletters, Reddit captures, social posts, and themes
   no shared source discussed) are left out unless the reader ticks the box.
-- **Never exported:** similarity thresholds, ids, per-feed weights, sources
-  (use OPML) and unreviewed clicks.
+- **Never exported:** similarity thresholds, ids, per-feed weights, sources (use OPML), and unreviewed clicks.
 - **Import** validates strictly (at most 256 KB, known format and version,
   bounded counts and lengths). Unknown fields are listed and ignored. The
   reader sees every change first, then chooses merge or replace.
@@ -1068,14 +1036,14 @@ lf filter import --workspace W filter.json --mode replace --apply   # makes them
   `docker compose -p lf-try --env-file <your env> up -d --no-build`, and
   `docker compose -p lf-try stop` afterwards.
 - **Screenshots:** `node apps/core/scripts/ui-smoke.ts` (scratch database, fake
-  models, headless Firefox and Chromium) writes them under `var/`; the README's
+  models, headless Firefox, and Chromium) writes them under `var/`; the README's
   come from there.
 
 ## Demo data
 
 `pnpm lf demo seed` fills a scratch database with five consecutive days of
 realistic, fictional content (all URLs on `.example` domains), pre-seeded
-enrichments, deterministic embeddings and social digests, then builds every
+enrichments, deterministic embeddings, and social digests, then builds every
 edition through the real build code. No model endpoints are called.
 
 It refuses `gf` outright (however the database name is passed), and it refuses
@@ -1084,7 +1052,7 @@ carries the `demo.seed` marker in `instance_setting`. Re-running on a marked
 demo database resets its application tables and clears any queued
 `graphile_worker` jobs before seeding from scratch.
 
-### Create, seed and browse a demo instance
+### Create, seed, and browse a demo instance
 
 ```sh
 # 1. Create a scratch database on the local dev Postgres.
@@ -1113,8 +1081,8 @@ All active accounts share the fixed demo password `demo-lightcone-2026`:
 
 | Email | Workspace | What it shows |
 |---|---|---|
-| `reader@demo.example` | Morning Desk | Five days of editions across Hacker News, four feed folders, newsletters (including a split link digest) and Reddit; social reactions and topics; healthy, failing, dead and unsubscribed feeds; likes, lesses, theme votes, accepted/retired interests, pending proposals, a muted topic and a text mute; devices and a feed-reader token; hostile title/URL/RTL/HTML cases. |
-| `fresh@demo.example` | Blank Slate | Today with no sources, runs or editions. |
+| `reader@demo.example` | Morning Desk | Five days of editions across Hacker News, four feed folders, newsletters (including a split link digest), and Reddit; social reactions and topics; healthy, failing, dead, and unsubscribed feeds; likes, lesses, theme votes, accepted/retired interests, pending proposals, a muted topic, and a text mute; devices and a feed-reader token; hostile title/URL/RTL/HTML cases. |
+| `fresh@demo.example` | Blank Slate | Today with no sources, runs, or editions. |
 | `running@demo.example` | Live Build | Today with a run in progress. |
 | `failed@demo.example` | Broken Step | Today with a failed enrichment step. |
 | `admin@demo.example` | Admin Desk | Instance admin, with Settings → Models and Settings → Instance schedule. |
@@ -1127,7 +1095,7 @@ feed token `lf_demo_feed_token_morning_desk_2026`.
 ### Determinism
 
 The same `--today` date produces the same workspaces, item IDs, story groups,
-scores, leads, briefs, social topics and left-out reasons. Values that still
+scores, leads, briefs, social topics, and left-out reasons. Values that still
 vary between runs are:
 
 - `edition.id` UUIDs (minted by `buildEditionForWorkspace` when creating each
@@ -1146,7 +1114,7 @@ The look is "Broadsheet": warm newsprint and warm black, a forest-green accent, 
 Everything lives in `apps/core/src/server/ui/styles/` and is served as one stylesheet,
 `/static/app.css?v=<hash>`, cached for a year while the hash matches. The fonts are in
 `apps/core/src/server/ui/fonts/` and served from `/static/fonts/`. The only CSP change was
-`font-src 'self'`. There is no build step, no inline style and no inline script.
+`font-src 'self'`. There is no build step, no inline style, and no inline script.
 
 | File | What it holds | Owner |
 |------|---------------|-------|
@@ -1157,7 +1125,7 @@ Everything lives in `apps/core/src/server/ui/styles/` and is served as one style
 | `today.css` | the Today page and run progress | Today (#14) |
 | `manage.css` | sources, settings, devices, account, console | navigation and settings (#15) |
 
-Pages use components; they do not set colours, sizes or fonts of their own. Use tokens
+Pages use components; they do not set colours, sizes, or fonts of their own. Use tokens
 (`var(--s-4)`, `var(--paper-2)`), logical properties, and give every table cell a `data-label`
 so the table stacks on a phone. `page()` in `ui/html.ts` is the shell: it renders the one `h1`,
 so a page body starts at `h2`.
@@ -1167,24 +1135,23 @@ tokens and their contrast ratios. Look there before adding a new pattern.
 
 Checks that keep it honest:
 
-- `contrast.test.ts` computes the contrast of every text, control and focus pair in both
+- `contrast.test.ts` computes the contrast of every text, control, and focus pair in both
   schemes (WCAG 2.2 AA) from `tokens.css`; add a pair to `contrast-pairs.ts` when you add a token.
-- `design-system.test.ts` covers the stylesheet and font delivery, the CSP, the component page
-  and the navigation.
+- `design-system.test.ts` covers the stylesheet and font delivery, the CSP, the component page, and the navigation.
 - The screenshot harness (below) fails on overflow at 320 and 360 px, targets under 24 px
   (44 px for a primary action), a missing or extra `main` landmark, a missing or second `h1`, a
   skipped heading level, duplicate ids, form controls without accessible names, images without
   `alt`, links and buttons without discernible text, a missing `lang`, `aria-labelledby`,
-  `aria-describedby` and `for` references to ids that do not exist, interactive elements that
+  `aria-describedby`, and `for` references to ids that do not exist, interactive elements that
   cannot be reached by keyboard or have no visible focus style, `style` attributes, inline
-  scripts, CSP errors and fonts that fail to load.
+  scripts, CSP errors, and fonts that fail to load.
 - `site-tokens.test.ts` fails if `site/tokens.css` or `site/fonts/` differ from the app's by
   a single byte. After editing `tokens.css` or the fonts, copy them into `site/`.
 - `site-content.test.ts` checks the site's canonical links, `robots.txt` and `sitemap.xml`
   (every page must be listed, so add a new page to the sitemap), image dimensions against the
   files, internal links, and that no price words appear.
 
-`pnpm site:screenshots` captures every page of the static site (`site/`) at 360, 768 and 1280 px,
+`pnpm site:screenshots` captures every page of the static site (`site/`) at 360, 768, and 1280 px,
 light and dark, with the same checks. It serves `site/` on a loopback port and needs no database.
 
 ## Screenshot harness
@@ -1196,10 +1163,9 @@ blocked through its dead proxy).
 
 By default it creates a throwaway scratch database, seeds the demo data, starts
 a core on a spare loopback port (`47811`–`47819`), captures every page at
-widths `360`, `768` and `1280` in `light` and `dark` (switched with Firefox's
+widths `360`, `768`, and `1280` in `light` and `dark` (switched with Firefox's
 `layout.css.prefers-color-scheme.content-override` preference), runs a
-JavaScript-off pass on the edition, Today, the feedback confirmation page and
-the Settings Edition and Interests reader states, and drops the scratch database
+JavaScript-off pass on the edition, Today, the feedback confirmation page, and the Settings Edition and Interests reader states, and drops the scratch database
 afterwards. Targets with a `settings` override (the Edition section customised
 and custom states) apply those workspace settings in the scratch database for
 that shot only and restore them afterwards; with `--base-url` those targets are
@@ -1226,7 +1192,7 @@ Each run writes into `var/screenshots/<run>/` (never committed):
 
 - PNGs named `page--state--width--scheme.png` (JavaScript-off shots append
   `-nojs` to the state);
-- `manifest.json` with timing, dimensions, overflow flags and routes;
+- `manifest.json` with timing, dimensions, overflow flags, and routes;
 - `index.html`, a self-contained contact sheet grouped by page with jump links.
 
 `apps/core/test/screenshots-coverage.test.ts` inspects every `GET` route on the
@@ -1241,20 +1207,20 @@ ref for `pull_request`, which is what would land) and compares it against the ev
 (`github.event.pull_request.base.sha`). That means a pull request branched before this workflow or
 its determinism fixes existed still runs the version of the scripts on the base branch once they are
 on `main`, and the diff shows exactly what merging would change. The workflow runs on `opened`,
-`synchronize`, `reopened`, `labeled` and `unlabeled`, and a per-pull-request concurrency group
+`synchronize`, `reopened`, `labeled`, and `unlabeled`, and a per-pull-request concurrency group
 cancels superseded runs. Every label event re-runs the comparison, whichever label changed: skipping
 the job for other labels would leave a skipped `visual` check, which counts as passing, in place of
 the run it cancelled.
 
 Both screenshots are built from temporary git worktrees on the same runner, with the same demo
-seed, Firefox binary, self-hosted fonts, fixed demo date and `TZ=UTC`. Animations, transitions,
-smooth scrolling, the text caret and scrollbars are off, so an unchanged tree produces the same
+seed, Firefox binary, self-hosted fonts, fixed demo date, and `TZ=UTC`. Animations, transitions,
+smooth scrolling, the text caret, and scrollbars are off, so an unchanged tree produces the same
 pixels. 768 px is left out in CI to keep the job short; all states are captured at 360 and 1280 px
 in light and dark.
 
 The comparison decodes both PNGs with the small pure-Node decoder in
 `apps/core/src/screenshots/png.ts` (`zlib` only) and compares RGBA pixels directly. That needs no
-new dependency, no browser round-trip and no committed reference images. A pixel counts as changed
+new dependency, no browser round-trip, and no committed reference images. A pixel counts as changed
 when any colour channel differs by more than `channelTolerance` (2). A shot fails when it has more
 than `maxChangedPixels` changed pixels (16, about one glyph) or when its image dimensions differ.
 The thresholds live in `apps/core/src/screenshots/visual.ts`, set from repeated runs of the same
@@ -1275,9 +1241,8 @@ artifact and job summary but never fail on their own.
 
 The job writes a short summary to the step summary (the count and names of changed shots, plus the
 raw noise figures and near misses) and uploads the `visual-diff` workflow artifact. Open
-`index.html` from the artifact: each changed shot shows base, head and a highlighted diff (changed
-pixels in magenta over a faded base), with new shots and removed shots listed separately and any
-accessibility problems underneath. The `diff.json` file has the same counts and noise figures in
+`index.html` from the artifact: each changed shot shows base, head, and a highlighted diff (changed
+pixels in magenta over a faded base), with new shots and removed shots listed separately, and any accessibility problems underneath. The `diff.json` file has the same counts and noise figures in
 machine-readable form. Maintainers should create the `visual-change` label and make `visual` a
 required check, alongside `test`; review changes to the workflows, `visual-diff.ts`, `decision.ts`
 and `a11y-allowlist.json` as security-relevant, and open an artifact from a fork pull request with
@@ -1292,7 +1257,7 @@ future state that intentionally returns 403 or 404 would need an allowlist entry
 The same job runs the accessibility checks on the merge result (what would land), and they fail
 the job on their own whatever the label says. The in-page audit runs at 320 and 360 px; focus and 24 px target checks run
 at 360 px. Known exceptions go in `apps/core/src/screenshots/a11y-allowlist.json`, an array of
-`{ "page", "state", "issue", "reason" }` entries. The page, state and issue must match exactly and
+`{ "page", "state", "issue", "reason" }` entries. The page, state, and issue must match exactly and
 every entry needs a one-line reason; CI fails on any problem not on the list. Prefer fixing a real
 problem to allowlisting it. The only state that skips the audit is `edition/plain`, which removes
 its stylesheets on purpose; its reason is listed in `AUDIT_EXCEPTIONS` in `plan.ts`. The screenshot
@@ -1310,7 +1275,7 @@ It creates temporary base and head worktrees under `var/visual-diff/.worktrees/`
 screenshot sets there (never in your main checkout), uses throwaway scratch databases on loopback
 ports, writes the same contact sheet to `var/visual-diff/<run>/index.html`, and removes the
 worktrees afterwards. `--out` must be under `var/`. `--keep-worktrees` keeps them for debugging,
-`--out <dir>` changes the output directory and `--widths 360,768,1280` includes 768 px. The command
+`--out <dir>` changes the output directory, and `--widths 360,768,1280` includes 768 px. The command
 exits non-zero when the CI decision would fail. The workflow uses `pull_request` (never
 `pull_request_target`), a read-only `contents: read` and `pull-requests: read` token, no secrets, and the
 same GitHub-hosted runner sandbox as the test job.
@@ -1333,7 +1298,7 @@ same GitHub-hosted runner sandbox as the test job.
 | `LF_JOBS`              | unset (`off` starts the core without its job runner) |
 | `LF_PACKS`             | unset (`on` or `off`; overrides the Starter packs instance setting, default on) |
 | `LF_SHARED_PREFETCH`   | unset (feature `shared_prefetch`; `on` or `off`) |
-| `LF_SEARCH_INDEXING`   | unset (feature `search_indexing`; `off`, `demo` or `on`/`all`, default `off`; `on` means Everything; unrecognised or empty fails closed to `off`) |
+| `LF_SEARCH_INDEXING`   | unset (feature `search_indexing`; `off`, `demo`, or `on`/`all`, default `off`; `on` means Everything; unrecognised or empty fails closed to `off`) |
 | `LF_PREFETCH_MODEL_SHARE` | `50` (percent of model slots for the background job) |
 | `LF_PREFETCH_CHAT_RPM` / `LF_PREFETCH_EMBEDDING_RPM` | `60` each (background job requests per minute) |
 | `LF_PUBLIC_BASE_URL`   | `http://127.0.0.1:47801` |

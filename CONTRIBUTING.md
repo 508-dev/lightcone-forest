@@ -1,10 +1,10 @@
 # Contributing
 
-Thank you for helping. Bug reports, fixes and small improvements are welcome; for anything larger,
+Thank you for helping. Bug reports, fixes, and small improvements are welcome; for anything larger,
 open an issue first so we can agree on the approach before you spend time on it.
 
 - **Security problems:** don't open a public issue. See [SECURITY.md](SECURITY.md).
-- **Setting up, commands and tests:** [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+- **Setting up, commands, and tests:** [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 - **How the system fits together:** [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Pull requests
@@ -12,8 +12,8 @@ open an issue first so we can agree on the approach before you spend time on it.
 - Keep each pull request to one change, with tests. `pnpm typecheck` and `pnpm test` must pass;
   CI runs both.
 - Don't add dependencies without discussing it first.
-- Never include real personal data in code, tests or fixtures: use invented names, `example.test`
-  addresses and made-up feeds.
+- Never include real personal data in code, tests, or fixtures: use invented names, `example.test`
+  addresses, and made-up feeds.
 
 ## Sign-off (DCO)
 
