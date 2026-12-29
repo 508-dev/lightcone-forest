@@ -182,6 +182,20 @@ export interface WaitlistOperatorOptions extends WaitlistSelect {
 
 export interface WaitlistInviteResult { invited: number; failed: number }
 
+export type WaitlistAddressOutcome = 'added' | 'confirmed' | 'invited' | 'already-invited' | 'failed';
+export interface WaitlistAddressInviteResult { invited: number; failed: number; outcome: WaitlistAddressOutcome }
+
+/** Plain-text outcome shared by the console and CLI for inviteWaitlistAddress. */
+export function waitlistAddressMessage(result: WaitlistAddressInviteResult): string {
+  switch (result.outcome) {
+    case 'added': return 'Added the address and queued an invitation.';
+    case 'confirmed': return 'Confirmed the entry and queued an invitation.';
+    case 'invited': return 'Queued an invitation.';
+    case 'already-invited': return 'Queued another invitation for the already-invited entry.';
+    case 'failed': return 'Could not queue the invitation.';
+  }
+}
+
 /** Invite confirmed waitlist entries by mail and log one operator action. No addresses in the log. */
 export async function inviteWaitlist(db: Kysely<Database>, opts: WaitlistOperatorOptions): Promise<WaitlistInviteResult> {
   const env = opts.env ?? process.env;
@@ -218,6 +232,74 @@ export async function inviteWaitlist(db: Kysely<Database>, opts: WaitlistOperato
     }
   }
   return { invited, failed };
+}
+
+/**
+ * Confirm (or create) and invite one address on the operator's say-so. Skips double opt-in; the
+ * invitation mail is still the only way in and its link only works for that address. The entry
+ * change, queued mail, invitation date and audit row commit together or not at all.
+ */
+export async function inviteWaitlistAddress(
+  db: Kysely<Database>, rawEmail: string, opts: WaitlistOperatorOptions = {},
+): Promise<WaitlistAddressInviteResult> {
+  const raw = rawEmail.trim();
+  if (!validMailAddress(raw)) throw new WaitlistInputError('Enter a valid email address.');
+  const email = normalizeEmail(raw);
+  const env = opts.env ?? process.env;
+  const mail = await resolveMailSettings(db, env);
+  if (!mail.config) throw new MailNotConfiguredError(mail.problem ?? MAIL_NOT_CONFIGURED);
+  let existingId: string | undefined;
+  let attemptedAdd = false;
+  try {
+    return await db.transaction().execute(async trx => {
+      // Take the signup lock first, then the waitlist lock, so a concurrent sign-up cannot commit
+      // between the account check and the insert; no other path takes both locks.
+      await sql`select pg_advisory_xact_lock(5151, 13)`.execute(trx);
+      await sql`select pg_advisory_xact_lock(hashtextextended(${`waitlist:${email}`}, 43))`.execute(trx);
+      const account = (await sql`select 1 from login_identity where normalized_email = ${email}`.execute(trx)).rows[0];
+      if (account) throw new WaitlistInputError('That address already has an account.');
+      const existing = (await sql<{ id: string; confirmed_at: Date | null; invited_at: Date | null }>`
+        select id, confirmed_at, invited_at from waitlist_entry where email = ${email} for update
+      `.execute(trx)).rows[0];
+      existingId = existing?.id;
+      let id = existing?.id;
+      let added = false;
+      let confirmedNow = false;
+      const alreadyInvited = Boolean(existing?.invited_at);
+      if (!id) {
+        id = randomUUID();
+        const nonce = randomUUID();
+        const removalToken = waitlistRemovalToken(nonce, env);
+        await sql`insert into waitlist_entry(id, email, removal_nonce, removal_token_hash, confirmed_at)
+          values (${id}, ${email}, ${nonce}, ${hashToken(removalToken)}, now())`.execute(trx);
+        added = true;
+        attemptedAdd = true;
+      } else if (!existing?.confirmed_at) {
+        await sql`update waitlist_entry set confirmed_at = now(), updated_at = now() where id = ${id}`.execute(trx);
+        confirmedNow = true;
+      }
+      await queueMailInTransaction(trx, { kind: 'waitlist-invite', waitlistEntryId: id }, { env });
+      await sql`update waitlist_entry set invited_at = now(), updated_at = now() where id = ${id}`.execute(trx);
+      await logAdminAction(trx, {
+        actorUserId: opts.actorUserId ?? null, targetUserId: null, source: opts.source ?? 'console',
+        action: 'waitlist_invite',
+        detail: { invited: 1, entryId: id, ...(added ? { addedByOperator: true } : {}) },
+      });
+      const outcome: WaitlistAddressOutcome = added ? 'added' : confirmedNow ? 'confirmed' : alreadyInvited ? 'already-invited' : 'invited';
+      return { invited: 1, failed: 0, outcome };
+    });
+  } catch (error) {
+    if (error instanceof MailRateLimitError) {
+      if (error.scope === 'global') await recordLimitHit(db, mailCapHit('waitlist-invite')).catch(() => {});
+      await logAdminAction(db, {
+        actorUserId: opts.actorUserId ?? null, targetUserId: null, source: opts.source ?? 'console',
+        action: 'waitlist_invite',
+        detail: { failed: 1, ...(existingId ? { entryId: existingId } : {}), ...(attemptedAdd ? { addedByOperator: true } : {}) },
+      }).catch(() => {});
+      return { invited: 0, failed: 1, outcome: 'failed' };
+    }
+    throw error;
+  }
 }
 
 /** Remove one waitlist entry by id or email, send the removal confirmation and log the action. */

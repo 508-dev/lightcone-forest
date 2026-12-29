@@ -15,9 +15,10 @@ import { demoSettingsView } from '../../instance/demo.ts';
 import { setWorkspaceComp } from '../../billing/actions.ts';
 import { UiForbidden, UiNotFound } from './system-actions.ts';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
-import { escape, html, join, notices, page, raw, type Html } from './html.ts';
+import { escape, fieldError, html, invalid, join, notices, page, raw, type Html } from './html.ts';
 import { localTimeShort } from './time.ts';
 import { dayInWords } from '../../edition/day.ts';
+import { waitlistAddressMessage } from '../../signup/waitlist.ts';
 
 const PAGE_SIZE = 25;
 const number = (value: number) => new Intl.NumberFormat('en-GB').format(value);
@@ -516,7 +517,15 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <button class="btn btn--danger btn--sm" aria-label="Remove ${entry.email}">Remove</button></form></td>
     </tr>`);
     return c.html(page('Waitlist', html`${consoleNav('waitlist')}${notices(flash)}
-      <p>Waitlist entries with their email address and dates only. Only confirmed entries can be invited. Unconfirmed entries are deleted after 7 days; confirmed entries are deleted after an invitation is used, after 12 months, or when removed.</p>
+      <p>Waitlist entries with their email address and dates only. Only confirmed entries can be invited from the list. Unconfirmed entries are deleted after 7 days; confirmed entries are deleted after an invitation is used, after 12 months, or when removed.</p>
+      <section class="section" aria-labelledby="invite-address-heading"><h2 id="invite-address-heading">Invite by address</h2>
+        <p>For someone who wrote to ask. This skips the confirmation mail and sends the invitation straight away. The link only works for that address.</p>
+        <form method="post" action="/admin/waitlist/invite-address">${hiddenCsrf(session)}
+          <div class="field"><label for="waitlist-invite-email">Email</label>
+          <input id="waitlist-invite-email" name="email" type="email" autocomplete="off" required maxlength="320" ${invalid('waitlist-invite-email', flash.errors)}>
+          ${fieldError('waitlist-invite-email', flash.errors)}</div>
+          <div class="actions"><button class="btn btn--primary">Send invitation</button></div>
+        </form></section>
       ${entries.length ? html`<section class="section" aria-labelledby="waitlist-heading"><h2 id="waitlist-heading">Entries</h2>
       <form id="invite-selected" method="post" action="/admin/waitlist/invite">${hiddenCsrf(session)}
         <div class="actions"><button class="btn btn--primary" name="mode" value="selected">Invite selected</button></div>
@@ -551,6 +560,20 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       await ctx.auth.flash(session, { message: `Invited ${result.invited} waitlist ${result.invited === 1 ? 'entry' : 'entries'}.${result.failed ? ` ${result.failed} could not be queued.` : ''}` });
     } catch (error) {
       await ctx.auth.flash(session, { message: error instanceof Error ? error.message : 'Could not invite waitlist entries.' });
+    }
+    return c.redirect('/admin/waitlist', 303);
+  });
+
+  app.post('/admin/waitlist/invite-address', async c => {
+    const session = c.get('session');
+    await requireAdmin(ctx, session);
+    const email = formText(c.get('form'), 'email').trim();
+    try {
+      const result = await ctx.actions.inviteWaitlistAddress(session, email);
+      if (result.failed) await ctx.auth.flash(session, { errors: { 'waitlist-invite-email': waitlistAddressMessage(result) } });
+      else await ctx.auth.flash(session, { message: waitlistAddressMessage(result) });
+    } catch (error) {
+      await ctx.auth.flash(session, { errors: { 'waitlist-invite-email': error instanceof Error ? error.message : 'Could not invite that address.' } });
     }
     return c.redirect('/admin/waitlist', 303);
   });
