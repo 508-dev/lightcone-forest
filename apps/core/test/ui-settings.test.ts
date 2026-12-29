@@ -495,6 +495,7 @@ test('a stale or forged scoring choice stores nothing and keeps everything else'
     const part=SCORING_EXPECTED.find(p=>p.key===key)!;
     const message=doc.querySelector('.field__error[id^="scoring-preset-"]')!;
     assert.match(message.textContent!,new RegExp(`^${part.label}: choose`));
+    assert.equal((doc.querySelector(`input[name="preset:${key}"]:checked`) as HTMLInputElement|null)?.value,'normal',`${key}=${preset}: the saved Normal stays checked rather than leaving the row empty`);
     const describedBy=doc.querySelector(`input[name="preset:${key}"]`)!.getAttribute('aria-describedby')!.split(/\s+/);
     assert.ok(describedBy.includes(message.id),'the radios point at the error');
   }
