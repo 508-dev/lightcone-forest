@@ -260,11 +260,18 @@ changing it under Account, signs out every other session.
   Normal / More choice and the exact number both change, the number wins. A
   plain line above the sections and the "Exact weights (advanced)" hint explain
   what the number multiplies, and social feed weights live under "Feed weights
-  (advanced)". Also per-field "Reset to default", a time zone list, the ranking
-  weights under "Ranking (advanced)", and a folded "Recent changes" list.
-  "Build preview" builds the edition for a date in dry-run mode: existing
-  enrichments only, no fetches or model calls, nothing saved, and links shown
-  as plain text.
+  (advanced)". **How stories are scored** (`#scoring`) has the same radio
+  scales for the five parts of the ledger: Base, Coverage, Preference, Interests
+  and themes and Social. Each scale is relative to that part's default: Off is
+  0, Less is half the default, Normal is the default and More is twice it; Base
+  has no Off. A stored value outside those steps shows as "Custom (value)".
+  Their exact numbers and `scoring.min_similarity` are under "Exact numbers
+  (advanced)", and "Reset scoring" restores the five weights without changing
+  minimum similarity. A signed-in reader's "Why is this here?" links to that
+  fieldset; the public demo never does. Also per-field "Reset to default", a
+  time zone list, and a folded "Recent changes" list. "Build preview" builds
+  the edition for a date in dry-run mode: existing enrichments only, no fetches
+  or model calls, nothing saved, and links shown as plain text.
 
 - **Social and newsletters:** under **Sources**, `Social` lists the connected
   Bluesky and Mastodon accounts and their feeds as compact rows, with connection
@@ -484,6 +491,11 @@ is the within-section percentile times `edition.section_weights[section]`
 (default 1). The Less / Normal / More control on Settings → Edition saves 0.5,
 1 or 2; the exact number stays under Advanced. Feedback uses the calibrated floor and margin described above.
 Coverage adds `scoring.coverage * (sources - 1) / sources` (default weight 0.15).
+The **How stories are scored** scales change Base (`edition.weight.engagement`),
+Coverage (`scoring.coverage`), Preference (`edition.weight.story`), Interests
+and themes (`edition.weight.theme`) and Social (`scoring.social`) relative to
+their defaults; Off stores 0, Less half the default, Normal the default and
+More twice it.
 Canonical duplicates appear once, in their highest-scoring section, with an
 “also in” source list.
 
@@ -925,8 +937,9 @@ calls.
 
 ### Settings
 
-All are on **Settings → Edition** under **Social signals** (with reset and history),
-or via `pnpm lf settings set`:
+The social signals settings are on **Settings → Edition** under **Social signals**
+(with reset and history), except `scoring.social`, which is under **How stories
+are scored**; all are also available via `pnpm lf settings set`:
 
 | Key | Default | What it does |
 |-----|---------|--------------|

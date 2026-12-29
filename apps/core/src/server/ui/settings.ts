@@ -17,13 +17,13 @@ export const labels: Record<string,string> = {
   'interests.grounding_floor':'Wording grounding floor','interests.match_threshold':'Interest and conflict closeness',
   'edition.word_budget':'Word budget','edition.min_leads':'Minimum leads','edition.max_leads':'Maximum leads',
   'edition.style':'Writing style','edition.show_theme_links':'Show theme links','edition.timezone':'Time zone',
-  'edition.weight.engagement':'Engagement weight','edition.weight.story':'Story preference weight',
-  'edition.weight.theme':'Theme preference weight','scoring.min_similarity':'Minimum similarity','scoring.coverage':'Coverage weight',
+  'edition.weight.engagement':'Base','edition.weight.story':'Preference',
+  'edition.weight.theme':'Interests and themes','scoring.min_similarity':'Minimum similarity','scoring.coverage':'Coverage',
   'edition.section_weights':'Section weights','edition.section_order':'Section order',
   'social.bluesky':'Use Bluesky','social.mastodon':'Use Mastodon','social.feed_weights':'Feed weights','social.feed_kind_weights':'Feed kind weights',
   'social.match_threshold':'Match threshold','social.match_band':'Model check band','social.cluster_threshold':'Topic grouping threshold',
   'social.min_cluster_authors':'Minimum people per topic','social.mute_threshold':'Mute closeness','social.text_mute_threshold':'Imported mute closeness','edition.social_topics_max':'Topics to show',
-  'edition.summary':'Write a summary paragraph','edition.summary_words':'Summary length (words)','scoring.social':'Social weight',
+  'edition.summary':'Write a summary paragraph','edition.summary_words':'Summary length (words)','scoring.social':'Social',
   'edition.widely_covered':'Widely covered from (sources)','grouping.title_overlap':'Title overlap','grouping.meaning_threshold':'Same-story threshold',
   'grouping.meaning_band':'Model check band (grouping)','grouping.max_hours':'Time limit (hours)','grouping.model_checks':'Model checks per build',
 };
@@ -53,6 +53,31 @@ export const SECTION_PRESETS = [
 ] as const;
 export const SECTION_SCALE_HINT = "Weight multiplies the section's base score: Less is 0.5, Normal is 1 and More is 2; higher weighs it more heavily and lower less. The exact number is under Advanced.";
 export const SECTION_WEIGHT_HINT = "Weight multiplies the section's base score: 1 is normal, higher weighs it more heavily, lower less. If you change a number here, it is used instead of the Less / Normal / More choice.";
+/** The parts of a story's score, in the order "Why is this here?" lists them. */
+export const SCORING_PARTS = [
+  { key: 'edition.weight.engagement', id: 'base', label: 'Base', description: 'How popular it was in its section.', off: false },
+  { key: 'scoring.coverage', id: 'coverage', label: 'Coverage', description: 'How many sources carried it.', off: true },
+  { key: 'edition.weight.story', id: 'preference', label: 'Preference', description: 'Stories like ones you liked or turned down.', off: true },
+  { key: 'edition.weight.theme', id: 'theme', label: 'Interests and themes', description: 'Interests and themes you liked or turned down.', off: true },
+  { key: 'scoring.social', id: 'social', label: 'Social', description: 'People you follow wrote about it.', off: true },
+] as const;
+export const SCORING_KEYS: string[] = SCORING_PARTS.map(part => part.key);
+export const SCORING_EXACT_KEYS: string[] = [...SCORING_KEYS, 'scoring.min_similarity'];
+export const SCORING_SCALE_HINT = "Each scale is relative to the part's default: Off leaves it out, Less is half, Normal is the default and More is twice it. Save, then preview an edition below, to see the effect.";
+export const SCORING_EXACT_HINT = 'If you change a number here, it is used instead of the scale above.';
+export interface ScoringPreset { id: string; label: string; value: number }
+export function scoringPresets(part: (typeof SCORING_PARTS)[number]): ScoringPreset[] {
+  const normal = Number(settingDefault(part.key));
+  return [
+    ...(part.off ? [{ id: 'off', label: 'Off', value: 0 }] : []),
+    { id: 'less', label: 'Less', value: normal * 0.5 },
+    { id: 'normal', label: 'Normal', value: normal },
+    { id: 'more', label: 'More', value: normal * 2 },
+  ];
+}
+export function scoringPresetId(part: (typeof SCORING_PARTS)[number], weight: number): string {
+  return scoringPresets(part).find(preset => preset.value === weight)?.id ?? 'custom';
+}
 function presetId(weight: number): string {
   return SECTION_PRESETS.find(p => p.weight === weight)?.id ?? 'custom';
 }
@@ -129,7 +154,7 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
     const field=(key:string):Html=>{
       const value=flash.values?.[key] ?? values[key]; const label=labels[key]!;
       const changed=canonical(value)!==canonical(settingDefault(key));
-      const hintId=key==='edition.word_budget'?`${key}-hint`:key==='edition.min_leads'||key==='edition.max_leads'?'leads-hint':undefined;
+      const hintId=key==='edition.word_budget'?`${key}-hint`:key==='edition.min_leads'||key==='edition.max_leads'?'leads-hint':SCORING_EXACT_KEYS.includes(key)?'scoring-exact-hint':undefined;
       let input:Html;
       if(key==='edition.style') input=html`<select id="${key}" name="${key}" ${invalid(key,errors)}>${join(['editorial','bullets'].map(v=>html`<option value="${v}" ${v===value?html`selected`:html``}>${v==='editorial'?'Editorial':'Bullets'}</option>`))}</select>`;
       else if(key==='edition.timezone') {
@@ -186,10 +211,43 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       <ul class="manage-list">${join(sections.map((name,i)=>html`<li class="manage-row section-row"><div class="manage-row__main"><label class="manage-row__name" for="section-weight-${i}">${name}</label></div>
         <div class="manage-row__actions"><input id="section-weight-${i}" name="weight:${name}" type="number" min="0" step="any" required value="${flash.values?.[`weight:${name}`] ?? weights[name] ?? 1}" aria-label="Weight for ${name}" ${invalid(`section-weight-${i}`,errors,'section-weights-hint')}>${resetButton(`section:${name}`,`weight for ${name}`,weights[name]!==undefined)}</div>
         ${fieldError(`section-weight-${i}`,errors)}</li>`))}</ul></details>`:html``}</fieldset>
+      <fieldset id="scoring"><legend>How stories are scored</legend>
+      <p>Each story’s score adds up these parts, and “Why is this here?” on any story shows them.</p>
+      <p class="hint" id="scoring-hint">${SCORING_SCALE_HINT}</p>
+      <ul class="manage-list">${join(SCORING_PARTS.map(part=>{
+        const stored=Number(values[part.key]);
+        const submittedNumber=flash.values?.[part.key];
+        const shownValue=submittedNumber ?? String(stored);
+        const shownNumber=Number(shownValue);
+        const changedNumber=submittedNumber!==undefined && Number.isFinite(shownNumber) && shownNumber!==stored;
+        const selected=changedNumber ? scoringPresetId(part,shownNumber) : (flash.values?.[`preset:${part.key}`] ?? scoringPresetId(part,stored));
+        const customNumber=changedNumber ? shownNumber : stored;
+        const showCustom=selected==='custom' || scoringPresetId(part,stored)==='custom';
+        const presetError=errors[`scoring-preset-${part.id}`];
+        const descId=`scoring-${part.id}-desc`;
+        const described=presetError ? `scoring-hint ${descId} scoring-preset-${part.id}-error` : `scoring-hint ${descId}`;
+        const radioAttrs=html`aria-describedby="${described}"${presetError?raw(' aria-invalid="true"'):html``}`;
+        return html`<li class="manage-row section-row scoring-row">
+          <fieldset class="manage-row__main scale-group" id="scoring-preset-${part.id}">
+            <legend class="manage-row__name">${part.label} <span class="sr">weight</span></legend>
+            <p class="hint" id="${descId}">${part.description}</p>
+            <div class="scale">
+              ${join(scoringPresets(part).map(p=>html`<label><input type="radio" name="preset:${part.key}" value="${p.id}" ${selected===p.id?html`checked`:html``} ${radioAttrs}>${p.label}</label>`))}
+              ${showCustom?html`<label><input type="radio" name="preset:${part.key}" value="custom" ${selected==='custom'?html`checked`:html``} ${radioAttrs}>Custom (${displayWeight(customNumber)})</label>`:html``}
+            </div>
+            ${presetError?html`<p class="field__error" id="scoring-preset-${part.id}-error">${presetError}</p>`:html``}
+          </fieldset>
+        </li>`;
+      }))}</ul>
+      <div class="actions section-resets">${resetButton('scoring','scoring',SCORING_PARTS.some(part=>canonical(values[part.key])!==canonical(settingDefault(part.key))),'Reset scoring')}</div>
+      <details class="disclosure" ${SCORING_EXACT_KEYS.some(key=>errors[key])||SCORING_PARTS.some(part=>errors[`scoring-preset-${part.id}`])?html`open`:html``}><summary>Exact numbers (advanced)</summary>
+      <p class="hint" id="scoring-exact-hint">${SCORING_EXACT_HINT}</p>
+      ${join(SCORING_EXACT_KEYS.map(field))}</details>
+      </fieldset>
       <fieldset><legend>Schedule</legend>${field('edition.timezone')}</fieldset>
       <fieldset id="social.feed_weights"><legend>Social signals</legend>
       <p>Bluesky and Mastodon posts from the people you follow add reactions to stories, a few topics and a summary paragraph. Switching a network off keeps fetching its posts but leaves them out of the edition.</p>
-      ${field('social.bluesky')}${field('social.mastodon')}${field('edition.summary')}${field('edition.summary_words')}${field('edition.social_topics_max')}${field('scoring.social')}
+      ${field('social.bluesky')}${field('social.mastodon')}${field('edition.summary')}${field('edition.summary_words')}${field('edition.social_topics_max')}
       <details class="disclosure" ${Object.keys(errors).some(k=>k.startsWith('feed-weight-')||k==='social.feed_weights'||k==='social.feed_kind_weights')?html`open`:html``}><summary>Feed weights (advanced)</summary>
       ${feeds.length?html`<ul class="manage-list">${join(feeds.map((f,i)=>html`<li class="manage-row">
         <div class="manage-row__main"><div class="manage-row__title"><label class="manage-row__name" for="feed-weight-${i}">${f.title}</label></div><div class="manage-row__value"><span>${f.network==='bluesky'?'Bluesky':'Mastodon'}</span><span>${f.kind}</span></div></div>
@@ -209,8 +267,6 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       ${join(['grouping.title_overlap','grouping.meaning_threshold','grouping.meaning_band','grouping.max_hours','grouping.model_checks'].map(field))}
       <p>Titles group when this share of their distinctive words match, with the same numbers. Stories at or above the same-story threshold (by meaning, compared within the day) group; within the band below it they group only if the model agrees. Lower thresholds merge more, and a wrong merge hides a story.</p></details>
       </fieldset>
-      <details class="disclosure" ${Object.keys(errors).some(k=>k.startsWith('scoring.')||k.startsWith('edition.weight.'))?html`open`:html``}><summary>Ranking (advanced)</summary><fieldset><legend>Ranking weights</legend>
-      ${join(['edition.weight.engagement','edition.weight.story','edition.weight.theme','scoring.coverage','scoring.min_similarity'].map(field))}</fieldset></details>
       <details class="disclosure"><summary>Interest proposals (advanced)</summary><p>Minimum support keeps small groups as clicks. Similarity settings depend on your embedding model; higher values require closer matches.</p>${join(['interests.min_support','interests.cluster_threshold','interests.grounding_floor','interests.match_threshold'].map(field))}</details>
       <div class="actions"><button class="btn btn--primary">Save settings</button></div></form>
       <details class="disclosure" ${flash.previewDay || errors.day ? html`open` : html``}><summary>Preview an edition</summary><p>Uses saved settings and existing enrichments. No fetching, model calls or edition is saved. Links are plain text.</p>
@@ -236,7 +292,9 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       const current=await loadValues(db,session.workspaceId);const rows=await sourceRows(db,session.workspaceId);
       const sections=orderedSections(rows,current);
       if(reset) {
-        if(PAGE_KEYS.includes(reset)) await change(db,session,reset,settingDefault(reset));
+        if(reset==='scoring') {
+          for(const key of SCORING_KEYS) await change(db,session,key,settingDefault(key));
+        } else if(PAGE_KEYS.includes(reset)) await change(db,session,reset,settingDefault(reset));
         else if(reset.startsWith('section:')&&sections.includes(reset.slice(8))) {
           const weights={...current['edition.section_weights'] as Record<string,number>};delete weights[reset.slice(8)];
           await change(db,session,'edition.section_weights',weights);
@@ -270,6 +328,18 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
         }
       });
       proposed['edition.section_weights']=weights;
+      // Scoring parts: a changed exact number wins; otherwise use the chosen scale, or keep the saved value if no scale was sent.
+      for(const part of SCORING_PARTS) {
+        const stored=Number(current[part.key]);
+        const exactText=formText(form,part.key);
+        const exactValue=exactText.trim()?Number(exactText):NaN;
+        const preset=formText(form,`preset:${part.key}`);
+        const presets=scoringPresets(part);
+        const known=preset===''||preset==='custom'||presets.some(p=>p.id===preset);
+        const chosen=exactValue!==stored ? exactValue : preset==='' ? stored : preset==='custom' ? stored : presets.find(p=>p.id===preset)?.value ?? null;
+        if(!known||chosen===null) errors[`scoring-preset-${part.id}`]=`${part.label}: choose ${part.off?'Off, Less, Normal, More or Custom':'Less, Normal, More or Custom'}.`;
+        else proposed[part.key]=chosen;
+      }
       // Weights for feeds that no longer exist are dropped; an empty box means the kind's default.
       const feedWeights:Record<string,number>=Object.create(null) as Record<string,number>;
       feeds.forEach((f,i)=>{

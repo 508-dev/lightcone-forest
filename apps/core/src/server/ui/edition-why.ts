@@ -130,22 +130,25 @@ function rawTrace(story: WhyStory): string {
     reactionTrace: story.social?.reactionTrace }, null, 2);
 }
 
+export interface WhyOptions { canChangeScoring?: boolean }
+
 /** The inside of a "Why is this here?" panel. `level` is the heading level of its blocks (4 under a lead, 3 in the index). */
-export function whyPanel(story: WhyStory, ctx: WhyContext, level: 3 | 4): Html {
+export function whyPanel(story: WhyStory, ctx: WhyContext, level: 3 | 4, opts: WhyOptions = {}): Html {
   const h = `h${level}`;
   const rows = ledgerOf(story, ctx);
   const reasons = Array.isArray(story.reasons) ? story.reasons.filter(r => typeof r === 'string') : [];
+  const changeLink = opts.canChangeScoring && rows ? html`<p class="small"><a href="/settings/edition#scoring">Change how much each part counts</a></p>` : html``;
   return html`<div class="why__panel"><p class="why__lede">${ledeOf(story)}</p>
     <div><${raw(h)}>How it scored</${raw(h)}>${rows
-      ? html`<dl class="ledger">${join(rows.map(r => html`<div class="ledger__row${r.total ? ' ledger__total' : ''}"><dt>${r.name}</dt><dd>${r.text}</dd><dd class="val">${r.value}</dd></div>`))}</dl>`
+      ? html`<dl class="ledger">${join(rows.map(r => html`<div class="ledger__row${r.total ? ' ledger__total' : ''}"><dt>${r.name}</dt><dd>${r.text}</dd><dd class="val">${r.value}</dd></div>`))}</dl>${changeLink}`
       : html`<ul class="group-list">${join(reasons.map(r => html`<li>${r}</li>`))}</ul>`}</div>
     <div>${groupBlock(story, h)}${socialBlock(story, h)}</div>
     <div class="why__raw"><details><summary>Technical trace</summary><pre class="raw" tabindex="0">${rawTrace(story)}</pre></details></div></div>`;
 }
 
 /** The disclosure in a lead's foot: closed, it is one line. */
-export function whyDisclosure(story: WhyStory, ctx: WhyContext): Html {
-  return html`<details class="why"><summary>Why is this here?</summary>${whyPanel(story, ctx, 4)}</details>`;
+export function whyDisclosure(story: WhyStory, ctx: WhyContext, opts: WhyOptions = {}): Html {
+  return html`<details class="why"><summary>Why is this here?</summary>${whyPanel(story, ctx, 4, opts)}</details>`;
 }
 
 /** The "Why is this here?" link on an in-brief story: it goes to that story's entry in the index. */
@@ -155,7 +158,7 @@ export function whyLink(story: WhyStory): Html {
 }
 
 /** One entry in the "Why these stories?" index. The targeted entry is highlighted by CSS (:target). */
-export function whyEntry(story: WhyStory, ctx: WhyContext, open = false): Html {
+export function whyEntry(story: WhyStory, ctx: WhyContext, open = false, opts: WhyOptions = {}): Html {
   return html`<details class="entry" id="why-${story.itemId}"${open ? raw(' open') : raw('')}><summary><span class="entry__title" dir="auto">${story.title}</span>
-    <span class="entry__sec"><span class="sr">Score </span>${three(story.score)}</span></summary>${whyPanel(story, ctx, 3)}</details>`;
+    <span class="entry__sec"><span class="sr">Score </span>${three(story.score)}</span></summary>${whyPanel(story, ctx, 3, opts)}</details>`;
 }
