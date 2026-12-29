@@ -63,7 +63,7 @@ export const SCORING_PARTS = [
 ] as const;
 export const SCORING_KEYS: string[] = SCORING_PARTS.map(part => part.key);
 export const SCORING_EXACT_KEYS: string[] = [...SCORING_KEYS, 'scoring.min_similarity'];
-export const SCORING_SCALE_HINT = "Each scale is relative to the part's default: Off leaves it out, Less is half, Normal is the default and More is twice it. Save, then preview an edition below, to see the effect.";
+export const SCORING_SCALE_HINT = "Each scale is relative to the part's default: Off leaves it out, Less is half, Normal is the default, and More is twice it. Save, then preview an edition below, to see the effect.";
 export const SCORING_EXACT_HINT = 'If you change a number here, it is used instead of the scale above.';
 export interface ScoringPreset { id: string; label: string; value: number }
 export function scoringPresets(part: (typeof SCORING_PARTS)[number]): ScoringPreset[] {
@@ -346,7 +346,7 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
         const presets=scoringPresets(part);
         const known=preset===''||preset==='custom'||presets.some(p=>p.id===preset);
         const chosen=exactValue!==stored ? exactValue : preset==='' ? stored : preset==='custom' ? stored : presets.find(p=>p.id===preset)?.value ?? null;
-        if(!known||chosen===null) errors[`scoring-preset-${part.id}`]=`${part.label}: choose ${part.off?'Off, Less, Normal, More or Custom':'Less, Normal, More or Custom'}.`;
+        if(!known||chosen===null) errors[`scoring-preset-${part.id}`]=`${part.label}: choose ${part.off?'Off, Less, Normal, More, or Custom':'Less, Normal, More, or Custom'}.`;
         else proposed[part.key]=chosen;
       }
       // Weights for feeds that no longer exist are dropped; an empty box means the kind's default.

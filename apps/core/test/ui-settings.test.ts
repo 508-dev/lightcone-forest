@@ -333,7 +333,7 @@ test('the scoring fieldset is in place, names the ledger parts, and shows defaul
   assert.ok(at('scoring')<scheduleAt,'after Sections and before Schedule');
   assert.match(scoring.querySelector(':scope > p')!.textContent!,/Each story’s score adds up these parts, and “Why is this here\?” on any story shows them\./);
   const hint=doc.getElementById('scoring-hint')!;
-  assert.match(hint.textContent!,/Less is half, Normal is the default and More is twice it/);
+  assert.match(hint.textContent!,/Less is half, Normal is the default, and More is twice it/);
   assert.match(hint.textContent!,/Save, then preview an edition below, to see the effect\./);
   const exact=[...scoring.querySelectorAll('details.disclosure')].find(d=>d.querySelector('summary')?.textContent==='Exact numbers (advanced)');
   assert.ok(exact);assert.equal((exact as HTMLDetailsElement).open,false);
