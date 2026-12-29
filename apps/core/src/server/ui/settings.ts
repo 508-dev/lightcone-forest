@@ -58,7 +58,7 @@ export const SCORING_PARTS = [
   { key: 'edition.weight.engagement', id: 'base', label: 'Base', description: 'How popular it was in its section.', off: false },
   { key: 'scoring.coverage', id: 'coverage', label: 'Coverage', description: 'How many sources carried it.', off: true },
   { key: 'edition.weight.story', id: 'preference', label: 'Preference', description: 'Stories like ones you liked or turned down.', off: true },
-  { key: 'edition.weight.theme', id: 'theme', label: 'Interests and themes', description: 'Interests and themes you liked or turned down.', off: true },
+  { key: 'edition.weight.theme', id: 'theme', label: 'Interests and themes', description: 'Interests you added, and themes from stories you liked or turned down.', off: true },
   { key: 'scoring.social', id: 'social', label: 'Social', description: 'People you follow wrote about it.', off: true },
 ] as const;
 export const SCORING_KEYS: string[] = SCORING_PARTS.map(part => part.key);
@@ -227,16 +227,21 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
         const descId=`scoring-${part.id}-desc`;
         const described=presetError ? `scoring-hint ${descId} scoring-preset-${part.id}-error` : `scoring-hint ${descId}`;
         const radioAttrs=html`aria-describedby="${described}"${presetError?raw(' aria-invalid="true"'):html``}`;
-        return html`<li class="manage-row section-row scoring-row">
-          <fieldset class="manage-row__main scale-group" id="scoring-preset-${part.id}">
-            <legend class="manage-row__name">${part.label} <span class="sr">weight</span></legend>
+        return html`<li class="manage-row scoring-row">
+          <div class="manage-row__main">
+            <div class="manage-row__title"><span class="manage-row__name">${part.label}</span></div>
             <p class="hint" id="${descId}">${part.description}</p>
-            <div class="scale">
-              ${join(scoringPresets(part).map(p=>html`<label><input type="radio" name="preset:${part.key}" value="${p.id}" ${selected===p.id?html`checked`:html``} ${radioAttrs}>${p.label}</label>`))}
-              ${showCustom?html`<label><input type="radio" name="preset:${part.key}" value="custom" ${selected==='custom'?html`checked`:html``} ${radioAttrs}>Custom (${displayWeight(customNumber)})</label>`:html``}
-            </div>
-            ${presetError?html`<p class="field__error" id="scoring-preset-${part.id}-error">${presetError}</p>`:html``}
-          </fieldset>
+          </div>
+          <div class="manage-row__actions">
+            <fieldset class="scale-group" id="scoring-preset-${part.id}">
+              <legend class="sr">${part.label} weight</legend>
+              <div class="scale">
+                ${join(scoringPresets(part).map(p=>html`<label><input type="radio" name="preset:${part.key}" value="${p.id}" ${selected===p.id?html`checked`:html``} ${radioAttrs}>${p.label}</label>`))}
+                ${showCustom?html`<label><input type="radio" name="preset:${part.key}" value="custom" ${selected==='custom'?html`checked`:html``} ${radioAttrs}>Custom (${displayWeight(customNumber)})</label>`:html``}
+              </div>
+              ${presetError?html`<p class="field__error" id="scoring-preset-${part.id}-error">${presetError}</p>`:html``}
+            </fieldset>
+          </div>
         </li>`;
       }))}</ul>
       <div class="actions section-resets">${resetButton('scoring','scoring',SCORING_PARTS.some(part=>canonical(values[part.key])!==canonical(settingDefault(part.key))),'Reset scoring')}</div>
