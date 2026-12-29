@@ -297,7 +297,7 @@ details[open] > summary::before { transform: translateY(-0.2em) rotate(45deg); }
 .tune__note { color: var(--muted); font-size: var(--fs-meta); padding-block: var(--s-2); max-inline-size: 34rem; }
 .tune ul { display: grid; gap: 0; padding-block: var(--s-1) var(--s-3); max-inline-size: 34rem; }
 .tune li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s-1) var(--s-3); align-items: start; padding: var(--s-2) var(--s-3); }
-.tune li + li { border-block-start: 1px solid var(--rule); }
+.tune li + li { border-block-start: 1px solid var(--hairline); }
 .tune li:hover, .tune li:focus-within { background: var(--paper-2); }
 .tune .theme { font-style: italic; color: var(--ink-2); }
 .tune .pair { display: inline-flex; justify-self: start; white-space: nowrap; }
