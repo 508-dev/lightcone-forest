@@ -243,14 +243,16 @@ test('a failed or skipped signals step still builds an edition, without social s
   assert.match(html, /Volcano forecast revised/);
   assert.doesNotMatch(html, /<h4>Reactions<\/h4>|id="among"|drew skeptical/);
 
-  // Skipped: both networks off, or no posts that day. The build goes ahead.
+  // Skipped: every network off, or no posts that day. The build goes ahead.
   await setSetting(t.systemDb, main.workspaceId, 'social.bluesky', false);
   await setSetting(t.systemDb, main.workspaceId, 'social.mastodon', false);
+  await setSetting(t.systemDb, main.workspaceId, 'social.instagram', false);
   const skipped = await runSignals(t.systemDb, main.workspaceId, DAY, { enrich: enrichFor(models.url) });
   assert.equal(skipped.status, 'skipped');
   assert.match(skipped.message, /every social network is off/);
   await setSetting(t.systemDb, main.workspaceId, 'social.bluesky', true);
   await setSetting(t.systemDb, main.workspaceId, 'social.mastodon', true);
+  await setSetting(t.systemDb, main.workspaceId, 'social.instagram', true);
   const empty = await runSignals(t.systemDb, main.workspaceId, '2026-11-25', { enrich: enrichFor(models.url) });
   assert.equal(empty.status, 'skipped');
   const built = await runSteps(main, ['build'], models.url);
