@@ -182,7 +182,7 @@ async function fakeJudge(answer: 'yes' | 'no') {
 
 async function summarize(ids: string[], vec?: (i: number) => number[] | null) {
   for (const [i, id] of ids.entries()) {
-    await insertEnrichment(t.systemDb, { itemId: id, kind: 'article_summary', inputHash: 'h', promptVersion: 'v3', model: 'mock', status: 'done',
+    await insertEnrichment(t.systemDb, { itemId: id, kind: 'article_summary', inputHash: 'h', promptVersion: 'v4', model: 'mock', status: 'done',
       output: { summary: 'A short invented summary of the story.', key_points: [], one_line: 'An invented gist.' }, error: null });
     const v = vec?.(i);
     if (v) await insertEnrichment(t.systemDb, { itemId: id, kind: 'embedding', inputHash: 'h', promptVersion: 'v1', model: 'test-embedding', status: 'done', output: { embedding: v }, error: null });

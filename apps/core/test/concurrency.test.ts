@@ -931,9 +931,9 @@ test('a stored transient failed row is retried by a waiter with claims active', 
       url: 'https://article.example.test/retry', published: '2026-03-12T12:00:00.000Z', content,
     }]);
     const itemId = (await sql<{ id: string }>`select id from item where source_item_id='retry-item'`.execute(t.systemDb)).rows[0]!.id;
-    const hash = inputHash('v3', content);
+    const hash = inputHash('v4', content);
     await sql`insert into enrichment(item_id, kind, input_hash, prompt_version, model, status, error)
-      values(${itemId}, 'article_summary', ${hash}, 'v3', 'test-chat', 'failed', 'model-http-503')`.execute(t.systemDb);
+      values(${itemId}, 'article_summary', ${hash}, 'v4', 'test-chat', 'failed', 'model-http-503')`.execute(t.systemDb);
     const config = { ...readConfig(), db: t.config };
     const enrich = enrichFor(`http://127.0.0.1:${port}/v1`);
     jobs = await startJobs(t.systemPool, t.systemDb, pipelineHandlers(t.systemDb, config, { enrich }), true, enrich, { concurrency: 4 });
@@ -1076,7 +1076,7 @@ for (const concurrency of [1, 4]) {
         values(${itemId}, 'article_text', ${inputHash('v1', `own-content:race-item:${content}`)}, 'v1', 'readability', 'done',
           ${JSON.stringify({ text: content })}::jsonb)`.execute(t.systemDb);
       await sql`insert into enrichment(item_id, kind, input_hash, prompt_version, model, status, output)
-        values(${itemId}, 'article_summary', ${inputHash('v3', content)}, 'v3', 'chat-model', 'done',
+        values(${itemId}, 'article_summary', ${inputHash('v4', content)}, 'v4', 'chat-model', 'done',
           ${JSON.stringify({ summary: 'Seed summary.', one_line: 'Seed gist.', key_points: [] })}::jsonb)`.execute(t.systemDb);
       await sql`insert into enrichment(item_id, kind, input_hash, prompt_version, model, status, output)
         values(${itemId}, 'embedding', ${embeddingHash}, 'v1', 'old-model', 'done', ${JSON.stringify({ embedding: [0, 1] })}::jsonb)`.execute(t.systemDb);
@@ -1167,7 +1167,7 @@ test('a stale theme or query embedding cannot overwrite the current model vector
     await sql`insert into enrichment(item_id,kind,input_hash,prompt_version,model,status,output)
       values(${itemId},'discussion_summary','h','v3','test-chat','done',${JSON.stringify({ themes: ['Guarded theme'] })}::jsonb)`.execute(t.systemDb);
     await sql`insert into enrichment(item_id,kind,input_hash,prompt_version,model,status,output)
-      values(${itemId},'article_summary','h','v3','test-chat','done',
+      values(${itemId},'article_summary','h','v4','test-chat','done',
         ${JSON.stringify({ summary: 'Guard summary.', one_line: 'Guard gist.', key_points: [] })}::jsonb)`.execute(t.systemDb);
     await sql`insert into instance_setting(key,value) values('models', ${JSON.stringify({ embedding: { baseUrl: url, model: 'new-model' } })}::jsonb)
       on conflict (key) do update set value = excluded.value, updated_at = now()`.execute(t.systemDb);

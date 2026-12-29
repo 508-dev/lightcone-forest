@@ -27,7 +27,7 @@ function dom<T>(body: string, fn: (document: Document) => T): T { const d = new 
 
 async function enrich(id: string, opts: { summary?: boolean; vec?: number[]; textFailed?: boolean } = {}) {
   if (opts.textFailed) await insertEnrichment(t.systemDb, { itemId: id, kind: 'article_text', inputHash: 'h', promptVersion: 'v1', model: 'readability', status: 'failed', output: null, error: 'blocked' });
-  if (opts.summary !== false) await insertEnrichment(t.systemDb, { itemId: id, kind: 'article_summary', inputHash: 'h', promptVersion: 'v3', model: 'mock', status: 'done',
+  if (opts.summary !== false) await insertEnrichment(t.systemDb, { itemId: id, kind: 'article_summary', inputHash: 'h', promptVersion: 'v4', model: 'mock', status: 'done',
     output: { summary: 'A short invented summary of this story for the reader.', key_points: [], one_line: `Gist of ${id.slice(0, 4)}.` }, error: null });
   if (opts.vec) await insertEnrichment(t.systemDb, { itemId: id, kind: 'embedding', inputHash: 'h', promptVersion: 'v1', model: 'test-embedding', status: 'done', output: { embedding: opts.vec }, error: null });
 }

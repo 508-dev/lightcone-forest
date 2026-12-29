@@ -552,7 +552,7 @@ test('quotas never refuse the demo workspace build', async () => {
       values (${rssSource}, 'rss', 'demo-quota-item', 'article', 'A demo quota story', 'https://demo.example.test/quota-story',
         'A short demo story about ferries.', '2026-12-15T12:00:00Z') returning id`.execute(t.systemDb)).rows[0]!.id;
     await sql`insert into enrichment(item_id, kind, input_hash, prompt_version, model, status, output) values
-      (${item}, 'article_summary', 'demo-quota-h1', 'v3', 'test-model', 'done',
+      (${item}, 'article_summary', 'demo-quota-h1', 'v4', 'test-model', 'done',
         ${JSON.stringify({ summary: 'A summary of the demo story.', key_points: [], one_line: 'A demo one-liner.' })}::jsonb),
       (${item}, 'embedding', 'demo-quota-h2', 'v1', 'test-embedding', 'done', '{"embedding":[1,0,0]}'::jsonb)`.execute(t.systemDb);
     const built = await buildEditionForWorkspace(t.systemDb, demo.workspace.id, '2026-12-15', {
