@@ -731,6 +731,33 @@ test('a started operation waits for budget instead of wasting its first call on 
   }
 });
 
+test('a summary that ran out of output tokens is not retried for a day, while other model errors are retried', { timeout: 30_000 }, async () => {
+  const { isNegativeCacheableError } = await import('../src/enrich/claim.ts');
+  assert.equal(isNegativeCacheableError('model-truncated'), true);
+  assert.equal(isNegativeCacheableError('model-timeout'), false);
+  const t = await setupTestDb();
+  try {
+    const ws = await createWorkspaceUser(t.systemDb, 'Truncated retries', 'reader');
+    const sourceId = await addSharedFeed(t.systemDb, 'truncated-feed', 'https://feed.example.test/feed.xml', ws.workspaceId);
+    await ingestSource(t.systemDb, sourceId, [{
+      sourcePlatform: 'rss', sourceId: 'cut-off', type: 'article', title: 'Cut off', url: 'https://article.example.test/cut-off',
+      published: recent(1), content: articleText('CUT-OFF'),
+    }]);
+    const itemId = (await sql<{ id: string }>`select id from item where source_item_id = 'cut-off'`.execute(t.systemDb)).rows[0]!.id;
+    await sql`insert into enrichment(item_id, kind, input_hash, prompt_version, model, status, output)
+      values (${itemId}, 'article_text', 'h', 'v1', 'readability', 'done', '{"text":"text"}'::jsonb)`.execute(t.systemDb);
+    await sql`insert into enrichment(item_id, kind, input_hash, prompt_version, model, status, error, updated_at)
+      values (${itemId}, 'article_summary', 'h', 'v4', 'model', 'failed', 'model-truncated', now() - interval '1 hour')`.execute(t.systemDb);
+    assert.equal(await sharedWaitingCount(t.systemDb), 0, 'a deterministic cut-off waits out the day, like invalid JSON');
+    await sql`update enrichment set updated_at = now() - interval '25 hours' where item_id = ${itemId} and kind = 'article_summary'`.execute(t.systemDb);
+    assert.equal(await sharedWaitingCount(t.systemDb), 1, 'then it is tried again');
+    await sql`update enrichment set error = 'model-timeout', updated_at = now() - interval '1 hour' where item_id = ${itemId} and kind = 'article_summary'`.execute(t.systemDb);
+    assert.equal(await sharedWaitingCount(t.systemDb), 1, 'a timeout is retried after fifteen minutes');
+  } finally {
+    await teardownTestDb(t);
+  }
+});
+
 test('feed polling continues under budget pressure and schedules the next batch within the idle interval', { timeout: 30_000 }, async () => {
   const t = await setupTestDb();
   let web: Awaited<ReturnType<typeof fakeWeb>> | undefined;

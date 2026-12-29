@@ -193,7 +193,7 @@ export async function withWorkClaim<T>(
 
 // Only item-specific failures are negatively cached. Configuration errors (400/401/403/404, no
 // model), timeouts and server errors stay retryable so fixing the setting or endpoint recovers.
-const NEGATIVE_CACHE_ERRORS = new Set(['model-invalid-json', 'model-no-vector', 'model-bad-vectors']);
+const NEGATIVE_CACHE_ERRORS = new Set(['model-invalid-json', 'model-no-vector', 'model-bad-vectors', 'model-truncated']);
 export function isNegativeCacheableError(error: string | null | undefined): boolean {
   return typeof error === 'string' && NEGATIVE_CACHE_ERRORS.has(error);
 }

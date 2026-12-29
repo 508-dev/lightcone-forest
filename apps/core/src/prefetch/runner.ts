@@ -134,7 +134,7 @@ function sharedItemBaseSql(needs: NeedKinds) {
       and not exists (
         select 1 from enrichment f where f.item_id = i.id and f.status = 'failed' and (
           f.updated_at > now() - interval '15 minutes'
-          or (f.error in ('model-invalid-json', 'model-no-vector', 'model-bad-vectors')
+          or (f.error in ('model-invalid-json', 'model-no-vector', 'model-bad-vectors', 'model-truncated')
             and f.updated_at > now() - interval '24 hours')
         )
       )
