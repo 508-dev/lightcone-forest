@@ -7,12 +7,20 @@ export function sleep(ms: number): Promise<void> {
 
 export class HttpError extends Error {
   readonly status: number;
-  readonly retryable: boolean;
+  /** Retried by `withRetry` unless a caller that treats this status as final clears it. */
+  retryable = true;
   constructor(url: string, status: number) {
     super(`GET ${url} → HTTP ${status}`);
     this.name = 'HttpError';
     this.status = status;
-    this.retryable = status !== 404;
+  }
+}
+
+/** A request that ran past its time limit; unlike a caller's abort, it is worth retrying. */
+export class TimeoutError extends Error {
+  constructor(url: string, timeoutMs: number) {
+    super(`GET ${url} timed out after ${timeoutMs} ms`);
+    this.name = 'TimeoutError';
   }
 }
 
@@ -38,6 +46,9 @@ async function fetchTextOnce(url: string, timeoutMs: number, signal?: AbortSigna
       if (!res.ok) throw new HttpError(current, res.status);
       return await res.text();
     }
+  } catch (error) {
+    if (controller.signal.aborted && !signal?.aborted) throw new TimeoutError(url, timeoutMs);
+    throw error;
   } finally {
     clearTimeout(timer);
   }
