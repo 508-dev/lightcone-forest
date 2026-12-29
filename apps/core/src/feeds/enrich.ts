@@ -4,7 +4,7 @@ import type { Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import { loadWindowItems } from '../edition/window.ts';
 import { loadSocialWindow } from '../social/window.ts';
-import { getSetting } from '../edition/settings.ts';
+import { loadEditionSettings } from '../edition/settings.ts';
 import { runDiscussionSummary } from '../enrich/discussion-summary.ts';
 import { runArticleText } from '../enrich/article-text.ts';
 import { runArticleSummary } from '../enrich/article-summary.ts';
@@ -17,7 +17,8 @@ export async function enrichWindow(db: Kysely<Database>, workspaceId: string, da
   articleDeps?: SsrfDeps; check?: () => Promise<void>; progress?: (done: number, total: number, failed: number) => Promise<void>;
   signal?: AbortSignal; onQuota?: (info: { held: Record<QuotaExclusionReason, number>; newlyHeld: number }) => void;
 } = {}) {
-  const timezone = String(await getSetting(db, workspaceId, 'edition.timezone'));
+  const settings = await loadEditionSettings(db, workspaceId);
+  const timezone = settings.timezone;
   const quotasOn = !(await isDemoWorkspace(db, workspaceId)) && await quotasEnabled(db);
   const currentDay = localDayBounds(timezone).day;
   const allItems = await loadWindowItems(db, workspaceId, day, timezone, { includeHeld: true });
@@ -27,7 +28,8 @@ export async function enrichWindow(db: Kysely<Database>, workspaceId: string, da
     join item i on i.id=le.item_id join subscription sub on sub.source_id=s.id
     where s.scope='shared' and s.key='hn:front' and l.key=${`hn:front:${day}`}
     and sub.workspace_id=${workspaceId} and sub.ended_at is null order by le.rank`.execute(db)).rows;
-  const social = await loadSocialWindow(db, workspaceId, day, timezone);
+  const social = (await loadSocialWindow(db, workspaceId, day, timezone))
+    .filter(post => settings.social.enabled[post.network]);
   const exclusions = quotasOn
     ? await loadQuotaExclusions(db, workspaceId, [...allHn, ...allItems].map(item => item.id), { day, currentDay, timezone })
     : new Map<string, QuotaExclusionReason>();

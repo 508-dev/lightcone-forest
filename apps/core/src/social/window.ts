@@ -35,9 +35,11 @@ export async function loadSocialWindow(db:Kysely<Database>,workspaceId:string,da
   const posts=new Map<string,SocialWindowPost>();
   for(const row of rows) {
     const data=row.raw.social,key=`${row.source_platform}:${row.source_item_id}`;
+    const handle=row.source_platform==='instagram'?row.actor.handle.toLowerCase():row.actor.handle;
+    const authorId=row.source_platform==='instagram'?`instagram:${handle}`:(row.actor.id ?? handle);
     const post=posts.get(key)??{id:row.id,itemIds:[],sourceId:row.source_id,network:row.source_platform,uri:row.source_item_id,
       url:row.url,text:row.content_text,firstSeenAt:row.first_seen,publishedAt:row.published_at,
-      author:{...row.actor,id:row.actor.id ?? row.actor.handle},
+      author:{...row.actor,handle,id:authorId},
       links:[],engagement:row.engagement,data,appearances:[],flags:{sensitive:false,private:false,quote:false,reply:false}};
     post.itemIds.push(row.id);
     post.links=[...new Set([...post.links,...data.links.map(canonicalUrl).filter((v):v is string=>!!v)])];

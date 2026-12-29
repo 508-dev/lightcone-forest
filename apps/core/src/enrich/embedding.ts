@@ -241,7 +241,8 @@ async function prepareStoryEmbedding(db: Kysely<Database>, itemId: string, confi
   // Post text, link-card title and the quoted post's text (calibrated on real data, Dec 2026). Posts
   // stored without a quoted text keep their earlier input, so they aren't re-embedded. Instagram has
   // no link-card or quoted text; its caption and image alt text carry the post's meaning.
-  const altText = item?.source_platform === 'instagram' ? (socialData?.mediaDescriptions ?? []).filter(Boolean).join('\n') : '';
+  const altText = item?.source_platform === 'instagram'
+    ? (socialData?.mediaDescriptions ?? []).filter(Boolean).join('\n').slice(0, 2000) : '';
   const input = social ? [item.content_text??'',socialData?.external?.title??'',socialData?.quote?.text??'',altText].filter(Boolean).join('\n') :
     storyEmbeddingInput(item?.title ?? '', oneLine, summary);
 

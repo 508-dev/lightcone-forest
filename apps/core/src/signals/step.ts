@@ -80,7 +80,7 @@ export async function runSignals(db: Kysely<Database>, workspaceId: string, day:
         model_usage=excluded.model_usage, message=excluded.message, updated_at=now()`.execute(db);
     return { status, message, digest };
   };
-  if (!SOCIAL_PLATFORMS.some(network => social.enabled[network])) return save('skipped', 'Skipped: every social network is off in Settings → Edition.', null);
+  if (!SOCIAL_PLATFORMS.some(network => social.enabled[network])) return save('skipped', 'Every social network is switched off in Settings → Edition.', null);
   const { posts } = await loadSignalPosts(db, workspaceId, day, settings.timezone, { enabled: social.enabled, feedWeights: social.feedWeights, feedKindWeights:social.feedKindWeights,
     embeddingModel: opts.enrich.embedding.model });
   if (!posts.length) return save('skipped', 'No social posts from people you follow for this day.', null);
