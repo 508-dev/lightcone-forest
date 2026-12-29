@@ -8,6 +8,7 @@ import { SETTING_KEYS, getSetting, settingDefault, setSetting, validateSetting }
 import { IANA_TIMEZONES, validateDay } from '../../edition/window.ts';
 import { sourceRows, type SourceRow } from './sources.ts';
 import { DEFAULT_FEED_WEIGHTS } from '../../signals/load.ts';
+import { SOCIAL_PLATFORM_LABELS } from '../../social/types.ts';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
 import { html, raw, join, page, notices, invalid, fieldError, settingsSubnav, defaultSubmit, type Html } from './html.ts';
 import { UiNotFound } from './system-actions.ts';
@@ -20,14 +21,14 @@ export const labels: Record<string,string> = {
   'edition.weight.engagement':'Base','edition.weight.story':'Preference',
   'edition.weight.theme':'Interests and themes','scoring.min_similarity':'Minimum similarity','scoring.coverage':'Coverage',
   'edition.section_weights':'Section weights','edition.section_order':'Section order',
-  'social.bluesky':'Use Bluesky','social.mastodon':'Use Mastodon','social.feed_weights':'Feed weights','social.feed_kind_weights':'Feed kind weights',
+  'social.bluesky':'Use Bluesky','social.mastodon':'Use Mastodon','social.instagram':'Use Instagram','social.feed_weights':'Feed weights','social.feed_kind_weights':'Feed kind weights',
   'social.match_threshold':'Match threshold','social.match_band':'Model check band','social.cluster_threshold':'Topic grouping threshold',
   'social.min_cluster_authors':'Minimum people per topic','social.mute_threshold':'Mute closeness','social.text_mute_threshold':'Imported mute closeness','edition.social_topics_max':'Topics to show',
   'edition.summary':'Write a summary paragraph','edition.summary_words':'Summary length (words)','scoring.social':'Social',
   'edition.widely_covered':'Widely covered from (sources)','grouping.title_overlap':'Title overlap','grouping.meaning_threshold':'Same-story threshold',
   'grouping.meaning_band':'Model check band (grouping)','grouping.max_hours':'Time limit (hours)','grouping.model_checks':'Model checks per build',
 };
-const BOOLEAN_KEYS = ['edition.show_theme_links','social.bluesky','social.mastodon','edition.summary'];
+const BOOLEAN_KEYS = ['edition.show_theme_links','social.bluesky','social.mastodon','social.instagram','edition.summary'];
 const INTEGER_KEYS = ['interests.min_support','edition.word_budget','edition.min_leads','edition.max_leads','social.min_cluster_authors','edition.social_topics_max','edition.summary_words',
   'edition.widely_covered','grouping.model_checks'];
 const KIND_LABELS: Record<string,string> = {following:'Following',home:'Home timeline',list:'Lists',custom:'Custom feeds',hashtag:'Hashtags'};
@@ -255,13 +256,13 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       </fieldset>
       <fieldset><legend>Schedule</legend>${field('edition.timezone')}</fieldset>
       <fieldset id="social.feed_weights"><legend>Social signals</legend>
-      <p>Bluesky and Mastodon posts from the people you follow add reactions to stories, a few topics, and a summary paragraph. Switching a network off keeps fetching its posts but leaves them out of the edition.</p>
-      ${field('social.bluesky')}${field('social.mastodon')}${field('edition.summary')}${field('edition.summary_words')}${field('edition.social_topics_max')}
+      <p>Bluesky, Mastodon and Instagram posts from the people you follow add reactions to stories, a few topics, and a summary paragraph. Instagram posts come from the browser extension and count without being quoted. Switching a network off leaves its posts out of the edition.</p>
+      ${field('social.bluesky')}${field('social.mastodon')}${field('social.instagram')}${field('edition.summary')}${field('edition.summary_words')}${field('edition.social_topics_max')}
       <details class="disclosure" ${Object.keys(errors).some(k=>k.startsWith('feed-weight-')||k==='social.feed_weights'||k==='social.feed_kind_weights')?html`open`:html``}><summary>Feed weights (advanced)</summary>
       ${feeds.length?html`<ul class="manage-list">${join(feeds.map((f,i)=>html`<li class="manage-row">
-        <div class="manage-row__main"><div class="manage-row__title"><label class="manage-row__name" for="feed-weight-${i}">${f.title}</label></div><div class="manage-row__value"><span>${f.network==='bluesky'?'Bluesky':'Mastodon'}</span><span>${f.kind}</span></div></div>
+        <div class="manage-row__main"><div class="manage-row__title"><label class="manage-row__name" for="feed-weight-${i}">${f.title}</label></div><div class="manage-row__value"><span>${SOCIAL_PLATFORM_LABELS[f.network as keyof typeof SOCIAL_PLATFORM_LABELS] ?? f.network}</span><span>${f.kind}</span></div></div>
         <div class="manage-row__actions"><input id="feed-weight-${i}" name="feedweight:${f.id}" type="number" min="0" max="10" step="any" aria-label="Weight for ${f.title}" placeholder="${(values['social.feed_kind_weights'] as Record<string,number>)[f.kind] ?? DEFAULT_FEED_WEIGHTS[f.kind as keyof typeof DEFAULT_FEED_WEIGHTS] ?? 0}" value="${flash.values?.[`feedweight:${f.id}`] ?? feedWeights[f.id] ?? ''}" ${invalid(`feed-weight-${i}`,errors,'feed-weights-hint')}>${fieldError(`feed-weight-${i}`,errors)}${resetButton(`feed:${f.id}`,`weight for ${f.title}`,feedWeights[f.id]!==undefined)}</div>
-      </li>`))}</ul><p class="hint" id="feed-weights-hint">Leave a weight empty to use the default for its kind of feed. 0 leaves the feed out.</p>`:html`<div class="notice"><p>No Bluesky or Mastodon feeds yet.</p><p class="actions"><a class="btn btn--text btn--sm" href="/sources/social">Connect an account on Social</a></p></div>`}
+      </li>`))}</ul><p class="hint" id="feed-weights-hint">Leave a weight empty to use the default for its kind of feed. 0 leaves the feed out.</p>`:html`<div class="notice"><p>No social feeds yet.</p><p class="actions"><a class="btn btn--text btn--sm" href="/sources/social">Connect an account on Social</a></p></div>`}
       ${fieldError('social.feed_weights',errors)}
       <fieldset id="social.feed_kind_weights"><legend>Default weight by kind of feed</legend><ul class="manage-list">${join(Object.entries(values['social.feed_kind_weights'] as Record<string,number>).map(([kind,weight])=>html`<li class="manage-row"><div class="manage-row__main"><div class="manage-row__title"><label class="manage-row__name" for="kindweight-${kind}">${KIND_LABELS[kind] ?? kind}</label></div></div><div class="manage-row__actions"><input id="kindweight-${kind}" name="kindweight:${kind}" type="number" min="0" max="10" step="any" required aria-label="${KIND_LABELS[kind] ?? kind} weight" value="${weight}" ${invalid('social.feed_kind_weights',errors,'kind-weights-hint')}></div></li>`))}</ul>${fieldError('social.feed_kind_weights',errors)}
       <p class="hint" id="kind-weights-hint">A feed without its own weight uses the weight for its kind. These are included in a filter file; per-feed weights are not.</p></fieldset></details>

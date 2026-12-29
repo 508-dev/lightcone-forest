@@ -31,7 +31,7 @@ import { verifyBanner } from './verify-banner.ts';
 const labels: Record<StepName, string> = {
   hn: 'Fetch Hacker News',
   feeds: 'Poll feeds',
-  social: 'Fetch Bluesky and Mastodon',
+  social: 'Fetch social feeds',
   newsletters: 'Fetch newsletters',
   enrich: 'Enrich the day',
   signals: 'Social signals',
