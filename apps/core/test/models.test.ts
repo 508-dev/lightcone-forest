@@ -308,6 +308,47 @@ test('a cut-off reasoning reply gets its own error and retries once with double 
   }
 });
 
+test('only an empty cut-off reply is a truncation, and a retry keeps the quirks and counts usage once', async () => {
+  const cutOff = (content: string, completion: number) => ({ json: { choices: [{ finish_reason: 'length', message: { content } }], usage: { prompt_tokens: 3, completion_tokens: completion } } });
+  const server = await fakeServer((_path, body) => {
+    const maxTokens = Number(body.max_tokens ?? body.max_completion_tokens ?? 0);
+    switch (body.model) {
+      case 'open-think': return maxTokens < 4096 ? cutOff('<think>Still thinking about the question and', maxTokens)
+        : { json: { choices: [{ finish_reason: 'stop', message: { content: '<think>done</think>{"answer":"no"}' } }], usage: { prompt_tokens: 3, completion_tokens: 30 } } };
+      case 'partial': return cutOff('{"answer": "ye', maxTokens);
+      case 'empty-stop': return { json: { choices: [{ finish_reason: 'stop', message: { content: '' } }], usage: { prompt_tokens: 3, completion_tokens: 1 } } };
+      case 'picky-reasoner':
+        if ('temperature' in body) return { status: 400, json: { error: { message: "Unsupported value: 'temperature' does not support 0 with this model." } } };
+        return maxTokens < 4096 ? cutOff('', maxTokens)
+          : { json: { choices: [{ finish_reason: 'stop', message: { content: '{"answer":"yes"}', reasoning_content: 'thought' } }], usage: { prompt_tokens: 3, completion_tokens: 700 } } };
+      default: return chatReply('OK');
+    }
+  });
+  try {
+    forgetQuirks();
+    const schema = z.object({ answer: z.enum(['yes', 'no']) });
+    const ask = (model: string, opts: { record?: boolean; maxTokens?: number } = {}) =>
+      completeJson(t.systemDb, 'truncation-edge', { baseUrl: server.url, model }, [{ role: 'user', content: 'q' }], schema, { record: false, maxTokens: 2048, ...opts });
+    const sent = (model: string) => server.seen.filter((s) => s.body.model === model).map((s) => s.body.max_tokens ?? s.body.max_completion_tokens);
+
+    assert.deepEqual(await ask('open-think'), { answer: 'no' }, 'a reply cut off inside <think> is truncated, then retried');
+    assert.deepEqual(sent('open-think'), [2048, 4096]);
+
+    await assert.rejects(ask('partial'), (error: unknown) => !(error instanceof ModelTruncatedError) && /valid JSON/.test((error as Error).message),
+      'a partial answer is a JSON problem, not a truncation');
+    assert.deepEqual(sent('partial'), [2048, 2048], 'the JSON retry, not a doubled ceiling');
+
+    await assert.rejects(ask('empty-stop'), (error: unknown) => !(error instanceof ModelTruncatedError));
+    assert.ok(sent('empty-stop').every((n) => n === 2048), 'an empty answer that was not cut off is not retried with more tokens');
+
+    assert.deepEqual(await ask('picky-reasoner', { record: true }), { answer: 'yes' });
+    assert.deepEqual(server.seen.filter((s) => s.body.model === 'picky-reasoner').map((s) => ['temperature' in s.body, s.body.max_tokens]),
+      [[true, 2048], [false, 2048], [false, 4096]], 'the temperature retry keeps the ceiling; the doubled retry keeps the quirk');
+    const rows = (await sql<{ output_tokens: number }>`select output_tokens from llm_usage where feature = 'truncation-edge'`.execute(t.systemDb)).rows;
+    assert.deepEqual(rows.map((r) => r.output_tokens), [700], 'one usage row, for the call that answered');
+  } finally { await server.close(); forgetQuirks(); }
+});
+
 test('embedding usage records reported tokens and estimates a batch whose usage is omitted', async () => {
   let calls = 0;
   const server = await fakeServer((_path, body) => {
