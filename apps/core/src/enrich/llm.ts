@@ -99,8 +99,10 @@ async function chatAttempt(cfg: LlmFeatureConfig, messages: ChatMessage[], opts:
     usage?: { prompt_tokens?: number; completion_tokens?: number };
   };
   const choice = data.choices?.[0];
-  const content = messageText(choice?.message);
-  if (choice?.finish_reason === 'length' && content === '') throw new ModelTruncatedError();
+  const cutOff = choice?.finish_reason === 'length';
+  // A reply cut off inside a <think> block that never closes has no answer either.
+  const content = cutOff ? messageText(choice?.message).replace(/<think>[\s\S]*$/i, '').trim() : messageText(choice?.message);
+  if (cutOff && content === '') throw new ModelTruncatedError();
   const prompt = data.usage?.prompt_tokens;
   const completion = data.usage?.completion_tokens;
   const estimated = typeof prompt !== 'number' || typeof completion !== 'number';
