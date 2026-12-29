@@ -531,7 +531,7 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       await requireAdmin(session);
       return resetEndpoint(systemDb,endpoint,session.userId,imapDeps.enrich);
     },
-    /** One tiny request to an endpoint, with the form's values (unsaved) over the current ones. */
+    /** One small request to an endpoint, with the form's values (unsaved) over the current ones. */
     async checkModel(session:Session,endpoint:Endpoint,input:{baseUrl:string;model:string;apiKey?:string}) {
       await requireAdmin(session);
       const config=await models();

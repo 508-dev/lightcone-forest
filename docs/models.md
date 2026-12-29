@@ -18,7 +18,7 @@ short request with a 20-second timeout and uses a reserved slot beside the pipel
 On the page, each endpoint has a base URL, a model name and an optional API key.
 
 - **Presets** fill in the base URL only.
-- **Test** makes one tiny request and says in plain words whether it works, can't connect, is
+- **Test** makes one small request and says in plain words whether it works, can't connect, is
   unauthorized, or doesn't know the model. For the embedding model, it also gives the size of the
   vectors it returns.
 - **Any host:** the Test button and every model call go to whatever base URL the admin enters,
@@ -66,6 +66,17 @@ on the host, use `http://host.docker.internal:<port>/v1` and add
 `extra_hosts: ["host.docker.internal:host-gateway"]` to the core service, or run the model server
 as another service in the same compose project and use its service name. Local models are slow on
 a busy day: enriching can take up to an hour on a small machine, and Today shows the progress.
+
+## Choosing a chat model
+
+Reasoning models think before they answer. They summarise more faithfully in our tests: fewer
+summaries state claims as fact, merge separate events or add details the article doesn't contain.
+
+They also use more output tokens: about four times as many as a non-reasoning model for a summary.
+The app's output ceilings allow for them. A reply that reaches its output ceiling with no answer
+is retried once with double the ceiling, up to 16,384 tokens, and then reported as its own error.
+Non-reasoning models still stop as soon as their answer is complete, so the higher ceilings cost
+nothing for them.
 
 ## The embedding query prefix
 
@@ -132,6 +143,8 @@ once and remembering the answer per endpoint and model until the core restarts:
 - a model that wants `max_completion_tokens` instead of `max_tokens` gets it;
 - JSON wrapped in code fences or surrounded by prose is still read;
 - `reasoning_content` and `<think>` blocks are never taken as the answer;
+- a reply cut off at the output ceiling with no answer is retried once with double the ceiling, up
+  to 16,384 tokens, then reported as `model-truncated`;
 - embeddings that come back out of order are put back in input order;
 - an endpoint that rejects batches, or returns fewer vectors than inputs, is sent one input at a
   time.
@@ -154,7 +167,7 @@ re-embed job uses batches too. Batches do not mix workspaces; Stop is checked be
 | Likes, mutes, interests | — | 1 input per new text (cached by model and template) |
 | Interest proposals | 1 call per proposed interest | — |
 | Re-embed recent items | — | 1 input per story and post of the last 7 days, plus your texts |
-| Test buttons | 1 tiny request (5 tokens) | 1 input |
+| Test buttons | 1 small request (up to 512 output tokens) | 1 input |
 
 A day with 150 stories, 40 of them with discussions, and no social accounts is about 200
 language-model calls and 150 embedding inputs the first time it is built. A rebuild of the same
