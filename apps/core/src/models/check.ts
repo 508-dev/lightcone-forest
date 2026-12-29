@@ -1,5 +1,5 @@
 import type { LlmFeatureConfig } from '../enrich/config.ts';
-import { chatOnce, ModelHttpError, ModelNotSetError } from '../enrich/llm.ts';
+import { chatOnce, ModelHttpError, ModelNotSetError, ModelTruncatedError } from '../enrich/llm.ts';
 import { embedOnce } from '../enrich/embedding.ts';
 
 /**
@@ -13,6 +13,7 @@ const TIMEOUT_MS = 20_000;
 
 function describeFailure(error: unknown, cfg: LlmFeatureConfig): CheckResult {
   if (error instanceof ModelNotSetError) return { ok: false, kind: 'unset', message: 'Enter a base URL and a model first.' };
+  if (error instanceof ModelTruncatedError) return { ok: false, kind: 'answer', message: error.message };
   if (error instanceof ModelHttpError) {
     const body = error.body.toLowerCase();
     if (error.status === 401 || error.status === 403) {
@@ -39,7 +40,10 @@ function displayHost(baseUrl: string): string {
 
 export async function checkChat(cfg: LlmFeatureConfig): Promise<CheckResult> {
   try {
-    await chatOnce(cfg, [{ role: 'user', content: 'Reply with the word OK.' }], { maxTokens: 5, timeoutMs: TIMEOUT_MS, interactive: true });
+    const result = await chatOnce(cfg, [{ role: 'user', content: 'Reply with the word OK.' }], { maxTokens: 512, timeoutMs: TIMEOUT_MS, interactive: true });
+    if (!result.content.trim()) {
+      return { ok: false, kind: 'answer', message: 'The model answered without any text. Check that this is a chat model.' };
+    }
     return { ok: true, kind: 'works', message: `Works: ${cfg.model} answered.` };
   } catch (error) {
     return describeFailure(error, cfg);

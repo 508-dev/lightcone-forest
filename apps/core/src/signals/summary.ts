@@ -123,7 +123,7 @@ export async function editorialSummary(model: SignalModel | undefined, input: Su
   const messages = summaryMessages(input, maxWords, style);
   const trace: ModelTrace = { input: messages[1]!.content, output: null, rejected: {} };
   let text: string;
-  try { text = (await model.json('summary', messages, summarySchema, 800)).summary; }
+  try { text = (await model.json('summary', messages, summarySchema, 4096)).summary; }
   catch (error) { reject(trace, modelErrorCode(error)); return fallback(trace); }
   const checked = checkAll(fixWording(text), input, privateTexts);
   for (const s of checked) if (!s.ok) { reject(trace, 'sentence-rejected'); for (const r of s.reasons) reject(trace, r); }

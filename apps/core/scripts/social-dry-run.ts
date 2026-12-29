@@ -55,7 +55,7 @@ function meteredModel(): SignalModel {
   const usage = { calls: 0, inputTokens: 0, outputTokens: 0, byFeature: {} as Record<string, number> };
   return {
     usage,
-    async json<T>(feature: string, messages: ChatMessage[], schema: ZodType<T>, maxTokens = 600): Promise<T> {
+    async json<T>(feature: string, messages: ChatMessage[], schema: ZodType<T>, maxTokens = 2048): Promise<T> {
       let last = '';
       for (let attempt = 0; attempt < 2; attempt++) {
         if (stopped || used >= maxLlm || ledger.llm + 1 > BUDGET.llm) throw new ModelBudgetExceeded();

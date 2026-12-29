@@ -75,7 +75,7 @@ export async function computeDigest(input: DigestInput, deps: DigestDeps = {}): 
       judge: model ? async (postId, storyKey) => {
         if (quotaBlocked || postChecks++ >= LIMITS.postChecks) throw new ModelBudgetExceeded();
         const story = storyBy.get(storyKey)!;
-        const answer = await model.json('match', judgeMessages(byId.get(postId)!.text, story), judgeSchema, 20);
+        const answer = await model.json('match', judgeMessages(byId.get(postId)!.text, story), judgeSchema, 1024);
         return answer.answer === 'yes';
       } : undefined,
       onJudgeError: error => { if (!(error instanceof ModelBudgetExceeded)) recordError(error); } });
@@ -119,7 +119,7 @@ export async function computeDigest(input: DigestInput, deps: DigestDeps = {}): 
         clusterChecks++;
         await deps.check?.();
         const sample = [...group].sort((a, b) => b.engagement - a.engagement || (a.id < b.id ? -1 : 1)).slice(0, 5).map(p => p.text);
-        const result = await ask(() => model.json('cluster_match', clusterJudgeMessages(sample, storyBy.get(bestStory!.key)!), judgeSchema, 20));
+        const result = await ask(() => model.json('cluster_match', clusterJudgeMessages(sample, storyBy.get(bestStory!.key)!), judgeSchema, 1024));
         if (result) { answer = result.answer === 'yes'; cached = false; cache[key] = answer; }
       }
       cluster.centroidStory = { ...bestStory, ...(answer !== undefined ? { answer, cached } : {}) };

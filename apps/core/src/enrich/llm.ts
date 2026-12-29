@@ -16,6 +16,16 @@ export interface LlmResult {
 }
 
 const TIMEOUT_MS = 180_000;
+const DEFAULT_MAX_TOKENS = 8_192;
+const MAX_RETRY_TOKENS = 16_384;
+
+/** The model used its whole output ceiling without producing an answer. */
+export class ModelTruncatedError extends Error {
+  constructor() {
+    super('The model ran out of output tokens before answering.');
+    this.name = 'ModelTruncatedError';
+  }
+}
 
 /** An HTTP error from a model endpoint. `body` is for code to inspect, never for display. */
 export class ModelHttpError extends Error {
@@ -85,10 +95,12 @@ async function chatAttempt(cfg: LlmFeatureConfig, messages: ChatMessage[], opts:
     throw new ModelHttpError('LLM', res.status, text);
   }
   const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: unknown; reasoning_content?: unknown } }>;
+    choices?: Array<{ finish_reason?: string | null; message?: { content?: unknown; reasoning_content?: unknown } }>;
     usage?: { prompt_tokens?: number; completion_tokens?: number };
   };
-  const content = messageText(data.choices?.[0]?.message);
+  const choice = data.choices?.[0];
+  const content = messageText(choice?.message);
+  if (choice?.finish_reason === 'length' && content === '') throw new ModelTruncatedError();
   const prompt = data.usage?.prompt_tokens;
   const completion = data.usage?.completion_tokens;
   const estimated = typeof prompt !== 'number' || typeof completion !== 'number';
@@ -102,18 +114,34 @@ async function chatAttempt(cfg: LlmFeatureConfig, messages: ChatMessage[], opts:
 
 /**
  * One chat completion. A 400 that names `temperature` or `max_tokens` is retried once without that
- * parameter (or with `max_completion_tokens`), and the endpoint and model remember it. Non-background
- * callers keep their slot across that parameter retry; background callers re-acquire per request.
+ * parameter (or with `max_completion_tokens`), and the endpoint and model remember it. A reply cut
+ * off at the output ceiling with no answer is retried once with double the ceiling, up to 16,384.
+ * Non-background callers keep their slot across retries; background callers re-acquire per request.
  */
 export async function chatOnce(cfg: LlmFeatureConfig, messages: ChatMessage[], opts: ChatRequestOptions): Promise<LlmResult> {
   if (!cfg.baseUrl || !cfg.model) throw new ModelNotSetError('language');
   const key = quirkKey(cfg);
+  let maxTokens = opts.maxTokens;
+  let doubled = false;
+  const bumpCeiling = (): boolean => {
+    if (doubled) return false;
+    const next = Math.min(MAX_RETRY_TOKENS, maxTokens * 2);
+    if (next <= maxTokens) return false;
+    doubled = true;
+    maxTokens = next;
+    return true;
+  };
   if (!cfg.background) {
     const release = await acquireModelSlot('chat', opts.signal, { interactive: opts.interactive });
     try {
       for (;;) {
-        const result = await chatAttempt(cfg, messages, opts, key);
-        if (result) return result;
+        try {
+          const result = await chatAttempt(cfg, messages, { ...opts, maxTokens }, key);
+          if (result) return result;
+        } catch (error) {
+          if (error instanceof ModelTruncatedError && bumpCeiling()) continue;
+          throw error;
+        }
       }
     } finally {
       release();
@@ -123,8 +151,11 @@ export async function chatOnce(cfg: LlmFeatureConfig, messages: ChatMessage[], o
     const release = await acquireModelSlot('chat', opts.signal,
       { interactive: opts.interactive, background: true, operation: opts.backgroundOperation });
     try {
-      const result = await chatAttempt(cfg, messages, opts, key);
+      const result = await chatAttempt(cfg, messages, { ...opts, maxTokens }, key);
       if (result) return result;
+    } catch (error) {
+      if (error instanceof ModelTruncatedError && bumpCeiling()) continue;
+      throw error;
     } finally {
       release();
     }
@@ -135,6 +166,7 @@ export async function chatOnce(cfg: LlmFeatureConfig, messages: ChatMessage[], o
 export function retryable(error: unknown): boolean {
   if (error instanceof BackgroundDeferredError) return false;
   if (error instanceof ModelNotSetError) return false;
+  if (error instanceof ModelTruncatedError) return false;
   if (error instanceof ModelHttpError) return error.status >= 500 || error.status === 429 || error.status === 408;
   return true;
 }
@@ -165,6 +197,6 @@ export async function chatLlm(
   opts: { maxTokens?: number; signal?: AbortSignal; backgroundOperation?: BackgroundOperation } = {},
 ): Promise<LlmResult> {
   return withWakingRetry(() => chatOnce(cfg, messages, {
-    maxTokens: opts.maxTokens ?? 2048, signal: opts.signal, backgroundOperation: opts.backgroundOperation,
+    maxTokens: opts.maxTokens ?? DEFAULT_MAX_TOKENS, signal: opts.signal, backgroundOperation: opts.backgroundOperation,
   }), 3, opts.signal);
 }

@@ -7,7 +7,7 @@ import { sql } from 'kysely';
 import { setupTestDb, teardownTestDb, createWorkspaceUser, type TestDb } from './helpers.ts';
 import { groupStories, type GroupCandidate, type GroupingSettings } from '../src/edition/group.ts';
 import { titleKey, titleOverlap } from '../src/edition/titles.ts';
-import { sameStoryMessages } from '../src/edition/group-store.ts';
+import { modelJudge, sameStoryMessages } from '../src/edition/group-store.ts';
 import { buildEditionForWorkspace, groupSocial } from '../src/edition/build.ts';
 import { setSetting } from '../src/edition/settings.ts';
 import { renderBrief, renderLead } from '../src/edition/render.ts';
@@ -297,6 +297,35 @@ test('band answers: shared-item pairs are cached once for all workspaces, person
     assert.equal(model.requests.length, requestsBefore + 1);
     assert.deepEqual((dry!.trace as { grouping: { questions: Array<{ answer: boolean | null; cached: boolean }> } }).grouping.questions.map(q => [q.answer, q.cached]), [[true, true]]);
   } finally { await model.close(); }
+});
+
+test('the same-story check works when a reasoning model spends 300 tokens before yes', async () => {
+  const requests: Array<Record<string, unknown>> = [];
+  const server: Server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw) as Record<string, unknown>;
+    requests.push(body);
+    const maxTokens = Number(body.max_tokens ?? 0);
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ choices: [{
+      finish_reason: maxTokens >= 350 ? 'stop' : 'length',
+      message: maxTokens >= 350
+        ? { content: '{"answer":"yes"}', reasoning_content: 'Weighing the two stories. '.repeat(110) }
+        : { content: '', reasoning_content: 'Weighing the two stories. '.repeat(110) },
+    }], usage: { prompt_tokens: 10, completion_tokens: 305 } }));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const ws = await createWorkspaceUser(t.systemDb, 'Reasoning judge', 'reasoning-judge');
+    const candidate = (id: string) => ({ ...item(id, `${id}-source`, `Story ${id} headline`), gist: 'A gist.', summary: 'A summary.', shared: false });
+    const answer = await modelJudge(t.systemDb, ws.workspaceId,
+      { baseUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`, model: 'reasoning-judge' }, false)(candidate('a'), candidate('b'));
+    assert.equal(answer, true);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0]!.max_tokens, 1024);
+  } finally {
+    await new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); });
+  }
 });
 
 test('the yes/no question fences item text as untrusted data, and a title cannot close the fence', () => {
