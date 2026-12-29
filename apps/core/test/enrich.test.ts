@@ -321,6 +321,61 @@ test('robots.txt refusal falls back to a feed teaser', { timeout: 10000 }, async
   assert.match(row.output.fetchReason, /robots\.txt/);
 });
 
+test('isTeaser does not call a whole article a teaser for an ellipsis in a quote or a phrase in the middle', () => {
+  const body = 'A full paragraph of invented article text. '.repeat(30);
+  for (const ending of [
+    'He said, “wait…”', 'She told them "I am not sure..."', 'The quote ran on (…) and then stopped.',
+    'Some people thread more carefully than others.', 'Nobody can say who might spread more rumours.',
+  ]) assert.equal(isTeaser(`${body}${ending}`), false, ending);
+  assert.equal(isTeaser(`Read the full story at the link below, they said.\n${body}It ends here.`), false, 'a mention in the middle is not an ending');
+  assert.equal(isTeaser(`Readers can read more about it in the report.\n${body}It ends here.`), false);
+  assert.equal(isTeaser(`${body}Read the full story at The Verge.\nRead the full story at The Verge.`), true, 'the last line still counts');
+});
+
+test('a WordPress footer with punctuation in the title is stripped, and a mention in the middle is kept', () => {
+  const body = 'Invented feed article text. '.repeat(30).trim();
+  for (const title of ['Python 3.12 released', 'Why is AI hard? A reply', 'Fast! Faster! Fastest!']) {
+    assert.equal(stripWordPressFooter(`${body}\n\nThe post ${title} appeared first on Example Site.`), body, title);
+  }
+  assert.equal(stripWordPressFooter(`${body} […] The post Short story appeared first on Example.`), `${body} […]`, 'a footer on the same line');
+  assert.equal(isTeaser(stripWordPressFooter(`${body} […] The post Short story appeared first on Example.`)), true, 'the excerpt marker underneath still counts');
+  const mention = `The post on Reddit, which appeared first on Tuesday, drew replies.\n\n${body}\n\nMore of the real article follows here.`;
+  assert.equal(stripWordPressFooter(mention), mention, 'real article text after a "The post" mention is never cut');
+});
+
+test('a teaser that was stored as the whole article is fetched on the next run', { timeout: 10000 }, async () => {
+  const { inputHash } = await import('../src/enrich/hash.ts');
+  const ws = await createWorkspaceUser(t.systemDb, 'Old teaser', 'old-teaser-reader');
+  const feed = await addFeed(t.systemDb, ws.workspaceId, 'https://old-teaser.example.test/rss', { personal: true });
+  const teaser = `${'Teaser paragraph words about the story. '.repeat(35)}Read full article Comments`;
+  await ingestSource(t.systemDb, feed, [
+    { sourcePlatform: 'rss', sourceId: 'old-teaser-item', type: 'article', title: 'Old teaser story',
+      url: 'https://old-teaser.example.test/articles/story', content: teaser, published: '2026-12-10T07:00:00.000Z' },
+  ]);
+  const id = await itemIdBySourceItemId(t.systemDb, 'old-teaser-item');
+  // What the previous release stored: the feed content as own content, under the own-content hash.
+  await insertEnrichment(t.systemDb, { itemId: id, kind: 'article_text', inputHash: inputHash('v1', `own-content:old-teaser-item:${teaser}`),
+    promptVersion: 'v1', model: 'readability', status: 'done', output: { text: teaser, title: 'Old teaser story', byline: null, excerpt: teaser.slice(0, 500) }, error: null });
+  const cfg = makeConfig(1); cfg.waybackFallback = false;
+  const calls: string[] = [];
+  const deps = {
+    resolveFn: async () => [{ address: '8.8.8.8', family: 4 }],
+    fetchFn: async (url: string) => {
+      calls.push(url);
+      if (url.endsWith('/robots.txt')) return new Response('');
+      return new Response(`<html><body><article><h1>Old teaser story</h1><p>${'Fetched whole article text. '.repeat(30)}</p></article></body></html>`,
+        { headers: { 'content-type': 'text/html' } });
+    },
+  };
+  assert.equal(await runArticleText(t.systemDb, id, cfg, deps), 'done');
+  assert.ok(calls.includes('https://old-teaser.example.test/articles/story'), 'the old teaser item is fetched');
+  const { getDoneEnrichment } = await import('../src/enrich/db.ts');
+  assert.match((await getDoneEnrichment(t.systemDb, id, 'article_text'))!.output!.text as string, /Fetched whole article text/, 'the summary now reads the fetched article');
+  const before = calls.length;
+  assert.equal(await runArticleText(t.systemDb, id, cfg, deps), 'skipped');
+  assert.equal(calls.length, before, 'and it is not fetched again');
+});
+
 test('a shared robots refusal uses the archive; redirect robots rules use production wiring', { timeout: 5000 }, async () => {
   const calls: string[] = [];
   const html = `<html><body><article><h1>Recovered</h1><p>${'Invented article text for the reader. '.repeat(30)}</p></article></body></html>`;

@@ -31,22 +31,22 @@ const TRANSIENT_STATUSES: ReadonlySet<number> = new Set([408, 425, 429]);
 
 export type EnrichStatus = 'done' | 'skipped' | 'unsupported' | 'failed';
 
+/** The endings of a feed teaser. Word endings need a word boundary; "Read the full story at" must be on the last line. */
+const TEASER_ENDING = /(?:\bread full article|\bread the full story at\s+[^\n]{1,80}|\bcontinue reading(?:…|\.{3})|\bread more(?:…|\.{3})?|\[(?:…|\.{3})\]|…|\.{3})$/i;
+
 /** Feed content that ends like a teaser rather than a whole article. */
 export function isTeaser(text: string): boolean {
-  const trimmed = text.trim().replace(/\s*comments$/i, '').trim();
-  return /(?:read full article|read the full story at\s+\S[\s\S]*|continue reading(?:\u2026|\.{3})|read more(?:\u2026|\.{3})?|\[(?:\u2026|\.{3})\]|(?:\u2026|\.{3}))$/i.test(trimmed);
+  return TEASER_ENDING.test(text.trim().replace(/\s*comments$/i, '').trim());
 }
+
+/** A WordPress "The post … appeared first on …." footer: one last line, short, ending the text. */
+const WORDPRESS_FOOTER = /(?:^|\s)the post\s[^\n]{1,300}?\sappeared first on\s[^\n]{1,200}$/i;
 
 /** Remove a trailing WordPress "The post … appeared first on …." footer, if present. */
 export function stripWordPressFooter(text: string): string {
-  const marker = /\bthe post\b/gi;
-  for (const match of text.matchAll(marker)) {
-    const tail = text.slice(match.index);
-    if (/^the post\b[^.!?\n]*\bappeared first on\b[\s\S]*\.\s*$/i.test(tail)) {
-      return text.slice(0, match.index).replace(/\s+$/, '');
-    }
-  }
-  return text;
+  const trimmed = text.replace(/\s+$/, '');
+  const match = WORDPRESS_FOOTER.exec(trimmed);
+  return match ? trimmed.slice(0, match.index).replace(/\s+$/, '') : text;
 }
 
 function isHnItemUrl(url: string): boolean {
