@@ -25,7 +25,7 @@ async function exportZip(db: TestDb, workspaceId: string, userId: string): Promi
 
 async function summary(db: TestDb, itemId: string, text: string): Promise<void> {
   await sql`insert into enrichment(item_id, kind, input_hash, prompt_version, model, status, output)
-    values (${itemId}, 'article_summary', 'h', 'v3', 'fixture', 'done',
+    values (${itemId}, 'article_summary', 'h', 'v4', 'fixture', 'done',
       ${JSON.stringify({ summary: text, one_line: text, key_points: ['A point'] })}::jsonb)`.execute(db.systemDb);
 }
 

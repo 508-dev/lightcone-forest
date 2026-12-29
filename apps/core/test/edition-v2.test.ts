@@ -22,7 +22,7 @@ test('feed/newsletter edition without HN dedupes, picks highest section, respect
    published:'2026-12-10T04:00:00.000Z'})));
  }
  const ids=(await sql<{id:string}>`select id from item`.execute(t.systemDb)).rows;
- for(const {id} of ids) await insertEnrichment(t.systemDb,{itemId:id,kind:'article_summary',inputHash:'h',promptVersion:'v3',model:'mock',status:'done',
+ for(const {id} of ids) await insertEnrichment(t.systemDb,{itemId:id,kind:'article_summary',inputHash:'h',promptVersion:'v4',model:'mock',status:'done',
   output:{summary:'A useful summary with enough substance for readers. '.repeat(8),key_points:['One point','Another point'],one_line:'A useful gist.'},error:null});
  await setSetting(t.systemDb,a.workspaceId,'edition.section_weights',{Culture:2});
  await setSetting(t.systemDb,a.workspaceId,'edition.word_budget',400);
@@ -55,7 +55,7 @@ test('combined HN/feed/mail front page, section order, and signed feedback on ev
   else await ingestSource(t.systemDb,id!,items);
  }
  const ids=(await sql<{id:string}>`select id from item where source_id=any(${[hn.id,rss,mail]}::uuid[])`.execute(t.systemDb)).rows;
- for(const {id} of ids) await insertEnrichment(t.systemDb,{itemId:id,kind:'article_summary',inputHash:'combined',promptVersion:'v3',model:'mock',status:'done',output:{summary:'A concise summary.',one_line:'The gist.',key_points:['One point.']},error:null});
+ for(const {id} of ids) await insertEnrichment(t.systemDb,{itemId:id,kind:'article_summary',inputHash:'combined',promptVersion:'v4',model:'mock',status:'done',output:{summary:'A concise summary.',one_line:'The gist.',key_points:['One point.']},error:null});
  await setSetting(t.systemDb,a.workspaceId,'edition.max_leads',3);
  await setSetting(t.systemDb,a.workspaceId,'edition.section_order',['Newsletters','Science','Hacker News']);
  const opts={waitMs:0,linkSecret:'combined-secret',publicBaseUrl:'https://example.test',enrichConfig:readEnrichConfig()};
@@ -85,7 +85,7 @@ test('sections with folded tails still stay within the word budget',async()=>{
    url:`https://budget-${n}.example.test/${i}`,published:'2026-12-10T04:00:00.000Z'})));
  }
  for(const {id} of (await sql<{id:string}>`select id from item`.execute(t.systemDb)).rows.filter(()=>true))
-  await insertEnrichment(t.systemDb,{itemId:id,kind:'article_summary',inputHash:'h',promptVersion:'v3',model:'mock',status:'done',
+  await insertEnrichment(t.systemDb,{itemId:id,kind:'article_summary',inputHash:'h',promptVersion:'v4',model:'mock',status:'done',
    output:{summary:'A useful summary with enough substance for readers. '.repeat(4),key_points:['One point'],one_line:'A useful gist of the story.'},error:null});
  await setSetting(t.systemDb,a.workspaceId,'edition.word_budget',900);
  const built=await buildEditionForWorkspace(t.systemDb,a.workspaceId,'2026-12-10',{waitMs:0,linkSecret:'test',publicBaseUrl:'https://example.test',enrichConfig:readEnrichConfig()});

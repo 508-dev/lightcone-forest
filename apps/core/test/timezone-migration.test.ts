@@ -104,7 +104,7 @@ async function buildForZone(t: Awaited<ReturnType<typeof setupTestDb>>, label: s
   }, {});
   const itemId = (await sql<{ id: string }>`select id from item where source_id = ${sourceId} and source_item_id = 'zone-story-1'`.execute(t.systemDb)).rows[0]!.id;
   await sql`insert into enrichment(item_id, kind, input_hash, prompt_version, model, status, output) values
-    (${itemId}, 'article_summary', 'tz-h1', 'v3', 'test-chat', 'done',
+    (${itemId}, 'article_summary', 'tz-h1', 'v4', 'test-chat', 'done',
       ${JSON.stringify({ summary: 'A summary from a quiet feed.', key_points: ['One point.'], one_line: 'A quiet feed story.' })}::jsonb),
     (${itemId}, 'embedding', 'tz-h2', 'v1', 'test-embedding', 'done', '{"embedding":[1,0,0]}'::jsonb)`.execute(t.systemDb);
   await sql`insert into workspace_setting(workspace_id, key, value)

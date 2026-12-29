@@ -1049,7 +1049,7 @@ async function populateDemoData(
           insert into enrichment (id, item_id, kind, input_hash, prompt_version, model, status, output, error, created_at, updated_at)
           values (
             ${demoUuid('enr', `${day}:${story.slug}:summary`)}, ${itemId}, 'article_summary',
-            ${inputHash('v3', `${story.title}\n${story.summary}`)}, 'v3', ${summaryModel}, 'done',
+            ${inputHash('v4', `${story.title}\n${story.summary}`)}, 'v4', ${summaryModel}, 'done',
             ${JSON.stringify(validatedSummary)}::jsonb, null,
             ${pubTs}::timestamptz, ${pubTs}::timestamptz
           )

@@ -114,7 +114,7 @@ test('runStoryEmbedding computes and stores a vector with llm_usage', async () =
       itemId: storyId,
       kind: 'article_summary',
       inputHash: 'h',
-      promptVersion: 'v3',
+      promptVersion: 'v4',
       model: 'm',
       status: 'done',
       output: { summary: 'the summary', key_points: [], one_line: 'the gist' },
