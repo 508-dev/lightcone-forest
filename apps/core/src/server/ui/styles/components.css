@@ -288,15 +288,20 @@ details[open] > summary::before { transform: translateY(-0.2em) rotate(45deg); }
 .vote[aria-busy="true"] { color: var(--muted); cursor: progress; }
 @media (max-width: 40em), (pointer: coarse) { .vote, .tune > summary { min-block-size: var(--target); } }
 
-/* Theme tuning: behind a disclosure, so a story shows two controls, never eight. */
+/* Theme tuning: behind a disclosure, so a story shows two controls, never eight. Each row is two
+ * columns: the theme wraps on the left and More/Less stay on one line on the right. On phones every
+ * row puts the controls under the theme. */
 .tune > summary { display: inline-flex; align-items: center; min-block-size: var(--target-min); font-size: var(--fs-meta); font-weight: 500; color: var(--ink-2); }
 .tune > summary:hover { color: var(--accent); }
 .tune > summary .count { color: var(--muted); margin-inline-start: 0.35em; }
 .tune__note { color: var(--muted); font-size: var(--fs-meta); padding-block: var(--s-2); max-inline-size: 34rem; }
-.tune ul { display: grid; gap: var(--s-1); padding-block: var(--s-1) var(--s-3); max-inline-size: 34rem; }
-.tune li { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); flex-wrap: wrap; padding-inline-start: var(--s-4); border-inline-start: 2px solid var(--hairline); }
+.tune ul { display: grid; gap: 0; padding-block: var(--s-1) var(--s-3); max-inline-size: 34rem; }
+.tune li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s-1) var(--s-3); align-items: start; padding: var(--s-2) var(--s-3); }
+.tune li + li { border-block-start: 1px solid var(--rule); }
+.tune li:hover, .tune li:focus-within { background: var(--paper-2); }
 .tune .theme { font-style: italic; color: var(--ink-2); }
-.tune .pair { display: inline-flex; }
+.tune .pair { display: inline-flex; justify-self: start; white-space: nowrap; }
+@media (max-width: 40em) { .tune li { grid-template-columns: minmax(0, 1fr); } }
 
 /* ── Story layouts: lead (head, main, rail, foot), short lead and in-brief item ─ */
 .story { padding-block: var(--s-6); border-block-end: 1px solid var(--hairline); }

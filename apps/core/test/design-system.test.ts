@@ -136,6 +136,10 @@ test('the component page is for the instance admin only and shows every componen
     '.table td[data-label]', '.kv', 'details.disclosure[open]', '.tag', '.tally', '.ledger', '.story.lead .story__rail', '.story--short', '.brief', '.confirm .btn--danger', '.foot', 'code', 'pre']) {
     assert.ok(d.querySelector(selector), `the component page shows ${selector}`);
   }
+  const tuneItems = [...d.querySelectorAll('details.tune[open] li')];
+  const tuneLengths = tuneItems.map(li => li.querySelector('.theme')!.textContent!.length);
+  assert.equal(tuneItems.length, 2, 'the theme tuning example is open and has two rows');
+  assert.ok(Math.max(...tuneLengths) >= 40 && Math.min(...tuneLengths) <= 25, 'the theme tuning example shows a long and a short theme');
   assert.equal(d.querySelectorAll('[style], script:not([src])').length, 0);
   assert.doesNotMatch(await admin.browser.get('/admin'), /<h1[^>]*>\s*Components/, 'the console links to the page, it is not the page');
 });
