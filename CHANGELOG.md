@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.3 — 2026-12-30
+
+Pasted Mastodon tokens and Bluesky app passwords are trimmed, Mastodon connect errors say what went
+wrong, and the operator can invite someone by address. The published image is
+`ghcr.io/508-dev/lightcone-forest:0.4.3`.
+
+- Old `GF_*` environment names are still read when the `LF_*` one is unset, with a warning at start,
+  until 0.5.0. Rename them.
+- Pasted credentials are trimmed (#113). Double-clicking the token on Mastodon's application page
+  copies a space along with it, and the server then refused the token. The Mastodon token and the
+  Bluesky app password now lose whitespace and zero-width characters at both ends before they're
+  checked and stored.
+- Clearer Mastodon connect errors (#113). A refused token says to copy "Your access token", not the
+  client key or secret. A token missing a scope says which scopes to tick.
+- Invite by address (#114). `/admin/waitlist` has an "Invite by address" box, and
+  `lf waitlist invite --email E --add` does the same from the command line. It invites someone who
+  isn't on the waitlist, or hasn't confirmed, in one step, and refuses an address that already has
+  an account.
+- The public site's hosted beta links point at the waitlist (#114).
+
 ## 0.4.2 — 2026-12-30
 
 Enter saves Settings forms, Hacker News stories lost to a transient failure come back, clearer
