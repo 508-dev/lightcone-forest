@@ -84,9 +84,14 @@
     deleted: '.deleted',
     removed: '.removed',
     morechildren: '.morechildren',
-    // Guessed from old Reddit's interstitial conventions, not the skeleton. If a
-    // page shows any of these, old posts on it are skipped (fail closed).
-    quarantinePage: '.interstitial-page, .quarantine-interstitial, .quarantine-page, body.quarantine, body.quarantined',
+    // The real old-Reddit quarantine markup is not verified against a live page
+    // (the skeleton has none). Detect broadly and fail closed: a quarantine
+    // class on a post or inside it skips that post; a quarantine class anywhere
+    // outside a post thing, the interstitial, or a quarantine form action skips
+    // the whole page.
+    quarantineClass: '[class*="quarantine" i]',
+    quarantineInterstitial: '.interstitial, .interstitial-page',
+    quarantineForm: 'form[action*="quarantine" i]',
   });
   const oldAttrs = Object.freeze({
     id: ['data-fullname'], subreddit: ['data-subreddit-prefixed', 'data-subreddit'], permalink: 'data-permalink',
@@ -130,8 +135,26 @@
 
   const classCheck = element => name => element.matches(`.${name}`);
 
+  function oldQuarantinePage(doc) {
+    if (!doc?.querySelector) return false;
+    if (doc.querySelector(oldSelectors.quarantineInterstitial) || doc.querySelector(oldSelectors.quarantineForm)) return true;
+    if (typeof doc.querySelectorAll !== 'function') return false;
+    for (const element of doc.querySelectorAll(oldSelectors.quarantineClass)) {
+      if (!element.closest?.(oldSelectors.post)) return true;
+    }
+    return false;
+  }
+
+  function oldPostHasQuarantineMark(card) {
+    if (card.matches?.(oldSelectors.quarantineClass)) return true;
+    if (typeof card.querySelectorAll !== 'function') return false;
+    return [...card.querySelectorAll(oldSelectors.quarantineClass)]
+      .some(element => element.closest?.(oldSelectors.post) === card);
+  }
+
   function oldDomPostSkip(card, blocklist) {
-    if (card.ownerDocument?.querySelector(oldSelectors.quarantinePage) || card.closest(oldSelectors.quarantinePage)) return 'quarantined';
+    if (oldPostHasQuarantineMark(card)) return 'quarantined';
+    if (oldQuarantinePage(card.ownerDocument)) return 'quarantined';
     const hasClass = name => card.matches(`.${name}`) || (['promoted', 'over18', 'spoiler'].includes(name) && !!card.closest(`.${name}`));
     return oldPostSkipReason(getter(card), blocklist, hasClass);
   }
@@ -151,7 +174,8 @@
     if (!url || !title || score === null || comments === null) return { broken: 'post-fields' };
     const body = card.querySelector(oldSelectors.postBody);
     const content = visible(body) ? GFscope.capText(body.innerText.trim(), GFscope.LIMITS.postText) : '';
-    const outboundUrl = GFscope.outbound(get(oldAttrs.outbound));
+    const rawOutbound = (get(oldAttrs.outbound) ?? '').trim();
+    const outboundUrl = GFscope.outbound(rawOutbound.startsWith('//') ? `https:${rawOutbound}` : rawOutbound);
     const published = GFscope.publishedAtEpoch(get(oldAttrs.published));
     const item = GFscope.cleanItem({ sourcePlatform: 'reddit', sourceId, title, url, content, published,
       engagement: { score, comments }, capture: { kind: 'post', subreddit, ...(outboundUrl ? { outboundUrl } : {}) } }, page);
@@ -170,6 +194,10 @@
       const skip = oldAncestorSkipReason(getter(node), classCheck(node));
       if (skip) return { skip: `parent-${skip}` };
     }
+    const parentCard = card.parentElement?.closest(oldSelectors.comment);
+    // On a comment-permalink page the focused comment has no ancestor card, so
+    // its real parent is not on the page; skip it but keep its descendants.
+    if (!parentCard && page.focus) return { skip: 'parent-unknown' };
     const body = card.querySelector(oldSelectors.commentBody);
     if (!body) return { broken: 'comment-body' };
     if (!visible(body)) return { skip: 'not-visible' };
@@ -178,7 +206,6 @@
     const scoreElement = card.querySelector(oldSelectors.commentScore);
     const score = scoreElement ? integer(scoreElement.getAttribute('title')) : null;
     if (score === null) return { skip: 'score-hidden' };
-    const parentCard = card.parentElement?.closest(oldSelectors.comment);
     const parent = (parentCard ? first(getter(parentCard), oldAttrs.id) : '') || page.root;
     // Use the post card's subreddit so the comment permalink matches the post's casing.
     const subreddit = normalizeSubreddit(first(getter(post), oldAttrs.subreddit)) || page.subreddit;
@@ -258,24 +285,27 @@
     return item ? { item } : { broken: 'comment-fields' };
   }
 
-  /** Which Reddit layout the page uses: 'old', 'new' or null when neither is present. */
+  /** Which Reddit layout the page uses: 'old', 'new' or null when neither or both are present. */
   function layout(doc = globalThis.document) {
     if (!doc?.querySelector) return null;
-    if (doc.querySelector(oldSelectors.layout)) return 'old';
-    if (doc.querySelector(newLayout)) return 'new';
-    if (typeof doc.querySelectorAll === 'function' &&
-        [...doc.querySelectorAll('*')].some(element => element.localName?.startsWith('shreddit-'))) return 'new';
-    return null;
+    const oldPresent = !!doc.querySelector(oldSelectors.layout);
+    const newPresent = !!doc.querySelector(newLayout);
+    if (oldPresent === newPresent) return null;
+    return oldPresent ? 'old' : 'new';
   }
 
   /** Candidate elements for a page in scope. Only called after GFscope.route() accepted the URL. */
   function cards(page) {
-    if (layout() === 'old') {
+    const kind = layout();
+    if (kind === 'old') {
       if (page.kind !== 'post') return [...document.querySelectorAll(oldSelectors.feedPost)];
       return [...document.querySelectorAll(`${oldSelectors.postInPage}, ${oldSelectors.commentsInPage}`)];
     }
-    if (page.kind !== 'post') return [...document.querySelectorAll(selectors.feedPost)];
-    return [...document.querySelectorAll(`${selectors.post}, ${selectors.comment}`)];
+    if (kind === 'new') {
+      if (page.kind !== 'post') return [...document.querySelectorAll(selectors.feedPost)];
+      return [...document.querySelectorAll(`${selectors.post}, ${selectors.comment}`)];
+    }
+    return [];
   }
 
   function threadPost(page) {
@@ -284,7 +314,9 @@
   }
 
   function extract(card, page, blocklist) {
-    if (layout() === 'old') {
+    const kind = layout();
+    if (kind === 'old') {
+      if (oldQuarantinePage(card.ownerDocument ?? globalThis.document)) return { skip: 'quarantined' };
       if (card.matches(oldSelectors.post)) return oldPostItem(card, page, blocklist);
       if (card.matches(oldSelectors.comment)) {
         if (page.kind !== 'post') return { skip: 'not-a-post-page' };
@@ -292,11 +324,14 @@
       }
       return { skip: 'not-a-card' };
     }
-    if (card.matches(selectors.post)) return extractPost(card, page, blocklist);
-    if (page.kind !== 'post') return { skip: 'not-a-post-page' };
-    return extractComment(card, page, blocklist, threadPost(page));
+    if (kind === 'new') {
+      if (card.matches(selectors.post)) return extractPost(card, page, blocklist);
+      if (page.kind !== 'post') return { skip: 'not-a-post-page' };
+      return extractComment(card, page, blocklist, threadPost(page));
+    }
+    return { skip: 'unknown-layout' };
   }
 
-  globalThis.GFrules = Object.freeze({ selectors, attrs, oldSelectors, oldAttrs, postSkipReason, commentSkipReason, ancestorSkipReason,
+  globalThis.GFrules = Object.freeze({ selectors, attrs, oldSelectors, oldAttrs, newLayout, postSkipReason, commentSkipReason, ancestorSkipReason,
     oldPostSkipReason, oldCommentSkipReason, oldAncestorSkipReason, integer, normalizeSubreddit, layout, cards, extract, visible });
 })();

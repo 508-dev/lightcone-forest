@@ -14,7 +14,7 @@
   const homePattern = new RegExp(`^/(?:${sorts}/?)?$`);
   const listingPattern = new RegExp(`^/r/${sub}(?:/(?:${sorts}/?)?)?$`);
   // A post, optionally with its slug, or a single comment thread on it.
-  const postPattern = new RegExp(`^/r/${sub}/comments/${base36}(?:/[^/]+(?:/(?:comment/)?[a-z0-9]{1,32})?)?/?$`);
+  const postPattern = new RegExp(`^/r/${sub}/comments/${base36}(?:/[^/]+(?:/(?:comment/)?([a-z0-9]{1,32}))?)?/?$`);
   // Aggregate pseudo-subreddits are neither the home feed nor a subreddit.
   const aggregates = new Set(['all', 'popular', 'mod', 'friends', 'random', 'randnsfw', 'myrandom']);
   // Mirrors REDDIT_DOMAINS in packages/schema/src/reddit.ts (the unit tests compare them).
@@ -31,7 +31,7 @@
     if (listing) return aggregates.has(listing[1].toLowerCase()) ? null : { kind: 'listing', subreddit: listing[1] };
     const post = postPattern.exec(url.pathname);
     if (!post || aggregates.has(post[1].toLowerCase())) return null;
-    return { kind: 'post', subreddit: post[1], root: `t3_${post[2]}` };
+    return { kind: 'post', subreddit: post[1], root: `t3_${post[2]}`, ...(post[3] ? { focus: `t1_${post[3]}` } : {}) };
   }
 
   /** Canonical post permalink, or null unless href is that post on that subreddit. */
