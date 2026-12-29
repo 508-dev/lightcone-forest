@@ -93,11 +93,20 @@ export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:Pipeli
       let fetched=0,added=0,stories=0,partial=0,skipped=0,transient=0;
       const unfinished:string[]=[];const retrying:Array<{day:string;transient:number}>=[];
       // Later runs also retry days left open by transient skips, so the next scheduled run or
-      // a manual "Make today's edition" reaches them without a scheduler of their own.
-      const openDays=(await sql<{day:string}>`select day from hn_fetch_claim
+      // a manual "Make today's edition" reaches them without a scheduler of their own. Only days
+      // inside the retry window are fetched; an older open day is settled where it is.
+      const now=(deps.now??(()=>new Date()))();
+      const open=(await sql<{day:string}>`select day from hn_fetch_claim
         where completed_at is null and run_id is null and refill_attempts > 0 and day < ${ctx.run.day}
         order by day`.execute(db)).rows.map(row=>row.day);
-      for (const day of [...openDays,...hnListingDays(ctx.run.day)]) {
+      const stale=open.filter(day=>hnDayPastRetryWindow(day,now));
+      if (stale.length) await sql`update hn_fetch_claim set completed_at=now()
+        where day in (${sql.join(stale)}) and completed_at is null and run_id is null`.execute(db);
+      const own=hnListingDays(ctx.run.day);
+      const days=[...own,...open.filter(day=>!stale.includes(day)&&!own.includes(day))];
+      for (const day of days) {
+        const sweep=!own.includes(day);
+        const before={stories,partial,skipped,transient};
         await ctx.check();
         if (!await claimHn(db,day,ctx.run)) continue;
         try {
@@ -135,12 +144,19 @@ export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:Pipeli
           if (!hnDayFinal(day,startedAt)) unfinished.push(day);
           else if (!page.counts.transient) await sql`update hn_fetch_claim set completed_at=now() where day=${day} and run_id=${ctx.run.id}`.execute(db);
           else {
+            // Only an open day counts the attempt; a refreshed day that is already complete stays so.
             const attempts=(await sql<{refill_attempts:number}>`update hn_fetch_claim set refill_attempts=refill_attempts+1
-              where day=${day} and run_id=${ctx.run.id} returning refill_attempts`.execute(db)).rows[0]?.refill_attempts ?? 1;
-            if (attempts>=HN_REFILL_ATTEMPTS || hnDayPastRetryWindow(day,startedAt))
-              await sql`update hn_fetch_claim set completed_at=now() where day=${day} and run_id=${ctx.run.id}`.execute(db);
-            else retrying.push({day,transient:page.counts.transient});
+              where day=${day} and run_id=${ctx.run.id} and completed_at is null returning refill_attempts`.execute(db)).rows[0]?.refill_attempts;
+            if (attempts!==undefined) {
+              if (attempts>=HN_REFILL_ATTEMPTS || hnDayPastRetryWindow(day,startedAt))
+                await sql`update hn_fetch_claim set completed_at=now() where day=${day} and run_id=${ctx.run.id}`.execute(db);
+              else retrying.push({day,transient:page.counts.transient});
+            }
           }
+        } catch (error) {
+          // A failed retry of an older day must not stop the run's own day or fail the step.
+          if (!sweep || ctx.signal.aborted || !(error instanceof StepFailure)) throw error;
+          ({stories,partial,skipped,transient}=before);
         } finally { await sql`update hn_fetch_claim set run_id=null where day=${day} and run_id=${ctx.run.id}`.execute(db); }
       }
       let message=hnStoriesMessage(stories,skipped);
