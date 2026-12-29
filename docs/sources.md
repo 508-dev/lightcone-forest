@@ -33,6 +33,11 @@ and never shown again.
   `Crawl-delay` is capped at 60 seconds and applies to other guarded requests on that host too.
   A refused article may use an archived copy for a shared source, or the
   text supplied with the item; personal URLs are never sent to the archive.
+- A feed item's own content of 150 words or more is used as the article text without fetching the
+  page, unless it ends like a teaser ("Read full article", "Continue reading…", "Read more", a
+  trailing ellipsis and similar). A teaser is fetched like any other article, with the feed text
+  kept as the fallback when the fetch is refused. A WordPress "appeared first on" footer is
+  stripped from feed content.
 - The core marks a host blocked only after three recent article refusals on at least two paths in
   ten minutes, from at least two sources (each Hacker News item counts as its own source; items
   from one feed share a source). A feed's own 403 does not block other requests. Feed health says when the host may
