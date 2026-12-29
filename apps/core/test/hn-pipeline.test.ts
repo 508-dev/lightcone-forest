@@ -390,6 +390,84 @@ test('a later run for the next day retries an open HN day', {timeout:30000}, asy
   }
 });
 
+test('a failing retry of an older open HN day does not fail the run\'s own day', {timeout:30000}, async () => {
+  const options: FakeHnOptions = { stories: [60000001, 60000002],
+    firebase: { 60000001: 'fail' }, algolia: { 60000001: 'fail' } };
+  const fake = await fakeHn(options);
+  const workspace = await createWorkspaceUser(t.systemDb, 'HN sweep failure', 's');
+  await subscribeHn(workspace.workspaceId);
+  const day = '2026-03-10', next = '2026-03-11';
+  let clock = new Date('2026-03-11T03:00:00Z');
+  const jobs = await startJobs(t.systemPool, t.systemDb, pipelineHandlers(t.systemDb, readConfig(), {hn: fake.deps, now: () => clock}));
+  try {
+    const first = await requestRun(t.systemDb, workspace.workspaceId, workspace.userId, day, ['hn']);
+    assert.equal(await run(first.id), 'done');
+    options.frontByDay = { [day]: 'fail' };
+    options.firebase = {}; options.algolia = {};
+    clock = new Date('2026-03-12T03:00:00Z');
+    const later = await requestRun(t.systemDb, workspace.workspaceId, workspace.userId, next, ['hn']);
+    assert.equal(await run(later.id), 'done');
+    const result = await step(later.id, 'hn');
+    assert.equal(result.status, 'done', 'the older day failing does not fail the step');
+    assert.deepEqual(result.counts, {fetched: 4, new: 2, stories: 2, partial: 0, skipped: 0, transient: 0},
+      'the failed older day adds nothing to the counts');
+    const claims = (await sql<{day: string; completed_at: Date | null}>`
+      select day, completed_at from hn_fetch_claim where day in (${day}, ${next}) order by day`.execute(t.systemDb)).rows;
+    assert.equal(claims[0]!.completed_at, null, 'the older day stays open for another try');
+    assert.ok(claims[1]!.completed_at, "the run's own day settles");
+  } finally {
+    await jobs.stop();
+    await fake.close();
+  }
+});
+
+test('a run settles an open HN day past the retry window without fetching it', {timeout:30000}, async () => {
+  const fake = await fakeHn({ stories: [61000001] });
+  const workspace = await createWorkspaceUser(t.systemDb, 'HN stale open day', 'o');
+  await subscribeHn(workspace.workspaceId);
+  const stale = '2026-03-12', recent = '2026-03-18', day = '2026-03-19';
+  await sql`insert into hn_fetch_claim(day, refill_attempts) values (${stale}, 1), (${recent}, 1)`.execute(t.systemDb);
+  const clock = new Date('2026-03-20T03:00:00Z');
+  const jobs = await startJobs(t.systemPool, t.systemDb, pipelineHandlers(t.systemDb, readConfig(), {hn: fake.deps, now: () => clock}));
+  try {
+    const r = await requestRun(t.systemDb, workspace.workspaceId, workspace.userId, day, ['hn']);
+    assert.equal(await run(r.id), 'done');
+    const fronts = fake.fronts();
+    assert.ok(!fronts.includes(`/front?day=${stale}`), 'a day past the window is not fetched');
+    assert.ok(fronts.includes(`/front?day=${recent}`) && fronts.includes(`/front?day=${day}`));
+    const claims = (await sql<{day: string; completed_at: Date | null}>`
+      select day, completed_at from hn_fetch_claim where day in (${stale}, ${recent}, ${day}) order by day`.execute(t.systemDb)).rows;
+    assert.ok(claims.every(row => row.completed_at), 'the old day is settled and the others fetched clean');
+  } finally {
+    await jobs.stop();
+    await fake.close();
+  }
+});
+
+test('refreshing an already complete HN day with a transient skip leaves it complete and promises no retry', {timeout:30000}, async () => {
+  const fake = await fakeHn({ stories: [62000001, 62000002],
+    firebase: { 62000001: 'fail' }, algolia: { 62000001: 'fail' } });
+  const workspace = await createWorkspaceUser(t.systemDb, 'HN refresh complete', 'c');
+  await subscribeHn(workspace.workspaceId);
+  const day = '2026-03-14';
+  await sql`insert into hn_fetch_claim(day, completed_at) values (${day}, now())`.execute(t.systemDb);
+  const clock = new Date('2026-03-15T03:00:00Z');
+  const jobs = await startJobs(t.systemPool, t.systemDb, pipelineHandlers(t.systemDb, readConfig(), {hn: fake.deps, now: () => clock}));
+  try {
+    const r = await requestRun(t.systemDb, workspace.workspaceId, workspace.userId, day, ['hn'], true);
+    assert.equal(await run(r.id), 'done');
+    const result = await step(r.id, 'hn');
+    assert.equal(result.message, "1 Hacker News story, 1 skipped because Hacker News didn't return it.");
+    const claim = (await sql<{completed_at: Date | null; refill_attempts: number}>`
+      select completed_at, refill_attempts from hn_fetch_claim where day=${day}`.execute(t.systemDb)).rows[0]!;
+    assert.ok(claim.completed_at, 'the complete day stays complete');
+    assert.equal(claim.refill_attempts, 0, 'no attempt is counted for a day that is not open');
+  } finally {
+    await jobs.stop();
+    await fake.close();
+  }
+});
+
 test('a day with transient skips settles after three final attempts', {timeout:60000}, async () => {
   const fake = await fakeHn({ stories: [57000001, 57000002],
     firebase: { 57000001: 'fail' }, algolia: { 57000001: 'fail' } });

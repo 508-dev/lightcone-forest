@@ -6,6 +6,8 @@ export interface FakeHnOptions {
   stories?: number[];
   page2Stories?: number[];
   frontReply?: 'ok' | 'empty' | 'fail' | '404';
+  /** Per-day front page replies, which win over `frontReply`. */
+  frontByDay?: Record<string, 'ok' | 'empty' | 'fail' | '404'>;
   firebase?: Record<number, FakeHnReply>;
   algolia?: Record<number, FakeHnReply>;
 }
@@ -19,10 +21,11 @@ export async function fakeHn(options: FakeHnOptions = {}) {
     requests.push(url.pathname + url.search);
     const id = Number(url.pathname.match(/(\d+)(\.json)?$/)?.[1]);
     if (url.pathname === '/front') {
-      if (options.frontReply === '404') { res.statusCode = 404; return res.end('{}'); }
-      if (options.frontReply === 'fail') { res.statusCode = 500; return res.end('{}'); }
+      const reply = options.frontByDay?.[url.searchParams.get('day') ?? ''] ?? options.frontReply;
+      if (reply === '404') { res.statusCode = 404; return res.end('{}'); }
+      if (reply === 'fail') { res.statusCode = 500; return res.end('{}'); }
       res.setHeader('content-type', 'text/html');
-      if (options.frontReply === 'empty') return res.end('<table class="itemlist"></table>');
+      if (reply === 'empty') return res.end('<table class="itemlist"></table>');
       const shown = url.searchParams.get('p') === '2' ? page2Stories : stories;
       return res.end(`<table class="itemlist">${shown.map((story, i) => `<tr class='athing submission' id='${story}'>
         <td class="title"><span class="rank">${i + 1}.</span></td><td class="title"><span class="titleline">
