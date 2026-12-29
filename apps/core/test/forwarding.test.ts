@@ -347,6 +347,7 @@ test('forwarding confirmations show to that workspace only, keep their text, are
   assert.match(page, /Forwarding confirmation: Gmail Forwarding Confirmation/);
   assert.match(page, /Confirmation code: 123456789/);
   assert.match(page, /Synthetic issue news-1/, 'every message is listed by sender, subject and time');
+  assert.match(page, /<p>The sender, subject, and time of the last messages sent to this address are kept for 7 days\./, 'the retention sentence is a complete sentence with a serial comma');
   assert.match(page, /editor@example\.test/);
   assert.doesNotMatch(page, /Issue news-1: invented words/, 'a newsletter\'s text is never shown here');
   assert.doesNotMatch(page, /Click here to win/, 'text is kept only for recognised confirmations');
