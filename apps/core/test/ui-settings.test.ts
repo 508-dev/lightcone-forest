@@ -311,3 +311,135 @@ test('zero and one sections save cleanly and show only the controls they have',a
   assert.match(await a.browser.get(path),/Reset weights/);
   dom.window.close();
 });
+
+const SCORING_EXPECTED = [
+  { key: 'edition.weight.engagement', label: 'Base', values: ['less','normal','more'], labels: ['Less','Normal','More'], description: 'How popular it was in its section.' },
+  { key: 'scoring.coverage', label: 'Coverage', values: ['off','less','normal','more'], labels: ['Off','Less','Normal','More'], description: 'How many sources carried it.' },
+  { key: 'edition.weight.story', label: 'Preference', values: ['off','less','normal','more'], labels: ['Off','Less','Normal','More'], description: 'Stories like ones you liked or turned down.' },
+  { key: 'edition.weight.theme', label: 'Interests and themes', values: ['off','less','normal','more'], labels: ['Off','Less','Normal','More'], description: 'Interests you added, and themes from stories you liked or turned down.' },
+  { key: 'scoring.social', label: 'Social', values: ['off','less','normal','more'], labels: ['Off','Less','Normal','More'], description: 'People you follow wrote about it.' },
+] as const;
+
+test('the scoring fieldset is in place, names the ledger parts, and shows defaults, More and Custom',async()=>{
+  const a=await fixture('UI scoring render');
+  const html=await a.browser.get(path);
+  const dom=new JSDOM(html);const doc=dom.window.document;
+  const scoring=doc.getElementById('scoring')!;
+  assert.ok(scoring);assert.equal(scoring.tagName,'FIELDSET');
+  const sections=[...doc.querySelectorAll('form#edition-top > fieldset')];
+  const at=(id:string)=>sections.findIndex(f=>f.id===id);
+  assert.ok(at('edition.section_weights')<at('scoring'));
+  const scheduleAt=sections.findIndex(f=>f.querySelector(':scope > legend')?.textContent==='Schedule');
+  assert.ok(at('scoring')<scheduleAt,'after Sections and before Schedule');
+  assert.match(scoring.querySelector(':scope > p')!.textContent!,/Each story’s score adds up these parts, and “Why is this here\?” on any story shows them\./);
+  const hint=doc.getElementById('scoring-hint')!;
+  assert.match(hint.textContent!,/Less is half, Normal is the default and More is twice it/);
+  assert.match(hint.textContent!,/Save, then preview an edition below, to see the effect\./);
+  const exact=[...scoring.querySelectorAll('details.disclosure')].find(d=>d.querySelector('summary')?.textContent==='Exact numbers (advanced)');
+  assert.ok(exact);assert.equal((exact as HTMLDetailsElement).open,false);
+  assert.equal([...doc.querySelectorAll('details > summary')].some(s=>s.textContent==='Ranking (advanced)'),false);
+  assert.equal(doc.querySelector('#social\\.feed_weights input[name="scoring.social"]'),null,'Social weight is not under Social signals');
+  assert.equal(doc.querySelector('input[name="scoring.social"]')!.closest('details'),exact);
+  for(const input of exact!.querySelectorAll('input[type="number"]')) assert.ok(input.getAttribute('aria-describedby')?.includes('scoring-exact-hint'));
+  const minSimilarity=exact!.querySelector('input[name="scoring.min_similarity"]')!;
+  assert.ok(minSimilarity);assert.ok(minSimilarity.getAttribute('aria-describedby')?.includes('scoring-exact-hint'));
+  assert.equal(exact!.querySelector('label[for="scoring.min_similarity"]')!.textContent,'Minimum similarity');
+  for(const part of SCORING_EXPECTED){
+    const fieldset=[...scoring.querySelectorAll('fieldset.scale-group')].find(f=>f.querySelector(`input[name="preset:${part.key}"]`))!;
+    assert.ok(fieldset,part.key);
+    assert.equal(fieldset.querySelector('legend')!.textContent!.trim().replace(/\s+/g,' '),`${part.label} weight`);
+    const row=fieldset.closest('li.manage-row')!;
+    const main=row.querySelector(':scope > .manage-row__main')!;
+    const actions=row.querySelector(':scope > .manage-row__actions')!;
+    assert.ok(actions.contains(fieldset),'scale sits in the row actions column');
+    assert.equal(main.querySelector('.manage-row__name')!.textContent,part.label);
+    const desc=main.querySelector('.hint')!;
+    assert.equal(desc.textContent,part.description);
+    assert.equal(desc.id,`scoring-${fieldset.id.replace('scoring-preset-','')}-desc`);
+    const radios=[...fieldset.querySelectorAll('input[type="radio"]')];
+    assert.deepEqual(radios.map(r=>r.getAttribute('value')),[...part.values]);
+    assert.deepEqual(radios.map(r=>r.closest('label')!.textContent!.trim()),[...part.labels]);
+    assert.equal((radios.find(r=>(r as HTMLInputElement).checked) as HTMLInputElement).value,'normal');
+    for(const radio of radios){
+      const described=radio.getAttribute('aria-describedby')!.split(/\s+/);
+      assert.ok(described.includes('scoring-hint'));
+      assert.ok(described.includes(desc.id));
+    }
+    assert.equal(exact!.querySelector(`label[for="${part.key}"]`)!.textContent,part.label);
+  }
+
+  await setSetting(t.systemDb,a.workspaceId,'scoring.coverage',0.3);
+  let page=await a.browser.get(path);
+  let checked=dom2(page).querySelector('input[name="preset:scoring.coverage"]:checked') as HTMLInputElement;
+  assert.equal(checked.value,'more');
+  await setSetting(t.systemDb,a.workspaceId,'scoring.coverage',0.2);
+  page=await a.browser.get(path);
+  const d=dom2(page);
+  checked=d.querySelector('input[name="preset:scoring.coverage"]:checked') as HTMLInputElement;
+  assert.equal(checked.value,'custom');
+  assert.equal(checked.closest('label')!.textContent!.trim(),'Custom (0.2)');
+  assert.equal((d.querySelector('input[name="scoring.coverage"]') as HTMLInputElement).value,'0.2');
+  function dom2(body:string){return new JSDOM(body).window.document;}
+  dom.window.close();
+});
+
+test('scoring scales save the advertised numbers, exact numbers win, and errors are friendly',async()=>{
+  const a=await fixture('UI scoring save');
+  const steps:Record<string,Array<[string,number]>>={
+    'edition.weight.engagement':[['less',0.5],['normal',1],['more',2]],
+    'scoring.coverage':[['off',0],['less',0.075],['normal',0.15],['more',0.3]],
+    'edition.weight.story':[['off',0],['less',0.5],['normal',1],['more',2]],
+    'edition.weight.theme':[['off',0],['less',0.5],['normal',1],['more',2]],
+    'scoring.social':[['off',0],['less',0.05],['normal',0.1],['more',0.2]],
+  };
+  for(const [key,entries] of Object.entries(steps)) for(const [preset,expected] of entries){
+    const values=formValues(await a.browser.get(path),path);
+    values[`preset:${key}`]=preset;
+    await a.browser.post(path,values,values.csrf!);
+    assert.equal(await getSetting(t.systemDb,a.workspaceId,key),expected,`${key} ${preset}`);
+  }
+  let values=formValues(await a.browser.get(path),path);
+  values['preset:scoring.coverage']='less';values['scoring.coverage']='0.2';
+  await a.browser.post(path,values,values.csrf!);
+  assert.equal(await getSetting(t.systemDb,a.workspaceId,'scoring.coverage'),0.2,'a changed exact number wins over the radio');
+  let page=await a.browser.get(path);
+  let doc=new JSDOM(page).window.document;
+  assert.equal((doc.querySelector('input[name="preset:scoring.coverage"]:checked') as HTMLInputElement).value,'custom');
+  values=formValues(page,path);values['scoring.social']='-1';values['scoring.min_similarity']='2';
+  await a.browser.post(path,values,values.csrf!);
+  page=await a.browser.get(path);
+  assert.match(page,/Social: enter a number of 0 or more\./);
+  assert.match(page,/Minimum similarity: enter a number from 0 to 1\./);
+  doc=new JSDOM(page).window.document;
+  const summary=doc.querySelector('.notice--err[role="alert"]')!;
+  const links=[...summary.querySelectorAll('li a')].map(a=>a.getAttribute('href')!.slice(1));
+  assert.ok(links.includes('scoring.social'));assert.ok(links.includes('scoring.min_similarity'));
+  for(const id of links) assert.ok(doc.getElementById(id),`error summary link #${id} resolves`);
+  const exact=[...doc.querySelectorAll('details.disclosure')].find(d=>d.querySelector('summary')?.textContent==='Exact numbers (advanced)')!;
+  assert.equal((exact as HTMLDetailsElement).open,true);
+  assert.equal(await getSetting(t.systemDb,a.workspaceId,'scoring.social'),0.2);
+  assert.equal(await getSetting(t.systemDb,a.workspaceId,'scoring.min_similarity'),settingDefault('scoring.min_similarity'));
+});
+
+test('Reset scoring clears the five parts and leaves minimum similarity',async()=>{
+  const a=await fixture('UI scoring reset');
+  await setSetting(t.systemDb,a.workspaceId,'edition.weight.engagement',2);
+  await setSetting(t.systemDb,a.workspaceId,'scoring.coverage',0.3);
+  await setSetting(t.systemDb,a.workspaceId,'edition.weight.story',0.5);
+  await setSetting(t.systemDb,a.workspaceId,'edition.weight.theme',0);
+  await setSetting(t.systemDb,a.workspaceId,'scoring.social',0.2);
+  await setSetting(t.systemDb,a.workspaceId,'scoring.min_similarity',0.3);
+  const page=await a.browser.get(path);
+  const dom=new JSDOM(page);const doc=dom.window.document;
+  const button=doc.querySelector('button[name="reset"][value="scoring"]') as HTMLButtonElement | null;
+  assert.ok(button);assert.equal(button.textContent,'Reset scoring');
+  assert.equal(dom2(page).querySelector('details.disclosure[open]'),null);
+  const values=formValues(page,path);values.reset='scoring';
+  await a.browser.post(path,values,values.csrf!);
+  for(const key of ['edition.weight.engagement','scoring.coverage','edition.weight.story','edition.weight.theme','scoring.social'])
+    assert.equal(await getSetting(t.systemDb,a.workspaceId,key),settingDefault(key),key);
+  assert.equal(await getSetting(t.systemDb,a.workspaceId,'scoring.min_similarity'),0.3);
+  assert.match(await a.browser.get(path),/Default restored/);
+  function dom2(body:string){return new JSDOM(body).window.document;}
+  dom.window.close();
+});
