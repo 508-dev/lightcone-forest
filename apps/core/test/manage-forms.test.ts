@@ -174,7 +174,7 @@ test('empty management lists show a next-action notice with a single action', as
   const reader = await signedIn(t, 'Manage empty states', { jobsEnabled: false });
   for (const [path, text] of [
     ['/sources', 'No feeds yet'],
-    ['/sources/social', 'No social accounts yet'],
+    ['/sources/social', 'Connect an account'],
     ['/account/devices', 'No connected devices yet'],
     ['/settings/delivery', 'No feed reader links yet'],
     ['/settings/interests', 'no accepted interests yet'],
