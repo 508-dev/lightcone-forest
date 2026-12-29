@@ -637,6 +637,7 @@ export function runSection(
     return html`<section class="today-hero today-hero--running" id="run-progress" tabindex="-1" aria-labelledby="run-heading" data-poll="/runs/${run.id}/progress"${opts.pollFinishUrl ? html` data-poll-finish="${opts.pollFinishUrl}"` : html``}${opts.landOnEdition ? html` data-poll-land="edition"` : html``}>
       <div class="today-hero__status" data-result><span class="badge badge--run">${statusLabel}</span></div>
       <h2 id="run-heading">${opts.firstEdition ? 'Building your first edition' : `Building ${dayWeekday}’s edition`}</h2>
+      ${run.requested_steps.includes('build') ? html`<p role="status">Your edition is being made.</p><button class="btn" disabled>Making today's edition…</button>` : html``}
       <p class="today-hero__meta"><span class="today-hero__dateline">${dayLong}</span>${startedText}</p>
       <p class="small muted">This page updates automatically until the build ends. You can leave it open or come back later.</p>
       <progress class="run-progress" value="${plainRows ? plainDone : doneCount}" max="${stageTotal}" aria-label="Build progress: step ${stageIdx + 1} of ${stageTotal}">${stageIdx + 1} of ${stageTotal}</progress>

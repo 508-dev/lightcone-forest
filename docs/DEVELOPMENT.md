@@ -299,7 +299,8 @@ changing it under Account, signs out every other session.
   they block it (on Today and on the first-edition pages). Guided steps show
   "Step 2 of 4 · Time zone" with a thin progress bar on phones and the labelled stepper on wide
   layouts, without repeating the step. Optional extras have a one-line reason under each title
-  and keep Skip and Back in one row; when billing blocks the first edition, Subscribe (or Update
+  and keep Skip and Back in one row; while an edition is being made, Today and the empty Editions
+  page show its progress instead of offering another build. When billing blocks the first edition, Subscribe (or Update
   payment for a lapsed account) is the primary action above What's ready with one sentence of
   explanation and one secondary link.
 - **Reading an edition:** below 40 em the opening summary previews about three lines, with the full

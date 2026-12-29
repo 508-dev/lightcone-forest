@@ -654,7 +654,7 @@ test('self-hosted first-run guided flow: steps, skip/continue, completion notice
 });
 
 test('a run: the refresh tag only while active, a second press shows it, Stop, and workspace isolation', async () => {
-  const a = await signedIn(t, 'Today runs', { enrich: enrichFor(models.url), jobsEnabled: true });
+  const a = await signedIn(t, 'Today runs', { enrich: enrichFor(models.url), jobsEnabled: true, now: () => new Date('2026-03-05T12:00:00Z') });
   const b = await signedIn(t, 'Today other', { enrich: enrichFor(models.url), jobsEnabled: true });
   // No job runner is started in this test, so the run stays queued.
   const first = await a.browser.post('/runs', { day: '2026-03-04' }, a.csrf);
@@ -665,6 +665,11 @@ test('a run: the refresh tag only while active, a second press shows it, Stop, a
   let body = await a.browser.get(first.headers.get('location')!);
   assert.match(body, refreshTag);
   assert.match(parse(body).words, /Waiting to start · 1 of 7/);
+  assert.match(body, /<button class="btn" disabled>Making today's edition…<\/button>/);
+  const editions = await a.browser.get('/editions');
+  assert.match(editions, /disabled>Making today's edition…<\/button>/);
+  assert.match(editions, /role="status"/);
+  assert.match(editions, refreshTag);
   assert.match(parse(body).words, /Building Wednesday’s edition/);
   assert.match(body, new RegExp(`action="/runs/${run!.id}/stop"`));
   assert.match(parse(body).words, /Stop after the current item/);
