@@ -7,7 +7,7 @@ import { withSystem } from '../src/db/scope.ts';
 import * as admin from '../src/admin.ts';
 import { ingestShared, ingestSource } from '../src/ingest.ts';
 import { addFeed } from '../src/feeds/admin.ts';
-import { extractArticle, runArticleText } from '../src/enrich/article-text.ts';
+import { extractArticle, isTeaser, runArticleText, stripWordPressFooter } from '../src/enrich/article-text.ts';
 import { runArticleSummary } from '../src/enrich/article-summary.ts';
 import { runDiscussionSummary } from '../src/enrich/discussion-summary.ts';
 import { runStoryEmbeddings } from '../src/enrich/embedding.ts';
@@ -205,6 +205,119 @@ test('robots refusal uses the item content without fetching the article', { time
   assert.deepEqual(paths, ['/robots.txt']);
   const row = (await sql<{output:{text:string;fetchReason:string}}>`select output from enrichment where item_id=${id} and kind='article_text'`.execute(t.systemDb)).rows[0]!;
   assert.equal(row.output.text, 'A short supplied description.');
+  assert.match(row.output.fetchReason, /robots\.txt/);
+});
+
+test('isTeaser recognises every teaser ending, case-insensitively, after trailing Comments', () => {
+  const body = `${'A full paragraph of invented article text. '.repeat(30)}`;
+  for (const ending of [
+    'Read full article', 'read full article Comments', 'Read full article COMMENTS',
+    'Read the full story at The Verge.', 'Read the full story at Example News',
+    'Continue reading…', 'Continue reading...', 'Read more', 'Read more…', 'Read more...',
+    '[…]', '[...]', 'The text stops here…', 'The text stops here...',
+  ]) {
+    assert.equal(isTeaser(`${body}${ending}  \n`), true, ending);
+  }
+  assert.equal(isTeaser(`${body}It ends with a normal sentence.`), false);
+  assert.equal(isTeaser(`${body}The post Example appeared first on Example Site.`), false, 'a WordPress footer alone is not a teaser');
+});
+
+test('a WordPress footer is stripped from feed content without making it a teaser', () => {
+  const body = 'Invented feed article text. '.repeat(30).trim();
+  const withFooter = `${body}\n\nThe post Example story appeared first on Example Site.`;
+  assert.equal(stripWordPressFooter(withFooter), body);
+  assert.equal(isTeaser(stripWordPressFooter(withFooter)), false);
+  assert.equal(stripWordPressFooter(body), body);
+  assert.equal(isTeaser(body), false);
+});
+
+test('long feed content that is a teaser is fetched, while full-text feed content is used as is', { timeout: 10000 }, async () => {
+  const ws = await createWorkspaceUser(t.systemDb, 'Feed teasers', 'teaser-reader');
+  const feed = await addFeed(t.systemDb, ws.workspaceId, 'https://teaser-feed.example.test/rss', { personal: true });
+  const teaser = `${'Teaser paragraph words about the story. '.repeat(35)}Read full article Comments`;
+  const full = `${'Whole article paragraph words from the feed. '.repeat(35)}It ends normally.`;
+  await ingestSource(t.systemDb, feed, [
+    { sourcePlatform: 'rss', sourceId: 'feed-teaser-item', type: 'article', title: 'Teaser story',
+      url: 'https://teaser-feed.example.test/articles/teaser-story', content: teaser, published: '2026-12-10T03:00:00.000Z' },
+    { sourcePlatform: 'rss', sourceId: 'feed-full-item', type: 'article', title: 'Full story',
+      url: 'https://teaser-feed.example.test/articles/full-story', content: full, published: '2026-12-10T04:00:00.000Z' },
+  ]);
+  const cfg = makeConfig(1); cfg.waybackFallback = false;
+  const calls: string[] = [];
+  const deps = {
+    resolveFn: async () => [{ address: '8.8.8.8', family: 4 }],
+    fetchFn: async (url: string) => {
+      calls.push(url);
+      if (url.endsWith('/robots.txt')) return new Response('');
+      if (url === 'https://teaser-feed.example.test/articles/teaser-story') {
+        return new Response(`<html><body><article><h1>Teaser story</h1><p>${'Fetched article body text. '.repeat(30)}</p></article></body></html>`,
+          { headers: { 'content-type': 'text/html' } });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    },
+  };
+  const teaserId = await itemIdBySourceItemId(t.systemDb, 'feed-teaser-item');
+  assert.equal(await runArticleText(t.systemDb, teaserId, cfg, deps), 'done');
+  assert.ok(calls.includes('https://teaser-feed.example.test/articles/teaser-story'), 'the teaser article was fetched');
+  const teaserRow = (await sql<{ output: { text: string; fetchReason?: string } }>`select output from enrichment
+    where item_id=${teaserId} and kind='article_text' and status='done'`.execute(t.systemDb)).rows[0]!;
+  assert.match(teaserRow.output.text, /Fetched article body text/);
+  assert.equal(teaserRow.output.fetchReason, undefined);
+
+  const beforeFull = calls.length;
+  const fullId = await itemIdBySourceItemId(t.systemDb, 'feed-full-item');
+  assert.equal(await runArticleText(t.systemDb, fullId, cfg, deps), 'done');
+  assert.equal(calls.length, beforeFull, 'full-text feed content is not fetched');
+  const fullRow = (await sql<{ output: { text: string } }>`select output from enrichment
+    where item_id=${fullId} and kind='article_text' and status='done'`.execute(t.systemDb)).rows[0]!;
+  assert.equal(fullRow.output.text, full);
+});
+
+test('a WordPress footer is stripped from feed content before use', { timeout: 10000 }, async () => {
+  const ws = await createWorkspaceUser(t.systemDb, 'Feed footer', 'footer-reader');
+  const feed = await addFeed(t.systemDb, ws.workspaceId, 'https://footer-feed.example.test/rss', { personal: true });
+  const body = `${'Whole article paragraph words from the feed. '.repeat(35)}It ends normally.`;
+  const content = `${body}\n\nThe post Example story appeared first on Example Site.`;
+  await ingestSource(t.systemDb, feed, [
+    { sourcePlatform: 'rss', sourceId: 'feed-footer-item', type: 'article', title: 'Footer story',
+      url: 'https://footer-feed.example.test/articles/footer-story', content, published: '2026-12-10T05:00:00.000Z' },
+  ]);
+  const cfg = makeConfig(1); cfg.waybackFallback = false;
+  const calls: string[] = [];
+  const id = await itemIdBySourceItemId(t.systemDb, 'feed-footer-item');
+  assert.equal(await runArticleText(t.systemDb, id, cfg, {
+    resolveFn: async () => [{ address: '8.8.8.8', family: 4 }],
+    fetchFn: async (url: string) => { calls.push(url); throw new Error(`unexpected fetch: ${url}`); },
+  }), 'done');
+  assert.deepEqual(calls, [], 'the full content with its footer stripped is still used as feed content');
+  const row = (await sql<{ output: { text: string } }>`select output from enrichment
+    where item_id=${id} and kind='article_text' and status='done'`.execute(t.systemDb)).rows[0]!;
+  assert.equal(row.output.text, body);
+});
+
+test('robots.txt refusal falls back to a feed teaser', { timeout: 10000 }, async () => {
+  const ws = await createWorkspaceUser(t.systemDb, 'Feed teaser robots', 'teaser-robots-reader');
+  const feed = await addFeed(t.systemDb, ws.workspaceId, 'https://teaser-robots.example.test/rss', { personal: true });
+  const teaser = `${'Teaser paragraph words about the story. '.repeat(35)}Read full article Comments`;
+  await ingestSource(t.systemDb, feed, [
+    { sourcePlatform: 'rss', sourceId: 'feed-teaser-robots-item', type: 'article', title: 'Robots teaser story',
+      url: 'https://teaser-robots.example.test/articles/teaser-story', content: teaser, published: '2026-12-10T06:00:00.000Z' },
+  ]);
+  const cfg = makeConfig(1); cfg.waybackFallback = false;
+  const calls: string[] = [];
+  const id = await itemIdBySourceItemId(t.systemDb, 'feed-teaser-robots-item');
+  assert.equal(await runArticleText(t.systemDb, id, cfg, {
+    resolveFn: async () => [{ address: '8.8.8.8', family: 4 }],
+    fetchFn: async (url: string) => {
+      calls.push(url);
+      if (url.endsWith('/robots.txt')) return new Response('User-agent: *\nDisallow: /articles/');
+      throw new Error(`unexpected fetch: ${url}`);
+    },
+  }), 'done');
+  assert.deepEqual(calls, ['https://teaser-robots.example.test/robots.txt']);
+  const row = (await sql<{ output: { text: string; fetchReason: string } }>`select output from enrichment
+    where item_id=${id} and kind='article_text' and status='done'`.execute(t.systemDb)).rows[0]!;
+  assert.equal(row.output.text, teaser.trim());
   assert.match(row.output.fetchReason, /robots\.txt/);
 });
 

@@ -236,7 +236,10 @@ Enrichers add derived data to an item. They never edit the item itself.
   than 408 or 429 allows access; a 5xx, 408, 429 or network failure temporarily disallows it for
   one hour, leaving article enrichment retryable; during that hour the item is not ready rather
   than using feed text. Articles explicitly disallowed by robots may use a shared archive copy or
-  the item's supplied text.
+  the item's supplied text. A feed item's own content of 150 words or more is used without fetching
+  when it reads as a whole article; content that ends like a teaser (for example "Read full
+  article" or a trailing ellipsis) is fetched like any other article. A WordPress "appeared first
+  on" footer is stripped from feed content first.
   Feeds do not check robots.txt; crawl delay is
   capped at one minute and also spaces other guarded requests to the host.
   Three recent article refusals across at least two paths and two sources mark a host blocked for

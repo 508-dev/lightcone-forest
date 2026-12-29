@@ -31,6 +31,24 @@ const TRANSIENT_STATUSES: ReadonlySet<number> = new Set([408, 425, 429]);
 
 export type EnrichStatus = 'done' | 'skipped' | 'unsupported' | 'failed';
 
+/** Feed content that ends like a teaser rather than a whole article. */
+export function isTeaser(text: string): boolean {
+  const trimmed = text.trim().replace(/\s*comments$/i, '').trim();
+  return /(?:read full article|read the full story at\s+\S[\s\S]*|continue reading(?:\u2026|\.{3})|read more(?:\u2026|\.{3})?|\[(?:\u2026|\.{3})\]|(?:\u2026|\.{3}))$/i.test(trimmed);
+}
+
+/** Remove a trailing WordPress "The post … appeared first on …." footer, if present. */
+export function stripWordPressFooter(text: string): string {
+  const marker = /\bthe post\b/gi;
+  for (const match of text.matchAll(marker)) {
+    const tail = text.slice(match.index);
+    if (/^the post\b[^.!?\n]*\bappeared first on\b[\s\S]*\.\s*$/i.test(tail)) {
+      return text.slice(0, match.index).replace(/\s+$/, '');
+    }
+  }
+  return text;
+}
+
 function isHnItemUrl(url: string): boolean {
   try {
     return new URL(url).hostname === 'news.ycombinator.com';
@@ -159,12 +177,18 @@ export async function runArticleText(
   const outbound = (item.raw?.capture as {outboundUrl?:string} | undefined)?.outboundUrl;
   const articleUrl = item.source_platform === 'reddit' ? outbound : item.url;
 
+  // Feed content has its WordPress footer removed before it is used or measured.
+  const feedText = item.source_platform === 'rss' ? stripWordPressFooter(item.content_text ?? '') : item.content_text ?? '';
+
   // A HN text post carries its own text and points at news.ycombinator.com; the
-  // article fetcher must never crawl HN, so use the post text directly.
+  // article fetcher must never crawl HN, so use the post text directly. Feed
+  // content is used as the whole article only when it is long enough and not a
+  // teaser; a teaser is fetched like any other article page.
+  const ownFeedContent = item.source_platform === 'rss' && feedText.trim().split(/\s+/).length >= 150 && !isTeaser(feedText);
   if ((item.source_platform === 'reddit' && !outbound) ||
-      (item.source_platform === 'rss' && (item.content_text ?? '').trim().split(/\s+/).length >= 150) ||
+      ownFeedContent ||
       (item.type === 'note' && item.content_text != null && item.url != null && isHnItemUrl(item.url))) {
-    const text = item.content_text ?? '';
+    const text = item.source_platform === 'rss' ? feedText : item.content_text ?? '';
     const hash = inputHash(PROMPT_VERSION, `own-content:${item.source_item_id}:${text}`);
     const existing = await getEnrichment(db, itemId, ARTICLE_TEXT_KIND, hash, PROMPT_VERSION);
     if (existing && existing.status === 'done') return 'skipped';
@@ -245,8 +269,9 @@ export async function runArticleText(
       } catch (error) {
         if (opts.signal?.aborted) throw error;
         if (!(await info.stillOwns())) leaseLost();
-        if (error instanceof RobotsDeniedError && item.content_text?.trim()) {
-          const text = item.content_text.trim();
+        const fallbackText = item.source_platform === 'rss' ? stripWordPressFooter(item.content_text ?? '') : item.content_text ?? '';
+        if (error instanceof RobotsDeniedError && fallbackText.trim()) {
+          const text = fallbackText.trim();
           await insertEnrichment(db, { itemId, kind: ARTICLE_TEXT_KIND, inputHash: hash, promptVersion: PROMPT_VERSION,
             model: READABILITY_MODEL, status: 'done', output: { text, title: item.title ?? null,
               byline: null, excerpt: text.slice(0, 500), fetchReason: 'blocked by robots.txt; used feed content' }, error: null });
