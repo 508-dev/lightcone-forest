@@ -15,13 +15,41 @@ import { wallClock } from './local-time.ts';
 import { canonicalUrl } from './feeds/canonical.ts';
 import type { SocialData } from './social/types.ts';
 
+/** Fixed safety cap for Instagram captures per workspace and edition day; not a plan limit. */
+export const INSTAGRAM_POSTS_PER_DAY = 500;
+
+/** Compare captions without trailing truncation affordances such as "… more". */
+function normalizeInstagramCaption(value: string): string {
+  let text = value.trim();
+  for (;;) {
+    const next = text
+      .replace(/(?:…|\.\.\.)\s*more\s*$/iu, '')
+      .replace(/\s+more\s*$/iu, '')
+      .replace(/(?:…|\.\.\.)\s*$/u, '')
+      .trim();
+    if (next === text) return text;
+    text = next;
+  }
+}
+
+/** Keep only caption links whose URL appears in the caption text, then canonicalise them. */
+function instagramLinks(item: InstagramItem): string[] {
+  const present = (item.capture.links ?? []).filter(link => item.content.includes(link));
+  return [...new Set(present.map(canonicalUrl).filter((url): url is string => !!url))];
+}
+
+function mergeInstagramAltText(stored: readonly string[], incoming: readonly string[]): string[] {
+  const merged: string[] = [];
+  for (const text of [...stored, ...incoming]) if (!merged.includes(text)) merged.push(text);
+  return merged.slice(0, 20);
+}
+
 /** The social payload stored on an Instagram capture. Its feed does not show whether the account is private. */
-function instagramSocialData(item: InstagramItem): SocialData {
-  const links = [...new Set((item.capture.links ?? []).map(canonicalUrl).filter((url): url is string => !!url))];
+function instagramSocialData(item: InstagramItem, links: string[], altText: string[]): SocialData {
   return {
     uri: item.url,
     links,
-    mediaDescriptions: item.capture.altText,
+    mediaDescriptions: altText,
     languages: [],
     labels: [],
     visibility: 'private',
@@ -108,13 +136,8 @@ export async function upsertItem(
       engagement = coalesce(excluded.engagement, item.engagement),
       ${reddit ? sql`title = excluded.title, content_text = excluded.content_text,
         raw = excluded.raw, actor = null, provenance = excluded.provenance,` : sql``}
-      ${instagram ? sql`title = excluded.title, actor = excluded.actor, provenance = excluded.provenance,
-        content_text = case when char_length(excluded.content_text) >= char_length(item.content_text)
-          then excluded.content_text else item.content_text end,
-        raw = case when char_length(excluded.content_text) >= char_length(item.content_text)
-          then excluded.raw
-          else jsonb_set(coalesce(item.raw, '{}'::jsonb), '{social,mediaDescriptions}',
-            coalesce(excluded.raw->'social'->'mediaDescriptions', '[]'::jsonb), true) end,` : sql``}
+      ${instagram ? sql`title = excluded.title, content_text = excluded.content_text, raw = excluded.raw,
+        actor = excluded.actor, provenance = excluded.provenance,` : sql``}
       ${social ? sql`title=excluded.title,content_text=excluded.content_text,raw=excluded.raw,
         actor=excluded.actor,thread_root=excluded.thread_root,thread_parent=excluded.thread_parent,` : sql``}
       ${email ? sql`raw = excluded.raw, title = excluded.title, content_text = excluded.content_text,` : sql``}
@@ -198,8 +221,7 @@ export async function ingestPersonal(args: PersonalIngestArgs): Promise<IngestOu
           and created_at>=${bounds.start} and created_at<${bounds.end}`.execute(db)).rows[0]?.n ?? 0);
       const captures = Number((await sql<{n:number}>`select count(*)::int as n from item i join source s on s.id=i.source_id
         where i.owner_workspace_id=${args.workspaceId} and s.kind='capture' and s.owner_workspace_id=${args.workspaceId}
-          and i.source_platform<>'email'
-          and (coalesce(i.raw->'social','null'::jsonb)='null'::jsonb or i.source_platform='instagram')
+          and i.source_platform<>'email' and coalesce(i.raw->'social','null'::jsonb)='null'::jsonb
           and not (i.source_platform='reddit' and coalesce(i.raw->'capture'->>'kind','')='comment')
           and i.created_at>=${bounds.start} and i.created_at<${bounds.end}`.execute(db)).rows[0]?.n ?? 0);
       quota = { limits: q.limits, timezone: q.timezone, day: bounds.day, start: bounds.start, end: bounds.end,
@@ -251,6 +273,18 @@ export async function ingestPersonal(args: PersonalIngestArgs): Promise<IngestOu
     for (const id of [...new Set(valid.filter(v=>v.item.sourcePlatform==='reddit').map(v=>v.sourceId))].sort()) {
       await sql`select pg_advisory_xact_lock(hashtextextended(${id},0))`.execute(db);
     }
+    let instagramCap: { day: string; end: Date; count: number } | null = null;
+    if (valid.some(v => v.item.sourcePlatform === 'instagram')) {
+      await sql`select pg_advisory_xact_lock(hashtextextended(${`instagram:${args.workspaceId}`},0))`.execute(db);
+      const { timezone } = await workspaceQuota(db, args.workspaceId);
+      const bounds = localDayBounds(timezone);
+      const count = Number((await sql<{n:number}>`select count(*)::int as n from item
+        where owner_workspace_id=${args.workspaceId} and source_platform='instagram'
+          and created_at>=${bounds.start} and created_at<${bounds.end}`.execute(db)).rows[0]?.n ?? 0);
+      instagramCap = { day: bounds.day, end: bounds.end, count };
+    }
+    let instagramOver = 0;
+    let instagramResetAt: Date | undefined;
     for (const v of valid) {
       if (v.item.sourcePlatform === 'reddit') {
         const previous = (await sql<{url:string|null;thread_root:string|null;thread_parent:string|null}>`
@@ -328,7 +362,33 @@ export async function ingestPersonal(args: PersonalIngestArgs): Promise<IngestOu
       let item = v.item;
       let raw = v.raw;
       if (item.sourcePlatform === 'instagram') {
-        raw = { social: instagramSocialData(item as unknown as InstagramItem) };
+        const ig = item as unknown as InstagramItem;
+        const existing = (await sql<{ content_text: string; raw: { social?: { links?: string[]; mediaDescriptions?: string[] } } | null }>`
+          select content_text, raw from item where source_id=${v.sourceId} and source_item_id=${item.sourceId}`.execute(db)).rows[0];
+        if (!existing && instagramCap && instagramCap.count >= INSTAGRAM_POSTS_PER_DAY) {
+          instagramOver++;
+          outcome.rejected++;
+          outcome.errors.push({ index: v.index, error: 'Instagram daily capture limit reached' });
+          instagramResetAt = instagramCap.end;
+          continue;
+        }
+        const actor = { handle: ig.actor.handle.toLowerCase(), url: ig.actor.url.toLowerCase() };
+        const storedSocial = existing?.raw?.social;
+        const storedCaption = existing?.content_text ?? '';
+        const newNorm = normalizeInstagramCaption(ig.content);
+        const oldNorm = normalizeInstagramCaption(storedCaption);
+        const truncated = !!existing && oldNorm.startsWith(newNorm);
+        const links = truncated
+          ? [...new Set((storedSocial?.links ?? []).map(canonicalUrl).filter((url): url is string => !!url))]
+          : instagramLinks(ig);
+        const altText = mergeInstagramAltText(storedSocial?.mediaDescriptions ?? [], ig.capture.altText);
+        item = { ...item, content: truncated ? storedCaption : ig.content, actor };
+        raw = { social: instagramSocialData(ig, links, altText) };
+        if (!existing && instagramCap) instagramCap.count++;
+        const saved = await upsertItem(db, v.sourceId, args.workspaceId, item, raw, args.source, args.deviceName);
+        if (saved) outcome.accepted++;
+        else outcome.updated++;
+        continue;
       }
       const inserted = await upsertItem(db, v.sourceId, args.workspaceId, item, raw, args.source, args.deviceName);
       if (inserted) outcome.accepted++;
@@ -347,13 +407,23 @@ export async function ingestPersonal(args: PersonalIngestArgs): Promise<IngestOu
         }
       }
     }
-    if (quota && (quota.captureOver > 0 || quota.newsletterOver > 0)) {
-      const total = quota.captureOver + quota.newsletterOver;
-      const kind = quota.captureOver > 0 && quota.newsletterOver > 0 ? 'capture and newsletter'
-        : quota.captureOver > 0 ? 'capture' : 'newsletter';
-      outcome.overLimit = total;
-      outcome.notice = `${total} item${total === 1 ? ' was' : 's were'} saved over today's ${kind} limit, so ${total === 1 ? 'it is' : 'they are'} not included in today's edition.`;
-      outcome.overLimitResetAt = quota.end.toISOString();
+    const captureOver = quota?.captureOver ?? 0;
+    const newsletterOver = quota?.newsletterOver ?? 0;
+    const quotaOver = captureOver + newsletterOver;
+    const totalOver = quotaOver + instagramOver;
+    if (totalOver > 0) {
+      outcome.overLimit = totalOver;
+      const notices: string[] = [];
+      if (quotaOver > 0) {
+        const kind = captureOver > 0 && newsletterOver > 0 ? 'capture and newsletter'
+          : captureOver > 0 ? 'capture' : 'newsletter';
+        notices.push(`${quotaOver} item${quotaOver === 1 ? ' was' : 's were'} saved over today's ${kind} limit, so ${quotaOver === 1 ? 'it is' : 'they are'} not included in today's edition.`);
+      }
+      if (instagramOver > 0) {
+        notices.push(`${instagramOver} Instagram post${instagramOver === 1 ? ' was' : 's were'} not saved because today's Instagram capture limit was reached.`);
+      }
+      outcome.notice = notices.join(' ');
+      outcome.overLimitResetAt = (quota?.end ?? instagramResetAt ?? new Date()).toISOString();
     }
     await args.afterIngest?.(db, outcome);
     return outcome;

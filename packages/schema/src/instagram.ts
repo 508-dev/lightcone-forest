@@ -31,7 +31,7 @@ export const instagramCaptureSchema = z.object({
  * An Instagram post captured by the browser extension. Captions are shown only as
  * signals (never edition stories), and images or media are never accepted: only the
  * caption text, alt text, permalink, author handle and visible engagement counts.
- * Unknown fields are stripped at every level, as for Reddit captures.
+ * Unknown fields are rejected at every level, as for Reddit captures.
  */
 export const instagramItemSchema = z.object({
   sourcePlatform: z.literal('instagram'),
