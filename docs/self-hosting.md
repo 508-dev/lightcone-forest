@@ -499,7 +499,10 @@ opens `/admin`, server-rendered like the rest of the app and usable without Java
   sorts, and pages. **Export CSV** downloads the same columns and is recorded in the action log.
 - **Waitlist** (`/admin/waitlist`) lists waitlist entries with their email address and join,
   confirmation, and invitation dates, and invites the oldest N confirmed entries or chosen
-  entries. Removing an entry sends the removal confirmation and logs the action. See
+  entries. **Invite by address** confirms (if needed) and invites one address entered by the
+  operator, skipping the double opt-in for someone who wrote to ask; the invitation email is still
+  the only way in, and its link works only for that address. Removing an entry sends the removal
+  confirmation and logs the action. See
   [Signup, waitlist, and password reset](#signup-waitlist-and-password-reset).
 - **Account detail** shows the same facts, the home workspace's usage against its plan limits (the
   same numbers as Settings → Usage), recent runs with status, date, and step names only, suspend and
@@ -679,13 +682,18 @@ confirmed entries are deleted when their invitation is used, after 12 months, wh
 link in any waitlist mail is used, or when the operator removes them. Every waitlist mail from a
 live entry includes that removal link. The console page `/admin/waitlist` shows entries with
 their email and join, confirmation, and invitation dates, and can invite the oldest confirmed
-entries or chosen entries. The CLI does the same, logging operator actions in `admin_action`
-(without waitlist email addresses in the log detail):
+entries or chosen entries. Its **Invite by address** box, and
+`lf waitlist invite --email reader@example.org --add`, confirm (or create) and invite one address
+the operator enters for someone who wrote to ask: the confirmation step is skipped, an address
+whose account already exists is refused, and the operator-added entry is noted in the action log
+detail. The CLI does the same, logging operator actions in `admin_action` (without waitlist email
+addresses in the log detail):
 
 ```sh
 docker compose exec core lf-entrypoint lf waitlist list
 docker compose exec core lf-entrypoint lf waitlist invite --oldest 10
 docker compose exec core lf-entrypoint lf waitlist invite --email reader@example.org
+docker compose exec core lf-entrypoint lf waitlist invite --email reader@example.org --add
 docker compose exec core lf-entrypoint lf waitlist remove --email reader@example.org
 ```
 

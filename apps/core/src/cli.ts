@@ -42,7 +42,7 @@ import { ACCOUNT_SORTS, accountView, errorSummary24h, findAccountId, listAccount
 import { assignWorkspacePlanCli, suspendAccount, unsuspendAccount } from './console/actions.ts';
 import { runChecks } from './operations/check.ts';
 import { sendTestMessage } from './mail/send.ts';
-import { inviteWaitlist, listWaitlist, removeWaitlistByOperator } from './signup/waitlist.ts';
+import { inviteWaitlist, inviteWaitlistAddress, listWaitlist, removeWaitlistByOperator, waitlistAddressMessage } from './signup/waitlist.ts';
 import { initDemoWorkspace } from './demo/workspace.ts';
 
 const USAGE = `Lightcone Forest CLI (lf)
@@ -98,6 +98,8 @@ const USAGE = `Lightcone Forest CLI (lf)
   lf waitlist list                    list waitlist entries with their dates
   lf waitlist invite --oldest N | --email E ... | --id ID ...
                                     invite confirmed waitlist entries (oldest N or chosen)
+  lf waitlist invite --email E --add
+                                    confirm (if needed) and invite an address not on the waitlist
   lf waitlist remove --email E | --id ID
                                     remove a waitlist entry and send the confirmation
   lf bootstrap                       create roles/schemas (superuser; idempotent)
@@ -444,6 +446,17 @@ export async function main(): Promise<void> {
         const oldestRaw = one(flags, 'oldest') ?? one(flags, 'count');
         const ids = all(flags, 'id');
         const emails = all(flags, 'email');
+        const addRaw = all(flags, 'add');
+        if (addRaw.length) {
+          if (addRaw.some(value => value !== 'true')) throw new Error('Use --add as a flag, with no value.');
+          if (oldestRaw !== undefined || ids.length || emails.length !== 1) {
+            throw new Error('Use --add with one --email E address.');
+          }
+          const result = await inviteWaitlistAddress(db, emails[0]!, { actorUserId: null, source: 'cli' });
+          if (result.failed) process.exitCode = 1;
+          console.log(waitlistAddressMessage(result));
+          return;
+        }
         if (oldestRaw === undefined && !ids.length && !emails.length) emails.push(...positional.slice(2));
         if (oldestRaw !== undefined && (ids.length || emails.length)) throw new Error('Use either --oldest N or chosen entries, not both.');
         let oldest: number | undefined;

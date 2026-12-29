@@ -584,7 +584,10 @@ invitation is used, after 12 months, when the removal link in a waitlist mail is
 operator removes them, or when an account with the same address is deleted. A waitlist join keeps
 its unconfirmed entry even when a mail cap suppresses the confirmation, so it can be resent. The console shows
 waitlist emails and dates only, and the CLI `lf waitlist list|invite|remove` does the same; both
-log operator actions without putting waitlist addresses in the action detail.
+log operator actions without putting waitlist addresses in the action detail. The console's
+**Invite by address** form and `lf waitlist invite --email E --add` confirm (or create) and invite
+one address entered by the operator, skipping double opt-in for someone who wrote to ask; the
+invitation link still works only for that address, and an existing account is refused.
 
 One-time links (verification 24 hours, password reset 1 hour, waitlist confirmation and
 invitation 7 days, plus the existing setup/reset links) live in `setup_token` with a hash only and

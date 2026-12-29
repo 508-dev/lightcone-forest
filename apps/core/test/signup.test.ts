@@ -25,8 +25,8 @@ import {
   signUpAccount, SignupLimitError, RESET_RESPONSE,
 } from '../src/signup/accounts.ts';
 import {
-  finishWaitlistConfirm, inviteWaitlist, joinWaitlist, listWaitlist, purgeWaitlist,
-  removeWaitlistByOperator,
+  finishWaitlistConfirm, inviteWaitlist, inviteWaitlistAddress, joinWaitlist, listWaitlist, purgeWaitlist,
+  removeWaitlistByOperator, WaitlistInputError, waitlistAddressMessage,
 } from '../src/signup/waitlist.ts';
 import { waitlistRemovalToken } from '../src/signup/tokens.ts';
 import { requestRun } from '../src/pipeline/runs.ts';
@@ -682,6 +682,244 @@ test('waitlist cleanup, removal links, operator removal, CLI and console actions
   assert.equal((await sql`select 1 from login_identity where normalized_email = ${unverifiedEmail}`.execute(t.systemDb)).rows.length, 0);
   assert.equal((await sql`select 1 from login_identity where normalized_email = ${freshUnverifiedEmail}`.execute(t.systemDb)).rows.length, 1);
   assert.equal((await sql`select 1 from login_identity where normalized_email = ${verified.email}`.execute(t.systemDb)).rows.length, 1);
+});
+
+test('invite by address: new, unconfirmed, already invited, invalid and existing account', { timeout: 60000 }, async () => {
+  await setSignup('waitlist');
+  const application = app();
+  const admin = await makeAccount('Address invite admin', { admin: true });
+  const adminBrowser = newBrowser(application, '203.0.113.45');
+  adminBrowser.cookies.set('lf_session', admin.sessionToken);
+  const page = await adminBrowser.get('/admin/waitlist');
+  assert.match(page, /<h2 id="invite-address-heading">Invite by address<\/h2>/);
+  assert.match(page, /<label for="waitlist-invite-email">Email<\/label>/);
+  assert.match(page, /<button class="btn btn--primary">Send invitation<\/button>/);
+  const csrf = field(page, 'csrf');
+
+  // New address: confirmed entry, queued invite, invited_at, and an audit row saying the operator added it.
+  const newEmail = `address-new-${++seq}@example.test`;
+  const newPost = await adminBrowser.post('/admin/waitlist/invite-address', { email: ` ${newEmail.toUpperCase()} ` }, csrf);
+  assert.equal(newPost.status, 303);
+  assert.equal(newPost.headers.get('location'), '/admin/waitlist');
+  assert.match(await adminBrowser.get('/admin/waitlist'), /Added the address and queued an invitation\./);
+  const added = (await sql<{ id: string; confirmed_at: Date | null; invited_at: Date | null }>`
+    select id, confirmed_at, invited_at from waitlist_entry where email = ${newEmail}
+  `.execute(t.systemDb)).rows;
+  assert.equal(added.length, 1);
+  assert.ok(added[0]!.confirmed_at);
+  assert.ok(added[0]!.invited_at);
+  const newMail = (await sql<{ kind: string }>`select kind from mail_send where recipient = ${newEmail}`.execute(t.systemDb)).rows;
+  assert.deepEqual(newMail.map(row => row.kind), ['waitlist-invite']);
+  const newAction = (await sql<{ action: string; source: string; actor_user_id: string | null; detail: Record<string, unknown> }>`
+    select action, source, actor_user_id, detail from admin_action where action = 'waitlist_invite' order by created_at desc limit 1
+  `.execute(t.systemDb)).rows[0]!;
+  assert.equal(newAction.source, 'console');
+  assert.equal(newAction.actor_user_id, admin.userId);
+  assert.equal(newAction.detail.entryId, added[0]!.id);
+  assert.equal(newAction.detail.addedByOperator, true);
+  assert.equal(JSON.stringify(newAction.detail).includes(newEmail), false, 'the action log holds no address');
+  await drainMail();
+  assert.ok(mailTo(newEmail).some(message => message.text.includes('/signup?invite=')));
+
+  // Existing unconfirmed entry: confirmed and invited in place, with no duplicate.
+  await clearMail();
+  const unconfirmedEmail = `address-unconfirmed-${++seq}@example.test`;
+  const unconfirmed = await insertWaitlist(unconfirmedEmail);
+  const confirmedPost = await adminBrowser.post('/admin/waitlist/invite-address', { email: unconfirmedEmail }, csrf);
+  assert.equal(confirmedPost.status, 303);
+  assert.match(await adminBrowser.get('/admin/waitlist'), /Confirmed the entry and queued an invitation\./);
+  const confirmedRow = (await sql<{ id: string; confirmed_at: Date | null; invited_at: Date | null }>`
+    select id, confirmed_at, invited_at from waitlist_entry where email = ${unconfirmedEmail}
+  `.execute(t.systemDb)).rows;
+  assert.equal(confirmedRow.length, 1);
+  assert.equal(confirmedRow[0]!.id, unconfirmed.id);
+  assert.ok(confirmedRow[0]!.confirmed_at);
+  assert.ok(confirmedRow[0]!.invited_at);
+  assert.deepEqual((await sql<{ kind: string }>`select kind from mail_send where recipient = ${unconfirmedEmail}`.execute(t.systemDb)).rows.map(row => row.kind), ['waitlist-invite']);
+  const confirmedAction = (await sql<{ detail: Record<string, unknown> }>`
+    select detail from admin_action where action = 'waitlist_invite' order by created_at desc limit 1
+  `.execute(t.systemDb)).rows[0]!;
+  assert.equal(confirmedAction.detail.addedByOperator, undefined);
+
+  // Already-invited entry: invited again as inviteWaitlist does for a chosen entry.
+  await clearMail();
+  const invitedEmail = `address-invited-${++seq}@example.test`;
+  const invited = await insertWaitlist(invitedEmail, { confirmed: true });
+  await sql`update waitlist_entry set invited_at = now() - interval '1 day' where id = ${invited.id}`.execute(t.systemDb);
+  const beforeInvite = (await sql<{ invited_at: Date }>`select invited_at from waitlist_entry where id = ${invited.id}`.execute(t.systemDb)).rows[0]!.invited_at;
+  const invitedPost = await adminBrowser.post('/admin/waitlist/invite-address', { email: invitedEmail }, csrf);
+  assert.equal(invitedPost.status, 303);
+  assert.match(await adminBrowser.get('/admin/waitlist'), /Queued another invitation for the already-invited entry\./);
+  const afterInvite = (await sql<{ invited_at: Date }>`select invited_at from waitlist_entry where id = ${invited.id}`.execute(t.systemDb)).rows[0]!.invited_at;
+  assert.ok(afterInvite.getTime() > beforeInvite.getTime());
+  assert.deepEqual((await sql<{ kind: string }>`select kind from mail_send where recipient = ${invitedEmail}`.execute(t.systemDb)).rows.map(row => row.kind), ['waitlist-invite']);
+
+  // Existing account: refused through a mixed-case address with surrounding spaces, and nothing
+  // is created or queued.
+  await clearMail();
+  const actionsBefore = Number((await sql<{ n: number }>`select count(*)::int as n from admin_action where action = 'waitlist_invite'`.execute(t.systemDb)).rows[0]!.n);
+  const entriesBefore = Number((await sql<{ n: number }>`select count(*)::int as n from waitlist_entry`.execute(t.systemDb)).rows[0]!.n);
+  const accountAsTyped = `  ${admin.email.toUpperCase()}  `;
+  const accountPost = await adminBrowser.post('/admin/waitlist/invite-address', { email: accountAsTyped }, csrf);
+  assert.equal(accountPost.status, 303);
+  const accountPage = await adminBrowser.get('/admin/waitlist');
+  assert.match(accountPage, /That address already has an account\./);
+  await assert.rejects(inviteWaitlistAddress(t.systemDb, accountAsTyped, { env: {} }), (error: unknown) =>
+    error instanceof WaitlistInputError && error.message === 'That address already has an account.');
+  assert.equal((await sql`select 1 from waitlist_entry where email = ${admin.email}`.execute(t.systemDb)).rows.length, 0);
+  assert.equal((await sql`select 1 from mail_send where recipient = ${admin.email}`.execute(t.systemDb)).rows.length, 0);
+  assert.equal(Number((await sql<{ n: number }>`select count(*)::int as n from admin_action where action = 'waitlist_invite'`.execute(t.systemDb)).rows[0]!.n), actionsBefore);
+  assert.equal(Number((await sql<{ n: number }>`select count(*)::int as n from waitlist_entry`.execute(t.systemDb)).rows[0]!.n), entriesBefore);
+
+  // Invalid address: a field error, and nothing created.
+  await clearMail();
+  const invalidPost = await adminBrowser.post('/admin/waitlist/invite-address', { email: 'not-an-address' }, csrf);
+  assert.equal(invalidPost.status, 303);
+  const invalidPage = await adminBrowser.get('/admin/waitlist');
+  assert.match(invalidPage, /Enter a valid email address\./);
+  assert.match(invalidPage, /id="waitlist-invite-email"[^>]*aria-invalid="true"/);
+  assert.equal(Number((await sql<{ n: number }>`select count(*)::int as n from waitlist_entry`.execute(t.systemDb)).rows[0]!.n), entriesBefore);
+  assert.equal((await sql`select 1 from mail_send where recipient = 'not-an-address'`.execute(t.systemDb)).rows.length, 0);
+  assert.equal(await waitlistAddressMessage({ invited: 1, failed: 0, outcome: 'invited' }), 'Queued an invitation.');
+  await assert.rejects(inviteWaitlistAddress(t.systemDb, 'bad', { env: {} }), (error: unknown) => error instanceof WaitlistInputError && /valid email/.test(error.message));
+});
+
+test('invite by address: console access, CSRF and mail cap rollback', { timeout: 60000 }, async () => {
+  await setSignup('waitlist');
+  const application = app();
+  const admin = await makeAccount('Address cap admin', { admin: true });
+  const adminBrowser = newBrowser(application, '203.0.113.46');
+  adminBrowser.cookies.set('lf_session', admin.sessionToken);
+  const adminCsrf = field(await adminBrowser.get('/admin/waitlist'), 'csrf');
+  await assertCsrf(adminBrowser, adminCsrf, ['/admin/waitlist/invite-address'], { email: `csrf-address-${++seq}@example.test` });
+
+  const reader = await makeAccount('Address invite reader');
+  const readerBrowser = newBrowser(application, '203.0.113.47');
+  readerBrowser.cookies.set('lf_session', reader.sessionToken);
+  const readerGet = await readerBrowser.request('/admin/waitlist');
+  assert.equal(readerGet.status, 403);
+  assert.match(await readerGet.text(), /Only the instance admin can open this page\./);
+  const todayCsrf = field(await readerBrowser.get('/today'), 'csrf');
+  const readerPost = await readerBrowser.post('/admin/waitlist/invite-address', { email: `reader-attempt-${++seq}@example.test` }, todayCsrf);
+  assert.equal(readerPost.status, 403);
+
+  // Global mail cap: no new entry is left behind and the failure is logged and counted.
+  await saveMailSettings(t.systemDb, {
+    host: '127.0.0.1', port: String(smtp.port), security: 'none', username: '', password: '',
+    fromAddress: 'noreply@forest.example.test', fromName: 'Lightcone Forest', replyTo: '', allowSelfSigned: false,
+    globalHourlyLimit: '1',
+  }, null, {});
+  await sql`insert into mail_send(recipient, kind, status, attempts) values ('cap-blocker@example.test', 'waitlist-invite', 'sent', 1)`.execute(t.systemDb);
+  const cappedEmail = `address-capped-${++seq}@example.test`;
+  const failedNew = await inviteWaitlistAddress(t.systemDb, cappedEmail, { actorUserId: admin.userId, source: 'console', env: {} });
+  assert.deepEqual(failedNew, { invited: 0, failed: 1, outcome: 'failed' });
+  assert.equal(waitlistAddressMessage(failedNew), 'Could not queue the invitation.');
+  assert.equal((await sql`select 1 from waitlist_entry where email = ${cappedEmail}`.execute(t.systemDb)).rows.length, 0);
+  assert.equal((await sql`select 1 from mail_send where recipient = ${cappedEmail}`.execute(t.systemDb)).rows.length, 0);
+  const failedAction = (await sql<{ detail: Record<string, unknown> }>`
+    select detail from admin_action where action = 'waitlist_invite' order by created_at desc limit 1
+  `.execute(t.systemDb)).rows[0]!;
+  assert.equal(failedAction.detail.failed, 1);
+  assert.equal(failedAction.detail.addedByOperator, true);
+  assert.equal(JSON.stringify(failedAction.detail).includes(cappedEmail), false);
+  assert.ok((await limitHits24h(t.systemDb)).some(hit => hit.kind === 'mail-cap:waitlist-invite' && hit.count > 0));
+
+  // The same cap on an existing unconfirmed entry leaves it unconfirmed and uninvited.
+  const unconfirmedEmail = `address-capped-existing-${++seq}@example.test`;
+  const unconfirmed = await insertWaitlist(unconfirmedEmail);
+  const failedExisting = await inviteWaitlistAddress(t.systemDb, unconfirmedEmail, { actorUserId: admin.userId, source: 'console', env: {} });
+  assert.deepEqual(failedExisting, { invited: 0, failed: 1, outcome: 'failed' });
+  const row = (await sql<{ confirmed_at: Date | null; invited_at: Date | null }>`
+    select confirmed_at, invited_at from waitlist_entry where id = ${unconfirmed.id}
+  `.execute(t.systemDb)).rows[0]!;
+  assert.equal(row.confirmed_at, null);
+  assert.equal(row.invited_at, null);
+  assert.equal((await sql`select 1 from mail_send where recipient = ${unconfirmedEmail}`.execute(t.systemDb)).rows.length, 0);
+
+  // The console reports the same failure in plain text.
+  const consoleCapped = `address-capped-console-${++seq}@example.test`;
+  const cappedPost = await adminBrowser.post('/admin/waitlist/invite-address', { email: consoleCapped }, adminCsrf);
+  assert.equal(cappedPost.status, 303);
+  assert.match(await adminBrowser.get('/admin/waitlist'), /Could not queue the invitation\./);
+  assert.equal((await sql`select 1 from waitlist_entry where email = ${consoleCapped}`.execute(t.systemDb)).rows.length, 0);
+});
+
+test('invite by address: CLI --add, unchanged unknown address failure, and purge keeps the entry', { timeout: 60000 }, async () => {
+  await setSignup('waitlist');
+  const runCli = async (...args: string[]) => {
+    const result = await promisify(execFile)(process.execPath, [CLI, ...args], {
+      env: { ...process.env, LF_DB_NAME: t.name, LF_PUBLIC_BASE_URL: readConfig().publicBaseUrl },
+    });
+    return result.stdout.trim();
+  };
+
+  const email = `cli-add-${++seq}@example.test`;
+  const output = await runCli('waitlist', 'invite', '--email', email, '--add');
+  assert.equal(output, 'Added the address and queued an invitation.');
+  const added = (await sql<{ id: string; confirmed_at: Date | null; invited_at: Date | null }>`
+    select id, confirmed_at, invited_at from waitlist_entry where email = ${email}
+  `.execute(t.systemDb)).rows[0]!;
+  assert.ok(added.confirmed_at);
+  assert.ok(added.invited_at);
+  assert.deepEqual((await sql<{ kind: string }>`select kind from mail_send where recipient = ${email}`.execute(t.systemDb)).rows.map(row => row.kind), ['waitlist-invite']);
+  const action = (await sql<{ action: string; source: string; detail: Record<string, unknown> }>`
+    select action, source, detail from admin_action where action = 'waitlist_invite' order by created_at desc limit 1
+  `.execute(t.systemDb)).rows[0]!;
+  assert.equal(action.source, 'cli');
+  assert.equal(action.detail.addedByOperator, true);
+
+  // --add is a boolean flag: a value, --add=false and mixed forms are refused clearly.
+  const cliEmail = `cli-reject-${++seq}@example.test`;
+  const addValueError = (error: unknown) => {
+    const failed = error as { stderr?: string };
+    return typeof failed.stderr === 'string' && /Use --add as a flag, with no value\./.test(failed.stderr);
+  };
+  await assert.rejects(runCli('waitlist', 'invite', '--email', cliEmail, '--add', `extra-${seq}@example.test`), addValueError);
+  await assert.rejects(runCli('waitlist', 'invite', '--email', cliEmail, '--add=false'), addValueError);
+  const addFormError = (error: unknown) => {
+    const failed = error as { stderr?: string };
+    return typeof failed.stderr === 'string' && /Use --add with one --email E address\./.test(failed.stderr);
+  };
+  await assert.rejects(runCli('waitlist', 'invite', '--email', cliEmail, '--oldest', '1', '--add'), addFormError);
+  await assert.rejects(runCli('waitlist', 'invite', '--email', cliEmail, '--id', randomUUID(), '--add'), addFormError);
+  await assert.rejects(runCli('waitlist', 'invite', '--email', cliEmail, '--email', `cli-two-${seq}@example.test`, '--add'), addFormError);
+  await assert.rejects(runCli('waitlist', 'invite', '--add'), addFormError);
+  assert.equal((await sql`select 1 from waitlist_entry where email = ${cliEmail}`.execute(t.systemDb)).rows.length, 0);
+  assert.equal((await sql`select 1 from mail_send where recipient = ${cliEmail}`.execute(t.systemDb)).rows.length, 0);
+
+  // Without --add, an unknown address still fails as before and creates nothing.
+  const unknown = `cli-unknown-${++seq}@example.test`;
+  await assert.rejects(runCli('waitlist', 'invite', '--email', unknown), (error: unknown) => {
+    const failed = error as { stderr?: string };
+    return typeof failed.stderr === 'string' && /Some selected waitlist entries were not found\./.test(failed.stderr);
+  });
+  assert.equal((await sql`select 1 from waitlist_entry where email = ${unknown}`.execute(t.systemDb)).rows.length, 0);
+  assert.equal((await sql`select 1 from mail_send where recipient = ${unknown}`.execute(t.systemDb)).rows.length, 0);
+
+  // The CLI exits non-zero when the mail cap refuses the invitation, leaving nothing created.
+  await saveMailSettings(t.systemDb, {
+    host: '127.0.0.1', port: String(smtp.port), security: 'none', username: '', password: '',
+    fromAddress: 'noreply@forest.example.test', fromName: 'Lightcone Forest', replyTo: '', allowSelfSigned: false,
+    globalHourlyLimit: '1',
+  }, null, {});
+  await sql`insert into mail_send(recipient, kind, status, attempts) values ('cli-cap-blocker@example.test', 'waitlist-invite', 'sent', 1)`.execute(t.systemDb);
+  const cappedEmail = `cli-capped-${++seq}@example.test`;
+  await assert.rejects(runCli('waitlist', 'invite', '--email', cappedEmail, '--add'), (error: unknown) => {
+    const failed = error as { code?: number; stdout?: string };
+    return failed.code === 1 && failed.stdout?.trim() === 'Could not queue the invitation.';
+  });
+  assert.equal((await sql`select 1 from waitlist_entry where email = ${cappedEmail}`.execute(t.systemDb)).rows.length, 0);
+  assert.equal((await sql`select 1 from mail_send where recipient = ${cappedEmail}`.execute(t.systemDb)).rows.length, 0);
+  await sql`delete from mail_send where recipient = 'cli-cap-blocker@example.test'`.execute(t.systemDb);
+
+  // purgeWaitlist keeps an operator-added entry past the 7-day unconfirmed window, while purging
+  // an unconfirmed entry older than 7 days in the same call.
+  const staleEmail = `cli-stale-${++seq}@example.test`;
+  await insertWaitlist(staleEmail, { createdAt: new Date(Date.now() - 8 * 86_400_000).toISOString() });
+  const later = new Date(Date.now() + 8 * 86_400_000);
+  assert.ok(await purgeWaitlist(t.systemDb, later) >= 1);
+  assert.equal((await sql`select 1 from waitlist_entry where id = ${added.id}`.execute(t.systemDb)).rows.length, 1);
+  assert.equal((await sql`select 1 from waitlist_entry where email = ${staleEmail}`.execute(t.systemDb)).rows.length, 0);
 });
 
 test('abuse limits: per address, per email and global', { timeout: 60000 }, async () => {

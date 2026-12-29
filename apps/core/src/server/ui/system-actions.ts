@@ -407,6 +407,11 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
       const { inviteWaitlist } = await import('../../signup/waitlist.ts');
       return inviteWaitlist(systemDb, { ...opts, actorUserId: session.userId, source: 'console' });
     },
+    async inviteWaitlistAddress(session:Session, email: string) {
+      await requireAdmin(session);
+      const { inviteWaitlistAddress } = await import('../../signup/waitlist.ts');
+      return inviteWaitlistAddress(systemDb, email, { actorUserId: session.userId, source: 'console' });
+    },
     async removeWaitlist(session:Session, selector: { id?: string; email?: string }) {
       await requireAdmin(session);
       const { removeWaitlistByOperator } = await import('../../signup/waitlist.ts');
