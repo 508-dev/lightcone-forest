@@ -5,6 +5,7 @@ import { loadEditionSettings, setSetting, validateSetting } from '../../edition/
 import { IANA_TIMEZONES } from '../../edition/window.ts';
 import { ACTIVE_STATUSES, STEPS, type Run, type Step } from '../../pipeline/runs.ts';
 import { QuotaError } from '../../quotas.ts';
+import { mastodonConnectError } from '../../social/http.ts';
 import { DEFAULT_TIME } from '../../schedule.ts';
 import type { Session } from '../../login-auth.ts';
 import { EmailNotVerifiedError } from '../../signup/verification.ts';
@@ -697,10 +698,11 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
                       <fieldset class="stack">
                         <legend>Connect Mastodon</legend>
                         <div class="field">
-                          <label for="onboarding-masto-server">Mastodon server URL</label>
-                          <input id="onboarding-masto-server" type="url" name="identity" required maxlength="4096" placeholder="https://social.example.test" ${invalid('onboarding-masto-server', flash.errors, 'onboarding-masto-hint')}>
+                          <label for="onboarding-masto-server">Your Mastodon server</label>
+                          <input id="onboarding-masto-server" type="text" inputmode="url" autocomplete="off" spellcheck="false" name="identity" required maxlength="4096" placeholder="mastodon.social" ${invalid('onboarding-masto-server', flash.errors, 'onboarding-masto-hint')}>
                           ${fieldError('onboarding-masto-server', flash.errors)}
-                          <p class="hint" id="onboarding-masto-hint">Read-only. Create an app with only read:statuses, read:lists and read:accounts scopes.</p>
+                          <p class="hint" id="onboarding-masto-hint">The part after the second @ in your handle, for example mastodon.social for @alice@mastodon.social.</p>
+                          <p class="hint">Read-only. Create an app with only read:statuses, read:lists, and read:accounts scopes.</p>
                         </div>
                         <div class="field">
                           <label for="onboarding-masto-token">Access token</label>
@@ -799,7 +801,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         await ctx.auth.flash(session, {
           errors: {
             [field]: ctx.actions.socialAvailable()
-              ? 'Could not connect. Check the handle, credentials and public HTTPS server, or try again later.'
+              ? (network === 'mastodon' ? mastodonConnectError(error) : 'Could not connect. Check the handle, credentials and public HTTPS server, or try again later.')
               : 'Social account connections aren’t available on this instance right now.',
           },
         });

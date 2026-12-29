@@ -5,7 +5,7 @@ import { htmlToText, httpUrl } from '../feeds/sanitize.ts';
 import { decryptSecret, secretsKey } from './crypto.ts';
 import { storeCredential, type Credential } from './credentials.ts';
 import { credential, addSocialFeed } from './store.ts';
-import { endpoint, serverUrl, SocialDeferredError, SocialError, SocialInputError, SocialHttp, type SocialDeps } from './http.ts';
+import { endpoint, mastodonServerUrl, SocialDeferredError, SocialError, SocialInputError, SocialHttp, type SocialDeps } from './http.ts';
 import type { SocialActor, SocialData, SocialFeed, SocialPage, SocialPost } from './types.ts';
 import type { FeedChoice } from './bluesky.ts';
 import { FIRST_FETCH_LOOKBACK_MS, FEED_CAP, staleCursorReset } from './paging.ts';
@@ -75,7 +75,7 @@ export class Mastodon {
   http:SocialHttp;
   constructor(deps:SocialDeps={}) { this.http=new SocialHttp(deps); }
   async connect(db:Kysely<Database>,workspaceId:string,userId:string,serverInput:string,token:string):Promise<string> {
-    secretsKey(); const server=serverUrl(serverInput.trim());
+    secretsKey(); const server=mastodonServerUrl(serverInput);
     if(!token||token.length>4096) throw new SocialError();
     const account=await this.http.request<Account>(endpoint(server,'/api/v1/accounts/verify_credentials'),token);
     statusId(account.id); if(!account.acct) throw new SocialError();

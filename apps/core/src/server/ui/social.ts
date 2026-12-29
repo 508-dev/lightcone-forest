@@ -6,7 +6,7 @@ import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
 import { html, join, page, notices, invalid, fieldError, sourcesSubnav, type Html } from './html.ts';
 import { AddressLimiter, clientAddress } from './protection.ts';
 import { UiNotFound } from './system-actions.ts';
-import { SocialInputError } from '../../social/http.ts';
+import { SocialInputError, mastodonConnectError } from '../../social/http.ts';
 import { QuotaError } from '../../quotas.ts';
 import { workspaceZone } from './time.ts';
 
@@ -51,7 +51,7 @@ export function socialSection(accounts:AccountSummary[],feeds:FeedSummary[],sess
       <button class="btn">Connect Bluesky</button></fieldset></form>
       <form data-swap="#main" method="post" action="/social/connect/mastodon">${hiddenCsrf(session)}<fieldset class="stack"><legend>Connect Mastodon</legend>
       <p>On your server, open Preferences → Development, create an application with only read:statuses, read:lists and read:accounts, then copy its access token.</p>
-      <div class="field"><label for="mastodon-server">Server URL</label><input id="mastodon-server" type="url" name="identity" required maxlength="4096" placeholder="https://social.example.test" ${invalid('mastodon-server',errors)}>${fieldError('mastodon-server',errors)}</div>
+      <div class="field"><label for="mastodon-server">Your Mastodon server</label><input id="mastodon-server" type="text" inputmode="url" autocomplete="off" spellcheck="false" name="identity" required maxlength="4096" placeholder="mastodon.social" ${invalid('mastodon-server',errors,'mastodon-server-hint')}>${fieldError('mastodon-server',errors)}<p class="hint" id="mastodon-server-hint">The part after the second @ in your handle, for example mastodon.social for @alice@mastodon.social.</p></div>
       <div class="field"><label for="mastodon-token">Access token</label><input id="mastodon-token" type="password" name="secret" required maxlength="4096" autocomplete="new-password"></div>
       <button class="btn">Connect Mastodon</button></fieldset></form></details>`:html`<p>Set LF_SECRETS_KEY to connect accounts</p>`}</section>`;
 }
@@ -78,7 +78,7 @@ export function socialRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
     } catch(error) {
       if (error instanceof QuotaError) await ctx.auth.flash(session,{message:error.message});
       else await ctx.auth.flash(session,{errors:{[network==='bluesky'?'bluesky-handle':'mastodon-server']:
-        ctx.actions.socialAvailable()?'Could not connect. Check the account, credentials and public HTTPS server, or try again later.':'Set LF_SECRETS_KEY to connect accounts'}});
+        ctx.actions.socialAvailable()?(network==='mastodon'?mastodonConnectError(error):'Could not connect. Check the account, credentials and public HTTPS server, or try again later.'):'Set LF_SECRETS_KEY to connect accounts'}});
     }
     return c.redirect('/sources/social',303);
   });
