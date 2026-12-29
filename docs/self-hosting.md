@@ -1,20 +1,18 @@
 # Self-hosting
 
 Lightcone Forest is one core process and one Postgres database. `compose.yaml` runs both. This page
-covers what you need, the first start, exposing it safely, backups, upgrades, the daily schedule
-and logs.
+covers what you need, the first start, exposing it safely, backups, upgrades, the daily schedule, and logs.
 
 ## Requirements
 
-- Docker with Compose v2 (`docker compose`), on Linux, macOS or Windows (WSL 2).
+- Docker with Compose v2 (`docker compose`), on Linux, macOS, or Windows (WSL 2).
 - About 1 GB of memory for the core and Postgres together, and a few GB of disk. The database
-  grows with your sources: every story, its summary and its vector are kept.
+  grows with your sources: every story, its summary, and its vector are kept.
 - A language model and an embedding model behind an OpenAI-compatible API: a hosted service
-  (OpenAI, OpenRouter) or one you run (Ollama, llama.cpp, vLLM, LM Studio). See
-  [models.md](models.md). You can start without them: fetching works, enriching and building wait
-  until both are set.
+  (OpenAI, OpenRouter) or one you run (Ollama, llama.cpp, vLLM, and LM Studio). See
+  [models.md](models.md). You can start without them: fetching works, enriching, and building wait until both are set.
 
-Without Docker: Node.js 22, pnpm, Postgres 17 and Python 3.11+ (for newsletters). See
+Without Docker: Node.js 22, pnpm, Postgres 17, and Python 3.11+ (for newsletters). See
 [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## First start
@@ -25,9 +23,8 @@ cd lightcone-forest
 cp .env.example .env
 ```
 
-Edit `.env` and replace every value marked as required: the superuser password, the three role
-passwords and the link secret. `openssl rand -base64 32` makes a good value. Also set
-`LF_SECRETS_KEY` (same command) if you want newsletters, Bluesky, Mastodon or saved model API keys.
+Edit `.env` and replace every value marked as required: the superuser password, the three role passwords, and the link secret. `openssl rand -base64 32` makes a good value. Also set
+`LF_SECRETS_KEY` (same command) if you want newsletters, Bluesky, Mastodon, or saved model API keys.
 Keep a copy of `.env` somewhere safe: the secrets key can't be recovered.
 
 The app footer links to the source for its release by default. If you run modified code, set
@@ -70,7 +67,7 @@ The second command prints a one-time link to send to that reader.
 | Container | What it does |
 |---|---|
 | `db` (`postgres:17`) | The database. Not published on any port; only the core reaches it. Data in the `pgdata` volume. |
-| `core` (built from `Dockerfile`) | On each start: creates the database roles and schemas if needed (as the Postgres superuser), runs the migrations, then starts the web UI, the API, the job runner and the daily schedule, without the superuser password. Runs the newsletter bridge (Python) as a child process. Its state (newsletter cursors) is in the `state` volume. |
+| `core` (built from `Dockerfile`) | On each start: creates the database roles and schemas if needed (as the Postgres superuser), runs the migrations, then starts the web UI, the API, the job runner, and the daily schedule, without the superuser password. Runs the newsletter bridge (Python) as a child process. Its state (newsletter cursors) is in the `state` volume. |
 
 The core runs as an unprivileged user. Its health check calls `/healthz`.
 
@@ -97,7 +94,7 @@ Feed readers fetch editions from `/feeds/<token>/editions.atom`, and the Reddit 
 
 By default the core tells search engines and crawlers to stay away: it serves a deny-all
 `/robots.txt` (`User-agent: *` / `Disallow: /`), sends `X-Robots-Tag: noindex, nofollow` on every
-response (including errors, feeds and API responses), and every HTML page carries
+response (including errors, feeds, and API responses), and every HTML page carries
 `<meta name="robots" content="noindex, nofollow">`. This does not change how the core's own fetcher
 and its handling of other sites' `robots.txt` (#25) work.
 
@@ -111,9 +108,7 @@ and its handling of other sites' `robots.txt` (#25) work.
   crawlers allow the clean demo pages, and `/static/` so crawlers can fetch the demo's stylesheet
   and fonts (those responses still carry `noindex`). Each clean demo page omits `X-Robots-Tag` and
   the robots meta tag and carries `<link rel="canonical">` to its clean URL. Everything else keeps
-  `noindex, nofollow`: reader pages, sign-in, Settings, the API and feedback links, demo URLs with
-  a query string such as `?why=`, `/demo-x` and other demo-shaped paths, and `/demo`'s 404
-  responses while the demo is off.
+  `noindex, nofollow`: reader pages, sign-in, Settings, the API, and feedback links, demo URLs with a query string such as `?why=`, `/demo-x`, and other demo-shaped paths, and `/demo`'s 404 responses while the demo is off.
 - **Everything** (`LF_SEARCH_INDEXING=on` or `all`): the core serves no `/robots.txt` (404) and
   omits the header and meta tag from every response.
 
@@ -136,8 +131,7 @@ links in old editions stop working.
 
 For scripted, encrypted backups with a tested restore, use `deploy/hosted/backup.sh` and
 `deploy/hosted/restore.sh` with `LF_ENV_FILE=.env`, `LF_COMPOSE_FILE=compose.yaml`,
-`LF_BACKUP_GPG_RECIPIENT` (a key fingerprint), an off-site `LF_BACKUP_OFFSITE` target and an
-**absolute** `LF_BACKUP_DIR`. They keep 14 daily and 4 weekly (28-day) encrypted backups and write
+`LF_BACKUP_GPG_RECIPIENT` (a key fingerprint), an off-site `LF_BACKUP_OFFSITE` target, and an **absolute** `LF_BACKUP_DIR`. They keep 14 daily and 4 weekly (28-day) encrypted backups and write
 the last-good stamp `lf check` reads; retention holds while the backup job and the off-site prune
 script (`prune-offsite.sh`, run on the backup target) keep succeeding, and `lf check` alerts after
 26 hours without a good backup. See [operations.md](operations.md) for the variables and restore
@@ -205,10 +199,9 @@ These settings are mostly for instances with many workspaces; a self-hosted inst
 alone.
 
 - `LF_JOB_CONCURRENCY` (default 1) sets how many pipeline jobs the core runs at once. Different
-  workspaces run in parallel; a workspace's own steps, runs and interest proposals stay serial
+  workspaces run in parallel; a workspace's own steps, runs, and interest proposals stay serial
   through its own job queue, so one large workspace cannot take more than one job slot. The
-  background database pool grows with this setting (about two connections per job plus six for the
-  runner lease, LISTEN and short housekeeping queries); the web pool adds up to ten more, so
+  background database pool grows with this setting (about two connections per job plus six for the runner lease, LISTEN, and short housekeeping queries); the web pool adds up to ten more, so
   Postgres must allow that many connections. Shared work leases do not hold a transaction or
   connection across a model call or fetch, so a low `idle_in_transaction_session_timeout` is safe.
 - `LF_MODEL_CONCURRENCY_CHAT` and `LF_MODEL_CONCURRENCY_EMBEDDING` (default 1 each) cap concurrent
@@ -218,10 +211,9 @@ alone.
 - Shared items are enriched once: a second workspace that needs the same item waits for the first
   and picks up the stored result, and shared theme caches and grouping answers for shared-item
   pairs are claimed the same way. Item-specific failures (invalid JSON, an answer cut off at the output ceiling, an empty vector) are
-  remembered for about a day; configuration, network, timeout and server failures are retried.
+  remembered for about a day; configuration, network, timeout, and server failures are retried.
   Shared feeds and Hacker News days keep their existing fetch claims. The optional shared-sources
-  background job (`shared_prefetch`, `LF_SHARED_PREFETCH`) uses the same claims, model caps and
-  per-endpoint request budgets; see [Shared sources in the background](#shared-sources-in-the-background).
+  background job (`shared_prefetch`, `LF_SHARED_PREFETCH`) uses the same claims, model caps, and per-endpoint request budgets; see [Shared sources in the background](#shared-sources-in-the-background).
 - `LF_FETCH_HOST_CONCURRENCY` sets the maximum simultaneous guarded requests per host (default 1);
   `LF_FETCH_HOST_GAP_MS` sets the minimum milliseconds between request starts to a host (default 0).
   These limits apply across workspaces and to redirect destinations. Set `LF_FETCH_INFO_URL` to an
@@ -229,7 +221,7 @@ alone.
   information URL saved under Settings → Instance; without either, the project repository is used.
   The same page holds the instance opt-out host list. An invalid nonempty `LF_FETCH_INFO_URL`
   prevents startup with a configuration error; an empty value is treated as unset. The information
-  URL is included on archive, social and core Hacker News requests as well as feed and article
+  URL is included on archive, social, and core Hacker News requests as well as feed and article
   requests. The separate Hacker News bridge follows at most five redirects and does not read
   instance settings.
 
@@ -261,7 +253,7 @@ page:
 |---|---|
 | `LF_SMTP_HOST` | SMTP server hostname or IP address |
 | `LF_SMTP_PORT` | SMTP port (default 587) |
-| `LF_SMTP_SECURITY` | `tls` (implicit TLS), `starttls` (required) or `none` (loopback only) |
+| `LF_SMTP_SECURITY` | `tls` (implicit TLS), `starttls` (required), or `none` (loopback only) |
 | `LF_SMTP_USERNAME` | SMTP username, if the server uses authentication |
 | `LF_SMTP_PASSWORD` | SMTP password |
 | `LF_SMTP_FROM` | From address |
@@ -280,8 +272,7 @@ available from the shell:
 docker compose exec core lf-entrypoint lf mail test you@example.org
 ```
 
-Mail is queued as a job with retries and backoff. Temporary failures before DATA (4xx replies,
-connection errors and timeouts) retry up to eight attempts (about 29 minutes); permanent 5xx replies
+Mail is queued as a job with retries and backoff. Temporary failures before DATA (4xx replies, connection errors, and timeouts) retry up to eight attempts (about 29 minutes); permanent 5xx replies
 stop at once. A failure after DATA with no final reply is recorded as `unknown` and not retried, so a
 message is never sent twice; a send row is marked `sending` before SMTP. If the core crashes during
 a send, its stale job lock is cleared when the core restarts (graphile-worker's own four-hour lock
@@ -291,18 +282,16 @@ one address is limited to five an hour, and each kind has a global hourly cap ac
 (default 100, set under Settings → Instance or with `LF_MAIL_GLOBAL_HOURLY_LIMIT`). Edition mail has
 its own hourly cap (default 1000, `LF_MAIL_EDITION_HOURLY_LIMIT`), sized for the whole user base
 sending once a day; readers over the cap are deferred to later hourly windows, not dropped. Failed or successful sends are recorded for 30 days as the recipient, kind,
-status, attempts, time, sanitised error code and, for edition mail, the edition id only — never the
-subject, body, links or tokens. Tokens for one-time links are
+status, attempts, time, sanitised error code and, for edition mail, the edition id only — never the subject, body, links, or tokens. Tokens for one-time links are
 created at send time from a private random nonce on the send row and a subkey derived from
 `LF_LINK_SECRET`, reused by retries of the same send row, and stored only as a hash. The Message-ID
 uses a separate random value, so nothing in mail headers reveals token input.
 
-Lightcone Forest never adds open-tracking pixels, click tracking or link rewriting; links in mail are
-plain links to your instance. Check your provider's dashboard and turn off anything named open
-tracking, click tracking, link tracking or link rewriting. For example: Lettermint and Mailgun have
+Lightcone Forest never adds open-tracking pixels, click tracking, or link rewriting; links in mail are
+plain links to your instance. Check your provider's dashboard and turn off anything named open tracking, click tracking, link tracking, or link rewriting. For example: Lettermint and Mailgun have
 open and click tracking off by default (confirm in the project or domain settings); in Postmark keep
 the open and click tracking boxes unchecked in the message stream or default settings; in SendGrid
-open Settings → Tracking and turn off Click Tracking, Open Tracking and Subscription Tracking if you
+open Settings → Tracking and turn off Click Tracking, Open Tracking, and Subscription Tracking if you
 do not want it; in Amazon SES do not enable open or click event destinations and check any
 configuration set. After saving, send a test message and check the received source: there should be
 no image pixels and the link text should be the original address. The hosted service's notes are in
@@ -311,12 +300,11 @@ no image pixels and the link text should be the original address. The hosted ser
 ## Newsletter forwarding
 
 Forwarding lets readers send newsletters to a private address instead of handing over a mailbox
-password. Each workspace can make one address, rotate it (the old one stops at once) or turn it off,
+password. Each workspace can make one address, rotate it (the old one stops at once), or turn it off,
 on Sources → Newsletters, next to the IMAP connection, which stays as it is. It is **off
 unless you set up both parts below**, so a self-hosted install that does nothing sees no change.
 
-It needs a machine that can receive mail from the internet: a public address, an MX record and
-port 25 open to the world. If you can't do that, keep using IMAP.
+It needs a machine that can receive mail from the internet: a public address, an MX record, and port 25 open to the world. If you can't do that, keep using IMAP.
 
 1. **Pick a domain** for the addresses, such as `in.example.net`, and set it in the core's
    environment as `LF_INBOUND_DOMAIN`, with a shared secret in `LF_INBOUND_TOKEN` (32 or more
@@ -346,21 +334,19 @@ port 25 open to the world. If you can't do that, keep using IMAP.
 What it accepts and keeps:
 
 - It accepts mail only for addresses the core says are active, and answers `550` to everything else
-  while the sender is still talking. It never relays and offers no login, `VRFY` or `EXPN`.
+  while the sender is still talking. It never relays and offers no login, `VRFY`, or `EXPN`.
 - Limits: 10 MB a message, one recipient per SMTP transaction (a sender with several retries the rest
   in new transactions), 25 connections at once and 3 per client address, 32 MB of messages in flight at
   once and two messages parsed at a time, with a timeout on every step, one absolute deadline for each
-  message, and a refusal (`554`) of a message with more than 200 MIME parts, nesting deeper than 8 or
-  over 500 header lines before it is even parsed. Most can be changed
+  message, and a refusal (`554`) of a message with more than 200 MIME parts, nesting deeper than 8, or over 500 header lines before it is even parsed. Most can be changed
   with `LF_INBOUND_*` settings. A plus-tagged address is refused, not treated as an alias.
 - A forwarded newsletter becomes the same item an IMAP one does: summarized from its own text, no
   link or image fetched, and the HTML read only to split link digests and never stored.
-- For each message received the core keeps the sender, subject and time for 7 days (the last 10 per
+- For each message received the core keeps the sender, subject, and time for 7 days (the last 10 per
   address), and for a mail service's forwarding confirmation also its text, so the reader can find
   the code. These show only to that workspace and are deleted when the address is rotated or turned
   off, and with the workspace.
-- The bridge logs one line per connection with reply codes only: no addresses, subjects, content or
-  client addresses. It uses the client address only in memory, to count connections.
+- The bridge logs one line per connection with reply codes only: no addresses, subjects, content, or client addresses. It uses the client address only in memory, to count connections.
 - If the bridge can't reach the core, it answers `451` and the sending server retries later.
 
 The per-client connection limit needs the bridge to see real client addresses. Behind a proxy or a
@@ -379,7 +365,7 @@ configured. Turning it off prevents queued edition mail from being sent too.
 A scheduled edition is sent when its build completes. Editions built by hand and editions with
 nothing in them are not sent. Each opted-in account gets at most one message per edition: a
 retried build or a re-run mail job does not send a second copy. The message is the `edition` mail
-kind; it uses the same job, retries and at-most-once send as other mail. The per-address limit
+kind; it uses the same job, retries, and at-most-once send as other mail. The per-address limit
 still applies, and edition mail has its own hourly cap across all addresses (default 1000, set under
 **Settings → Instance → Mail** or `LF_MAIL_EDITION_HOURLY_LIMIT`). Readers over the hourly cap are
 deferred to later hourly windows with a scheduled job until they are sent; deferred sends give up
@@ -387,19 +373,17 @@ once the edition is older than the retry window (default 12 hours, set under **S
 or `LF_MAIL_EDITION_MAX_AGE_HOURS`), and the skipped send is recorded as a failed send with error
 code `edition-mail-expired` and an error event. Only a permanent 5xx answer to `RCPT TO` is about
 the reader's address: it turns edition mail off for that account and **Settings → Delivery** then shows
-why, with a button to turn it back on. Authentication failures, sender (MAIL FROM) refusals and DATA
-rejections fail that send and record an operator-visible error event, leaving the reader's setting
+why, with a button to turn it back on. Authentication failures, sender (MAIL FROM) refusals, and DATA rejections fail that send and record an operator-visible error event, leaving the reader's setting
 on. Temporary failures retry as other mail does.
 
 What the message contains:
 
-- the lead stories in full: summary (or key points in bullet style), discussion, verified quotes,
-  reactions and feedback links;
+- the lead stories in full: summary (or key points in bullet style), discussion, verified quotes, reactions, and feedback links;
 - "Among people you follow" when the edition has it;
-- "In brief": each section's headline, one line and source, with Like and Less like this on every
+- "In brief": each section's headline, one line, and source, with Like and Less like this on every
   shown item, plus a per-section note and link when items were left for the web;
 - a link to the full edition on the web at the top and bottom;
-- for every story, signed **Like**, **Less like this** and **Why is this here?** links, re-signed
+- for every story, signed **Like**, **Less like this**, and **Why is this here?** links, re-signed
   for the recipient's own account in a shared workspace; opening one shows the confirmation page
   and the vote is recorded only on its POST;
 - a footer saying why the reader got the message, with links to unsubscribe, to the setting, and to
@@ -408,22 +392,19 @@ What the message contains:
 The subject, `<title>` and heading use a formatted dateline (for example "Sunday 20 December 2026")
 rather than the stored ISO date. Feedback links use a compact binary token (about 118 characters),
 and the `/f/` route still accepts the older tokens for 60 days. Both parts are real: an
-inline-styled HTML part in the Broadsheet look (system serif stack, paper, ink and forest-green
-colours, hairline rules and letter-spaced section labels, larger tap targets for feedback links)
+inline-styled HTML part in the Broadsheet look (system serif stack, paper, ink, and forest-green colours, hairline rules, letter-spaced section labels, and larger tap targets for feedback links)
 and a plain-text part that reads on its own with bare URLs and each story's feedback links (In
 brief's feedback links are grouped per section at the end of the section). There are no web fonts and
 no images. The HTML budget is measured as the encoded part on the wire (quoted-printable or base64)
 and kept at or under 90 KB on the largest demo edition. Larger editions are trimmed per In brief
 section with "n more items on the web". If the leads alone still exceed the budget, discussion and
-reactions are dropped from the lowest-ranked leads first; every lead always keeps its headline,
-summary (or key points), links and feedback links. Leads' headlines and summaries are never cut, so
+reactions are dropped from the lowest-ranked leads first; every lead always keeps its headline, summary (or key points), links, and feedback links. Leads' headlines and summaries are never cut, so
 very many or very long lead summaries can still make a message larger than the 90 KB target.
 
 There is no tracking of any kind: no pixels or images, no remote CSS or fonts, no redirects or link
 rewriting through the core, and no per-recipient parameters added to third-party URLs. The
 `Message-ID` is random, and nothing is logged about opens or clicks because nothing can see them.
-Edition mail carries `Auto-Submitted: auto-generated`, `List-Id`, `List-Unsubscribe` with an HTTPS
-URL and `List-Unsubscribe-Post: List-Unsubscribe=One-Click` (RFC 8058). For one-click unsubscribe to
+Edition mail carries `Auto-Submitted: auto-generated`, `List-Id`, `List-Unsubscribe` with an HTTPS URL, and `List-Unsubscribe-Post: List-Unsubscribe=One-Click` (RFC 8058). For one-click unsubscribe to
 work at Gmail and Yahoo, the outbound mail provider must sign both `List-Unsubscribe` and
 `List-Unsubscribe-Post` with DKIM; check that your provider keeps those headers intact.
 
@@ -435,7 +416,7 @@ JavaScript.
 
 What is stored and for how long: the opt-in flag and any permanent-rejection error code are on the
 account's `login_identity` row and live while the account exists; account deletion removes them.
-Which editions were sent, to which address and when is in `mail_send` (`kind = 'edition'` and the
+Which editions were sent, to which address, and when is in `mail_send` (`kind = 'edition'` and the
 edition id), kept 30 days like other send records and deleted with the account; deleting an edition
 deletes its send records. The structured edition copy (`edition.data`) that mail renders from is
 kept as long as its edition row and goes with the edition or workspace. The edition's text passes
@@ -451,9 +432,9 @@ another account the instance admin first with
 
 Deletion follows the inventory in `apps/core/src/account/inventory.ts` and runs in one transaction:
 
-- The user, their sessions, devices, API tokens, login and credentials go.
+- The user, their sessions, devices, API tokens, login, and credentials go.
 - Each workspace where they are the only member is deleted with its personal sources and items,
-  newsletters, captures, votes, interests, editions, settings and schedule.
+  newsletters, captures, votes, interests, editions, settings, and schedule.
 - In a workspace with other members, the workspace and its content stay; the reader leaves, their
   own votes and credentials go, and history that named them is anonymised.
 - `llm_usage` rows lose their workspace link and keep their counts.
@@ -495,40 +476,35 @@ opens `/admin`, server-rendered like the rest of the app and usable without Java
 - **Accounts** lists one row per account: email, created date, verified date, plan, billing status
   (the workspace's billing state when hosted billing is configured, otherwise `Billing off`), last
   edition date, number of workspaces, whether it is suspended and its last recorded sign-in date
-  (new sessions are already recorded; no extra sign-in tracking was added). It searches by email,
-  sorts and pages. **Export CSV** downloads the same columns and is recorded in the action log.
-- **Waitlist** (`/admin/waitlist`) lists waitlist entries with their email address and join,
-  confirmation and invitation dates, and invites the oldest N confirmed entries or chosen
+  (new sessions are already recorded; no extra sign-in tracking was added). It searches by email, sorts, and pages. **Export CSV** downloads the same columns and is recorded in the action log.
+- **Waitlist** (`/admin/waitlist`) lists waitlist entries with their email address and join, confirmation, and invitation dates, and invites the oldest N confirmed entries or chosen
   entries. Removing an entry sends the removal confirmation and logs the action. See
-  [Signup, waitlist and password reset](#signup-waitlist-and-password-reset).
+  [Signup, waitlist, and password reset](#signup-waitlist-and-password-reset).
 - **Account detail** shows the same facts, the home workspace's usage against its plan limits (the
-  same numbers as Settings → Usage), recent runs with status, date and step names only, suspend and
+  same numbers as Settings → Usage), recent runs with status, date, and step names only, suspend and
   unsuspend forms with an optional note, and plan assignment. Plan assignment uses the same code as
-  `lf plans assign`. When hosted billing is configured it also shows that workspace's billing
-  state, dates and Stripe ids (never card data), with the **Comp workspace** / **Remove comp**
+  `lf plans assign`. When hosted billing is configured it also shows that workspace's billing state, dates, and Stripe ids (never card data), with the **Comp workspace** / **Remove comp**
   operator action logged in the action log; otherwise it says billing is off.
 - **Instance health** shows waiting job counts by task and the oldest waiting job, pipeline runs in
   the last 24 hours by status, failing and paused feed counts, named shared feed hosts, model error
-  codes over 24 hours, named blocked hosts, free disk space and the database size. A feed host or
+  codes over 24 hours, named blocked hosts, free disk space, and the database size. A feed host or
   blocked host is named only when at least 3 workspaces follow a shared source on that host, or
   when the host was reached through Hacker News (public); other shared hosts appear only as a
   count ("N other hosts"). Personal feed URLs and hosts are never shown, and a blocked host
   learned only from personal sources is neither named nor counted.
 
 The console never shows what readers read: no editions, items, titles, URLs of personal sources,
-votes, interests, mutes, newsletters, captures or social handles. Its queries live in
+votes, interests, mutes, newsletters, captures, or social handles. Its queries live in
 `apps/core/src/console/queries.ts`.
 
-Suspending an account signs it out everywhere, refuses sign-in with a plain message, refuses its
-API tokens, ingest and signed feedback links, cancels queued or running runs for workspaces where
+Suspending an account signs it out everywhere, refuses sign-in with a plain message, refuses its API tokens, ingest, and signed feedback links, cancels queued or running runs for workspaces where
 it is the only member, and pauses scheduled runs for those workspaces. Nothing is deleted. Shared
 workspaces keep working for their other members, the last active instance admin cannot be
 suspended, and unsuspending restores access (old sessions stay signed out). This is the same state
 as `lf users disable`, not a second mechanism.
 
 Every console action (suspend, unsuspend, plan assignment, CSV export, waitlist invitation and
-removal) writes an entry to the action log shown in the console: who acted, what they did, which account, the optional note and
-when. CSV exports record only that a search was used, never its text. Account deletion clears the
+removal) writes an entry to the action log shown in the console: who acted, what they did, which account, the optional note, and when. CSV exports record only that a search was used, never its text. Account deletion clears the
 operator and target links and clears the note of every action that targeted the deleted account,
 as instance settings history is anonymised, and keeps the anonymised action.
 
@@ -541,7 +517,7 @@ docker compose exec core lf-entrypoint lf accounts suspend reader@example.org --
 docker compose exec core lf-entrypoint lf accounts unsuspend reader@example.org --note "Paid"
 ```
 
-`accounts show` prints the same account facts, plan usage and recent runs as JSON. CLI actions are
+`accounts show` prints the same account facts, plan usage, and recent runs as JSON. CLI actions are
 logged with the same action log, marked as coming from the CLI.
 
 ## Logs
@@ -551,28 +527,27 @@ docker compose logs -f core
 docker compose logs db
 ```
 
-The core logs start-up (bootstrap, migrations, the setup link while there is no account),
+The core logs start-up (bootstrap, migrations, and the setup link while there is no account),
 scheduled runs and missed ones, and job runner activity. It never logs passwords, tokens other
 than the one-time setup link, email addresses, item content, titles, personal feed URLs, or model
 prompts and responses. A run's progress and errors are on Today, in plain words.
 
 The core logs no IP addresses and does not store them. The socket address is used only for
 in-memory rate limits (about 10 requests a minute for sign-in and password forms, and hourly
-limits for signup, waitlist joins, password reset requests and signed-out resends), never logged
+limits for signup, waitlist joins, password reset requests, and signed-out resends), never logged
 or written to the database. IPv6 addresses are counted by their /64 prefix. If a reverse proxy
 runs in front of the core, list its CIDRs in `LF_TRUSTED_PROXIES` so the core can use the
 rightmost untrusted `X-Forwarded-For` hop for those in-memory limits only; forwarded headers from
 any other peer are ignored. **If `LF_TRUSTED_PROXIES` is empty behind a proxy, every client shares
 the proxy address and one rate-limit bucket**, so ten reset requests from one person can exhaust
 the hourly limit for everyone; the core logs a warning at startup when `LF_PUBLIC_BASE_URL` is
-HTTPS and `LF_TRUSTED_PROXIES` is empty. Also configure your proxy so it does not log request
-addresses, URIs or headers. Unexpected errors are stored in `error_event` for 14 days,
-grouped per minute by place, code and stack hash with a count, with no message text, shown on
+HTTPS and `LF_TRUSTED_PROXIES` is empty. Also configure your proxy so it does not log request addresses, URIs, or headers. Unexpected errors are stored in `error_event` for 14 days,
+grouped per minute by place, code, and stack hash with a count, with no message text, shown on
 `/admin` and with `lf errors`. A deletion ledger is opt-in: set `LF_DELETION_LEDGER_FILE` to keep
 only UTC times and account ids (no emails) so a restore keeps deleted accounts deleted; entries are
 kept 35 days while backups keep account data at most 28 days.
 
-## Health, metrics and checks
+## Health, metrics, and checks
 
 - `/healthz` is liveness: `{"ok":true}` while the process is up.
 - `/readyz` is readiness: it fails with a short `database` or `job-runner` reason code when the
@@ -583,8 +558,7 @@ kept 35 days while backups keep account data at most 28 days.
   `Authorization: Bearer $LF_METRICS_TOKEN`. An `https://` `LF_PUBLIC_BASE_URL` always requires the
   token, because a TLS proxy is in front. Set a token whenever a proxy runs on the same host. It
   exposes counts and ages only: queue depth and oldest wait (from `run_at`), runs in 24 hours,
-  editions due but not built, model requests and errors by code, feed polls and failures, database
-  size and disk free. Disk figures are for `/` inside the core container.
+  editions due but not built, model requests and errors by code, feed polls and failures, database size, and disk free. Disk figures are for `/` inside the core container.
 - `lf check` exits non-zero with one plain line per problem when the queue is stuck, too many runs
   failed in the last hour, the model error rate is high, disk is low, or the newest backup is too
   old. Rate checks need `LF_CHECK_MIN_SAMPLE` (default 5) finished runs or calls;
@@ -611,7 +585,7 @@ the containers but keeps the volumes. Only `docker compose down --volumes` delet
 
 The instance admin can open Settings → Instance to configure features for this installation.
 Signup defaults to closed; open signup and the waitlist need mail to be set up first (see
-[Signup, waitlist and password reset](#signup-waitlist-and-password-reset)). Billing is off by
+[Signup, waitlist, and password reset](#signup-waitlist-and-password-reset)). Billing is off by
 default and needs a Stripe configuration in the environment; see [Billing](#billing). Quotas are
 off by default; see [Quotas and plans](#quotas-and-plans).
 Reader schedules are off by default. When enabled, workspace members can change their own daily
@@ -633,13 +607,13 @@ an unrecognised or empty `LF_SEARCH_INDEXING` means `off`, not the saved setting
 page identifies environment overrides. Changes to saved settings are recorded in the instance
 setting history.
 
-## Signup, waitlist and password reset
+## Signup, waitlist, and password reset
 
 **Signup modes.** Signup is `closed` by default: `/signup` and `/waitlist` are 404 and their
-routes refuse requests. **Settings → Instance** sets it to `closed`, `waitlist` or `open`, or
+routes refuse requests. **Settings → Instance** sets it to `closed`, `waitlist`, or `open`, or
 `LF_SIGNUP` overrides it. Opening signup or the waitlist requires an instance admin and mail to
 be set up. On a fresh instance the first-run setup link (or the CLI) creates the first admin;
-until then signup and waitlist pages, settings or environment overrides are refused and say the
+until then signup and waitlist pages, settings, or environment overrides are refused and say the
 instance is not set up yet. Without mail the settings page says why, refuses to open them, and
 the pages explain that mail is not set up. The first-run setup link and the CLI's one-time setup
 links keep working without mail.
@@ -650,17 +624,15 @@ account gets its own personal workspace on the `default` quota plan. The reader 
 once, but no edition is built, by schedule or by hand, until the address is verified. Today says
 so and has a **Resend verification email** button; resends have a 60-second per-account cooldown
 and count against the mail rate limit. The verification link lasts 24 hours and works once.
-Accounts made by the CLI, first-run setup or invitations count as verified (an invitation also
+Accounts made by the CLI, first-run setup, or invitations count as verified (an invitation also
 marks the new account verified without a second verification mail). Self-serve accounts that
 never verify are deleted after 7 days by the hourly housekeeping job.
 
 **Hosted onboarding.** When quotas are on, a verified non-admin reader with no sources and no
-edition goes from `/start` through a guided sequence: choose sources (starter packs, an OPML
-file or one feed URL), set a time zone, optionally connect Bluesky or Mastodon, create a
+edition goes from `/start` through a guided sequence: choose sources (starter packs, an OPML file, or one feed URL), set a time zone, optionally connect Bluesky or Mastodon, create a
 newsletter forwarding address or set up the Reddit extension, then build the first edition.
-Returning to `/start`, signing in again or opening Today mid-way lands on the next incomplete
-step until setup is finished. Hosted readers never see model settings,
-model names or environment variables; the instance admin keeps the self-hosted first-run
+Returning to `/start`, signing in again, or opening Today mid-way lands on the next incomplete
+step until setup is finished. Hosted readers never see model settings, model names, or environment variables; the instance admin keeps the self-hosted first-run
 sequence. When reader schedules are on, choosing a time zone creates the default 06:00 local
 schedule; the reader can change it later under Settings → Delivery. When the plan's manual-build
 limit is 0, a workspace with no edition and at least one source may try up to 3 manual builds in
@@ -678,7 +650,7 @@ confirmation link lasts 7 days and works once. Unconfirmed entries are deleted a
 confirmed entries are deleted when their invitation is used, after 12 months, when the removal
 link in any waitlist mail is used, or when the operator removes them. Every waitlist mail from a
 live entry includes that removal link. The console page `/admin/waitlist` shows entries with
-their email and join, confirmation and invitation dates, and can invite the oldest confirmed
+their email and join, confirmation, and invitation dates, and can invite the oldest confirmed
 entries or chosen entries. The CLI does the same, logging operator actions in `admin_action`
 (without waitlist email addresses in the log detail):
 
@@ -704,13 +676,12 @@ password. A request for a known address sends the link; an unknown address gets 
 CLI's `lf users reset-link` one-time link keeps working. Resetting a password invalidates other
 password-setting links for the account.
 
-**One-time links.** Verification, password reset, waitlist confirmation and invitation tokens
-are created when the mail is sent, stored only as hashes, and never put in job payloads, logs or
-error records. Tokens work once and expire (verification 24 hours, reset 1 hour, waitlist
+**One-time links.** Verification, password reset, waitlist confirmation, and invitation tokens
+are created when the mail is sent, stored only as hashes, and never put in job payloads, logs, or error records. Tokens work once and expire (verification 24 hours, reset 1 hour, waitlist
 confirmation and invitation 7 days). Using one invalidates the other unused tokens of the same
 kind for the account or waitlist entry; issuing a new one never revokes existing links.
 
-**Abuse limits.** There are no CAPTCHAs, disposable-address lookups or third-party scripts. The
+**Abuse limits.** There are no CAPTCHAs, disposable-address lookups, or third-party scripts. The
 limits are:
 
 | Limit | Default | Setting or where enforced |
@@ -732,8 +703,8 @@ when it is full, so filling it never blocks a new address. The reset, verificati
 waitlist-join HTTP paths only enqueue a small job for the account lookup and any mail send, so a
 known and an unknown address take the same request work. The job payload holds only a request
 id; a short-lived `signup_request` row holds the address until the job runs or housekeeping
-deletes rows and exhausted, failed or stale `signup_request` jobs within 24 hours. Per-email mail limits give the same
-answer as an accepted request on the public signup, waitlist and password-reset pages, so they
+deletes rows and exhausted, failed, or stale `signup_request` jobs within 24 hours. Per-email mail limits give the same
+answer as an accepted request on the public signup, waitlist, and password-reset pages, so they
 never show which addresses have accounts; resend from Today says plainly when the cooldown or
 mail limit applies. A reset flood delays more reset mails but never blocks password sign-in.
 Signup also checks the global cap inside the creating transaction, so parallel requests cannot
@@ -741,8 +712,7 @@ exceed it; a valid invitation skips the cap. The console overview shows signup-c
 global mail-cap hits per kind for the last 24 hours, with counts and no addresses.
 
 **Terms and privacy (#32).** The instance admin sets the current terms and privacy policy
-versions and URLs under **Settings → Instance → Legal**. When both documents are configured, the
-signup page, invitations and the setup pages show a required checkbox naming and linking both
+versions and URLs under **Settings → Instance → Legal**. When both documents are configured, the signup page, invitations, and the setup pages show a required checkbox naming and linking both
 documents; the server refuses without acceptance and records the accepted versions and time for
 each account. A version change blocks readers with a notice until they accept again; admins are
 exempt from the block but see the notice. The console shows accepted versions and dates and counts
@@ -750,7 +720,7 @@ readers missing the current versions. Leave all four fields blank to omit all of
 self-hosted installs record nothing.
 
 The public signup, waitlist and password-reset pages follow the same crawler defaults as the rest
-of the core (`robots.txt`, `X-Robots-Tag` and the robots meta tag unless search indexing is
+of the core (`robots.txt`, `X-Robots-Tag`, and the robots meta tag unless search indexing is
 Everything, or is Only the public demo edition for the demo's own clean pages) and work without
 JavaScript at 360 px.
 
@@ -781,7 +751,7 @@ recent shared (`llm_usage` rows with no workspace) requests so a restart does no
 a full new minute's budget. A background operation that has already made one request waits up to
 5 seconds for budget or a slot before its later requests defer, so retries finish without wasting
 the first call while still respecting the batch time box. Environment variables override the settings:
-`LF_PREFETCH_MODEL_SHARE` (0–100), `LF_PREFETCH_CHAT_RPM` and `LF_PREFETCH_EMBEDDING_RPM`.
+`LF_PREFETCH_MODEL_SHARE` (0–100), `LF_PREFETCH_CHAT_RPM`, and `LF_PREFETCH_EMBEDDING_RPM`.
 The same page shows when the job last ran, how many recent shared items are waiting, and its recent
 request rate, with no item content. Only shared items from the last 48 hours are selected, newest
 first; older items stay for runs to enrich when an edition needs them.
@@ -799,8 +769,7 @@ Stripe billing is part of the same AGPL code and is **off by default**, so a sel
 never sees it and never calls Stripe. It turns on only when the hosted `billing` feature is on
 under **Settings → Instance** (or `LF_BILLING=on`) **and** both `LF_STRIPE_SECRET_KEY` and
 `LF_STRIPE_WEBHOOK_SECRET` are set in the environment; price ids likewise come only from the
-environment. When off, the Billing page and navigation link, lapsed-payment notices, checking out
-and the console billing controls do not appear, and nothing calls out to Stripe. It exists for the
+environment. When off, the Billing page and navigation link, lapsed-payment notices, checking out, and the console billing controls do not appear, and nothing calls out to Stripe. It exists for the
 hosted service (see [ARCHITECTURE.md](../ARCHITECTURE.md#billing) and
 [operations.md](operations.md#billing-with-stripe)); self-hosters have no reason to configure it.
 When it is first turned on, existing workspaces are not locked out: the moment is recorded,
@@ -836,8 +805,7 @@ shared caches and background jobs with no workspace) is never charged to a works
 
 How limits behave when they apply:
 
-- **Feeds:** adding or resubscribing beyond a limit is refused with a plain message, including
-  Sources, OPML import and account import. Bulk imports add what fits and report the rest by name.
+- **Feeds:** adding or resubscribing beyond a limit is refused with a plain message, including Sources, OPML import, and account import. Bulk imports add what fits and report the rest by name.
 - **Social accounts:** connecting another account beyond the limit is refused.
 - **Newsletters and captures:** items over the daily limit are still accepted and stored, but are
   not enriched or included in that day's edition. The edition's **What was left out** lists them
@@ -850,13 +818,12 @@ How limits behave when they apply:
     the limit is reached the item is held with the reason in **What was left out**, and the enrich
     step notes how many items were left out; the run carries on and shared work still proceeds.
   - the signals step's model calls judging social posts: post matching, cluster-to-story checks,
-    reactions, topic summaries and the social opening summary. Skipped calls leave the digest
+    reactions, topic summaries, and the social opening summary. Skipped calls leave the digest
     without those pieces, and the signals step message says "Some model calls were skipped over
     today's model token limit."
   - interest-proposal wording: proposals fall back to their keyword title and carry the visible
     flag "wording skipped over today's model token limit".
-  Counted but never blocked are the ranking and theme query embeddings (preferences, interests,
-  mutes) and the story-grouping questions the build asks (which the signals step may also cache).
+  Counted but never blocked are the ranking and theme query embeddings (preferences, interests, and mutes) and the story-grouping questions the build asks (which the signals step may also cache).
   Re-embedding is operator maintenance that is never charged to a workspace or blocked by a
   workspace limit. A token hold applies only on its edition day while the workspace's local day is
   still the day that created it, so a later day, or a rebuild after the reset, can enrich the item
@@ -876,7 +843,7 @@ How limits behave when they apply:
 Every limit that bites leaves a visible trace: a message at the moment it happens, a line in the
 edition's **What was left out**, and a note in the run's step messages.
 
-Readers see each plan limit, today's usage and when it resets under **Settings → Usage**, and
+Readers see each plan limit, today's usage, and when it resets under **Settings → Usage**, and
 Today shows a short notice when a limit is at 80% or more, saying "reached" once usage is at or
 over the limit. Under **Settings → Instance** the
 instance admin sees plans read-only with a count of workspaces on each plan, never reader content.

@@ -2,9 +2,9 @@
 
 Lightcone Forest uses two OpenAI-compatible endpoints:
 
-- a **language model** (chat completions) for summaries, story pairing, social judging and
+- a **language model** (chat completions) for summaries, story pairing, social judging, and
   interest proposals;
-- an **embedding model** for story grouping, meaning signals, social topics, mutes and interests.
+- an **embedding model** for story grouping, meaning signals, social topics, mutes, and interests.
 
 The instance admin sets both under **Settings → Models**. Environment variables (`LF_LLM_*`,
 `LF_EMBEDDING_*`) are the defaults; values saved on the page override them, and the page shows
@@ -12,10 +12,10 @@ where each value comes from. Nothing is assumed: with neither set, the endpoint 
 the steps that need it say so.
 
 Model requests time out after 180 seconds. Pipeline chat and embedding calls retry a network error,
-408, 429 or 5xx up to three times with short waits; the Settings → Models Test button makes one
+408, 429, or 5xx up to three times with short waits; the Settings → Models Test button makes one
 short request with a 20-second timeout and uses a reserved slot beside the pipeline calls.
 
-On the page, each endpoint has a base URL, a model name and an optional API key.
+On the page, each endpoint has a base URL, a model name, and an optional API key.
 
 - **Presets** fill in the base URL only.
 - **Test** makes one small request and says in plain words whether it works, can't connect, is
@@ -33,7 +33,7 @@ On the page, each endpoint has a base URL, a model name and an optional API key.
   to the named model when each usage row is written, and changing them never changes older rows.
   When changing the model, unchanged prices are cleared unless you confirm that they apply to the
   new model. Prices for a different model are not shown as current.
-- **Model usage** shows calls, tokens and cost by workspace, feature and model for the last 7 and
+- **Model usage** shows calls, tokens, and cost by workspace, feature, and model for the last 7 and
   30 days. Shared work has its own line. If any call in a line has no known price, its cost says
   "no price set". Usage recorded before prices were introduced is unpriced.
 
@@ -70,7 +70,7 @@ a busy day: enriching can take up to an hour on a small machine, and Today shows
 ## Choosing a chat model
 
 Reasoning models think before they answer. They summarise more faithfully in our tests: fewer
-summaries state claims as fact, merge separate events or add details the article doesn't contain.
+summaries state claims as fact, merge separate events, or add details the article doesn't contain.
 
 They also use more output tokens: about four times as many as a non-reasoning model for a summary.
 The app's output ceilings allow for them. A reply that reaches its output ceiling with no answer
@@ -94,14 +94,14 @@ Some embedding models are trained to embed a *query* with an instruction in fron
 ## Changing the embedding model
 
 Vectors from different models can't be compared. Every vector cache — stories and posts, themes,
-interests, mutes and social topics — is keyed by the model that made it, so after a change:
+interests, mutes, and social topics — is keyed by the model that made it, so after a change:
 
 - stories without a vector from the current model simply lack the meaning signals (grouping by
   meaning, similarity to what you liked, social matching) until they are embedded again; nothing
   mixes vectors of two models;
 - **Re-embed recent items** under Settings → Models embeds the stories and posts of the last 7 days
   again, with the reader-side texts (liked and less-liked stories and themes, accepted interests,
-  text mutes and imported topic mutes). It runs on demand, one job at a time, and shows its
+  text mutes, and imported topic mutes). It runs on demand, one job at a time, and shows its
   progress;
 - topic mutes made under the old model keep working by their title until they are re-embedded;
 - the absolute thresholds below reset to their defaults, with a notice on Today and an entry in

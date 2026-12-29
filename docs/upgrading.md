@@ -27,7 +27,7 @@ Your data stays where it is. One command renames the schema and roles in place.
 - **The built-in model defaults are gone.** Before 0.1.0, the code assumed a language model at
   `http://127.0.0.1:8090/v1` and an embedding model at `http://127.0.0.1:11434/v1`, each with a
   fixed model name. Now nothing is assumed: set `LF_LLM_BASE_URL`, `LF_LLM_MODEL`,
-  `LF_EMBEDDING_BASE_URL` and `LF_EMBEDDING_MODEL`, or set them under Settings → Models after
+  `LF_EMBEDDING_BASE_URL`, and `LF_EMBEDDING_MODEL`, or set them under Settings → Models after
   the upgrade. **Use the same embedding model name as before.** Stored vectors are tagged with the
   model that made them, so a different name makes them unused until you re-embed.
 - **The link secret's default changed.** If you never set `GF_LINK_SECRET`, links were signed
@@ -48,7 +48,7 @@ Your data stays where it is. One command renames the schema and roles in place.
    With `compose.dev.yaml`:
    `docker compose -f compose.dev.yaml exec -T postgres pg_dump -U postgres -Fc gf > gf-before-0.1.0.dump`.
 
-2. **Stop the core**, and the old worker and any cron job that ran `pnpm gf` or `pnpm worker`.
+2. **Stop the core**, the old worker, and any cron job that ran `pnpm gf` or `pnpm worker`.
    Nothing may be connected to the database during the next step.
 
 3. **Update the code and rename, as the Postgres superuser.**
@@ -60,30 +60,30 @@ Your data stays where it is. One command renames the schema and roles in place.
    ```
 
    This renames the schema `gf` to `lf` and the three roles to `lf_*`, in one transaction. It
-   also sets each role's password from `LF_OWNER_PASSWORD`, `LF_APP_PASSWORD` and
+   also sets each role's password from `LF_OWNER_PASSWORD`, `LF_APP_PASSWORD`, and
    `LF_SYSTEM_PASSWORD` (or the development defaults when unset), because renaming a role clears
    an MD5 password. It doesn't rename the database. It refuses, and changes nothing, while
    anything is connected to the database.
 
    Running it again is safe: it says "Already upgraded. Nothing was changed." A re-run doesn't set
-   the role passwords again. To change them later, set `LF_OWNER_PASSWORD`, `LF_APP_PASSWORD` and
+   the role passwords again. To change them later, set `LF_OWNER_PASSWORD`, `LF_APP_PASSWORD`, and
    `LF_SYSTEM_PASSWORD` and run `lf bootstrap` as the superuser, which sets all three.
 
    It also notes on the schema that the database was renamed, so the core can warn about the
    link secret (step 4).
 
-   If roles named `lf_*` already exist on the server, it stops, changes nothing and explains. This
+   If roles named `lf_*` already exist on the server, it stops, changes nothing, and explains. This
    happens when the test suite of a newer checkout has run against the same Postgres:
 
    - If they are **in use**, usually by leftover `lf_test_*` databases from the tests, add
      `--rename-existing-roles <suffix>`, for example `--rename-existing-roles tests`. In the same
-     transaction it renames them aside to `lf_owner_tests`, `lf_app_tests` and `lf_system_tests`,
+     transaction it renames them aside to `lf_owner_tests`, `lf_app_tests`, and `lf_system_tests`,
      then renames your `gf_*` roles into place. Nothing is dropped. The leftover test databases
      now belong to the set-aside roles; drop them by hand when you like.
    - If they **own nothing**, `--replace-unused-roles` drops them instead. A role that owns
      something or is in use is never dropped.
 
-4. **Set `LF_DB_NAME=gf`** wherever the core runs: your `.env`, shell profile or service file.
+4. **Set `LF_DB_NAME=gf`** wherever the core runs: your `.env`, shell profile, or service file.
    If you never set a link secret, also set `LF_LINK_SECRET=gf_link_secret_dev` there, so
    feedback links in past editions keep working. `upgrade-names` and the core's start-up warning
    both say so when it applies. Later, replace it with a long random value
@@ -105,7 +105,7 @@ Your data stays where it is. One command renames the schema and roles in place.
 8. **Pick the embedding prefix that matches your model.** Under Settings → Models → Embedding
    model, the query prefix is now a setting, and the default is none. Before 0.1.0 the code always
    used the Qwen3 query instruction. If your embedding model is a Qwen3 embedding model, choose
-   **Use the suggested template**: it is the same instruction, so your saved likes, mutes and
+   **Use the suggested template**: it is the same instruction, so your saved likes, mutes, and
    interests keep matching without being embedded again. For any other model, keep "No prefix".
 
 After the upgrade:

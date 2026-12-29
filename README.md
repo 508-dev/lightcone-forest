@@ -11,7 +11,7 @@ Each edition also records what it left out, and why.
 - **Inspectable:** every story's score is explained, and "What was left out" lists the rest with
   the reason. Like or Less like this from either place teaches the filter.
 - **Yours:** runs on your machine with the models you choose, hosted or local. Your votes,
-  interests and mutes export to a portable filter file.
+  interests, and mutes export to a portable filter file.
 - **Signals, not more feeds:** posts from people you follow aren't listed on their own; they show
   which stories they shared and what they said.
 
@@ -54,7 +54,7 @@ connecting a model and your sources and making your first edition. The core list
 - [Upgrading from great-filter](docs/upgrading.md).
 - [Security](SECURITY.md): reporting a vulnerability, the threat model, what is stored encrypted.
 - [Changelog](CHANGELOG.md).
-- For contributors: [Contributing](CONTRIBUTING.md), [Development](docs/DEVELOPMENT.md) and
+- For contributors: [Contributing](CONTRIBUTING.md), [Development](docs/DEVELOPMENT.md), and
   [Architecture](ARCHITECTURE.md) (how the system fits together, and the main design decisions).
 
 ## License
