@@ -524,6 +524,17 @@ test('an error elsewhere on the form keeps the scoring choices the reader made',
   assert.deepEqual(await scoringStored(a.workspaceId),{'edition.weight.engagement':0.5,'scoring.coverage':0.3,'edition.weight.story':0.7,'edition.weight.theme':3,'scoring.social':0});
 });
 
+test('an invalid exact scoring number is not offered back as a Custom choice',async()=>{
+  const a=await fixture('UI scoring invalid exact');
+  const values=formValues(await a.browser.get(path),path);
+  values['scoring.social']='-1';values['preset:scoring.social']='more';values['preset:scoring.coverage']='less';
+  await a.browser.post(path,values,values.csrf!);
+  const page=await a.browser.get(path);
+  assert.equal(field(page,'scoring.social'),'-1','the typed number stays in the box beside its error');
+  assert.deepEqual(checkedLabels(page),{'edition.weight.engagement':'Normal','scoring.coverage':'Less','edition.weight.story':'Normal','edition.weight.theme':'Normal','scoring.social':'More'});
+  assert.doesNotMatch(page,/Custom \(-1\)/);
+});
+
 test('Reset scoring records one history row per changed key and shows only when something differs',async()=>{
   const a=await fixture('UI scoring reset history');
   const hasReset=(page:string)=>new JSDOM(page).window.document.querySelector('button[name="reset"][value="scoring"]')!==null;

@@ -219,7 +219,8 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
         const submittedNumber=flash.values?.[part.key];
         const shownValue=submittedNumber ?? String(stored);
         const shownNumber=Number(shownValue);
-        const changedNumber=submittedNumber!==undefined && Number.isFinite(shownNumber) && shownNumber!==stored;
+        // A typed number that the rules refuse is not a choice: keep the reader's radio and show the error beside the box.
+        const changedNumber=submittedNumber!==undefined && Number.isFinite(shownNumber) && shownNumber>=0 && shownNumber!==stored;
         const selected=changedNumber ? scoringPresetId(part,shownNumber) : (flash.values?.[`preset:${part.key}`] ?? scoringPresetId(part,stored));
         const customNumber=changedNumber ? shownNumber : stored;
         const showCustom=selected==='custom' || scoringPresetId(part,stored)==='custom';
