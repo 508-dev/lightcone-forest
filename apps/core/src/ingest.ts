@@ -2,6 +2,7 @@ import { sql, type Kysely } from 'kysely';
 import {
   ingestItemSchema,
   type IngestItem,
+  type InstagramItem,
   type Listing,
 } from '@lightcone-forest/schema';
 import type { Database } from './db/types.ts';
@@ -11,6 +12,23 @@ import { formatZodError } from './zod.ts';
 import { splitDigest, digestChildren } from './newsletters/digest.ts';
 import { localDayBounds, markQuotaExclusion, quotasEnabled, workspaceQuota, type QuotaLimits } from './quotas.ts';
 import { wallClock } from './local-time.ts';
+import { canonicalUrl } from './feeds/canonical.ts';
+import type { SocialData } from './social/types.ts';
+
+/** The social payload stored on an Instagram capture. Its feed does not show whether the account is private. */
+function instagramSocialData(item: InstagramItem): SocialData {
+  const links = [...new Set((item.capture.links ?? []).map(canonicalUrl).filter((url): url is string => !!url))];
+  return {
+    uri: item.url,
+    links,
+    mediaDescriptions: item.capture.altText,
+    languages: [],
+    labels: [],
+    visibility: 'private',
+    sensitive: false,
+    spoilerText: '',
+  };
+}
 
 export interface IngestError {
   /** Item index in the batch, or -1 for listing-level errors. */
@@ -62,11 +80,12 @@ export async function upsertItem(
   if (sourceTag != null && provenance?.fetchedVia == null) {
     provenance = { ...(provenance ?? {}), fetchedVia: sourceTag };
   }
-  if (item.sourcePlatform === 'reddit' && deviceName) provenance = {...provenance,device:deviceName};
+  if ((item.sourcePlatform === 'reddit' || item.sourcePlatform === 'instagram') && deviceName) provenance = {...provenance,device:deviceName};
   const provenanceJson = provenance == null ? null : JSON.stringify(provenance);
   // If the caller supplied a `raw` payload, store it verbatim; otherwise store
   // the whole normalized item.
   const reddit = item.sourcePlatform === 'reddit';
+  const instagram = item.sourcePlatform === 'instagram';
   const social = item.sourcePlatform === 'bluesky' || item.sourcePlatform === 'mastodon';
   const email = item.sourcePlatform === 'email';
   const rawJson = JSON.stringify(reddit ? item : item.raw ?? raw);
@@ -89,6 +108,13 @@ export async function upsertItem(
       engagement = coalesce(excluded.engagement, item.engagement),
       ${reddit ? sql`title = excluded.title, content_text = excluded.content_text,
         raw = excluded.raw, actor = null, provenance = excluded.provenance,` : sql``}
+      ${instagram ? sql`title = excluded.title, actor = excluded.actor, provenance = excluded.provenance,
+        content_text = case when char_length(excluded.content_text) >= char_length(item.content_text)
+          then excluded.content_text else item.content_text end,
+        raw = case when char_length(excluded.content_text) >= char_length(item.content_text)
+          then excluded.raw
+          else jsonb_set(coalesce(item.raw, '{}'::jsonb), '{social,mediaDescriptions}',
+            coalesce(excluded.raw->'social'->'mediaDescriptions', '[]'::jsonb), true) end,` : sql``}
       ${social ? sql`title=excluded.title,content_text=excluded.content_text,raw=excluded.raw,
         actor=excluded.actor,thread_root=excluded.thread_root,thread_parent=excluded.thread_parent,` : sql``}
       ${email ? sql`raw = excluded.raw, title = excluded.title, content_text = excluded.content_text,` : sql``}
@@ -172,7 +198,8 @@ export async function ingestPersonal(args: PersonalIngestArgs): Promise<IngestOu
           and created_at>=${bounds.start} and created_at<${bounds.end}`.execute(db)).rows[0]?.n ?? 0);
       const captures = Number((await sql<{n:number}>`select count(*)::int as n from item i join source s on s.id=i.source_id
         where i.owner_workspace_id=${args.workspaceId} and s.kind='capture' and s.owner_workspace_id=${args.workspaceId}
-          and i.source_platform<>'email' and coalesce(i.raw->'social','null'::jsonb)='null'::jsonb
+          and i.source_platform<>'email'
+          and (coalesce(i.raw->'social','null'::jsonb)='null'::jsonb or i.source_platform='instagram')
           and not (i.source_platform='reddit' and coalesce(i.raw->'capture'->>'kind','')='comment')
           and i.created_at>=${bounds.start} and i.created_at<${bounds.end}`.execute(db)).rows[0]?.n ?? 0);
       quota = { limits: q.limits, timezone: q.timezone, day: bounds.day, start: bounds.start, end: bounds.end,
@@ -298,7 +325,12 @@ export async function ingestPersonal(args: PersonalIngestArgs): Promise<IngestOu
         }
         continue;
       }
-      const inserted = await upsertItem(db, v.sourceId, args.workspaceId, v.item, v.raw, args.source, args.deviceName);
+      let item = v.item;
+      let raw = v.raw;
+      if (item.sourcePlatform === 'instagram') {
+        raw = { social: instagramSocialData(item as unknown as InstagramItem) };
+      }
+      const inserted = await upsertItem(db, v.sourceId, args.workspaceId, item, raw, args.source, args.deviceName);
       if (inserted) outcome.accepted++;
       else outcome.updated++;
       // Reddit comments are part of a post's capture and do not consume the daily capture count on their own.
@@ -354,8 +386,8 @@ export async function ingestShared(args: SharedIngestArgs): Promise<IngestOutcom
         continue;
       }
       const item = parsed.data;
-      if (item.sourcePlatform === 'reddit') {
-        outcome.rejected++; outcome.errors.push({index:i,error:'Reddit captures require a personal source'}); continue;
+      if (item.sourcePlatform === 'reddit' || item.sourcePlatform === 'instagram') {
+        outcome.rejected++; outcome.errors.push({index:i,error:`${item.sourcePlatform === 'reddit' ? 'Reddit' : 'Instagram'} captures require a personal source`}); continue;
       }
       if (item.sourcePlatform !== args.sourcePlatform) {
         outcome.rejected++;
