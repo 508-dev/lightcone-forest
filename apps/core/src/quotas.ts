@@ -217,7 +217,7 @@ export async function workspaceUsage(db: Kysely<Database>, workspaceId: string, 
       (select count(*)::int from item i join source s on s.id = i.source_id
         where i.owner_workspace_id = ${workspaceId} and s.kind = 'capture'
           and s.owner_workspace_id = ${workspaceId} and i.source_platform <> 'email'
-          and (coalesce(i.raw->'social', 'null'::jsonb) = 'null'::jsonb or i.source_platform = 'instagram')
+          and coalesce(i.raw->'social', 'null'::jsonb) = 'null'::jsonb
           and not (i.source_platform = 'reddit' and coalesce(i.raw->'capture'->>'kind', '') = 'comment')
           and i.created_at >= ${bounds.start} and i.created_at < ${bounds.end}) as captures_per_day,
       (select coalesce(sum(u.input_tokens + u.output_tokens), 0)::text from llm_usage u
