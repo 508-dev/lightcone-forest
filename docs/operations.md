@@ -671,7 +671,7 @@ Run the backup from a host timer, for example a daily root crontab entry at 03:1
 
 Only encrypted files leave the server. The database password and `LF_SECRETS_KEY` are not in the
 dump, but keep a separate offline copy of the env file secrets: without `LF_SECRETS_KEY`, saved
-mailbox and social credentials, and model API keys cannot be read; without `LF_LINK_SECRET`, old
+mailbox and social credentials and model API keys cannot be read; without `LF_LINK_SECRET`, old
 feedback links stop working.
 
 To read the last-good stamp by hand:

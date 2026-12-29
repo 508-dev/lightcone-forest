@@ -91,7 +91,7 @@ Items reach the core in two ways.
   - **Bluesky and Mastodon** use their official APIs with credentials the reader pastes into the
     UI (a Bluesky app password, a read-only Mastodon token). Chronological feeds resume from a
     saved cursor. Bluesky custom feeds are read from the top each time, because their cursors are
-    session-bound. Every post is stored with its provenance: network, feed, list, or hashtag,
+    session-bound. Every post is stored with its provenance: network, feed or list or hashtag,
     author, repost or boost, links, engagement.
 - **Push:** a separate program sends items to `POST /api/v1/ingest` with a token.
   - **Newsletters:** the IMAP bridge (`bridges/imap`, Python standard library only) reads one
@@ -777,7 +777,7 @@ processed Stripe webhook event id and the received time, so replays are no-ops. 
 account data stay in the existing tables.
 
 The Billing page lives under Account (`/settings/billing`) in its own file. It shows the plan, the
-status in words, and a badge, the next renewal or end date, the plain lapsed or free-period notice,
+status in words and a badge, the next renewal or end date, the plain lapsed or free-period notice,
 and one primary action: Checkout to subscribe or the Customer Portal to change a card or cancel.
 Checkout success and cancel return with a plain message only; the page never trusts the redirect
 for state and waits for the webhook. The Customer Portal handles cards and cancellation on Stripe's
@@ -1150,7 +1150,7 @@ stack, a container of the same image with Caddy's certificate for the MX host.
   configured, and the certificate is re-read when its files change.
 - It takes one recipient per transaction (a second gets `452`, and the sender retries it in a new
   transaction), so a final `250` always covers its only recipient.
-- It caps message size (10 MB, advertised with `SIZE`), line length, concurrent connections, and
+- It caps message size (10 MB, advertised with `SIZE`), line length, concurrent connections and
   connections per client address, a byte budget over all messages in flight (32 MB), a separate budget for how much is parsed at once (two
   messages, 10 MB of raw text), and MIME limits (200 parts, depth 8, 500 header lines, and 100 KB per header
   block) checked before the email parser runs. A message is one
