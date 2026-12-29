@@ -91,7 +91,8 @@ Items reach the core in two ways.
   - **Bluesky and Mastodon** use their official APIs with credentials the reader pastes into the
     UI (a Bluesky app password, a read-only Mastodon token). Chronological feeds resume from a
     saved cursor. Bluesky custom feeds are read from the top each time, because their cursors are
-    session-bound. Every post is stored with its provenance: network, feed, list, or hashtag, author, repost or boost, links, engagement.
+    session-bound. Every post is stored with its provenance: network, feed, list, or hashtag,
+    author, repost or boost, links, engagement.
 - **Push:** a separate program sends items to `POST /api/v1/ingest` with a token.
   - **Newsletters:** the IMAP bridge (`bridges/imap`, Python standard library only) reads one
     mailbox folder over TLS. The core runs it as a child process with a fixed argv, no shell, and
@@ -156,7 +157,8 @@ hn → feeds → social → newsletters → enrich → signals → build
 
 ### Concurrency
 
-- **Per-workspace queues.** Every workspace has one graphile-worker queue. Its steps, runs, and interest proposals run one at a time, in order; re-embedding has its own serial queue and can
+- **Per-workspace queues.** Every workspace has one graphile-worker queue. Its steps, runs, and
+  interest proposals run one at a time, in order; re-embedding has its own serial queue and can
   run alongside workspace runs because vector writes are compare-and-set on the current embedding
   model. Different workspaces run in parallel, up to
   `LF_JOB_CONCURRENCY` jobs at once (default 1, unchanged for self-hosted installs). The background
@@ -241,11 +243,13 @@ Enrichers add derived data to an item. They never edit the item itself.
   Feeds do not check robots.txt; crawl delay is
   capped at one minute and also spaces other guarded requests to the host.
   Three recent article refusals across at least two paths and two sources mark a host blocked for
-  five minutes (each Hacker News item counts as a source); a successful request clears the evidence. Refusals, timeouts, and narrowly identified challenge pages count. Blocked hosts are deferred, shown in feed health, and can use the shared archive
+  five minutes (each Hacker News item counts as a source); a successful request clears the evidence. Refusals, timeouts, and narrowly identified challenge
+  pages count. Blocked hosts are deferred, shown in feed health, and can use the shared archive
   fallback for article text. Host state is process-local.
 - **Article summary:** a one-paragraph summary, key points, and a one-line gist, as structured
   JSON.
-- **Discussion summary:** for Hacker News and Reddit threads: a short narrative, themes, pushback, corrections, and a few quotes. The comment tree is trimmed to top-level comments and
+- **Discussion summary:** for Hacker News and Reddit threads: a short narrative, themes,
+  pushback, corrections, and a few quotes. The comment tree is trimmed to top-level comments and
   first replies. Quotes must appear verbatim in the thread.
 - **Embeddings:** one story vector per item (title, gist, and summary). Preference texts (liked
   stories and themes, interests, mutes) are embedded as queries, with an optional instruction
@@ -294,7 +298,8 @@ validated model output is stored: rejected text and model error bodies become re
 
 The build turns the day's candidates into an edition:
 
-1. **Window:** the day's items, in the workspace's time zone, from active subscriptions, the workspace's own newsletters, and Reddit captures, plus the chosen Hacker News day.
+1. **Window:** the day's items, in the workspace's time zone, from active subscriptions, the
+   workspace's own newsletters, and Reddit captures, plus the chosen Hacker News day.
 2. **Group** the same story from several sources (§6).
 3. **Score** each story (§5).
 4. **Allocate** stories to a front page of leads and per-section "In brief" lines, within one word
@@ -377,7 +382,8 @@ Unmute. Votes there count like votes in the edition and are tagged with their or
   base64url-encoded, about 118 characters; the older base64url JSON tokens are still accepted.
 - **GET never writes.** Opening a link only shows a confirmation button; the vote is a POST. Mail
   and chat link scanners that prefetch links can't vote.
-- In the web UI, votes record in place with Undo. The same links opened from a feed reader, an email, or without JavaScript go through the confirmation page.
+- In the web UI, votes record in place with Undo. The same links opened from a feed reader, an
+  email, or without JavaScript go through the confirmation page.
 - Topics have stable ids (`edition_topic`), so votes and mutes keep working after a rebuild.
   Mutes hide topics; they never change ranking.
 
@@ -504,7 +510,8 @@ created by `lf demo init` with the first free slug (`demo`, `demo-2`, …; ordin
 creation picks the next free slug too), and is subscribed to Hacker News and one shared starter
 pack. It has a minimal non-login owner (`app_user` handle `demo`, owner membership) because
 `pipeline_run` records a user and the scheduler needs a member to run as; database triggers make
-the owner genuinely unable to sign in: `login_identity`, `user_session`, and `setup_token` for the demo are refused, additional `app_user` or `membership` rows are refused, and `inviteUser` /
+the owner genuinely unable to sign in: `login_identity`, `user_session`, and `setup_token` for the
+demo are refused, additional `app_user` or `membership` rows are refused, and `inviteUser` /
 `admin.createUser` / `lf users invite` refuse with "That is the demo workspace. It has no
 sign-in." The `is_demo` marker is immutable after creation.
 
@@ -524,9 +531,12 @@ sign-in." The `is_demo` marker is immutable after creation.
   dateline, and read-only feedback disclosures that explain what each control would do in a
   reader's own edition.
 - **Caching and crawlers.** Each page is rendered once per process and cached in an LRU with a
-  32 MiB byte cap and 200-page cap, keyed by the edition's workspace, id, `updated_at`, sign-up target, public base URL, and recent days. `?why=` never drives the cache: an id found in the
+  32 MiB byte cap and 200-page cap, keyed by the edition's workspace, id, `updated_at`, sign-up
+  target, public base URL, and recent days. `?why=` never drives the cache: an id found in the
   cached page is patched open at send time, and junk values are ignored. The hot-path query reads
-  only edition metadata (`id`, `workspace_id`, `period`, `updated_at`, the time zone, and the last seven days); HTML and trace load only on a miss. Responses carry `ETag`, `Last-Modified`, and a short public `Cache-Control`, answer matching revalidation with 304, and anonymous bursts never
+  only edition metadata (`id`, `workspace_id`, `period`, `updated_at`, the time zone, and the last
+  seven days); HTML and trace load only on a miss. Responses carry `ETag`, `Last-Modified`, and a
+  short public `Cache-Control`, answer matching revalidation with 304, and anonymous bursts never
   reach the model or the pipeline. The robots meta tag is emitted at send time from the effective
   `search_indexing` value (§8 and `docs/self-hosting.md`), so changing indexing or the first
   request after a cold start takes effect without waiting for a new edition; no new crawler switch
@@ -550,7 +560,8 @@ sign-in." The `is_demo` marker is immutable after creation.
 A self-serve account is an email address and a password; no name, phone, or date of birth is
 collected. Each new account gets its own personal workspace on the `default` quota plan. The
 account can sign in at once, but no run step (fetch, enrich, signals, or build) is queued for it,
-by schedule, by hand, or from the CLI, until `login_identity.email_verified_at` is set. Existing accounts, first-run admins, and accounts made by the CLI are verified; self-serve rows start
+by schedule, by hand, or from the CLI, until `login_identity.email_verified_at` is set. Existing
+accounts, first-run admins, and accounts made by the CLI are verified; self-serve rows start
 unverified with `self_registered = true`. A used invitation or a completed password reset also
 marks the address verified (and an invited signup sends no second verification mail). Signup
 never grants admin: the first-run setup link or CLI creates the first admin, and signup and
@@ -581,7 +592,8 @@ say why; the CLI one-time links still work.
 
 Abuse limits use no third parties. Per client address (in memory, using `LF_TRUSTED_PROXIES`):
 10 signups, waitlist joins, password reset requests, or signed-out verification resends per hour
-each, overridable with `LF_SIGNUP_ADDRESS_HOURLY_LIMIT`, `LF_WAITLIST_ADDRESS_HOURLY_LIMIT`, `LF_RESET_ADDRESS_HOURLY_LIMIT`, and `LF_RESEND_ADDRESS_HOURLY_LIMIT`. IPv6 addresses are keyed by
+each, overridable with `LF_SIGNUP_ADDRESS_HOURLY_LIMIT`, `LF_WAITLIST_ADDRESS_HOURLY_LIMIT`,
+`LF_RESET_ADDRESS_HOURLY_LIMIT`, and `LF_RESEND_ADDRESS_HOURLY_LIMIT`. IPv6 addresses are keyed by
 their /64 prefix; the map drops expired entries and then the oldest entry when full, never
 refusing a new address for a full map. With `LF_TRUSTED_PROXIES` empty behind a proxy all clients
 share one bucket, and startup logs a warning when the public URL is HTTPS and it is empty. Per
@@ -593,7 +605,8 @@ transaction, and is skipped for a valid invitation. Public reset, resend, and wa
 enqueue a `signup_request` job for the address lookup and send, so the HTTP path does the same
 work for known and unknown addresses; signup hashes before its lookup. The `signup_request` job
 payload holds only a request id; its short-lived `signup_request` row holds the normalised email
-address until the job finishes, and housekeeping deletes leftover rows and exhausted, failed, or stale `signup_request` jobs within 24 hours (account deletion also removes rows for that address). A per-email mail limit
+address until the job finishes, and housekeeping deletes leftover rows and exhausted, failed,
+or stale `signup_request` jobs within 24 hours (account deletion also removes rows for that address). A per-email mail limit
 gives the same answer as an accepted public request, while a client-address limit says plainly
 when to try again. A reset flood delays reset mails but never locks password sign-in. Per-kind
 global mail-cap hits and signup-cap hits are stored as hourly `limit_hit` counters (no addresses)
@@ -603,13 +616,17 @@ and shown on the console overview for the last 24 hours.
 versions (free text such as `2027-01-15`) and each document's URL under Settings → Instance →
 Legal. Both versions and both URLs must be set; leave all four blank to turn consent off, which is
 the default so self-hosted installs stay as they are. When configured, every path that creates or
-claims an account asks for a required checkbox that names and links both documents: self-serve signup, an invitation, the first-run setup page, and a setup link. The server checks acceptance
+claims an account asks for a required checkbox that names and links both documents: self-serve
+signup, an invitation, the first-run setup page, and a setup link. The server checks acceptance
 itself and records one `consent_record` row per document with the account, `terms` or `privacy`,
-the published version and the acceptance time. Nothing else is stored: no IP address, no user agent, and no document text. Older versions stay as history until the account is deleted; the rows
+the published version and the acceptance time. Nothing else is stored: no IP address, no user
+agent, and no document text. Older versions stay as history until the account is deleted; the rows
 belong to the account (they are exported in `consent.json`) and are deleted with it.
 
 When the operator changes a version, a signed-in reader who has not accepted the current versions
-sees a full-page notice on their next page load with a link to each document, one **Accept and continue** action, and quiet alternatives. Export, account deletion, sign-out, and the documents themselves stay reachable without accepting. Accepting records the current versions and clears the
+sees a full-page notice on their next page load with a link to each document, one **Accept and
+continue** action, and quiet alternatives. Export, account deletion, sign-out, and the documents
+themselves stay reachable without accepting. Accepting records the current versions and clears the
 notice. Personal and device `POST /api/v1/ingest` requests are refused with `451 consent_required`
 until acceptance; service tokens for shared sources are exempt, as are feeds, edition unsubscribe,
 feedback links, inbound mail, the Stripe webhook, health, and metrics. Instance admins are exempt
@@ -626,7 +643,8 @@ hosted operator and works without JavaScript; the rest of the reader UI is uncha
   recorded sign-in dates (from existing session rows), usage against plan limits (the same numbers
   as Settings → Usage), recent run status, date, and allowlisted step names, instance health counts
   (waiting jobs by task and the oldest waiting job, runs by status in the last 24 hours, failing
-  and paused feed counts, allowlisted model error codes, currently blocked hosts, disk free, and database size), feed and blocked hosts at the naming threshold below, waitlist entries with
+  and paused feed counts, allowlisted model error codes, currently blocked hosts, disk free, and
+  database size), feed and blocked hosts at the naming threshold below, waitlist entries with
   their email and dates, each account's accepted legal versions and dates, how many active
   non-admin readers have not accepted the current versions, and the operator action log.
 - **What it can never see:** editions, items, titles, URLs of personal sources (or their hosts),
@@ -695,12 +713,14 @@ first.
 - **Export** includes the reader's workspace data: filter file with private examples, OPML of every
   subscription (personal ones too, with credentials removed), editions as HTML and JSON, votes with
   enough item data to match or recreate them, interests and their history, captured items,
-  newsletters, configured social feeds, settings, schedules, billing state, usage, and the reader's own consent records (`consent.json`). It never includes credentials,
+  newsletters, configured social feeds, settings, schedules, billing state, usage, and the reader's
+  own consent records (`consent.json`). It never includes credentials,
   password hashes, token hashes, session data, card data, or another workspace's rows. The format is versioned in
   [`docs/export-format.md`](docs/export-format.md).
 - **Deletion is the exception to retiring data.** Most of the app soft-deletes or retires (interests,
   undoable votes, soft-unsubscribed feeds). Account deletion really removes the account, and each
-  workspace where the reader is the only member with all its personal data. Shared items, their enrichments, and shared caches stay because they belong to no one; a workspace's forwarding address
+  workspace where the reader is the only member with all its personal data. Shared items, their
+  enrichments, and shared caches stay because they belong to no one; a workspace's forwarding address
   and its recent messages go with the workspace; `llm_usage` keeps its counts with
   `workspace_id` cleared. In a shared workspace the workspace stays for the other members, the
   reader's votes and credentials go, consent records go with the account, and history that named
@@ -709,7 +729,8 @@ first.
 
 ### Secrets
 
-- **Stored encrypted:** the mailbox password, the Bluesky app password, the Mastodon token, and model API keys. AES-256-GCM with a random nonce; the additional authenticated data binds each
+- **Stored encrypted:** the mailbox password, the Bluesky app password, the Mastodon token, and
+  model API keys. AES-256-GCM with a random nonce; the additional authenticated data binds each
   secret to its workspace, purpose, and row. The key is `LF_SECRETS_KEY`, which lives only in the
   environment. Only `lf_system` can read the table. A saved secret is never shown again.
 - **Stored hashed:** passwords (scrypt, in a self-describing format so the parameters can rise),
@@ -733,7 +754,8 @@ logged, put in job payloads or error records, or shown back. When billing is off
 navigation link, notices, console billing controls, and webhook all disappear and the core never
 calls Stripe. Self-hosted installs never see it.
 
-The app calls Stripe's REST API directly with `fetch`, form-encoded bodies, an idempotency key on every POST, and a timeout covering both the headers and reading the response body, with no SDK
+The app calls Stripe's REST API directly with `fetch`, form-encoded bodies, an idempotency key on
+every POST, and a timeout covering both the headers and reading the response body, with no SDK
 dependency. Every request sends a pinned `Stripe-Version: 2025-03-31.basil` header, and the app
 parses that version's shapes: subscription period ends come from `items.data[].current_period_end`
 and invoice subscription links from `parent.subscription_details.subscription`, with fallbacks for
@@ -754,12 +776,14 @@ deletion warning, and deletion due), a trial end date, and a comp date. Nothing 
 processed Stripe webhook event id and the received time, so replays are no-ops. Session and
 account data stay in the existing tables.
 
-The Billing page lives under Account (`/settings/billing`) in its own file. It shows the plan, the status in words, and a badge, the next renewal or end date, the plain lapsed or free-period notice,
+The Billing page lives under Account (`/settings/billing`) in its own file. It shows the plan, the
+status in words, and a badge, the next renewal or end date, the plain lapsed or free-period notice,
 and one primary action: Checkout to subscribe or the Customer Portal to change a card or cancel.
 Checkout success and cancel return with a plain message only; the page never trusts the redirect
 for state and waits for the webhook. The Customer Portal handles cards and cancellation on Stripe's
 pages. One subscription per workspace; an active subscription maps the workspace to the operator's
-paid quota plan (`billing.paid_plan`, default `hosted`). A comp, free beta, or trial counts as subscribed. The operator settings for the paid plan, grace (14 days), paused (60 days), deletion
+paid quota plan (`billing.paid_plan`, default `hosted`). A comp, free beta, or trial counts as
+subscribed. The operator settings for the paid plan, grace (14 days), paused (60 days), deletion
 warning (7 days), a free-beta end date, and trial days for new workspaces are stored in
 `instance_setting` and shown in the console and Settings → Instance; comp/uncomp is a logged
 console action. The first moment billing is enabled is recorded as `instance_setting`
@@ -808,7 +832,8 @@ deletion warning is sent the configured days before deletion; deletion goes thro
 `deleteAccount` code path with its deletion ledger record. Each step queues one mail for every
 active, verified member through the mail module (`billing-grace`, `billing-paused`,
 `billing-deletion-warning`) and shows a plain notice on Today and Billing. Grace mail has payment
-wording for a payment lapse and free-period wording for a trial, free beta, or no-billing-state fallback. The three lapse kinds are critical notices exempt from the global per-kind mail cap (the
+wording for a payment lapse and free-period wording for a trial, free beta, or no-billing-state
+fallback. The three lapse kinds are critical notices exempt from the global per-kind mail cap (the
 per-recipient limit stays). The notified marker is written in the same transaction that queues the
 mail, so a failed queue is retried next run and deletion never happens without the deletion-warning
 step having been recorded. A workspace with no verified, unsuspended recipient records one operator
@@ -872,12 +897,14 @@ and a derived subkey; the Message-ID uses a separate random value, so nothing in
 reveals token input. Messages of one kind to one address are limited to five an hour, with a global
 hourly cap per kind (default 100, operator-settable). Kinds cover test messages, the CLI one-time
 link, verification, password reset, "you already have an account", waitlist confirmation,
-waitlist invitation, waitlist removal confirmation, edition mail, and the three billing lapse notices (grace, paused, deletion warning); waitlist mails carry the entry's removal link and
+waitlist invitation, waitlist removal confirmation, edition mail, and the three billing lapse
+notices (grace, paused, deletion warning); waitlist mails carry the entry's removal link and
 billing notices link to Billing and export.
 
 **Edition mail.** Each account can opt in to getting scheduled editions by email (off by default);
 the flag and any permanent SMTP rejection code are columns on `login_identity`, kept while the
-account exists and removed with it. The account needs a verified address, mail configured, and the instance feature `edition_mail` on (default on whenever mail is configured). A scheduled build that
+account exists and removed with it. The account needs a verified address, mail configured, and the
+instance feature `edition_mail` on (default on whenever mail is configured). A scheduled build that
 produces a non-empty edition queues one `edition` send per opted-in account when it completes;
 manual builds and empty editions are not sent. Edition mail has its own hourly cap across all
 addresses (default 1000, operator-settable) besides the per-address limit; readers over the cap are
@@ -885,7 +912,8 @@ deferred to later hourly windows until sent or until the edition is older than t
 (default 12 hours, settable), when the skipped send is recorded as failed with error code
 `edition-mail-expired` and an error event. Only a permanent 5xx answer to `RCPT TO` turns edition
 mail off for that account (Settings → Edition settings then shows why, with a way to turn it back
-on); authentication failures, MAIL FROM refusals, and DATA rejections fail the send, record an operator-visible error event, and leave the setting on. Temporary failures retry as other mail.
+on); authentication failures, MAIL FROM refusals, and DATA rejections fail the send, record an
+operator-visible error event, and leave the setting on. Temporary failures retry as other mail.
 `mail_send.edition_id` records which edition a send was for, cascades with its edition, and has a
 unique index on (account, edition) so a retried build or a re-run job cannot send twice; these
 records and the recipient address are kept 30 days and deleted with the account. Each message has
@@ -896,14 +924,18 @@ POST votes), and a footer with unsubscribe and setting links. Theme votes are le
 a pointer to the web edition. The encoded HTML part on the wire (quoted-printable or base64) is kept
 at or under 90 KB on the demo data's largest edition; larger editions trim In brief per section and
 say how many more items are on the web, and if leads alone are still over budget they drop
-discussion and reactions from the lowest-ranked leads first while keeping every lead's headline, summary, links, and feedback.
-Edition mail carries `List-Id`, `List-Unsubscribe` (an HTTPS URL), and `List-Unsubscribe-Post: List-Unsubscribe=One-Click`; the mail provider must DKIM-sign those two
+discussion and reactions from the lowest-ranked leads first while keeping every lead's headline,
+summary, links, and feedback.
+Edition mail carries `List-Id`, `List-Unsubscribe` (an HTTPS URL), and
+`List-Unsubscribe-Post: List-Unsubscribe=One-Click`; the mail provider must DKIM-sign those two
 unsubscribe headers for one-click unsubscribe at Gmail and Yahoo. The unsubscribe URL uses a token
 signed under a labelled subkey of `LF_LINK_SECRET` for (account, `edition-mail`), valid while the
 account exists; POST turns the setting off without sign-in and GET only shows a button without
-printing the address. There are no pixels, images, remote CSS/fonts, redirects, link rewriting, or per-recipient third-party URL parameters, and nothing is logged about opens or clicks.
+printing the address. There are no pixels, images, remote CSS/fonts, redirects, link rewriting, or
+per-recipient third-party URL parameters, and nothing is logged about opens or clicks.
 
-`mail_send` records each send as the recipient address, kind, status, attempts, timestamps, and a sanitised error code, never the subject, body, links, or tokens. Only `lf_system` can read it.
+`mail_send` records each send as the recipient address, kind, status, attempts, timestamps, and a
+sanitised error code, never the subject, body, links, or tokens. Only `lf_system` can read it.
 Account deletion deletes that account's records (by user or recipient address), and housekeeping
 purges rows older than 30 days. Settings → Instance shows recent counts by kind and status, never
 addresses.
@@ -936,7 +968,8 @@ missing there is no section on the page and the two inbound endpoints answer 404
   workspace's own address (and cannot update or delete one). The bridge takes one recipient per SMTP transaction, so a final `250`
   speaks for exactly that address.
 - **Confirmations.** Mail services send a confirmation message to a new forwarding address.
-  `forwarding_message` keeps the last 10 messages received at an address for 7 days: sender, subject, and time for every message and, for a message that looks like a confirmation, its plain text (cut
+  `forwarding_message` keeps the last 10 messages received at an address for 7 days: sender, subject,
+  and time for every message and, for a message that looks like a confirmation, its plain text (cut
   to 4000 characters). A message looks like one only when its sender is at a known mail service and its
   subject is about forwarding and confirming. Such a message is shown on the reader's Email newsletters
   page and is not ingested as a newsletter. Text is shown as plain text and nothing in it becomes a
@@ -949,7 +982,8 @@ missing there is no section on the page and the two inbound endpoints answer 404
 
 ### Logs, metrics, and operational records
 
-- **Logs** are for operators: start-up and migrations, warnings, scheduled run outcomes, and job runner lease warnings. They carry fixed messages and ids, never item content, titles, URLs of
+- **Logs** are for operators: start-up and migrations, warnings, scheduled run outcomes, and job
+  runner lease warnings. They carry fixed messages and ids, never item content, titles, URLs of
   personal sources, newsletter or capture text, email addresses, tokens, cookies, passwords, API
   keys, workspace names, or model prompts and responses. Errors are stored and logged as sanitised
   codes (#44), never as exception text. The one-time setup link is printed to the log on first
@@ -962,7 +996,8 @@ missing there is no section on the page and the two inbound endpoints answer 404
   socket peer is in `LF_TRUSTED_PROXIES` (a comma-separated list of CIDRs, empty by default); then
   the rightmost untrusted `X-Forwarded-For` hop is used, still only in memory. The inbound SMTP
   bridge likewise uses the client's address only to count connections in memory, and logs none. Sessions, sign-in
-  backoff (kept per account, not per address), ingest, feedback, error records, and logs store no IP address, and no table does. Because none is stored, there is no IP record to purge; anything
+  backoff (kept per account, not per address), ingest, feedback, error records, and logs store no IP
+  address, and no table does. Because none is stored, there is no IP record to purge; anything
   added later must keep addresses no longer than 14 days with a scheduled purge. The hosted stack
   filters Caddy's default logger (request address, URI, and headers removed; IPv4 and unambiguous
   IPv6 literals, including IPv4-mapped forms, masked in `msg` and `error` with a regexp filter as
@@ -981,7 +1016,8 @@ missing there is no section on the page and the two inbound endpoints answer 404
   disk free, and total. Never content or workspace names. Disk is measured on `/` in the core.
 - **Error records.** `error_event` (instance data, `lf_system` only) stores unexpected errors:
   uncaught exceptions, unhandled rejections, failed jobs, 500 responses, and failed model calls.
-  Rows are grouped per minute by place (route pattern or task name), sanitised code, and stack hash with a count and last-seen time; the stack keeps only strict trailing frames after cutting the
+  Rows are grouped per minute by place (route pattern or task name), sanitised code, and stack hash
+  with a count and last-seen time; the stack keeps only strict trailing frames after cutting the
   exact `name: message` header by length, so message text and reader data are never stored. Rows
   are kept for 14 days and purged by hourly housekeeping in the core. The operator console shows
   the last 24 hours grouped by code, and `lf errors` prints the same grouping as JSON. The 500
@@ -1041,13 +1077,15 @@ The schema lives in `apps/core/src/db/migrations/`. At a high level:
   as long as the edition row and goes with the workspace).
 - **The reader's taste:** `preference_event` (votes, with origin and undo), `interest`,
   `interest_proposal`, `text_mute`.
-- **Settings:** `workspace_setting`, `setting_change` (history), `instance_setting` (models, features, and the demo workspace name), `edition_schedule`.
+- **Settings:** `workspace_setting`, `setting_change` (history), `instance_setting` (models,
+  features, and the demo workspace name), `edition_schedule`.
 - **Running:** `pipeline_run` (with `origin`: manual or schedule), `pipeline_step`, `hn_fetch_claim`,
   `work_claim` (shared-work leases), `embedding_job`, `interest_job`, and graphile-worker's own
   schema.
 - **Metering and quotas:** `llm_usage` (workspace or shared/null, feature, model, tokens, cost),
   `quota_plan` (named limits), `quota_exclusion` (personal items held over a daily limit).
-- **Mail:** `mail_send` (recipient, kind, status, attempts, timestamps, sanitised error code, and for edition mail the edition id; no content; kept 30 days), `limit_hit` (hourly cap-hit counters
+- **Mail:** `mail_send` (recipient, kind, status, attempts, timestamps, sanitised error code, and
+  for edition mail the edition id; no content; kept 30 days), `limit_hit` (hourly cap-hit counters
   by kind, no addresses, kept 30 days).
 - **Billing:** `workspace_billing` (Stripe customer id, subscription id, status, current period
   end, cancel-at-period-end flag, subscription created/ended times, `sync_seq`, `applied_seq`,
@@ -1082,9 +1120,11 @@ and stored hashed.
 
 `apps/browser-extension/` is plain JavaScript with no build step.
 
-- It captures Reddit while the reader browses signed in: the home feed, subreddit listings, and post pages on `www.reddit.com`.
+- It captures Reddit while the reader browses signed in: the home feed, subreddit listings, and
+  post pages on `www.reddit.com`.
 - It reads only what is on screen. It never scrolls, clicks, or fetches anything from Reddit.
-- Each post sends its title, text, subreddit, permalink, outbound link, time, score, and comment count, plus the visible comments on a post page. It never sends usernames.
+- Each post sends its title, text, subreddit, permalink, outbound link, time, score, and comment
+  count, plus the visible comments on a post page. It never sends usernames.
 - It skips NSFW, promoted, spoiler, crossposted, and quarantined posts, and blocklisted subreddits.
 - **Pairing:** the reader pastes the server URL and a token from Account → Devices. The extension
   requests host permission for that one origin at runtime.
@@ -1110,8 +1150,10 @@ stack, a container of the same image with Caddy's certificate for the MX host.
   configured, and the certificate is re-read when its files change.
 - It takes one recipient per transaction (a second gets `452`, and the sender retries it in a new
   transaction), so a final `250` always covers its only recipient.
-- It caps message size (10 MB, advertised with `SIZE`), line length, concurrent connections, and connections per client address, a byte budget over all messages in flight (32 MB), a separate budget for how much is parsed at once (two
-  messages, 10 MB of raw text), and MIME limits (200 parts, depth 8, 500 header lines, and 100 KB per header block) checked before the email parser runs. A message is one
+- It caps message size (10 MB, advertised with `SIZE`), line length, concurrent connections, and
+  connections per client address, a byte budget over all messages in flight (32 MB), a separate budget for how much is parsed at once (two
+  messages, 10 MB of raw text), and MIME limits (200 parts, depth 8, 500 header lines, and 100 KB per header
+  block) checked before the email parser runs. A message is one
   bounded buffer, not a list of lines. Every phase has a timeout, and the whole message has one absolute
   deadline that no read can extend. Bytes dropped inside an over-long line count toward the size cutoff.
 - DATA follows RFC 5321: dot-unstuffing, and only CRLF ends a line, so a bare LF or CR refuses the
@@ -1122,7 +1164,8 @@ stack, a container of the same image with Caddy's certificate for the MX host.
 - It parses each message with the code the IMAP bridge uses (`bridges/lfmail.py`) and posts the item
   with its recipients. A core that is unreachable or unwell gives `4xx`, so the sender retries; a message
   the core refuses gives `5xx`.
-- It logs one JSON line per connection with reply codes only, never an address, subject, content, or client address.
+- It logs one JSON line per connection with reply codes only, never an address, subject, content, or
+  client address.
 
 ### The Hacker News bridge
 
@@ -1143,7 +1186,8 @@ They also run as a standalone program that pushes through the ingest API with a 
   shared-pair answers are cached in `story_pair_answer_shared`.
 - **Schemas:** zod, shared between the core, the HN bridge, and the ingest contract
   (`packages/schema`).
-- **Mail:** nodemailer's SMTP transport only, with no provider plugins, sendmail, or stream transports.
+- **Mail:** nodemailer's SMTP transport only, with no provider plugins, sendmail, or stream
+  transports.
 - **Parsing:** fast-xml-parser for feeds and OPML; Mozilla Readability and jsdom for articles.
 - **Models:** any OpenAI-compatible endpoint, one for chat and one for embeddings. The model
   never gets tools and always returns bounded, schema-checked values. Provider quirks are
@@ -1154,13 +1198,15 @@ They also run as a standalone program that pushes through the ingest API with a 
   Caddy's storage; `sync-mx-cert.sh` hands it only the MX certificate, as a checked pair in a new release directory behind an
   atomically switched `current` symlink. The entrypoint bootstraps roles,
   runs migrations, then drops the superuser password.
-- **Monorepo:** a pnpm workspace with `apps/core`, `apps/browser-extension`, `packages/schema`, and `bridges/*`.
+- **Monorepo:** a pnpm workspace with `apps/core`, `apps/browser-extension`, `packages/schema`,
+  and `bridges/*`.
 
 ## 12. Decisions
 
 - **AGPL-3.0-or-later, with no CLA.** Anyone who runs a modified core as a service for others
   shares their changes. That includes the maintainers: a hosted service runs this same code.
-- **Postgres, not SQLite.** More than one reader needs row-level security, concurrent writers, and one database to back up. Self-hosting stays small: the core plus one Postgres container.
+- **Postgres, not SQLite.** More than one reader needs row-level security, concurrent writers, and
+  one database to back up. Self-hosting stays small: the core plus one Postgres container.
 - **A Postgres-backed job queue,** so there is nothing else to run.
 - **Connectors talk HTTP to the core.** No third-party code is loaded into the core.
 - **Social posts are signals, not sections.** They show which stories people the reader follows
