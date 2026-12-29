@@ -710,8 +710,8 @@ test('Step 3 Mastodon: the field is labelled and described, and each connection 
       ['not a server!', false, 'onboarding-masto-server', "Enter your server's address, like mastodon.social."],
       ['10.0.0.5', false, 'onboarding-masto-server', "We couldn't reach that server."],
       ['internal.example.test', false, 'onboarding-masto-server', "We couldn't reach that server."],
-      ['https://social.example.test', true, 'onboarding-masto-token', "That server didn't accept the access token. Check you copied all of it."],
-      ['https://social.example.test', true, 'onboarding-masto-token', "That server didn't accept the access token. Check you copied all of it."],
+      ['https://social.example.test', true, 'onboarding-masto-token', "That server didn't accept the access token. Copy “Your access token”, not the client key or client secret."],
+      ['https://social.example.test', true, 'onboarding-masto-token', "That token can't read your account. Create the application again with read:statuses, read:lists, and read:accounts ticked, and copy its access token."],
       ['social.example.test', true, 'onboarding-masto-server', "We couldn't reach that server."],
     ];
     const modes: Array<typeof mode> = ['401', '401', '401', '401', '403', 'network'];

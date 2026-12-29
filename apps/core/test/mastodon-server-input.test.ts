@@ -19,7 +19,8 @@ test('Mastodon connection errors are specific without exposing details', () => {
   let invalid: unknown;
   try { mastodonServerUrl(''); } catch (error) { invalid = error; }
   assert.equal(mastodonConnectError(invalid), "Enter your server's address, like mastodon.social.");
-  for (const status of [401, 403]) assert.equal(mastodonConnectError(new SocialError(status)), "That server didn't accept the access token. Check you copied all of it.");
+  assert.equal(mastodonConnectError(new SocialError(401)), "That server didn't accept the access token. Copy “Your access token”, not the client key or client secret.");
+  assert.equal(mastodonConnectError(new SocialError(403)), "That token can't read your account. Create the application again with read:statuses, read:lists, and read:accounts ticked, and copy its access token.");
   assert.equal(mastodonConnectError(new Error('private details')), "We couldn't reach that server.");
 });
 

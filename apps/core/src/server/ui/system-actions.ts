@@ -106,6 +106,10 @@ export type JobsOff = 'LF_JOBS'|'migrations';
 function displayUrl(value:string):string {
   try { const url=new URL(value); return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/,'')}`; } catch { return 'an invalid URL'; }
 }
+/** Trim whitespace and zero-width characters from the ends of a pasted credential, never from the middle. */
+function trimCredential(value:string):string {
+  return value.replace(/^[\s\u200B\u200C\u200D\uFEFF]+|[\s\u200B\u200C\u200D\uFEFF]+$/g,'');
+}
 export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Database>, feedDeps: SocialDeps = {}, imapDeps: UiOptions = {}) {
   // The guarded fetcher shares host slots across all callers and redirect destinations.
   const deps: SsrfDeps = {...feedDeps};
@@ -637,8 +641,9 @@ export function createSystemActions(appDb: Kysely<Database>, systemDb: Kysely<Da
     async socialConnect(session:Session,network:string,identity:string,secret:string) {
       await scoped(session,db=>authorizeWorkspace(db,session));
       if(session.quotas!==false)await checkSocialAccountAllowed(systemDb,session.workspaceId);
-      if(network==='bluesky') return new Bluesky(socialDeps).connect(systemDb,session.workspaceId,session.userId,identity,secret);
-      if(network==='mastodon') return new Mastodon(socialDeps).connect(systemDb,session.workspaceId,session.userId,identity,secret);
+      const trimmed=trimCredential(secret);
+      if(network==='bluesky') return new Bluesky(socialDeps).connect(systemDb,session.workspaceId,session.userId,identity,trimmed);
+      if(network==='mastodon') return new Mastodon(socialDeps).connect(systemDb,session.workspaceId,session.userId,identity,trimmed);
       throw new SocialError();
     },
     async socialDisconnect(session:Session,id:string) {
