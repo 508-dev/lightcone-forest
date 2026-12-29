@@ -277,7 +277,7 @@ test('the full path: sign up, verify, sign in, reset the password and revoke old
   const afterVerify = (await sql<{ email_verified_at: Date | null }>`select email_verified_at from login_identity where user_id = ${identity.user_id}`.execute(t.systemDb)).rows[0]!;
   assert.ok(afterVerify.email_verified_at);
   const reusePage = await newBrowser(application).get(`/verify/${verifyToken}`);
-  assert.match(reusePage, /invalid, expired or used/);
+  assert.match(reusePage, /invalid, expired, or used/);
   const reuseResponse = await newBrowser(application).request(`/verify/${verifyToken}`);
   assert.equal(reuseResponse.status, 400);
 
@@ -327,7 +327,7 @@ test('the full path: sign up, verify, sign in, reset the password and revoke old
   assert.equal(await auth.login(email, PASSWORD), null, 'the old password no longer works');
   const resetReuse = await newBrowser(application).request(`/reset/${resetToken}`);
   assert.equal(resetReuse.status, 400);
-  assert.match(await resetReuse.text(), /invalid, expired or used/);
+  assert.match(await resetReuse.text(), /invalid, expired, or used/);
 });
 
 test('no enumeration: signup, reset and resend answer identically for known and unknown addresses', { timeout: 60000 }, async () => {
@@ -449,7 +449,7 @@ test('tokens are single-use, expire, store only hashes, and give plain messages 
   await sql`update setup_token set expires_at = now() - interval '1 second' where user_id = ${identity.user_id} and purpose = 'verify'`.execute(t.systemDb);
   const expired = await newBrowser(application).request(`/verify/${token}`);
   assert.equal(expired.status, 400);
-  assert.match(await expired.text(), /invalid, expired or used/);
+  assert.match(await expired.text(), /invalid, expired, or used/);
   // A new mail creates a new token, and using it works once.
   await clearMail();
   assert.equal(await resendVerificationEmail(t.systemDb, identity.user_id, { now: new Date(Date.now() + 2 * 60_000) }), 'sent');
@@ -459,10 +459,10 @@ test('tokens are single-use, expire, store only hashes, and give plain messages 
   const first = await verifyViaUi(application, fresh);
   assert.equal(first.response.status, 200);
   const second = await verifyViaUi(application, fresh);
-  assert.equal(second.page.includes('invalid, expired or used'), true);
+  assert.equal(second.page.includes('invalid, expired, or used'), true);
   const secondPost = await first.browser.post(`/verify/${fresh}`, {}, field(first.page, 'csrf'));
   assert.equal(secondPost.status, 400);
-  assert.match(await secondPost.text(), /invalid, expired or used/);
+  assert.match(await secondPost.text(), /invalid, expired, or used/);
 
   // Expired password reset link likewise.
   const account = await makeAccount('Expired reset reader');
@@ -480,7 +480,7 @@ test('tokens are single-use, expire, store only hashes, and give plain messages 
   await sql`update setup_token set expires_at = now() - interval '1 second' where user_id = ${account.userId} and purpose = 'password_reset'`.execute(t.systemDb);
   const expiredReset = await newBrowser(application).request(`/reset/${resetToken}`);
   assert.equal(expiredReset.status, 400);
-  assert.match(await expiredReset.text(), /invalid, expired or used/);
+  assert.match(await expiredReset.text(), /invalid, expired, or used/);
 });
 
 test('waitlist: double opt-in, invitation while waitlist mode, deletion after use, and no enumeration', { timeout: 60000 }, async () => {
@@ -1123,7 +1123,7 @@ test('parallel token submissions have exactly one winner, and expiry is checked 
   await sql`update setup_token set expires_at = now() - interval '1 second' where user_id = ${expiredIdentity.user_id} and purpose = 'verify'`.execute(t.systemDb);
   const expiredVerifyResult = await auth.finishEmailVerification(expiredVerifyToken);
   assert.notEqual(expiredVerifyResult, 'ok');
-  assert.match(String(expiredVerifyResult), /invalid, expired or already used/);
+  assert.match(String(expiredVerifyResult), /invalid, expired, or already used/);
   await clearMail();
   const resetAccount2 = await makeAccount('Expired finish reset');
   await queueMail(t.systemDb, { kind: 'password-reset', userId: resetAccount2.userId }, { env: {} });
