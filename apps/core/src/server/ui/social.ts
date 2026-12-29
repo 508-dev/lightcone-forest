@@ -39,9 +39,8 @@ export function socialSection(accounts:AccountSummary[],feeds:FeedSummary[],sess
         <div class="field"><label for="input-${a.id}">${a.network==='bluesky'?'Feed or list link / AT-URI':'Hashtag'}</label><input id="input-${a.id}" name="input" required maxlength="4096" ${invalid(`input-${a.id}`,errors)}>${fieldError(`input-${a.id}`,errors)}</div><button class="btn btn--sm">Add feed</button></form>` : html``}
       </details></li>`;
   });
-  const empty = html`<div class="notice"><p>No social accounts yet. Connect Bluesky or Mastodon to use posts as signals in your edition.</p><p class="actions"><a class="btn btn--primary" href="#connect-social">Connect an account</a></p></div>`;
   return html`<section class="section" id="social" aria-labelledby="social-heading"><h2 id="social-heading">Social accounts</h2><p>Social posts are saved as signals for a future edition summary. They do not appear as edition stories.</p>
-    ${accounts.length ? html`<ul class="manage-list social-accounts">${join(accountRows)}</ul>` : empty}
+    ${accounts.length ? html`<ul class="manage-list social-accounts">${join(accountRows)}</ul>` : html``}
     ${available?html`
       <details class="disclosure" id="connect-social" ${accounts.length ? html`` : html`open`}><summary>Connect an account</summary>
       <form data-swap="#main" method="post" action="/social/connect/bluesky">${hiddenCsrf(session)}<fieldset class="stack"><legend>Connect Bluesky</legend>
