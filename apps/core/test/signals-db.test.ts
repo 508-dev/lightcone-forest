@@ -13,6 +13,8 @@ import { pipelineHandlers } from '../src/pipeline/steps.ts';
 import { withUserScope } from '../src/db/scope.ts';
 import { getSetting, setSetting } from '../src/edition/settings.ts';
 import { buildEditionForWorkspace, loadSocialDigest } from '../src/edition/build.ts';
+import { ledgerOf } from '../src/server/ui/edition-why.ts';
+import { whyContextOf } from '../src/server/ui/editions.ts';
 import { buildFeedbackUrl, verifyLinkToken } from '../src/links.ts';
 import { runSignals } from '../src/signals/step.ts';
 import { createPlan, assignPlan } from '../src/quotas.ts';
@@ -144,6 +146,33 @@ test('end to end: enrich, signals and build with fakes put social signals in the
   assert.match(page, /Mastodon @gus\.example\.test: \(not public; not shown\)/);
   assert.doesNotMatch(page, NON_PUBLIC);
   assert.match(page, /Summary as built/);
+});
+
+test('changing Social to More doubles its ledger row in a newly built edition', async () => {
+  const path = '/settings/edition';
+  let values = formValues(await main.browser.get(path), path);
+  assert.equal(values['preset:scoring.social'], 'normal');
+  values['preset:scoring.social'] = 'more';
+  await main.browser.post(path, values, values.csrf!);
+  assert.equal(await getSetting(t.systemDb, main.workspaceId, 'scoring.social'), 0.2);
+  const config = readConfig();
+  try {
+    const built = await buildEditionForWorkspace(t.systemDb, main.workspaceId, DAY, {
+      waitMs: 0, enrichConfig: enrichFor(models.url), linkSecret: config.linkSecret, publicBaseUrl: config.publicBaseUrl,
+    });
+    assert.ok(built?.editionId);
+    const row = (await sql<{ trace: { stories: Array<{ title: string; features: { social: number } }> } }>`
+      select trace from edition where id=${built.editionId}`.execute(t.systemDb)).rows[0]!;
+    const volcano = row.trace.stories.find(s => s.title.startsWith('Volcano'))!;
+    const ledger = ledgerOf(volcano as never, whyContextOf(row.trace))!;
+    const social = ledger.find(r => r.name === 'Social')!;
+    assert.equal(social.value, '+0.200');
+    assert.ok(Math.abs(social.raw - volcano.features.social * 0.2) < 1e-9);
+    const total = ledger.find(r => r.total)!;
+    assert.equal(ledger.filter(r => !r.total).reduce((n, r) => n + r.raw, 0).toFixed(3), total.value);
+  } finally {
+    await setSetting(t.systemDb, main.workspaceId, 'scoring.social', 0.1);
+  }
 });
 
 test('topic feedback stores the topic and its centroid, and undo works', async () => {

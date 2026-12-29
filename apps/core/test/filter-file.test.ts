@@ -108,6 +108,33 @@ test('export then import into another workspace gives the same interests, mutes 
   assert.ok((await sql<{retired_at:Date|null}>`select retired_at from text_mute where id=${mute}`.execute(t.systemDb)).rows[0]!.retired_at);
 });
 
+test('scoring choices changed on Settings round-trip through the filter file',async()=>{
+  const a=await reader('Filter scoring export');const b=await reader('Filter scoring import');
+  const path='/settings/edition';
+  let values=formValues(await a.browser.get(path),path);
+  values['preset:edition.weight.engagement']='less';
+  values['preset:scoring.coverage']='off';
+  values['preset:edition.weight.story']='more';
+  values['preset:edition.weight.theme']='less';
+  values['preset:scoring.social']='more';
+  await a.browser.post(path,values,values.csrf!);
+  assert.equal(await getSetting(t.systemDb,a.workspaceId,'edition.weight.engagement'),0.5);
+  assert.equal(await getSetting(t.systemDb,a.workspaceId,'scoring.coverage'),0);
+  assert.equal(await getSetting(t.systemDb,a.workspaceId,'edition.weight.story'),2);
+  assert.equal(await getSetting(t.systemDb,a.workspaceId,'edition.weight.theme'),0.5);
+  assert.equal(await getSetting(t.systemDb,a.workspaceId,'scoring.social'),0.2);
+  const text=await (await a.browser.request('/settings/interests/export')).text();
+  const file=JSON.parse(text) as FilterFile;
+  assert.equal(file.edition.engagementWeight,0.5);assert.equal(file.edition.coverageWeight,0);assert.equal(file.edition.storyWeight,2);
+  assert.equal(file.edition.themeWeight,0.5);assert.equal(file.edition.socialWeight,0.2);
+  const preview=await upload(b,text);assert.equal(preview.status,200);
+  const html=await preview.text();
+  const form=formValues(html,'/settings/interests/import/apply');
+  assert.equal((await b.browser.post('/settings/interests/import/apply',form,b.csrf)).status,303);
+  for(const key of ['edition.weight.engagement','scoring.coverage','edition.weight.story','edition.weight.theme','scoring.social'])
+    assert.equal(await getSetting(t.systemDb,b.workspaceId,key),await getSetting(t.systemDb,a.workspaceId,key),key);
+});
+
 test('private examples are left out unless the reader asks',async()=>{
   const a=await reader('Filter privacy');await seed(a);
   const plain=await a.browser.get('/settings/interests/export');

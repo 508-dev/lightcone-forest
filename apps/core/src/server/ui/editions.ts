@@ -131,7 +131,7 @@ const LEGACY_DAY=/^\s*<h2>(?:Hacker News — )?\d{4}-\d{2}-\d{2}<\/h2>\s*/;
  * each lead's "Why is this here?", the "Why is this here?" link on each brief, and the index entry in the contents.
  * One from the older renderer has no slots: it loses its repeated day heading, and every story shown gets an index entry instead.
  */
-export function editionContent(stored:string,feedbackBase:string,stories:WhyStory[],why:WhyContext,sectionOrder:string[]=[],notes?:Html):{html:string;modern:boolean;index:WhyStory[];notesPlaced:boolean} {
+export function editionContent(stored:string,feedbackBase:string,stories:WhyStory[],why:WhyContext,sectionOrder:string[]=[],notes?:Html,canChangeScoring=false):{html:string;modern:boolean;index:WhyStory[];notesPlaced:boolean} {
   // Only our escaped, CSS-free edition renderer writes this HTML. Also cover editions built before v5.1.
   let out=stored.replace(/<a\b([^>]*?)>/g,(_tag,attrs:string)=>`<a${localFeedbackHref(attrs.replace(/\srel="[^"]*"/g,''),feedbackBase)} rel="noopener noreferrer">`);
   const storedV3=out.startsWith(EDITION_MARKUP);
@@ -140,7 +140,7 @@ export function editionContent(stored:string,feedbackBase:string,stories:WhyStor
   const byId=new Map(stories.map(story=>[story.itemId,story]));
   const withWhy=new Set<string>();
   if(modern){
-    out=out.replace(/<!--lf:why:([0-9a-f-]{36})-->/g,(_m,id:string)=>{const story=byId.get(id);if(!story)return '';withWhy.add(id);return whyDisclosure(story,why).value;});
+    out=out.replace(/<!--lf:why:([0-9a-f-]{36})-->/g,(_m,id:string)=>{const story=byId.get(id);if(!story)return '';withWhy.add(id);return whyDisclosure(story,why,{canChangeScoring}).value;});
     out=out.replace(/<!--lf:why-link:([0-9a-f-]{36})-->/g,(_m,id:string)=>{const story=byId.get(id);return story&&story.decision==='brief'?whyLink(story).value:'';});
     out=out.replace(TODAY_MARKER,'<p><a class="btn btn--primary" href="/today">See how each step of the run went</a></p>');
   } else out=out.replace(LEGACY_DAY,'');
@@ -203,7 +203,8 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
     const stories=editionStories(row.trace) as unknown as WhyStory[];
     const why=whyContextOf(row.trace);
     const notes=html`${groupingSection(editionGrouping(row.trace))}${editionHasSocial(row.trace)?socialSection(editionSocial(row.trace),zone):html``}`;
-    const content=editionContent(row.html??'',new URL(ctx.config.publicBaseUrl).href.replace(/\/+$/,'')+'/f/',stories,why,sectionOrderOf(row.trace),notes);
+    const canChangeScoring=Boolean(session);
+    const content=editionContent(row.html??'',new URL(ctx.config.publicBaseUrl).href.replace(/\/+$/,'')+'/f/',stories,why,sectionOrderOf(row.trace),notes,canChangeScoring);
     const shownCount = stories.filter(s => s.decision === 'lead' || s.decision === 'brief').length;
     const leftOutCount = typeof objectOf(row.trace)?.leftOutCount === 'number' ? Number(objectOf(row.trace)!.leftOutCount) : 0;
     const activeSourceCount = sourceCounts.subscriptions + sourceCounts.devices
@@ -231,7 +232,7 @@ export function editionsRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
       <article class="edition${content.modern?'':' edition--legacy'}" id="edition">${raw(content.html)}</article>
       ${content.index.length?html`<section id="why" class="why-index" aria-labelledby="why-h"><h2 id="why-h">Why these stories?</h2>
         <p class="label">${content.modern?'One entry for each story in brief. Lead stories carry theirs.':'One entry for each story shown.'}</p>
-        ${join(indexGroups(content.index).map(([name,list])=>html`<details class="why-group"${openWhy&&list.some(story=>story.itemId===openWhy)?raw(' open'):raw('')}><summary><span dir="auto">${name}</span> <span class="muted">(${list.length})</span></summary>${join(list.map(story=>whyEntry(story,why,story.itemId===openWhy)))}</details>`))}</section>`:html``}
+        ${join(indexGroups(content.index).map(([name,list])=>html`<details class="why-group"${openWhy&&list.some(story=>story.itemId===openWhy)?raw(' open'):raw('')}><summary><span dir="auto">${name}</span> <span class="muted">(${list.length})</span></summary>${join(list.map(story=>whyEntry(story,why,story.itemId===openWhy,{canChangeScoring})))}</details>`))}</section>`:html``}
       ${notes.value&&!content.notesPlaced?html`<details class="trace"><summary>Build details</summary>${notes}</details>`:html``}
       <p class="edition-links">${content.modern?html``:html`<a href="/editions/${row.id}/left-out">What was left out</a> `}<a href="/editions">All editions</a></p>`,session,false,'edition'));
   });

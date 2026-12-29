@@ -7,7 +7,7 @@ import { createLoginAuth, inviteUser } from '../src/login-auth.ts';
 import { withSystem, withUserScope } from '../src/db/scope.ts';
 import { readConfig } from '../src/config.ts';
 import { createSystemActions } from '../src/server/ui/system-actions.ts';
-import { getSetting, setSetting } from '../src/edition/settings.ts';
+import { getSetting, setSetting, settingDefault } from '../src/edition/settings.ts';
 import { yesterdayInZone } from '../src/server/ui/settings.ts';
 import { Browser, field, formValues } from './ui-helpers.ts';
 import { JSDOM } from 'jsdom';
@@ -188,7 +188,7 @@ test('section order buttons reorder without JavaScript and the controls are nati
   const html=await a.browser.get(path);
   const dom=new JSDOM(html);const doc=dom.window.document;
   assert.equal(doc.querySelectorAll('script:not([src]), [onclick], [onchange], [onsubmit], [oninput]').length,0);
-  const groups=[...doc.querySelectorAll('fieldset.scale-group')];
+  const groups=[...doc.querySelectorAll('fieldset#edition\\.section_weights fieldset.scale-group')];
   assert.equal(groups.length,2);
   const first=groups[0]!;
   assert.equal(first.querySelector('legend')!.textContent!.trim().replace(/\s+/g,' '),'One weight');
@@ -291,7 +291,7 @@ test('zero and one sections save cleanly and show only the controls they have',a
   const a=await fixture('UI section counts');
   let page=await a.browser.get(path);
   let dom=new JSDOM(page);let doc=dom.window.document;
-  assert.equal(doc.querySelectorAll('fieldset.scale-group').length,0);
+  assert.equal(doc.querySelectorAll('fieldset#edition\\.section_weights fieldset.scale-group').length,0);
   assert.equal(doc.querySelectorAll('button[name="order"]').length,0);
   assert.equal(doc.getElementById('section-scale-hint'),null);
   assert.doesNotMatch(page,/Exact weights/);
@@ -302,7 +302,7 @@ test('zero and one sections save cleanly and show only the controls they have',a
   await a.actions.add(a.session,'https://example.test/one-section',{folder:'Science',folderOrder:0});
   page=await a.browser.get(path);
   dom=new JSDOM(page);doc=dom.window.document;
-  assert.equal(doc.querySelectorAll('fieldset.scale-group').length,1);
+  assert.equal(doc.querySelectorAll('fieldset#edition\\.section_weights fieldset.scale-group').length,1);
   const order=[...doc.querySelectorAll('button[name="order"]')];
   assert.equal(order.length,2);assert.ok(order.every(b=>(b as HTMLButtonElement).disabled));
   values=formValues(page,path);values['preset:Science']='more';

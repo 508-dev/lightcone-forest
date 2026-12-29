@@ -185,6 +185,8 @@ test('with the demo on, /demo, a past day, why and left out render without a ses
     const whyLink = document.querySelector('a.why-link')!;
     assert.equal(whyLink.textContent, 'Why is this here?', 'brief carries the full Why is this here? label');
     assert.equal(document.querySelector('#why > h2')?.textContent, 'Why these stories?');
+    assert.equal(document.querySelector('a[href="/settings/edition#scoring"]'), null, 'no settings link on the public demo');
+    assert.doesNotMatch(document.body.textContent!, /Change how much each part counts/);
     assert.doesNotMatch(document.body.textContent!, /How this edition was built/);
     const buildDetails = document.querySelector('.colophon details.trace')!;
     assert.ok(buildDetails, 'Build details live inside the colophon');

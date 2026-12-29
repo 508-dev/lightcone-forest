@@ -367,6 +367,10 @@ test('the edition page: a masthead with the date in words, "Why is this here?" i
     assert.equal(order.at(-1), 'why__raw', 'the raw trace is last');
     assert.equal(why.querySelector('.why__raw summary')!.textContent, 'Technical trace');
     assert.equal(why.querySelector('.ledger .ledger__total .val')!.textContent, '0.900');
+    const changeLink = why.querySelector('.ledger + p a')!;
+    assert.equal(changeLink.textContent, 'Change how much each part counts');
+    assert.equal(changeLink.getAttribute('href'), '/settings/edition#scoring');
+    assert.ok(doc.querySelector('#why details.entry .why__panel a[href="/settings/edition#scoring"]'), 'index entries link to scoring too');
     // No ids and no long floats outside the technical trace.
     const outside = why.cloneNode(true) as Element;
     outside.querySelector('.why__raw')!.remove();

@@ -339,7 +339,7 @@ The build turns the day's candidates into an edition:
 - **"Why is this here?"** is a note at the foot of each lead and, for every brief, an entry in an
   index at the end of the page. It gives the reasons in words, then "How it scored" as a ledger
   whose rows (base, coverage, interest, social) add up to the score, then who carried it and what
-  people you follow said, then a nested "Technical trace" with the ids and raw numbers. A brief's "Why is this here?" link goes to its entry: with scripts the entry opens in place and scrolls into view; without them the link is `?why=<id>#why-<id>` and the page renders that entry open.
+  people you follow said, then a nested "Technical trace" with the ids and raw numbers. A brief's "Why is this here?" link goes to its entry: with scripts the entry opens in place and scrolls into view; without them the link is `?why=<id>#why-<id>` and the page renders that entry open. For a signed-in reader, the ledger links to **Settings → Edition → How stories are scored** (`/settings/edition#scoring`); the public demo has no such link.
 
 ### Ranking
 
@@ -354,6 +354,11 @@ The build turns the day's candidates into an edition:
   promote the best match in a cloud of noise.
 - **Interests:** accepted interests act as weighted theme preferences, behind the same gate.
 - **Social:** the signals step's feature, weighted by `scoring.social`.
+
+Each of the five weights can be set under **Settings → Edition → How stories are scored**: the
+scales are relative to each default (Off 0, Less half, Normal the default, More twice it, with no
+Off for Base), and exact numbers live under the same fieldset's "Exact numbers (advanced)". Old
+editions keep the weights they were built with in their trace, so their ledgers stay correct.
 
 Ties break by canonical URL, then title, then id, so two builds of the same data give the same
 edition. The trace records every feature and a sentence per reason, which "Why is this here?"
