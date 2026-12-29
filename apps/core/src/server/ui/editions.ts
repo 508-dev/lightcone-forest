@@ -13,6 +13,7 @@ import { UiNotFound } from './system-actions.ts';
 import { leftOutRoutes } from './left-out.ts';
 import { editionMeta } from './today.ts';
 import { yesterdayInZone } from './settings.ts';
+import { SOCIAL_PLATFORM_LABELS } from '../../social/types.ts';
 interface StoryTrace {
   itemId:string;title:string;decision:string;section?:string;score:number;reasons:string[];
   coverage?:number;alsoIn?:string[];features?:unknown;group?:GroupTrace|null;
@@ -51,7 +52,7 @@ export const editionSocial=(trace:unknown):SocialTrace|null=>{
 };
 export const editionHasSocial=(trace:unknown):boolean=>{const row=objectOf(trace);return !!row&&'social' in row;};
 export const editionGrouping=(trace:unknown):GroupingTrace|undefined=>objectOf(objectOf(trace)?.grouping) as unknown as GroupingTrace|undefined;
-const NETWORK:Record<string,string>={bluesky:'Bluesky',mastodon:'Mastodon'};
+const NETWORK:Record<string,string>=SOCIAL_PLATFORM_LABELS;
 const postLabel=(p:{network?:string;handle?:string;text?:string|null})=>`${NETWORK[p.network??'']??p.network??''} @${p.handle??'?'}: ${p.text==null?'(not public; not shown)':p.text.replace(/\s+/g,' ').slice(0,200)}`;
 export function groupingSection(g:GroupingTrace|undefined) {
   const stats=objectOf(g?.stats) as unknown as GroupingTrace['stats']|null;

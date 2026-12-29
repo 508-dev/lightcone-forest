@@ -61,7 +61,7 @@ test('a real built export with zero-story left-outs, odd item URLs, social and g
     await summary(origin, groupedB, 'A useful summary for the same story from the second feed.');
     const digest = {
       version: 1, day: '2026-12-17', timezone: 'UTC', builtAt: '2026-12-17T23:00:00.000Z',
-      settings: { enabled: { bluesky: true, mastodon: true }, feedWeights: {}, feedKindWeights: { following: 1, home: 1, list: 1, custom: 0.6, hashtag: 0.5 },
+      settings: { enabled: { bluesky: true, mastodon: true, instagram: true }, feedWeights: {}, feedKindWeights: { following: 1, home: 1, list: 1, custom: 0.6, hashtag: 0.5 },
         matchThreshold: 0.6, matchBand: 0.1, clusterThreshold: 0.35, minClusterAuthors: 3, muteThreshold: 0.75, textMuteThreshold: 0.62,
         topicsMax: 3, summary: true, summaryWords: 120 },
       counts: { posts: 0, eligible: 0, matched: 0, clustered: 0, clusters: 0, topics: 0, judged: 0 },

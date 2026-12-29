@@ -6,6 +6,7 @@ import { fixWording, leaksPrivate, networksIn, numbersIn, sentences, words } fro
 import type { DigestSummary, ModelTrace, NetworkReaction, Stance, SummaryCheck, SummarySentence } from './types.ts';
 import { modelErrorCode } from './model.ts';
 import { NETWORK_LABEL, reject } from './reactions.ts';
+import { SOCIAL_PLATFORMS } from '../social/types.ts';
 
 /** What the summary may talk about: built by code from the digest, the only input the model sees. */
 export interface SummaryInput {
@@ -18,7 +19,7 @@ export function summaryInput(leads: Array<{ title: string; source: string; react
   return {
     leads: leads.map(l => ({ title: l.title, source: l.source, reactions: l.reactions.map(r => ({ network: NETWORK_LABEL[r.network],
       stance: r.stance, gist: r.gist, people: r.authors, posts: r.posts })) })),
-    topics: topics.map(t => ({ title: t.title, summary: t.summary, networks: t.networks.map(n => NETWORK_LABEL[n as 'bluesky'] ?? n),
+    topics: topics.map(t => ({ title: t.title, summary: t.summary, networks: t.networks.map(n => NETWORK_LABEL[n as keyof typeof NETWORK_LABEL] ?? n),
       people: t.counts.authors, posts: t.counts.posts })),
   };
 }
@@ -29,7 +30,7 @@ export function summaryMessages(input: SummaryInput, maxWords: number, style: 'e
     { role: 'system', content: `You write the opening paragraph of a reader's daily news edition from a structured digest. ` +
       `One paragraph of at most ${maxWords} words, ${style === 'editorial' ? 'in plain, newspaper-like prose' : 'terse and factual'}. ` +
       'Start with the top lead and how people reacted, then the topics. Use only facts in the digest and story titles as given. ' +
-      'Refer to networks only as "people you follow on Bluesky", "on Mastodon" or "in your feeds"; never "Bluesky users" or "everyone on". ' +
+      `Refer to networks only as ${SOCIAL_PLATFORMS.map(p => `"people you follow on ${NETWORK_LABEL[p]}"`).join(', ')} or "in your feeds"; never "Bluesky users" or "everyone on". ` +
       'Name Hacker News or Reddit only as where a story came from, never as who reacted, and not in a sentence about reactions. ' +
       'Use only numbers that appear in the digest. Return JSON only: {"summary":"…"}' },
     { role: 'user', content: JSON.stringify(input, null, 2) },
@@ -43,7 +44,7 @@ function content(text: string): Set<string> {
 
 /** Words that attribute a reaction or a stance to someone. */
 const ATTRIBUTION = /\b(?:users?|people|commenters?|readers?|crowds?|folks|community|everyone|reacted|reactions?|responded|responses?|mock(?:ed|ing|s)?|skeptic(?:al|ism)|sceptic(?:al|ism)|optimis(?:m|tic)|pessimis(?:m|tic)|supportive|divided|praised?|critici[sz](?:ed|ing)|cheered|welcomed|dismissed|enthusias(?:m|tic)|excited|worried|concerned|debated?|argued|loved|hated|joked|outrage(?:d)?|angry|delighted|(?:un)?impressed)\b/i;
-const SOCIAL_NETWORKS = new Set(['Bluesky', 'Mastodon']);
+const SOCIAL_NETWORKS = new Set(SOCIAL_PLATFORMS.map(p => NETWORK_LABEL[p]));
 
 /**
  * Check one sentence against the digest; returns reason codes, never text from the sentence.
@@ -80,7 +81,7 @@ export function checkSentence(sentence: string, input: SummaryInput, privateText
     return shared >= 2 || (theirs.size > 0 && theirs.size <= 2 && shared === theirs.size);
   });
   if (!grounded) reasons.add('not-about-digest');
-  if (/\b(?:bluesky|mastodon|hacker news|hn|reddit)\s+(?:users|commenters|redditors|community|crowd)\b|\b(?:users|commenters|redditors)\s+(?:on|of|at)\s+(?:bluesky|mastodon|hacker news|hn|reddit)\b/i.test(sentence)) reasons.add('users-wording');
+  if (/\b(?:bluesky|mastodon|instagram|hacker news|hn|reddit)\s+(?:users|commenters|redditors|community|crowd)\b|\b(?:users|commenters|redditors)\s+(?:on|of|at)\s+(?:bluesky|mastodon|instagram|hacker news|hn|reddit)\b/i.test(sentence)) reasons.add('users-wording');
   if (leaksPrivate(sentence, privateTexts)) reasons.add('repeats-non-public-post');
   return [...reasons];
 }

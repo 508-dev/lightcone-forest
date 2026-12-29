@@ -28,6 +28,7 @@ import { loadTopicMutes, matchingMute, editionTopicId, type TopicMute } from '..
 import { loadQuotaExclusions, localDayBounds, quotasEnabled, type QuotaExclusionReason } from '../quotas.ts';
 import { workspaceEmailVerified } from '../signup/verification.ts';
 import { isDemoWorkspace } from '../instance/demo.ts';
+import { SOCIAL_PLATFORMS, SOCIAL_PLATFORM_LABELS } from '../social/types.ts';
 
 /** The day's social-signals digest, when the `signals` step finished. Any other status means none. */
 export async function loadSocialDigest(db: Kysely<Database>, workspaceId: string, day: string): Promise<SocialDigest | null> {
@@ -130,7 +131,7 @@ export async function loadStories(db: Kysely<Database>, listingId: string, works
     join source s on s.id = i.source_id
     join subscription sub on sub.source_id=s.id and sub.workspace_id=${workspaceId} and sub.ended_at is null
     where le.listing_id = ${listingId}
-      and i.source_platform not in ('bluesky','mastodon')
+      and not (i.source_platform = any(${[...SOCIAL_PLATFORMS]}::text[]))
     order by le.rank
   `.execute(db);
   return result.rows;
@@ -354,7 +355,7 @@ function feedbackPayload(
   };
 }
 
-const NETWORK_NAME: Record<string,string> = {bluesky:'Bluesky',mastodon:'Mastodon'};
+const NETWORK_NAME: Record<string,string> = SOCIAL_PLATFORM_LABELS;
 
 /** The lead's reactions, minus any network switched off since the digest was built. */
 function leadReactions(story: SocialDigest['stories'][number] | undefined, social: SocialSettings): RenderReaction[] {

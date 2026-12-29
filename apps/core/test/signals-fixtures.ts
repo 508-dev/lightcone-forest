@@ -32,7 +32,7 @@ export function atCosine(cos: number, axis = 1, dim = DIM): number[] {
 }
 
 export interface PostSpec {
-  id: string; network?: 'bluesky' | 'mastodon'; author?: string; text?: string; links?: string[]; quoteLinks?: string[];
+  id: string; network?: 'bluesky' | 'mastodon' | 'instagram'; author?: string; text?: string; links?: string[]; quoteLinks?: string[];
   quoteText?: string; cardTitle?: string; parents?: string[]; selfKeys?: string[]; vec?: number[] | null;
   quotable?: boolean; sensitive?: boolean; engagement?: number; weight?: number;
 }
@@ -84,7 +84,7 @@ export async function socialFeed(t: TestDb, ws: Fixture, network: 'bluesky' | 'm
 }
 
 export interface StoredPost {
-  key: string; author: string; text: string; links?: string[]; network?: 'bluesky' | 'mastodon';
+  key: string; author: string; text: string; links?: string[]; network?: 'bluesky' | 'mastodon' | 'instagram';
   visibility?: string; spoiler?: string; likes?: number; quote?: SocialData['quote']; reply?: string; labels?: string[];
 }
 /** Store posts through the same write path the fetchers use, first seen at `seenAt`. Returns item ids by key. */
@@ -109,7 +109,7 @@ export async function storeEmbedding(t: TestDb, itemId: string, vec: number[]): 
     output: { embedding: vec }, error: null });
 }
 
-export function windowPost(id: string, network: 'bluesky' | 'mastodon', feed: { id: string; kind: SocialFeed['kind'] }, extra: Partial<SocialData> = {}): SocialWindowPost {
+export function windowPost(id: string, network: 'bluesky' | 'mastodon' | 'instagram', feed: { id: string; kind: SocialFeed['kind'] }, extra: Partial<SocialData> = {}): SocialWindowPost {
   return { id, itemIds: [id], sourceId: 'src', network, uri: `at://${id}`, url: null, text: `Invented text for ${id} with enough words`,
     firstSeenAt: new Date('2026-11-20T12:00:00Z'), publishedAt: null, author: { id: `${id}-a`, handle: `${id}.example.test` }, links: [], engagement: {},
     data: { uri: `at://${id}`, links: [], mediaDescriptions: [], languages: [], labels: [], visibility: 'public', sensitive: false, spoilerText: '', ...extra },

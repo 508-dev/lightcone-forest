@@ -76,7 +76,7 @@ test('export then import into another workspace gives the same interests, mutes 
   assert.equal(file.format,'lightcone-forest-filter');assert.equal(file.version,1);assert.match(text,/^\{\n  "format"/,'pretty-printed');
   assert.deepEqual(file.mutes,[{text:'Orchard drone racing'}]);
   assert.equal(file.edition.wordBudget,1200);assert.deepEqual(file.edition.sectionWeights,{'Hacker News':1.4});
-  assert.deepEqual(file.social,{bluesky:false,mastodon:true,feedKindWeights:{following:1,home:0.8,list:1,custom:0.3,hashtag:0}});
+  assert.deepEqual(file.social,{bluesky:false,mastodon:true,instagram:true,feedKindWeights:{following:1,home:0.8,list:1,custom:0.3,hashtag:0}});
   assert.doesNotMatch(text,/min_similarity|minSimilarity|feed_weights|feedWeights"|00000000-0000|workspace_id|"id"/);
   assert.doesNotMatch(text,new RegExp(a.workspaceId));
 

@@ -12,6 +12,7 @@ import type { DigestFeed, SocialDigest } from './types.ts';
 import { unit } from './vectors.ts';
 import { sameStoryMessages, sameStorySchema } from '../edition/group-store.ts';
 import { quotasEnabled } from '../quotas.ts';
+import { SOCIAL_PLATFORMS } from '../social/types.ts';
 
 export interface SignalsOptions {
   enrich: EnrichConfig;
@@ -79,10 +80,10 @@ export async function runSignals(db: Kysely<Database>, workspaceId: string, day:
         model_usage=excluded.model_usage, message=excluded.message, updated_at=now()`.execute(db);
     return { status, message, digest };
   };
-  if (!social.enabled.bluesky && !social.enabled.mastodon) return save('skipped', 'Bluesky and Mastodon are both switched off in Settings → Edition.', null);
+  if (!SOCIAL_PLATFORMS.some(network => social.enabled[network])) return save('skipped', 'Skipped: every social network is off in Settings → Edition.', null);
   const { posts } = await loadSignalPosts(db, workspaceId, day, settings.timezone, { enabled: social.enabled, feedWeights: social.feedWeights, feedKindWeights:social.feedKindWeights,
     embeddingModel: opts.enrich.embedding.model });
-  if (!posts.length) return save('skipped', 'No Bluesky or Mastodon posts for this day.', null);
+  if (!posts.length) return save('skipped', 'No social posts from people you follow for this day.', null);
   const model = opts.model ?? signalModel(db, workspaceId, opts.enrich.articleSummary, { record: !opts.dryRun, signal: opts.signal });
   // The build's groups (M8): uncertain pairs asked here are cached, so the build asks nothing new.
   const quotasOn = await quotasEnabled(db);

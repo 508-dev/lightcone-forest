@@ -14,7 +14,7 @@ const editionSchema=z.object({
 // All five kinds, as the setting stores them; an export always writes the full set.
 const kindWeight=z.number().min(0).max(10);
 const kindsSchema=z.object({following:kindWeight,home:kindWeight,list:kindWeight,custom:kindWeight,hashtag:kindWeight});
-const socialSchema=z.object({bluesky:z.boolean().optional(),mastodon:z.boolean().optional(),feedKindWeights:kindsSchema.optional()});
+const socialSchema=z.object({bluesky:z.boolean().optional(),mastodon:z.boolean().optional(),instagram:z.boolean().optional(),feedKindWeights:kindsSchema.optional()});
 const entry=z.object({text:plainText(120),direction:z.enum(['more','less']),weight:z.number().min(0.1).max(5),note:plainText(1000).nullable().optional(),examples:z.array(plainText(500)).max(5).optional()});
 export const filterSchema=z.object({format:z.literal('lightcone-forest-filter'),version:z.literal(1),name:plainText(200),exportedAt:z.iso.datetime(),
   interests:z.array(entry).max(500),mutes:z.array(z.object({text:plainText(500)})).max(500),edition:editionSchema,social:socialSchema});
@@ -46,4 +46,4 @@ export const EDITION_KEYS:Record<keyof FilterFile['edition'],string>={wordBudget
   style:'edition.style',showThemeLinks:'edition.show_theme_links',timezone:'edition.timezone',sectionWeights:'edition.section_weights',sectionOrder:'edition.section_order',
   engagementWeight:'edition.weight.engagement',storyWeight:'edition.weight.story',themeWeight:'edition.weight.theme',coverageWeight:'scoring.coverage',socialWeight:'scoring.social',
   socialTopicsMax:'edition.social_topics_max',summary:'edition.summary',summaryWords:'edition.summary_words',widelyCovered:'edition.widely_covered'};
-export const SOCIAL_KEYS:Record<keyof FilterFile['social'],string>={bluesky:'social.bluesky',mastodon:'social.mastodon',feedKindWeights:'social.feed_kind_weights'};
+export const SOCIAL_KEYS:Record<keyof FilterFile['social'],string>={bluesky:'social.bluesky',mastodon:'social.mastodon',instagram:'social.instagram',feedKindWeights:'social.feed_kind_weights'};

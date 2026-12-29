@@ -18,6 +18,7 @@ import { adoptStoredStatus, claimsActive, enrichmentClaimKey, leaseLost, withWor
 import { checkRobots, RobotsDeniedError, RobotsUnavailableError } from './robots.ts';
 import { hostRefusal, HostDeferredError } from './host-limit.ts';
 import { activeFetchPolicy, optedOut } from '../instance/fetch-policy.ts';
+import { SOCIAL_PLATFORMS } from '../social/types.ts';
 
 export const ARTICLE_TEXT_KIND = 'article_text';
 const PROMPT_VERSION = 'v1';
@@ -171,8 +172,8 @@ export async function runArticleText(
     return 'failed';
   }
 
-  // Mail URLs may be tracking or one-click actions. Never fetch them.
-  if (['email','bluesky','mastodon'].includes(item.source_platform)) return 'skipped';
+  // Mail URLs may be tracking or one-click actions, and social posts never link to their own copy.
+  if (item.source_platform === 'email' || (SOCIAL_PLATFORMS as readonly string[]).includes(item.source_platform)) return 'skipped';
 
   const outbound = (item.raw?.capture as {outboundUrl?:string} | undefined)?.outboundUrl;
   const articleUrl = item.source_platform === 'reddit' ? outbound : item.url;
