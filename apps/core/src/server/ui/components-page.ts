@@ -114,7 +114,7 @@ Local-first software and sync engines</textarea></div>
 
 function notices(): Html {
   return html`
-    ${spec('Notices', 'Info, success, warning, and error. Each has a glyph, a left bar and words; none relies on colour.', html`
+    ${spec('Notices', 'Info, success, warning, and error. Each has a glyph, a left bar, and words; none relies on colour.', html`
       ${callout('info', html`<p>Next edition: tomorrow at 06:30 (the edition of ${dayInWords('2026-12-22')}). <a href="#notices">Change the schedule</a>.</p>`)}
       ${callout('ok', html`<p>Password changed. Other sessions have been signed out.</p>`)}
       ${callout('warn', html`<p>You're near your plan's limit: 4 of 5 feeds. <a href="#notices">See your usage</a>.</p>`)}
@@ -148,7 +148,7 @@ function tables(): Html {
         <tr><th scope="row">Harbor Ledger</th><td data-label="Folder">Local news</td><td class="num" data-label="New today">7</td><td data-label="Status"><span class="badge badge--done">Done</span></td></tr>
         <tr><th scope="row">Boreal Observatory Journal</th><td data-label="Folder">Science</td><td class="num" data-label="New today">0</td><td data-label="Status"><span class="badge badge--fail">Failed</span></td></tr>
         <tr><th scope="row">Kernel Loom</th><td data-label="Folder">Software</td><td class="num" data-label="New today">12</td><td data-label="Status"><span class="badge badge--run">Running</span></td></tr></tbody></table>`)}
-    ${spec('Key–value rows', 'A setting, its value and one quiet action.', html`
+    ${spec('Key–value rows', 'A setting, its value, and one quiet action.', html`
       <dl class="kv"><div><dt>Time zone</dt><dd>Europe/Dublin</dd><dd><a href="#tables">Change</a></dd></div>
       <div><dt>Word budget</dt><dd class="num">2,400 words</dd><dd><a href="#tables">Change</a></dd></div>
       <div><dt>Feed link</dt><dd><code>https://demo.example/feeds/lfr_3Rk9.../editions.atom</code></dd><dd><button type="button" class="btn btn--sm">Revoke</button></dd></div></dl>`)}
@@ -217,7 +217,7 @@ export function componentsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       ${group('notices', 'Notices', 'Four kinds and the empty state.', notices())}
       ${group('badges', 'Status badges and tags', 'Words and glyphs for states.', badges())}
       ${group('navigation', 'Navigation', 'Header, skip link, live region, and footer.', navigation())}
-      ${group('tables', 'Tables and lists', 'Tables that stack, key–value rows and rows.', tables())}
+      ${group('tables', 'Tables and lists', 'Tables that stack, key–value rows, and rows.', tables())}
       ${group('others', 'Other components', 'Disclosure, tally, ledger, and code.', others())}
       ${group('stories', 'Story layouts', 'Classes the edition will adopt: lead, short lead, and in-brief item.', stories())}
       ${group('confirmation', 'Confirmation pattern', 'For anything that asks "Are you sure?".', confirmation())}`, session));

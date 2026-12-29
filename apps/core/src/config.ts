@@ -59,7 +59,7 @@ export function readConfig(source: NodeJS.ProcessEnv = process.env): Config {
   const env = withLegacyEnv(source);
   if (env.LF_FETCH_INFO_URL?.trim()) {
     try { validFetchInfoUrl(env.LF_FETCH_INFO_URL); }
-    catch { throw new Error('LF_FETCH_INFO_URL must be a valid HTTP or HTTPS URL without credentials, query or fragment.'); }
+    catch { throw new Error('LF_FETCH_INFO_URL must be a valid HTTP or HTTPS URL without credentials, query, or fragment.'); }
   }
   return {
     host: env.LF_HOST ?? '127.0.0.1',
@@ -116,7 +116,7 @@ export function assertSafeConfig(config: Config, options: { superuser?: boolean 
     throw new Error(
       `Refusing to start: ${nonLoopback.join(', ')} is not a loopback address while a role ` +
         'password or LF_LINK_SECRET is still a development default. Set LF_OWNER_PASSWORD, ' +
-        `LF_APP_PASSWORD, LF_SYSTEM_PASSWORD, ${options.superuser === false ? '' : 'LF_ADMIN_PASSWORD '}and LF_LINK_SECRET to non-default ` +
+        `LF_APP_PASSWORD, LF_SYSTEM_PASSWORD, ${options.superuser === false ? '' : 'LF_ADMIN_PASSWORD, '}and LF_LINK_SECRET to non-default ` +
         'values before exposing the service.',
     );
   }

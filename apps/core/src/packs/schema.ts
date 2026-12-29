@@ -17,7 +17,7 @@ export const packFeedSchema = z.object({
 }).strict();
 
 export const packSchema = z.object({
-  id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,49}$/, 'Pack ids are lowercase letters, digits or hyphens.'),
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,49}$/, 'Pack ids are lowercase letters, digits, or hyphens.'),
   name: z.string().trim().min(1).max(100),
   description: z.string().trim().min(1).max(300),
   language: z.enum(['en']),

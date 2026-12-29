@@ -78,7 +78,7 @@ export function validateBillingSettings(input: Partial<Record<keyof BillingSetti
   let plan = base.paidPlan;
   if (input.paidPlan !== undefined) {
     try { plan = validatePlanName(typeof input.paidPlan === 'string' ? input.paidPlan : ''); }
-    catch { throw new BillingSettingsError('paidPlan', 'Paid plan must be 1 to 50 lowercase letters, digits, hyphens or underscores.'); }
+    catch { throw new BillingSettingsError('paidPlan', 'Paid plan must be 1 to 50 lowercase letters, digits, hyphens, or underscores.'); }
   }
   const graceDays = input.graceDays === undefined ? base.graceDays : daysValue(input.graceDays, base.graceDays, 'graceDays', 'Grace period');
   const pausedDays = input.pausedDays === undefined ? base.pausedDays : daysValue(input.pausedDays, base.pausedDays, 'pausedDays', 'Paused period');

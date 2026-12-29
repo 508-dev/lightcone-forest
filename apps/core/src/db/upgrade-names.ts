@@ -136,7 +136,7 @@ export async function upgradeNames(client: ClientBase, options: UpgradeOptions):
   const id = (name: string) => client.escapeIdentifier(name);
   const suffix = options.renameExistingRoles;
   if (suffix !== undefined && !SUFFIX.test(suffix)) {
-    throw new UpgradeRefused('--rename-existing-roles needs a suffix of 1 to 20 lowercase letters, digits or underscores, ' +
+    throw new UpgradeRefused('--rename-existing-roles needs a suffix of 1 to 20 lowercase letters, digits, or underscores, ' +
       'for example --rename-existing-roles tests.');
   }
   if (suffix !== undefined && options.replaceUnusedRoles) {
@@ -274,7 +274,7 @@ export async function upgradeNames(client: ClientBase, options: UpgradeOptions):
 
   if (changed.length === 0) {
     notes.unshift('Already upgraded. Nothing was changed. Role passwords were not set again; ' +
-      'lf bootstrap sets them from LF_OWNER_PASSWORD, LF_APP_PASSWORD and LF_SYSTEM_PASSWORD.');
+      'lf bootstrap sets them from LF_OWNER_PASSWORD, LF_APP_PASSWORD, and LF_SYSTEM_PASSWORD.');
   }
   else {
     if (database !== 'lightcone') notes.push(`Set LF_DB_NAME=${database} for the core and the CLI.`);
