@@ -1,6 +1,7 @@
 // Firefox headless smoke test: fixture pages → extension → a local fake core.
-// Nothing contacts Reddit or any other site: the capture tab is answered from
-// test/fixtures and every other non-loopback request hits a dead proxy.
+// Nothing contacts Reddit, Instagram or any other site: the capture tab is
+// answered from test/fixtures and every other non-loopback request hits a dead
+// proxy.
 //
 //   node apps/browser-extension/test/browser-smoke.mjs     (FIREFOX_BIN overrides the binary)
 import assert from 'node:assert/strict';
@@ -44,6 +45,14 @@ const coreOrigin = `http://127.0.0.1:${core.address().port}`;
 const R = 'https://www.reddit.com';
 function route(href) {
   const url = new URL(href);
+  if (url.hostname === 'www.instagram.com') {
+    if (url.pathname === '/') {
+      if (url.searchParams.has('expanded')) return 'instagram-expanded.html';
+      if (url.searchParams.has('unrecognized')) return 'instagram-unrecognized.html';
+      return 'instagram-home.html';
+    }
+    return 'instagram-excluded.html';
+  }
   if (url.hostname === 'www.reddit.com') {
     if (url.pathname === '/' || url.pathname === '/new/') return 'home.html';
     if (/^\/r\/FixtureGarden\/(?:new\/|hot\/)?$/.test(url.pathname)) return 'listing.html';
@@ -93,10 +102,77 @@ try {
   await until('connection tested', async () => /^Connected/.test(await text('result')));
   assert.equal(batches.length, 0);
 
+  step('Instagram is off by default and sends nothing');
+  assert.equal((await status()).captureReddit, true);
+  assert.equal((await status()).captureInstagram, false);
+  // Firefox MV3 grants host access for manifest content_scripts matches at install.
+  assert.equal(await ff.value(panel, `browser.permissions.contains({ origins: ['https://www.instagram.com/*'] })`), true);
+  const igOffFromDefault = batches.length;
+  await ff.navigate(tab, 'https://www.instagram.com/');
+  await delay(2500);
+  assert.equal(batches.length, igOffFromDefault);
+  assert.equal((await status()).instagramPosts, 0);
+
+  step('turning Instagram on requests its host permission and captures the home feed');
+  await ff.click(panel, '#capture-instagram');
+  await until('instagram toggled on', async () => (await status()).captureInstagram === true);
+  assert.equal(await ff.value(panel, `browser.permissions.contains({ origins: ['https://www.instagram.com/*'] })`), true);
+  await ff.navigate(tab, 'https://www.instagram.com/');
+  await until('instagram posts captured', () =>
+    ['Invented_01-a', 'Invented_02-b', 'Invented_03-c'].every(id => receivedIds().has(id)), { timeout: 25_000 });
+  assert.ok(!receivedIds().has('Invented_05-e') && !receivedIds().has('Invented_06-f') &&
+    !receivedIds().has('Invented_07-g') && !receivedIds().has('Invented_08-h'));
+  const ig = Object.fromEntries(received().filter(entry => entry.sourcePlatform === 'instagram').map(entry => [entry.sourceId, entry]));
+  assert.equal(Object.keys(ig).length, 3);
+  const normal = ig['Invented_01-a'];
+  assert.equal(normal.type, 'note');
+  assert.equal(normal.url, 'https://www.instagram.com/p/Invented_01-a/');
+  assert.deepEqual(normal.actor, { handle: 'example.photographer', url: 'https://www.instagram.com/example.photographer/' });
+  assert.equal(normal.content, 'An invented long caption about a quiet garden at dawn,');
+  assert.equal(normal.published, '2026-12-29T14:30:00.000Z');
+  assert.deepEqual(normal.capture.altText, ['Alt text for an invented garden photo']);
+  assert.equal(normal.capture.links, undefined);
+  assert.equal(normal.engagement, undefined);
+  const carousel = ig['Invented_02-b'];
+  assert.equal(carousel.actor.handle, 'example.painter');
+  assert.deepEqual(carousel.capture.altText, [
+    'Alt text for the first invented slide', 'Alt text for the second invented slide', 'Alt text for the third invented slide',
+  ]);
+  assert.deepEqual(carousel.engagement, { likes: 2345, comments: 12 });
+  assert.equal(carousel.capture.links, undefined);
+  const linked = ig['Invented_03-c'];
+  assert.deepEqual(linked.capture.links, ['https://example.invalid/invented-story', 'https://example.test/field-notes?x=1']);
+  assert.deepEqual(linked.engagement, { likes: 12, comments: 3 });
+  const instagramJson = JSON.stringify(Object.values(ig));
+  for (const forbidden of ['example.tagged', 'example.othertagged', 'example.commenter', 'example.liker',
+    'must never be captured', 'An invented tagged avatar', 'profile picture', 'Liked by', 'example.invalid/media-',
+    'Fixture Place', 'Invented Audio Track']) {
+    assert.ok(!instagramJson.includes(forbidden), forbidden);
+  }
+
+  step('expanding the Instagram caption sends the longer caption');
+  await ff.navigate(tab, 'https://www.instagram.com/?expanded=1');
+  await until('expanded instagram caption', () => received().some(entry =>
+    entry.sourceId === 'Invented_01-a' && entry.content.includes('keeps going past the truncation point')), { timeout: 25_000 });
+  const expanded = received().filter(entry => entry.sourceId === 'Invented_01-a').at(-1);
+  assert.equal(expanded.content,
+    'An invented long caption about a quiet garden at dawn, with a second sentence that keeps going past the truncation point.');
+
+  step('unrecognized Instagram markup warns for Instagram, not Reddit');
+  await ff.navigate(tab, 'https://www.instagram.com/?unrecognized=1');
+  await until('instagram rules warning', async () => (await status()).rulesWarningSites?.includes('instagram'), { timeout: 10_000 });
+  assert.equal(await ff.value(panel, 'browser.action.getBadgeText({})'), '!');
+  await ff.navigate(panel, `${extensionOrigin}/popup.html`);
+  await until('popup shows Instagram warning', async () => /^Instagram’s page layout/.test(await text('warning')));
+  await ff.navigate(tab, 'https://www.instagram.com/');
+  await until('instagram warning cleared', async () => !(await status()).rulesWarning, { timeout: 10_000 });
+  await ff.navigate(panel, options);
+
   step('home feed: only visible, allowed posts are captured, without authors');
   await ff.navigate(tab, `${R}/`);
-  await until('first batch', () => batches.length >= 1, { timeout: 20_000 });
-  assert.deepEqual([...receivedIds()].sort(), ['t3_home1', 't3_home2', 't3_home3']);
+  await until('first batch', () => ['t3_home1', 't3_home2', 't3_home3'].every(id => receivedIds().has(id)), { timeout: 20_000 });
+  assert.deepEqual([...new Set(received().filter(entry => entry.sourcePlatform === 'reddit').map(entry => entry.sourceId))].sort(),
+    ['t3_home1', 't3_home2', 't3_home3']);
   const home = Object.fromEntries(received().map(item => [item.sourceId, item]));
   assert.equal(home.t3_home1.url, `${R}/r/FixtureGarden/comments/home1/`);
   assert.equal(home.t3_home1.title, 'An invented self post');
@@ -195,6 +271,12 @@ try {
     await ff.navigate(tab, href);
     await delay(400);
   }
+  for (const path of ['/explore/', '/reel/InventedReel_1/', '/p/OutOfScope_1/', '/example.photographer/',
+    '/stories/example.photographer/1/', '/direct/inbox/', '/accounts/edit/', '/notifications/', '/reels/']) {
+    await ff.navigate(tab, 'https://www.instagram.com' + path);
+    await delay(400);
+  }
+  assert.ok(!receivedIds().has('Excluded_99-z'), 'out-of-scope Instagram article is never captured');
   await ff.navigate(tab, `${R}/`);
   await delay(500);
   await ff.evaluate(tab, `(() => {
@@ -206,7 +288,8 @@ try {
   })()`);
   await delay(2500);
   const after = await status();
-  assert.deepEqual([after.posts, after.comments], [before.posts, before.comments]);
+  assert.deepEqual([after.posts, after.comments, after.instagramPosts],
+    [before.posts, before.comments, before.instagramPosts]);
 
   step('unrecognized markup on a supported page turns the badge amber and sends nothing');
   await ff.navigate(tab, `${R}/r/EmptyFixture/`);
@@ -227,6 +310,28 @@ try {
   await until('queue drained after reconnecting', async () => (await status()).queued === 0, { timeout: 30_000 });
   assert.ok(batches.slice(offlineFrom).some(batch => batch.items.some(item => item.sourceId === 't3_list1')));
 
+  step('Instagram off removes its permission and stops sending even when the permission remains; Reddit still works');
+  await ff.navigate(panel, options);
+  assert.equal(await ff.value(panel, "document.getElementById('capture-instagram').checked"), true);
+  await ff.click(panel, '#capture-instagram');
+  await until('instagram toggled off', async () => (await status()).captureInstagram === false);
+  assert.equal(await ff.value(panel, `browser.permissions.contains({ origins: ['https://www.instagram.com/*'] })`), false);
+  await ff.click(panel, '#capture-instagram');
+  await until('instagram toggled on again', async () => (await status()).captureInstagram === true);
+  assert.equal(await ff.value(panel, `browser.permissions.contains({ origins: ['https://www.instagram.com/*'] })`), true);
+  await ff.value(panel, `browser.runtime.sendMessage({ kind: 'site', site: 'instagram', enabled: false })`);
+  await until('instagram disabled without removing permission', async () => (await status()).captureInstagram === false);
+  assert.equal(await ff.value(panel, `browser.permissions.contains({ origins: ['https://www.instagram.com/*'] })`), true,
+    'the host permission remains, but the site toggle is off');
+  const igOffFrom = batches.length;
+  await ff.navigate(tab, 'https://www.instagram.com/');
+  await delay(2500);
+  assert.equal(batches.length, igOffFrom, 'nothing is sent from a toggled-off Instagram');
+  await ff.navigate(tab, `${R}/new/`);
+  await until('reddit captured with Instagram off', () => batches.slice(igOffFrom).some(batch =>
+    batch.items.some(entry => entry.sourcePlatform === 'reddit')), { timeout: 25_000 });
+  await ff.value(panel, `browser.permissions.remove({ origins: ['https://www.instagram.com/*'] })`);
+
   step('pause: nothing is captured or queued');
   await ff.navigate(panel, options);
   await ff.click(panel, '#paused');
@@ -246,6 +351,8 @@ try {
   await until('popup filled', async () => (await text('mode')) === 'On');
   assert.equal(Number(await text('posts')), (await status()).posts);
   assert.ok(Number(await text('comments')) >= 4);
+  assert.equal(Number(await text('instagram-posts')), (await status()).instagramPosts);
+  assert.ok((await status()).instagramPosts >= 3);
   assert.equal(await text('dropped'), '0');
   assert.match(await text('result'), /^Synced/);
 
@@ -273,10 +380,12 @@ try {
   assert.ok(!JSON.stringify(batches).includes('fixture-author'));
   assert.ok(!receivedIds().has('t3_excl1') && !receivedIds().has('t1_excl1') && !receivedIds().has('t3_spa1'));
   for (const id of ['t3_nsfw1', 't3_blur1', 't3_ad1', 't3_promo1', 't3_spoil1', 't3_cross1', 't3_quar1', 't3_block1',
-    't3_hidden1', 't3_wrongid', 't3_outside', 't3_oldpromo1', 't3_oldnsfw1', 't3_oldspoil1', 't3_oldcross1', 't3_oldblock1']) {
+    't3_hidden1', 't3_wrongid', 't3_outside', 't3_oldpromo1', 't3_oldnsfw1', 't3_oldspoil1', 't3_oldcross1', 't3_oldblock1',
+    'Invented_05-e', 'Invented_06-f', 'Invented_07-g', 'Invented_08-h', 'Excluded_99-z']) {
     assert.ok(!receivedIds().has(id), `${id} is skipped`);
   }
-  assert.ok(ff.served.every(url => /^https:\/\/(?:www|old|sh)\.reddit\.com\//.test(url)), 'only fixture URLs were requested by the tab');
+  assert.ok(ff.served.every(url => /^https:\/\/(?:(?:www|old|sh)\.reddit\.com|www\.instagram\.com)\//.test(url)),
+    'only fixture URLs were requested by the tab');
   console.log(`Firefox fixtures → extension → fake core passed: ${batches.length} batches, ${received().length} items.`);
 } catch (error) {
   console.error(ff.stderr.filter(line => !/NS_ERROR_CONTENT_BLOCKED|Experiment|JSWindowActorChild/.test(line)).slice(-30).join('\n'));

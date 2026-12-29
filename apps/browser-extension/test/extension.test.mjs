@@ -1,12 +1,14 @@
 // Unit tests for the extension's shared modules, in Node with no browser.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { ingestItemSchema, REDDIT_DOMAINS } from '../../../packages/schema/src/index.ts';
 
 await import('../scope.js');
 await import('../rules.js');
+await import('../instagram-rules.js');
 await import('../queue.js');
-const { GFscope: scope, GFrules: rules, GFqueue: queue } = globalThis;
+const { GFscope: scope, GFrules: rules, GFinstagramRules: instagramRules, GFqueue: queue } = globalThis;
 const R = 'https://www.reddit.com';
 globalThis.innerHeight = 900;
 globalThis.innerWidth = 1200;
@@ -603,13 +605,14 @@ test('queue keeps one latest snapshot per id in place, and counts per UTC day', 
   const day = Date.parse('2026-12-10T23:59:00.000Z');
   queue.enqueue(state, item('t3_a'), day);
   queue.enqueue(state, item('t1_b', 'comment'), day);
+  queue.enqueue(state, { ...item('Invented_01-a'), sourcePlatform: 'instagram' }, day); // Instagram posts are counted separately.
   queue.enqueue(state, { ...item('t3_a'), title: 'newer' }, day + 1000);
-  assert.deepEqual(state.queue.map(entry => entry.item.sourceId), ['t3_a', 't1_b']);
+  assert.deepEqual(state.queue.map(entry => entry.item.sourceId), ['t3_a', 't1_b', 'Invented_01-a']);
   assert.equal(state.queue[0].item.title, 'newer');
   assert.equal(state.queue[0].at, day, 'the first arrival time is kept');
-  assert.deepEqual([state.posts, state.comments], [1, 1]);
+  assert.deepEqual([state.posts, state.comments, state.instagramPosts], [1, 1, 1]);
   queue.enqueue(state, item('t3_a'), day + 120_000);
-  assert.deepEqual([state.day, state.posts, state.comments], ['2026-12-11', 1, 0]);
+  assert.deepEqual([state.day, state.posts, state.comments, state.instagramPosts], ['2026-12-11', 1, 0, 0]);
 });
 
 test('batches of up to 100, due after ~10 s or at once with 50 waiting', () => {
@@ -683,9 +686,18 @@ test('manifest keeps the permission surface narrow', async () => {
   for (const banned of ['<all_urls>', 'cookies', 'identity', 'webRequest', 'tabs', 'scripting', 'content_security_policy']) {
     assert.ok(!text.includes(banned), banned);
   }
-  assert.equal(manifest.version, '0.7.0');
+  assert.equal(manifest.name, 'Lightcone Forest — captures');
+  assert.equal(manifest.version, '0.8.0');
+  assert.equal(manifest.description,
+    'Sends the Reddit and Instagram posts you see to your own Lightcone Forest server. No Reddit usernames.');
+  assert.equal(manifest.browser_specific_settings.gecko.id, 'reddit-capture@great-filter.local');
+  assert.deepEqual(manifest.browser_specific_settings.gecko.data_collection_permissions,
+    { required: ['websiteContent', 'browsingActivity'] });
   assert.deepEqual(manifest.content_scripts.map(script => script.matches),
-    [['https://www.reddit.com/*', 'https://old.reddit.com/*']]);
+    [['https://www.reddit.com/*', 'https://old.reddit.com/*'], ['https://www.instagram.com/*']]);
+  assert.deepEqual(manifest.content_scripts.map(script => script.js), [
+    ['scope.js', 'rules.js', 'capture.js'], ['scope.js', 'instagram-rules.js', 'capture.js'],
+  ]);
   assert.deepEqual(manifest.optional_host_permissions.sort(), ['http://*/*', 'https://*/*']);
   const { readdir } = await import('node:fs/promises');
   for (const file of (await readdir(new URL('..', import.meta.url))).filter(name => /\.(js|html)$/.test(name))) {
@@ -694,5 +706,420 @@ test('manifest keeps the permission surface narrow', async () => {
       assert.ok(!source.includes(banned), `${file} uses ${banned}`);
     }
     if (file.endsWith('.html')) assert.doesNotMatch(source, /<script(?![^>]*\ssrc=")|\son\w+=|https?:\/\/(?!127\.0\.0\.1)/, file);
+  }
+});
+
+
+// Minimal DOM tree and selector matcher for the Instagram fixtures and fake cards.
+// It supports only the element/attribute selectors the Instagram rules use.
+function igParseHtml(html) {
+  const VOID = new Set(['area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr']);
+  const decode = value => value
+    .replace(/&apos;|&#39;/g, "'").replace(/&quot;|&#34;/g, '"')
+    .replace(/&lt;|&#60;/g, '<').replace(/&gt;|&#62;/g, '>').replace(/&amp;|&#38;/g, '&');
+  const make = (tag, attrs, parent) => {
+    const element = {
+      tag, attrs, parentElement: parent, childNodes: [],
+      get children() { return this.childNodes.filter(node => typeof node !== 'string'); },
+      get textContent() { return this.childNodes.map(node => typeof node === 'string' ? node : node.textContent).join(''); },
+      get innerText() { return this.textContent; },
+      getAttribute(name) { return Object.hasOwn(attrs, name) ? attrs[name] : null; },
+      hasAttribute(name) { return Object.hasOwn(attrs, name); },
+      contains(other) { for (let node = other; node; node = node.parentElement) if (node === this) return true; return false; },
+      matches(selector) { return matchesSelector(this, selector); },
+      closest(selector) {
+        for (const part of selector.split(',')) {
+          const single = part.trim();
+          for (let node = this; node; node = node.parentElement) if (matchesComplex(node, single)) return node;
+        }
+        return null;
+      },
+      querySelectorAll(selector) {
+        const result = [];
+        const visit = node => {
+          for (const child of node.children) {
+            if (matchesSelector(child, selector)) result.push(child);
+            visit(child);
+          }
+        };
+        visit(this);
+        return result;
+      },
+      querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },
+      checkVisibility: () => true,
+      getBoundingClientRect: () => ({ width: 100, height: 50, top: 0, left: 0, bottom: 50, right: 100 }),
+    };
+    return element;
+  };
+  const matchesCompound = (element, compound) => {
+    const tagMatch = /^[a-zA-Z][a-zA-Z0-9-]*/.exec(compound);
+    if (tagMatch && element.tag !== tagMatch[0].toLowerCase()) return false;
+    let rest = tagMatch ? compound.slice(tagMatch[0].length) : compound;
+    const attrs = /\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]/g;
+    let match;
+    let consumed = 0;
+    while ((match = attrs.exec(rest))) {
+      if (match.index !== consumed) return false;
+      consumed = attrs.lastIndex;
+      const [, name, value] = match;
+      if (!element.hasAttribute(name)) return false;
+      if (value !== undefined && element.getAttribute(name) !== value) return false;
+    }
+    return consumed === rest.length;
+  };
+  const parseComplex = selector => {
+    const tokens = selector.trim().replace(/\s*>\s*/g, ' > ').split(/\s+/).filter(Boolean);
+    const parts = [];
+    let index = 0;
+    while (index < tokens.length) {
+      if (tokens[index] === '>') { index++; continue; }
+      const compound = tokens[index++];
+      let relation = ' ';
+      if (tokens[index] === '>') { relation = '>'; index++; }
+      parts.push({ compound, relation });
+    }
+    return parts;
+  };
+  const matchesComplex = (element, selector) => {
+    const parts = parseComplex(selector);
+    const rec = (node, index) => {
+      if (!node || !matchesCompound(node, parts[index].compound)) return false;
+      if (index === 0) return true;
+      const relation = parts[index - 1].relation;
+      if (relation === '>') return rec(node.parentElement, index - 1);
+      for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+        if (rec(parent, index - 1)) return true;
+      }
+      return false;
+    };
+    return rec(element, parts.length - 1);
+  };
+  const matchesSelector = (element, selector) =>
+    selector.split(',').some(part => matchesComplex(element, part.trim()));
+  const root = make('#document', {}, null);
+  const stack = [root];
+  const append = value => {
+    if (!value) return;
+    const decoded = decode(value);
+    if (decoded.trim() || decoded.includes(' ')) stack[stack.length - 1].childNodes.push(decoded);
+  };
+  const findTagEnd = start => {
+    let quote = null;
+    for (let i = start; i < html.length; i++) {
+      const ch = html[i];
+      if (quote) { if (ch === quote) quote = null; }
+      else if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === '>') return i;
+    }
+    return html.length - 1;
+  };
+  let cursor = 0;
+  while (cursor < html.length) {
+    const lt = html.indexOf('<', cursor);
+    if (lt < 0) { append(html.slice(cursor)); break; }
+    append(html.slice(cursor, lt));
+    if (html.startsWith('<!--', lt)) {
+      const end = html.indexOf('-->', lt + 4);
+      cursor = end < 0 ? html.length : end + 3;
+      continue;
+    }
+    if (html.startsWith('<!', lt) || html.startsWith('<?', lt)) {
+      const end = html.indexOf('>', lt + 2);
+      cursor = end < 0 ? html.length : end + 1;
+      continue;
+    }
+    const gt = findTagEnd(lt + 1);
+    const raw = html.slice(lt + 1, gt).trim();
+    cursor = gt + 1;
+    if (raw.startsWith('/')) {
+      const name = raw.slice(1).trim().toLowerCase();
+      for (let i = stack.length - 1; i > 0; i--) {
+        if (stack[i].tag === name) { stack.length = i; break; }
+      }
+      continue;
+    }
+    const selfClose = raw.endsWith('/');
+    const body = selfClose ? raw.slice(0, -1).trim() : raw;
+    const tagMatch = /^([^\s/>]+)([\s\S]*)$/.exec(body);
+    if (!tagMatch) continue;
+    const tag = tagMatch[1].toLowerCase();
+    if (tag === 'style' || tag === 'script') {
+      const close = html.toLowerCase().indexOf(`</${tag}`, cursor);
+      if (close >= 0) {
+        const end = html.indexOf('>', close);
+        cursor = end < 0 ? html.length : end + 1;
+      }
+      continue;
+    }
+    const attrs = {};
+    const attrPattern = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+    let attr;
+    while ((attr = attrPattern.exec(tagMatch[2]))) {
+      attrs[attr[1].toLowerCase()] = decode(attr[2] ?? attr[3] ?? attr[4] ?? '');
+    }
+    const element = make(tag, attrs, stack[stack.length - 1]);
+    stack[stack.length - 1].childNodes.push(element);
+    if (!selfClose && !VOID.has(tag)) stack.push(element);
+  }
+  return root;
+}
+const igPage = { platform: 'instagram', kind: 'home' };
+async function igFixture(name) {
+  return igParseHtml(await readFile(new URL(`fixtures/${name}`, import.meta.url), 'utf8'));
+}
+function igExtractFromHtml(html) {
+  const doc = igParseHtml(html);
+  const cards = doc.querySelectorAll('article');
+  return cards.map(card => instagramRules.extract(card, igPage));
+}
+
+test('Instagram scope is only the www home feed root', () => {
+  assert.deepEqual(scope.route('https://www.instagram.com/'), igPage);
+  assert.deepEqual(scope.route('https://www.instagram.com/?hl=en'), igPage);
+  assert.deepEqual(scope.route('https://www.instagram.com/#x'), igPage);
+  assert.deepEqual(scope.route('https://www.instagram.com'), igPage);
+  assert.deepEqual(scope.route('https://www.instagram.com/./'), igPage);
+  assert.deepEqual(scope.route('https://www.instagram.com/?x=/explore/'), igPage);
+  for (const path of ['/explore/', '/explore', '/reel/AbCdEfGh123/', '/reels/', '/p/AbCdEfGh123/',
+    '/example.photographer/', '/example.photographer/reels/', '/stories/example.photographer/123/', '/direct/inbox/',
+    '/accounts/edit/', '/notifications/', '/messages/', '/search/', '/tags/example/', '/audio/123/', '/about/',
+    '//']) {
+    assert.equal(scope.route('https://www.instagram.com' + path), null, path);
+  }
+  for (const href of ['http://www.instagram.com/', 'https://instagram.com/', 'https://m.instagram.com/',
+    'https://www.instagram.com:8443/', 'https://user:pw@www.instagram.com/',
+    'https://www.instagram.com.example.test/', 'https://example.test/', 'about:blank', 'not a url', '']) {
+    assert.equal(scope.route(href), null, href);
+  }
+  assert.equal(scope.siteOfUrl('https://www.instagram.com/'), 'instagram');
+  assert.equal(scope.siteOfUrl('https://www.instagram.com/explore/'), 'instagram');
+  assert.equal(scope.siteOfUrl('https://www.reddit.com/'), 'reddit');
+  assert.equal(scope.siteOfUrl('https://example.test/'), null);
+  assert.equal(scope.siteOfUrl('http://www.instagram.com/'), null);
+});
+
+test('Instagram toggles default Reddit on and Instagram off', () => {
+  assert.equal(scope.siteEnabled(undefined, 'reddit'), true);
+  assert.equal(scope.siteEnabled(undefined, 'instagram'), false);
+  assert.equal(scope.siteEnabled({ captureReddit: true, captureInstagram: false }, 'reddit'), true);
+  assert.equal(scope.siteEnabled({ captureReddit: true, captureInstagram: false }, 'instagram'), false);
+  assert.equal(scope.siteEnabled({ captureReddit: false, captureInstagram: true }, 'reddit'), false);
+  assert.equal(scope.siteEnabled({ captureReddit: false, captureInstagram: true }, 'instagram'), true);
+});
+
+test('Instagram links are parsed, canonicalized and kept external', () => {
+  const code = 'AbCdEfGh123';
+  assert.deepEqual(scope.instagramPostLink(`/p/${code}/`),
+    { kind: 'post', sourceId: code, url: `https://www.instagram.com/p/${code}/` });
+  assert.deepEqual(scope.instagramPostLink(`/example.photographer/p/${code}/`),
+    { kind: 'post', sourceId: code, url: `https://www.instagram.com/p/${code}/` });
+  assert.deepEqual(scope.instagramPostLink('/reel/AbCdEfGh123/'), { kind: 'reel' });
+  assert.deepEqual(scope.instagramPostLink('/example.photographer/reel/AbCdEfGh123/'), { kind: 'reel' });
+  for (const href of ['/p/abc/', '/p/has space/', '/p/AbCdEfGh123/liked_by/', '/reel/', '/explore/',
+    'https://example.test/p/AbCdEfGh123/', 'https://instagram.com/p/AbCdEfGh123/', '']) {
+    if (href === '/reel/') { assert.deepEqual(scope.instagramPostLink(href), { kind: 'reel' }); continue; }
+    assert.equal(scope.instagramPostLink(href), null, href);
+  }
+  assert.equal(scope.instagramProfileHandle('/example.photographer/'), 'example.photographer');
+  assert.equal(scope.instagramProfileHandle('/example.photographer/?__tn__=x'), 'example.photographer');
+  for (const href of ['/p/', '/reel/', '/explore/', '/stories/', '/direct/', '/accounts/', '/tags/', '/audio/',
+    '/bad handle/', 'https://example.test/example.photographer/', '/example.photographer/p/AbCdEfGh123/', '']) {
+    assert.equal(scope.instagramProfileHandle(href), null, href);
+  }
+  assert.equal(scope.instagramOutbound('https://example.test/story?x=1'), 'https://example.test/story?x=1');
+  for (const href of ['https://www.instagram.com/p/AbCdEfGh123/', 'https://instagram.com/', 'https://instagr.am/x',
+    'https://cdninstagram.com/x', 'https://ig.me/x', 'https://scontent.cdninstagram.com/x', 'https://151.101.1.140/',
+    'http://[2a04:4e42::396]/', 'https://u:p@example.test/', 'javascript:alert(1)', 'data:text/html,x', 'ftp://example.test/', '']) {
+    assert.equal(scope.instagramOutbound(href), null, href);
+  }
+});
+
+function rawInstagram(overrides = {}) {
+  return {
+    sourcePlatform: 'instagram', sourceId: 'Invented_01-a', type: 'note',
+    url: 'https://www.instagram.com/p/Invented_01-a/', content: '  An invented caption.  ',
+    actor: { handle: 'example.photographer', url: 'https://www.instagram.com/example.photographer/' },
+    published: '2026-12-29T14:30:00.000Z', engagement: { likes: 12, comments: 3 },
+    capture: { kind: 'post', altText: ['An invented alt.', 'An invented alt.', '  '], links: ['https://example.test/a'] },
+    ...overrides,
+  };
+}
+
+test('cleanItem builds the exact Instagram capture and refuses invalid shapes', () => {
+  const now = new Date('2026-12-11T00:00:00.000Z');
+  const clean = scope.cleanItem(rawInstagram({ extra: 'ignored', actor: { handle: 'example.photographer',
+    url: 'https://www.instagram.com/example.photographer/', name: 'Invented Name', avatar: 'https://example.invalid/a.jpg' } }), igPage, now);
+  assert.deepEqual(clean, {
+    sourcePlatform: 'instagram', sourceId: 'Invented_01-a', type: 'note',
+    url: 'https://www.instagram.com/p/Invented_01-a/', content: 'An invented caption.',
+    actor: { handle: 'example.photographer', url: 'https://www.instagram.com/example.photographer/' },
+    published: '2026-12-29T14:30:00.000Z', fetchedAt: '2026-12-11T00:00:00.000Z',
+    capture: { kind: 'post', altText: ['An invented alt.'], links: ['https://example.test/a'], capturedAt: '2026-12-11T00:00:00.000Z' },
+    engagement: { likes: 12, comments: 3 },
+  });
+  assert.ok(ingestItemSchema.safeParse(clean).success);
+  assert.deepEqual(scope.cleanItem(clean, igPage, now), clean, 'idempotent');
+  const noCounts = scope.cleanItem(rawInstagram({ engagement: undefined, capture: { kind: 'post', altText: [] } }), igPage, now);
+  assert.equal('engagement' in noCounts, false);
+  assert.equal('links' in noCounts.capture, false);
+  assert.equal(noCounts.capture.altText.length, 0);
+  assert.ok(ingestItemSchema.safeParse(noCounts).success);
+  const emptyCaption = scope.cleanItem(rawInstagram({ content: '   ', engagement: { likes: 0 } }), igPage, now);
+  assert.equal(emptyCaption.content, '');
+  assert.deepEqual(emptyCaption.engagement, { likes: 0 });
+  assert.ok(ingestItemSchema.safeParse(emptyCaption).success);
+  const refused = [
+    [rawInstagram(), { kind: 'home' }], [rawInstagram(), { platform: 'reddit', kind: 'home' }],
+    [rawInstagram({ sourceId: 'short' }), igPage], [rawInstagram({ url: 'https://www.instagram.com/p/Other_01-a/' }), igPage],
+    [rawInstagram({ actor: { handle: 'p', url: 'https://www.instagram.com/p/' } }), igPage],
+    [rawInstagram({ actor: { handle: 'example.photographer', url: 'https://www.instagram.com/other/' } }), igPage],
+    [rawInstagram({ actor: { handle: 'bad handle', url: 'https://www.instagram.com/bad handle/' } }), igPage],
+    [rawInstagram({ published: 'yesterday' }), igPage], [rawInstagram({ content: 'x'.repeat(4001) }), igPage],
+    [rawInstagram({ capture: { kind: 'post', altText: ['x'.repeat(1001)] } }), igPage],
+    [rawInstagram({ capture: { kind: 'post', altText: Array.from({ length: 21 }, (_, i) => `alt ${i}`) } }), igPage],
+    [rawInstagram({ capture: { kind: 'post', altText: ['ok'], links: ['https://www.instagram.com/p/AbCdEfGh123/'] } }), igPage],
+    [rawInstagram({ capture: { kind: 'post', altText: ['ok'], links: ['https://u:p@example.test/'] } }), igPage],
+    [rawInstagram({ capture: { kind: 'post', altText: ['ok'], links: Array.from({ length: 11 }, (_, i) => `https://example.test/${i}`) } }), igPage],
+    [rawInstagram({ capture: { kind: 'story', altText: [] } }), igPage],
+    [rawInstagram({ engagement: { likes: -1 } }), igPage], [rawInstagram({ engagement: { comments: 1.5 } }), igPage],
+    [rawInstagram({ engagement: { likes: 2 ** 31 } }), igPage], [rawInstagram({ type: 'article' }), igPage],
+    [rawInstagram({ sourcePlatform: 'reddit' }), igPage],
+  ];
+  for (const [raw, page] of refused) assert.equal(scope.cleanItem(raw, page), null, JSON.stringify(raw).slice(0, 120));
+});
+
+test('Instagram feed fixtures extract fields, skip reasons and no commenters or liker names', async () => {
+  globalThis.document = await igFixture('instagram-home.html');
+  try {
+    const cards = instagramRules.cards(igPage);
+    assert.equal(cards.length, 8);
+    const results = cards.map(card => instagramRules.extract(card, igPage));
+    const items = results.filter(result => result.item).map(result => result.item);
+    assert.deepEqual(items.map(entry => entry.sourceId), ['Invented_01-a', 'Invented_02-b', 'Invented_03-c']);
+    const [normal, carousel, linked] = items;
+
+    assert.deepEqual(normal, {
+      sourcePlatform: 'instagram', sourceId: 'Invented_01-a', type: 'note',
+      url: 'https://www.instagram.com/p/Invented_01-a/', content: 'An invented long caption about a quiet garden at dawn,',
+      actor: { handle: 'example.photographer', url: 'https://www.instagram.com/example.photographer/' },
+      published: '2026-12-29T14:30:00.000Z', fetchedAt: normal.fetchedAt,
+      capture: { kind: 'post', altText: ['Alt text for an invented garden photo'], capturedAt: normal.capture.capturedAt },
+    });
+    assert.ok(ingestItemSchema.safeParse(normal).success);
+
+    assert.equal(carousel.actor.handle, 'example.painter');
+    assert.equal(carousel.content, 'An invented carousel caption with three slides.');
+    assert.deepEqual(carousel.capture.altText, [
+      'Alt text for the first invented slide', 'Alt text for the second invented slide', 'Alt text for the third invented slide',
+    ]);
+    assert.deepEqual(carousel.engagement, { likes: 2345, comments: 12 });
+    assert.equal('links' in carousel.capture, false);
+    assert.ok(ingestItemSchema.safeParse(carousel).success);
+    const carouselJson = JSON.stringify(carousel);
+    for (const forbidden of ['example.tagged', 'example.othertagged', 'An invented tagged avatar', 'example.commenter',
+      'must never be captured', 'Fixture Place', 'Invented Audio Track', 'example.invalid', 'profile picture', 'Liked by']) {
+      assert.ok(!carouselJson.includes(forbidden), forbidden);
+    }
+
+    assert.equal(linked.actor.handle, 'example.linkpost');
+    assert.deepEqual(linked.capture.links, ['https://example.invalid/invented-story', 'https://example.test/field-notes?x=1']);
+    assert.deepEqual(linked.engagement, { likes: 12, comments: 3 });
+    assert.equal(linked.capture.altText.length, 1);
+    assert.ok(ingestItemSchema.safeParse(linked).success);
+    assert.ok(!linked.capture.links.some(link => /instagram\.com/i.test(link)));
+    assert.ok(!JSON.stringify(normal).includes('example.liker'));
+
+    assert.deepEqual(results.slice(3), [
+      { skip: 'no-permalink' }, { skip: 'sponsored' }, { skip: 'suggested' }, { skip: 'follow' }, { skip: 'reel' },
+    ]);
+    for (const result of results) if (result.item) {
+      const json = JSON.stringify(result.item);
+      assert.ok(!json.includes('Liked by'));
+      assert.ok(!json.includes('profile picture'));
+      assert.ok(!json.includes('example.invalid/media-'));
+    }
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('Instagram expanded caption is captured when more is expanded', async () => {
+  const truncated = (await igFixture('instagram-home.html')).querySelectorAll('article')[0];
+  const expanded = (await igFixture('instagram-expanded.html')).querySelectorAll('article')[0];
+  const short = instagramRules.extract(truncated, igPage).item;
+  const long = instagramRules.extract(expanded, igPage).item;
+  assert.equal(short.sourceId, long.sourceId);
+  assert.equal(short.content, 'An invented long caption about a quiet garden at dawn,');
+  assert.equal(long.content, 'An invented long caption about a quiet garden at dawn, with a second sentence that keeps going past the truncation point.');
+  assert.ok(long.content.startsWith(short.content));
+  assert.equal('more' in { ...short }, false);
+});
+
+test('Instagram rules skip missing fields and cap alt text and links', () => {
+  const base = (extra = '', linksHtml = '') => `<article>
+    ${extra}
+    ${linksHtml}
+  </article>`;
+  const valid = (header, caption = 'An invented caption.', time = '<time datetime="2026-12-29T10:00:00.000Z">2h</time>', link = '<a href="/p/Valid_01-a/">post</a>') => `
+    <article>
+      ${header}
+      <a href="/example.photographer/" role="link"><span>example.photographer</span></a>
+      ${link}${time}
+      <div><span dir="auto"><div><span dir="auto">${caption}</span></div></span></div>
+    </article>`;
+  assert.deepEqual(igExtractFromHtml(valid('', 'An invented caption.', '')), [{ skip: 'no-time' }]);
+  assert.deepEqual(igExtractFromHtml(valid('', 'An invented caption.', '<time datetime="2026-12-29T10:00:00.000Z">2h</time>', '')),
+    [{ skip: 'no-permalink' }]);
+  // a permalink and time with no profile link before the permalink fails closed as a broken author
+  assert.deepEqual(igExtractFromHtml(`<article><a href="/p/NoAuthor_1/">post</a>
+    <time datetime="2026-12-29T10:00:00.000Z">2h</time>
+    <span dir="auto"><div><span dir="auto">Caption.</span></div></span></article>`), [{ broken: 'author' }]);
+  assert.deepEqual(igExtractFromHtml(`<article><a href="/explore/">reserved</a><a href="/p/NoAuthor_2/">post</a>
+    <time datetime="2026-12-29T10:00:00.000Z">2h</time>
+    <span dir="auto"><div><span dir="auto">Caption.</span></div></span></article>`), [{ broken: 'author' }]);
+  const hidden = igExtractFromHtml(valid('').replace('<article>', '<article hidden>'));
+  assert.deepEqual(hidden, [{ skip: 'not-visible' }]);
+
+  const longAlt = 'a'.repeat(1200);
+  const imgs = Array.from({ length: 24 }, (_, i) => `<li><img alt="${i === 0 ? 'same alt' : i === 1 ? 'same alt' : i === 23 ? longAlt : `alt ${i}`}"></li>`).join('');
+  const urls = Array.from({ length: 14 }, (_, i) => `https://example.test/${i}`).join(' ') +
+    ' https://www.instagram.com/p/Nope_01-a/';
+  const [capped] = igExtractFromHtml(`<article>
+    <a href="/example.photographer/" role="link">example.photographer</a>
+    <a href="/p/Valid_02-b/">post</a><time datetime="2026-12-29T10:00:00.000Z">2h</time>
+    <ul>${imgs}</ul>
+    <span dir="auto"><div><span dir="auto">${urls}</span></div></span>
+  </article>`);
+  assert.ok(capped.item, JSON.stringify(capped));
+  assert.equal(capped.item.capture.altText.length, 20);
+  assert.equal(capped.item.capture.altText[0], 'same alt');
+  assert.ok(capped.item.capture.altText.every(text => text.length <= 1000));
+  assert.equal(capped.item.capture.links.length, 10);
+  assert.ok(capped.item.capture.links.every(link => link.startsWith('https://example.test/')));
+  assert.ok(ingestItemSchema.safeParse(capped.item).success);
+});
+
+test('Instagram count text parsing only trusts numbers', () => {
+  assert.equal(instagramRules.likesFromText('1,234 likes'), 1234);
+  assert.equal(instagramRules.likesFromText('1 like'), 1);
+  assert.equal(instagramRules.likesFromText('Liked by an invented person and 12 others'), 12);
+  assert.equal(instagramRules.likesFromText('Liked by an invented person and others'), null);
+  assert.equal(instagramRules.likesFromText('12 others'), 12);
+  assert.equal(instagramRules.likesFromText('0 likes'), 0);
+  assert.equal(instagramRules.likesFromText('1.5 likes'), null);
+  assert.equal(instagramRules.likesFromText(''), null);
+  assert.equal(instagramRules.commentsFromText('View all 12 comments'), 12);
+  assert.equal(instagramRules.commentsFromText('View all 1 comment'), 1);
+  assert.equal(instagramRules.commentsFromText('View all comments'), null);
+  assert.equal(instagramRules.commentsFromText('99999999999 comments'), null);
+  assert.equal(instagramRules.cards(null).length, 0);
+  assert.equal(instagramRules.cards({ platform: 'reddit', kind: 'home' }).length, 0);
+  const throwingDoc = { querySelectorAll: () => { throw new Error('read DOM'); } };
+  globalThis.document = throwingDoc;
+  try {
+    assert.equal(instagramRules.cards(null).length, 0);
+    assert.equal(instagramRules.cards({ platform: 'instagram', kind: 'post' }).length, 0);
+  } finally {
+    delete globalThis.document;
   }
 });

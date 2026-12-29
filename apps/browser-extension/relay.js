@@ -3,7 +3,8 @@
 // a time; network I/O runs outside that lock so pause and unpair take effect
 // immediately and abort a request in flight.
 (() => {
-  const DEFAULTS = Object.freeze({ server: 'http://127.0.0.1:47801', token: '', paused: false, blocklist: [] });
+  const DEFAULTS = Object.freeze({ server: 'http://127.0.0.1:47801', token: '', paused: false, blocklist: [],
+    captureReddit: true, captureInstagram: false });
   const TOKEN = /^[gl]f_[A-Za-z0-9_-]{43}$/;
   const REQUEST_TIMEOUT_MS = 15_000;
   let state, settings;
@@ -12,8 +13,8 @@
   let controller = null;
   let generation = 0;      // bumped by pause, clear, unpair and re-pairing; stale replies are ignored
   let timer;
-  const warnings = new Map();      // tab id -> rules warning
-  const captureTabs = new Set();   // tabs whose content script asked for settings
+  const warnings = new Map();      // tab id -> { site, warning }
+  const captureTabs = new Map();   // tab id -> site whose content script asked for settings
 
   const ready = browser.storage.local.get(['state', 'settings']).then(data => {
     state = { ...GFqueue.initial(), ...data.state };
@@ -32,7 +33,10 @@
   }
 
   const today = () => new Date().toISOString().slice(0, 10);
-  const rulesWarning = () => [...warnings.values()].some(Boolean);
+  const siteOf = page => page?.platform === 'instagram' ? 'instagram' : 'reddit';
+  const siteEnabled = site => GFscope.siteEnabled(settings, site);
+  const warningSites = () => [...new Set([...warnings.values()].filter(entry => entry?.warning).map(entry => entry.site))];
+  const rulesWarning = () => warningSites().length > 0;
   const active = () => !settings.paused && !!settings.token;
 
   async function badge() {
@@ -45,17 +49,24 @@
     const counted = state.day === today();
     return {
       server: settings.server, paired: !!settings.token, paused: settings.paused, blocklist: settings.blocklist,
+      captureReddit: settings.captureReddit !== false, captureInstagram: settings.captureInstagram === true,
       posts: counted ? state.posts : 0, comments: counted ? state.comments : 0,
+      instagramPosts: counted ? state.instagramPosts ?? 0 : 0,
       queued: state.queue.length, dropped: state.dropped, rejected: state.rejected, overLimit: GFqueue.overLimitCount(state),
-      lastSync: state.lastSync, lastAttempt: state.lastAttempt, lastResult: state.lastResult, rulesWarning: rulesWarning(),
+      lastSync: state.lastSync, lastAttempt: state.lastAttempt, lastResult: state.lastResult,
+      rulesWarning: rulesWarning(), rulesWarningSites: warningSites(),
     };
   }
 
-  function captureSettings() { return { paused: !active(), blocklist: settings.blocklist }; }
+  function captureSettings(site) {
+    const enabled = siteEnabled(site);
+    return { paused: !active() || !enabled, enabled, blocklist: settings.blocklist };
+  }
 
   function broadcast() {
-    for (const tabId of captureTabs) {
-      browser.tabs.sendMessage(tabId, { kind: 'settings', settings: captureSettings() }).catch(() => captureTabs.delete(tabId));
+    for (const [tabId, site] of captureTabs) {
+      browser.tabs.sendMessage(tabId, { kind: 'settings', settings: captureSettings(site) })
+        .catch(() => captureTabs.delete(tabId));
     }
   }
 
@@ -172,11 +183,30 @@
           state = GFqueue.initial();
         }
         if (!!message.paused !== settings.paused) stopInFlight();
-        settings = { server, token: token || settings.token, paused: !!message.paused, blocklist: normalizeBlocklist(message.blocklist) };
+        settings = { ...settings, server, token: token || settings.token, paused: !!message.paused,
+          blocklist: normalizeBlocklist(message.blocklist) };
         await save();
         broadcast();
         arm();
         return { ok: true, message: settings.token ? 'Saved.' : 'Saved. Paste a device token to start sending captures.' };
+      }
+      case 'site': {
+        const site = message.site;
+        if (site !== 'reddit' && site !== 'instagram') return { ok: false, message: 'Unknown capture site.' };
+        const enabled = !!message.enabled;
+        if (site === 'instagram') settings.captureInstagram = enabled;
+        else settings.captureReddit = enabled;
+        // Captures from a site that is toggled off are never sent, even queued ones.
+        if (!enabled) {
+          stopInFlight();
+          const platform = item => item?.sourcePlatform === 'instagram' ? 'instagram' : 'reddit';
+          state.queue = state.queue.filter(entry => platform(entry.item) !== site);
+        }
+        await save();
+        broadcast();
+        arm();
+        const label = site === 'instagram' ? 'Instagram' : 'Reddit';
+        return { ok: true, message: `${label} capture is ${enabled ? 'on' : 'off'}.` };
       }
       case 'pause':
         settings.paused = !!message.paused;
@@ -206,11 +236,13 @@
   }
 
   async function handleCapture(message, page) {
-    if (!active() || !Array.isArray(message.items) || message.items.length > 500) return { ok: false };
+    const site = siteOf(page);
+    if (!active() || !siteEnabled(site) || !Array.isArray(message.items) || message.items.length > 500) return { ok: false };
     let queued = 0;
     for (const raw of message.items) {
       const item = GFscope.cleanItem(raw, page);
-      if (!item || settings.blocklist.includes(item.capture.subreddit.toLowerCase())) continue;
+      if (!item) continue;
+      if (item.sourcePlatform === 'reddit' && settings.blocklist.includes(item.capture.subreddit.toLowerCase())) continue;
       GFqueue.enqueue(state, item);
       queued++;
     }
@@ -228,16 +260,19 @@
   browser.runtime.onMessage.addListener((message, sender) => {
     if (sender.id !== browser.runtime.id) return undefined;
     if (uiPages().includes(sender.url)) return serial(() => handleUi(message));
-    // Content scripts: top frame of a tab on an in-scope Reddit route only.
+    // Content scripts: top frame of a tab on an in-scope Reddit or Instagram route only.
     if (!sender.tab || sender.frameId !== 0) return undefined;
     const page = GFscope.route(sender.url ?? '');
+    const site = GFscope.siteOfUrl(sender.url ?? '');
     if (message?.kind === 'capture-settings') {
-      captureTabs.add(sender.tab.id);
-      return serial(captureSettings);
+      if (!site) return undefined;
+      captureTabs.set(sender.tab.id, site);
+      return serial(() => captureSettings(site));
     }
     if (message?.kind === 'rules-warning') {
       return serial(async () => {
-        warnings.set(sender.tab.id, !!page && !!message.warning);
+        if (site && page) warnings.set(sender.tab.id, { site, warning: !!message.warning });
+        else warnings.delete(sender.tab.id);
         await badge();
         return { ok: true };
       });

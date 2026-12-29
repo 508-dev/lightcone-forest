@@ -557,12 +557,13 @@ classification is heuristic; use `--personal` for private URLs without obvious
 secrets. Long-running polling and scheduling require a separate operational
 setup and are not enabled by these commands.
 
-## Reddit capture extension
+## Reddit and Instagram capture extension
 
-`apps/browser-extension/` is a Firefox add-on that sends the Reddit posts and
-comments you see to your own server, where they become the edition's "Reddit"
-section. It is plain JavaScript with no build step and is loaded as a
-temporary add-on, so nothing is uploaded to Mozilla.
+`apps/browser-extension/` is a Firefox add-on, called "Lightcone Forest — captures",
+that sends the Reddit posts and comments you see to your own server (where they
+become the edition's "Reddit" section) and the Instagram home-feed posts you see
+(where they become social signals). It is plain JavaScript with no build step
+and is loaded as a temporary add-on, so nothing is uploaded to Mozilla.
 
 ### Install and pair
 
@@ -578,15 +579,25 @@ temporary add-on, so nothing is uploaded to Mozilla.
    default, paste the token, and choose **Save and allow this server**. Firefox
    asks to allow access to that host; the add-on has no other network access.
    **Test connection** checks the token without sending anything.
-4. Browse Reddit. The toolbar badge shows `on`, `off` (paused), or an amber `!`.
-   The popup shows today's post and comment counts, the queue, drops, server
-   rejections, and the last sync. Captures appear on **Sources → Feeds** under
-   Reddit and in the settings page's preview.
+4. Under **Capture sites**, **Capture Reddit** is on by default and **Capture
+   Instagram** is off by default. Turning Instagram on requests access to
+   `https://www.instagram.com/*`; turning it off removes that permission and
+   drops queued captures from that site.
+5. Browse Reddit, and Instagram's home feed if you turned it on. The toolbar
+   badge shows `on`, `off` (paused), or an amber `!`. The popup shows today's
+   Reddit posts and comments and Instagram posts separately, plus the queue,
+   drops, server rejections, and the last sync. Captures appear on **Sources →
+   Feeds** under Reddit (and in the settings page's preview), and Instagram posts
+   appear as social signals.
 
 If Firefox does not run the add-on on Reddit, check that **Access your data
 for www.reddit.com** and **Access your data for old.reddit.com** are allowed under the
 add-on's Permissions in `about:addons`. When updating an existing installation, Firefox may ask
-you to approve the new `old.reddit.com` access.
+you to approve the new `old.reddit.com` access. Firefox MV3 treats manifest content-script
+matches as host access: the add-on's permissions include `www.instagram.com` at install even
+while Instagram capture is toggled off. The content script then reads no DOM on Instagram and
+sends nothing; turning the toggle off calls `browser.permissions.remove`, and turning it on
+requests the permission again.
 
 ### What is and isn't captured
 
@@ -606,14 +617,34 @@ you to approve the new `old.reddit.com` access.
 - **Never:** usernames, for posts or comments. Skipped: NSFW, promoted,
   spoiler, crossposted, and quarantined posts, subreddits on the blocklist, and
   deleted, removed, collapsed, and bot or moderator sticky comments.
-- When Reddit's markup isn't recognized on a supported page, nothing is sent
-  and the badge turns amber. The selectors live in `rules.js`.
+- **Instagram pages:** only `https://www.instagram.com/` with path `/` (the home
+  feed). Every other path (Explore, Reels, Stories, profiles, direct messages)
+  reads no DOM. Only feed cards on screen in a visible tab are read; nothing is
+  scrolled, clicked, expanded, opened or fetched.
+- **Instagram posts:** the caption as shown (up to 4,000 characters; expanding
+  "more" sends the longer caption on the next capture), media-image alt text
+  (up to 20 entries of 1,000 characters, deduplicated, never avatars or tagged
+  people), the author's handle, timestamp, permalink, visible like and comment
+  counts when a number is shown, and up to 10 external http(s) caption links.
+  Never images, videos, comments or commenters, "Liked by" names, tagged
+  people, locations or audio names.
+- **Instagram skips:** ads, posts marked "Sponsored" or "Suggested for you", a
+  header "Follow" button, Reels, Explore, Stories, profiles and messages.
+  English UI text is an anchor for those markers; ads and Reels still fail
+  closed through the missing time or permalink rules when a label is missed.
+  Instagram posts become signals only, never edition stories, and are never
+  quoted verbatim.
+- When a site's markup isn't recognized on a supported page, nothing from that
+  site is sent and the badge turns amber; the popup names Reddit or Instagram.
+  The Reddit selectors live in `rules.js`; every Instagram selector lives in
+  `instagram-rules.js`.
 
 Captures queue in the add-on's storage and sync in batches of up to 100 about
 every 10 seconds (sooner with 50 waiting), retrying with backoff while the
 server is unreachable. The queue holds 5,000 items; beyond that the oldest
-are dropped and counted. The server validates every item again and stores no
-author data.
+are dropped and counted. Instagram posts are counted separately in the popup.
+The server validates every item again; Reddit stores no author data, while
+Instagram keeps the author handle as a signal actor and sends no images.
 
 ### Pause and unpair
 
@@ -624,9 +655,9 @@ author data.
   Unpair before removing the add-on in `about:debugging` so the token is
   certainly gone from the browser.
 
-Capturing pages from a logged-in Reddit account is the user's own choice and
-responsibility under Reddit's terms. The add-on sends captures only to the
-server you pair it with.
+Capturing pages from a logged-in Reddit or Instagram account is the user's own
+choice and responsibility under those services' terms. The add-on sends
+captures only to the server you pair it with.
 
 ### Extension tests
 
@@ -637,9 +668,10 @@ pnpm test:browser                                    # headless Firefox smoke te
 
 The smoke test needs Firefox (`FIREFOX_BIN` overrides the binary). It runs
 with a throwaway profile, answers every request from the capture tab with the
-fixture pages in `apps/browser-extension/test/fixtures/`, and points Firefox at
-a dead proxy so nothing else leaves the machine. A local fake core receives
-the batches and validates them with the core's own schema.
+fixture pages in `apps/browser-extension/test/fixtures/` (Reddit and Instagram,
+all invented), and points Firefox at a dead proxy so nothing else leaves the
+machine. A local fake core receives the batches and validates them with the
+core's own schema.
 
 ## Instagram capture ingest
 

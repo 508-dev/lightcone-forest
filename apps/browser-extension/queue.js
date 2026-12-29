@@ -11,7 +11,7 @@
 
   function initial() {
     return { queue: [], dropped: 0, rejected: 0, overLimit: 0, overLimitResetAt: null, failures: 0, nextAttempt: 0, lastSync: null, lastAttempt: null,
-      lastResult: 'Not synced yet', day: '', posts: 0, comments: 0, seen: [] };
+      lastResult: 'Not synced yet', day: '', posts: 0, comments: 0, instagramPosts: 0, seen: [] };
   }
 
   const utcDay = now => new Date(now).toISOString().slice(0, 10);
@@ -19,12 +19,13 @@
   /** Queue the latest snapshot of an item, keeping its place if it is already queued. */
   function enqueue(state, item, now = Date.now()) {
     const day = utcDay(now);
-    if (state.day !== day) Object.assign(state, { day, posts: 0, comments: 0, seen: [] });
+    if (state.day !== day) Object.assign(state, { day, posts: 0, comments: 0, instagramPosts: 0, seen: [] });
     if (state.overLimitResetAt && Date.parse(state.overLimitResetAt) <= now) Object.assign(state, { overLimit: 0, overLimitResetAt: null });
     if (!state.seen.includes(item.sourceId)) {
       state.seen.push(item.sourceId);
       if (state.seen.length > SEEN_MAX) state.seen.shift();
-      if (item.capture.kind === 'post') state.posts++; else state.comments++;
+      if (item.sourcePlatform === 'instagram') state.instagramPosts++;
+      else if (item.capture.kind === 'post') state.posts++; else state.comments++;
     }
     const entry = { key: crypto.randomUUID(), at: now, item };
     const index = state.queue.findIndex(queued => queued.item.sourceId === item.sourceId);
