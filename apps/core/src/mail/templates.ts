@@ -173,21 +173,21 @@ export function billingGraceContent(
 ): MailMessageContent {
   const date = formatBillingDate(graceEndsAt);
   if (reason === 'payment') {
-    const text = `We could not collect the latest payment for your Lightcone Forest workspace.\n\nYour editions will keep being made until ${date} while you update your payment details.\n\nManage billing: ${billingUrl}\n\nIf payment is not updated by then, new editions will pause. You will still be able to sign in, read old editions and export your data.\n`;
+    const text = `We could not collect the latest payment for your Lightcone Forest workspace.\n\nYour editions will keep being made until ${date} while you update your payment details.\n\nManage billing: ${billingUrl}\n\nIf payment is not updated by then, new editions will pause. You will still be able to sign in, read old editions, and export your data.\n`;
     const html = wrapHtml([
       'We could not collect the latest payment for your Lightcone Forest workspace.',
       `Your editions will keep being made until <strong>${escapeHtml(date)}</strong> while you update your payment details.`,
       `Manage billing: ${linkHtml(billingUrl)}`,
-      'If payment is not updated by then, new editions will pause. You will still be able to sign in, read old editions and export your data.',
+      'If payment is not updated by then, new editions will pause. You will still be able to sign in, read old editions, and export your data.',
     ]);
     return { subject: 'Payment failed for your Lightcone Forest workspace', text, html, autoSubmitted: true };
   }
-  const text = `The free period for your Lightcone Forest workspace has ended.\n\nYour editions will keep being made until ${date} while you subscribe.\n\nSubscribe: ${billingUrl}\n\nIf you do not subscribe by then, new editions will pause. You will still be able to sign in, read old editions and export your data.\n`;
+  const text = `The free period for your Lightcone Forest workspace has ended.\n\nYour editions will keep being made until ${date} while you subscribe.\n\nSubscribe: ${billingUrl}\n\nIf you do not subscribe by then, new editions will pause. You will still be able to sign in, read old editions, and export your data.\n`;
   const html = wrapHtml([
     'The free period for your Lightcone Forest workspace has ended.',
     `Your editions will keep being made until <strong>${escapeHtml(date)}</strong> while you subscribe.`,
     `Subscribe: ${linkHtml(billingUrl)}`,
-    'If you do not subscribe by then, new editions will pause. You will still be able to sign in, read old editions and export your data.',
+    'If you do not subscribe by then, new editions will pause. You will still be able to sign in, read old editions, and export your data.',
   ]);
   return { subject: 'Your Lightcone Forest free period has ended', text, html, autoSubmitted: true };
 }
@@ -198,12 +198,12 @@ export function billingPausedContent(pausedAt: Date, deletionDueAt: Date | null,
   const deletionSentence = deletionText
     ? `Your workspace and its data will be deleted on ${deletionText} unless payment is resumed.`
     : 'Your workspace and its data will be deleted if payment is not resumed.';
-  const text = `The grace period for your Lightcone Forest workspace ended on ${pausedText}.\n\nNew editions will not start until you update your payment details.\n\nManage billing: ${billingUrl}\n\nYou can still sign in, read old editions and export your data. ${deletionSentence}\n`;
+  const text = `The grace period for your Lightcone Forest workspace ended on ${pausedText}.\n\nNew editions will not start until you update your payment details.\n\nManage billing: ${billingUrl}\n\nYou can still sign in, read old editions, and export your data. ${deletionSentence}\n`;
   const html = wrapHtml([
     `The grace period for your Lightcone Forest workspace ended on <strong>${escapeHtml(pausedText)}</strong>.`,
     'New editions will not start until you update your payment details.',
     `Manage billing: ${linkHtml(billingUrl)}`,
-    `You can still sign in, read old editions and export your data. ${escapeHtml(deletionSentence)}`,
+    `You can still sign in, read old editions, and export your data. ${escapeHtml(deletionSentence)}`,
   ]);
   return { subject: 'Your Lightcone Forest editions are paused', text, html, autoSubmitted: true };
 }

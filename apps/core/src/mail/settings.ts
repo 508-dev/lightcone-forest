@@ -270,7 +270,7 @@ export async function resolveMailSettings(db: Kysely<Database>, env: NodeJS.Proc
   let security: MailSecurity | null = DEFAULT_MAIL_SECURITY;
   if (hasEnv(env, 'security')) {
     security = normalizeMailSecurity(env[MAIL_ENV.security] ?? '');
-    if (!security) return problem('LF_SMTP_SECURITY must be tls, starttls or none.');
+    if (!security) return problem('LF_SMTP_SECURITY must be tls, starttls, or none.');
   } else if (saved.security !== undefined) security = saved.security;
   if (!security || !MAIL_SECURITY_VALUES.includes(security)) return problem('Choose a valid mail security mode.');
 
@@ -395,12 +395,12 @@ export async function saveMailSettings(db: Kysely<Database>, input: MailInput, a
   let security = saved.security ?? DEFAULT_MAIL_SECURITY;
   if (!hasEnv(env, 'security')) {
     const parsed = normalizeMailSecurity(text(input.security) || DEFAULT_MAIL_SECURITY);
-    if (!parsed) throw new MailSettingsError('security', 'Choose implicit TLS, STARTTLS required or none.');
+    if (!parsed) throw new MailSettingsError('security', 'Choose implicit TLS, STARTTLS required, or none.');
     security = parsed;
     setField('security', security, saved.security);
   } else {
     const parsed = normalizeMailSecurity(env[MAIL_ENV.security] ?? '');
-    if (!parsed) throw new MailSettingsError('security', 'LF_SMTP_SECURITY must be tls, starttls or none.');
+    if (!parsed) throw new MailSettingsError('security', 'LF_SMTP_SECURITY must be tls, starttls, or none.');
     security = parsed;
   }
   if (!hasEnv(env, 'username')) setField('username', cleanLine(text(input.username), 'username', 200, 'The username') || undefined, saved.username);

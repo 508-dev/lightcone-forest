@@ -47,7 +47,7 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <fieldset><legend>${ENDPOINT_LABEL[endpoint]}</legend>
         <p>${endpoint === 'chat'
           ? 'Writes the summaries and answers yes/no questions. Any server with an OpenAI-compatible chat completions API.'
-          : 'Turns text into vectors for preferences, grouping and social signals. Any server with an OpenAI-compatible embeddings API.'}</p>
+          : 'Turns text into vectors for preferences, grouping, and social signals. Any server with an OpenAI-compatible embeddings API.'}</p>
         <div class="field"><label for="${id('preset')}">Preset</label>
         <select id="${id('preset')}" name="preset" data-preset-for="${id('base_url')}" ${invalid(id('preset'), {}, id('preset-hint'))}>
           <option value="">Choose a preset…</option>
@@ -78,7 +78,7 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         ${fieldError(id('output_price'), errors)}</div>` : html``}
         <label class="choice"><input type="checkbox" name="confirm_prices" value="1"><span class="choice__title">Apply unchanged prices to a different model</span></label>
         ${template ? html`<fieldset><legend>Query prefix</legend>
-          <p>Your likes, interests and mutes are compared with stories as queries. Some embedding models expect an instruction before
+          <p>Your likes, interests, and mutes are compared with stories as queries. Some embedding models expect an instruction before
             each query; most need none. Changing this re-embeds those texts as they are next used.</p>
           <div class="choices"><label class="choice" for="embedding-template-none"><input type="radio" id="embedding-template-none" name="template_mode" value="none" ${templateMode === 'none' ? html`checked` : html``}>
             <span class="choice__title">No prefix (the default)</span></label>
@@ -130,7 +130,7 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <h2 id="reembed">Re-embed recent items</h2>${notices(flash, 'reembed')}
         <p>Vectors from different embedding models are never compared. After a model change, stories and posts embedded with the old
           model lack the meaning signals (preferences, grouping, social matching) until they are re-embedded. This job re-embeds the last
-          ${REEMBED_DAYS} days, plus your likes, interests and mutes, with the current model. It runs only when you start it.</p>
+          ${REEMBED_DAYS} days, plus your likes, interests, and mutes, with the current model. It runs only when you start it.</p>
         <p>${view.stale ? `${view.stale} stories and posts from the last ${REEMBED_DAYS} days have vectors from another model.` : `Every story and post from the last ${REEMBED_DAYS} days has a vector from the current model, or none yet.`}</p>
         ${job ? html`<p data-result><strong>${job.status === 'done' ? 'Done' : job.status === 'failed' ? 'Stopped' : job.status === 'running' ? 'Running' : 'Waiting to start'}.</strong>
           ${job.message} ${counts.items ? html`(${(counts.done ?? 0) + (counts.failed ?? 0)} of ${counts.items})` : html``}</p>` : html``}

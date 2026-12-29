@@ -381,7 +381,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           ${hiddenCsrf(session)}
           <section class="section" id="quick-sources" aria-labelledby="quick-sources-h">
             <h2 id="quick-sources-h">Quick picks</h2>
-            <p class="small muted">Folders become sections in your edition. You can add, move or remove any source later.</p>
+            <p class="small muted">Folders become sections in your edition. You can add, move, or remove any source later.</p>
             <fieldset>
               <legend class="sr">Quick picks</legend>
               <div class="choices">
@@ -801,7 +801,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         await ctx.auth.flash(session, {
           errors: {
             [field]: ctx.actions.socialAvailable()
-              ? (network === 'mastodon' ? mastodonConnectError(error) : 'Could not connect. Check the handle, credentials and public HTTPS server, or try again later.')
+              ? (network === 'mastodon' ? mastodonConnectError(error) : 'Could not connect. Check the handle, credentials, and public HTTPS server, or try again later.')
               : 'Social account connections aren’t available on this instance right now.',
           },
         });
@@ -850,7 +850,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
                 <label for="start-time">Ready time (${data.zone})</label>
                 <input id="start-time" name="time" type="time" required value="${data.schedule?.local_time ?? DEFAULT_TIME}" aria-describedby="start-time-hint" ${invalid('time', flash.errors)}>
                 ${fieldError('time', flash.errors)}
-                <p class="hint" id="start-time-hint">Your time zone is ${data.zone}. You can change your time zone, edition length and style anytime under <a href="/settings/edition">Edition</a>.</p>
+                <p class="hint" id="start-time-hint">Your time zone is ${data.zone}. You can change your time zone, edition length, and style anytime under <a href="/settings/edition">Edition</a>.</p>
               </div>
               ${flowActions({
                 primaryLabel: 'Save and continue',

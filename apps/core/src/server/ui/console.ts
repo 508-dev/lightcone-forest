@@ -134,7 +134,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       return html`<tr><td data-label="When">${localTimeShort(row.created_at, 'UTC')}</td><td data-label="Who">${who}</td><td data-label="What">${what}${details}</td><td data-label="Account">${account}</td><td data-label="Note">${row.note ?? ''}</td></tr>`;
     });
     return c.html(page('Operator console', html`${consoleNav('overview')}${notices(flash)}
-      <p>One place for accounts, plan usage and instance health. It shows counts, dates, statuses and account emails only,
+      <p>One place for accounts, plan usage, and instance health. It shows counts, dates, statuses, and account emails only,
         never what readers read. Times are UTC. <a href="/admin/accounts">Manage accounts</a>.</p>
       <section class="section" id="demo-edition" aria-labelledby="demo-edition-heading"><h2 id="demo-edition-heading">Demo edition</h2>
         ${demoView ? html`<dl class="kv">
@@ -142,7 +142,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <div><dt>Public pages</dt><dd>${demoView.enabled ? 'On at /demo' : 'Off'}</dd></div>
           <div><dt>Latest edition</dt><dd>${demoView.latest_period ? dayInWords(demoView.latest_period) : 'None yet'}</dd></div>
           <div><dt>Last built</dt><dd>${localTimeShort(demoView.latest_edition_at, 'UTC')}</dd></div>
-        </dl><p>The demo is a workspace built from shared sources only. Its database triggers refuse any sign-in account, session, setup token, extra user or membership, so it has no sign-in; it is exempt from billing, quotas and the signup cap, and is not counted as a reader or in pending consent.</p>`
+        </dl><p>The demo is a workspace built from shared sources only. Its database triggers refuse any sign-in account, session, setup token, extra user, or membership, so it has no sign-in; it is exempt from billing, quotas, and the signup cap, and is not counted as a reader or in pending consent.</p>`
         : html`<p>No demo workspace exists. Create one with <code>pnpm lf demo init</code>, then turn it on under <a href="/settings/instance#demo">Settings → Instance → Demo edition</a>.</p>`}
       </section>
       <section class="section" id="health-queue" aria-labelledby="health-queue-heading"><h2 id="health-queue-heading">Queue</h2>
@@ -200,7 +200,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <div><dt>Trial</dt><dd>${billingSettings.trialDays > 0 ? `${billingSettings.trialDays} days for new workspaces` : 'Off'}</dd></div>
           <div><dt>Failed cleanup jobs (24 hours)</dt><dd>${cleanupFailures}</dd></div>
         </dl>
-        <p>Periods, the paid plan, the free beta date and trial days are set under <a href="/settings/instance#billing-settings">Settings → Instance</a>. Each workspace's state is on its account page.</p>
+        <p>Periods, the paid plan, the free beta date, and trial days are set under <a href="/settings/instance#billing-settings">Settings → Instance</a>. Each workspace's state is on its account page.</p>
       </section>
       <section class="section" id="health-consent" aria-labelledby="health-consent-heading"><h2 id="health-consent-heading">Legal consent</h2>
         ${consents.configured ? html`<dl class="kv">
@@ -215,7 +215,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <p>Disk free: ${formatBytes(disk.freeBytes)}${disk.totalBytes !== null ? html` of ${formatBytes(disk.totalBytes)}` : html``}. Database size: ${formatBytes(dbBytes)}.</p>
       </section>
       <section class="section" id="health-errors" aria-labelledby="health-errors-heading"><h2 id="health-errors-heading">Recorded errors in the last 24 hours</h2>
-        <p>Unexpected errors with a time, a place, a sanitised code and stack frames only; no message text or reader data is stored. Kept for 14 days.</p>
+        <p>Unexpected errors with a time, a place, a sanitised code, and stack frames only; no message text or reader data is stored. Kept for 14 days.</p>
         ${errorGroups.length ? html`<table class="table"><caption>Recorded errors by code</caption>
           <thead><tr><th scope="col">Code</th><th scope="col">Count</th><th scope="col">Last</th></tr></thead>
           <tbody>${join(errorGroups.map(row => html`<tr><th scope="row">${row.code}</th><td class="num" data-label="Count">${row.count}</td><td data-label="Last">${localTimeShort(row.last_at, 'UTC')}</td></tr>`))}</tbody>
@@ -345,13 +345,13 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           : html`<div class="notice"><p>No consent records.</p><p class="actions"><a class="btn btn--text btn--sm" href="/settings/instance#legal">Open Legal settings</a></p></div>`}
       </section>
       <section class="section" id="suspend" aria-labelledby="suspend-heading"><h2 id="suspend-heading">${account.suspended_at ? 'Unsuspend' : 'Suspend'}</h2>
-        ${account.suspended_at ? html`<p>This account is suspended. Sign-in, API tokens and ingest are refused, and scheduled runs for
+        ${account.suspended_at ? html`<p>This account is suspended. Sign-in, API tokens, and ingest are refused, and scheduled runs for
           workspaces where it is the only member are paused. Nothing was deleted; unsuspending restores access.</p>
           <form method="post" action="/admin/accounts/${account.id}/unsuspend">${hiddenCsrf(session)}
              <div class="field"><label for="unsuspend-note">Note (optional)</label><input id="unsuspend-note" name="note" maxlength="1000" aria-describedby="unsuspend-note-hint">
              <p class="hint" id="unsuspend-note-hint">Cleared if this account is deleted.</p></div>
             <button>Unsuspend account</button></form>`
-          : html`<p>Suspending signs the account out everywhere, refuses sign-in, its API tokens and ingest, pauses scheduled
+          : html`<p>Suspending signs the account out everywhere, refuses sign-in, its API tokens, and ingest, pauses scheduled
           runs and cancels queued or running runs for workspaces where it is the only member. Nothing is deleted. Shared
           workspaces keep working for their other members, and the last active instance admin cannot be suspended.</p>
           <form method="post" action="/admin/accounts/${account.id}/suspend">${hiddenCsrf(session)}
@@ -398,7 +398,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           <tbody>${join(usageRows)}</tbody></table>
       </section>
       <section class="section" id="runs" aria-labelledby="runs-heading"><h2 id="runs-heading">Recent runs</h2>
-        ${runRows.length ? html`<table class="table"><caption>Recent pipeline runs (status, date and step names only)</caption>
+        ${runRows.length ? html`<table class="table"><caption>Recent pipeline runs (status, date, and step names only)</caption>
           <thead><tr><th scope="col">Date</th><th scope="col">Status</th><th scope="col">Steps</th></tr></thead>
           <tbody>${join(runRows)}</tbody></table>` : html`<div class="notice"><p>No runs yet.</p><p class="actions"><a class="btn btn--text btn--sm" href="/admin/accounts">Back to accounts</a></p></div>`}
       </section>`, session, false, 'wide', heading));

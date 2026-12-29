@@ -81,7 +81,7 @@ export function ledeOf(story: WhyStory): string {
   if (story.social?.authors) reasons.push(`was discussed by ${plural(story.social.authors, 'person', 'people')} you follow`);
   if (!reasons.length) return `${place} It ranked well in its section on its own.`;
   const last = reasons.pop()!;
-  return `${place} It ${reasons.length ? `${reasons.join(', ')} and ${last}` : last}.`;
+  return `${place} It ${reasons.length ? `${reasons.join(', ')}${reasons.length > 1 ? ',' : ''} and ${last}` : last}.`;
 }
 
 /** How a member joined its group, in plain words. */

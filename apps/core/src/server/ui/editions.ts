@@ -83,7 +83,7 @@ export function socialSection(social:SocialTrace|null|undefined,zone:string) {
     ${summary?html`<h3>Summary as written${summary.fallback?' (template)':''}</h3><p>${summary.text}</p>
       ${sentenceList(sentencesOf(summary))}
       <pre>${JSON.stringify(summary.trace,null,2)}</pre>`:html``}
-    ${summaryCheck?html`<h3>Summary as built${summaryCheck.fallback?' (template)':''}</h3><p>Checked again against this edition's leads, topics and networks.</p>
+    ${summaryCheck?html`<h3>Summary as built${summaryCheck.fallback?' (template)':''}</h3><p>Checked again against this edition's leads, topics, and networks.</p>
       <p>${summaryCheck.text??'(none)'}</p>${sentenceList(sentencesOf(summaryCheck))}`:html``}
     ${topics.length?html`<h3>Topics</h3>${join(topics.map(t=>html`<details><summary>${t.title} · score ${Number(t.score).toFixed(2)}</summary>
       <p>${t.summary}</p><ul>${join((Array.isArray(t.reasons)?t.reasons.filter(r=>typeof r==='string'):[]).map(r=>html`<li>${r}</li>`))}</ul><pre>${JSON.stringify({counts:t.counts,trace:t.trace},null,2)}</pre></details>`))}`:html``}
