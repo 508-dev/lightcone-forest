@@ -62,11 +62,11 @@ function feedback(): Html {
       <p class="small muted">Second row: the first is busy, the second shows focus.</p>`)}
     ${spec('Topic feedback', 'Social topics add a third control: mute.', html`
       <p class="votes"><a class="vote" href="#feedback" aria-label="Like: Winter ferry timetable changes">Like</a><span class="sep"> · </span><a class="vote vote--less" href="#feedback" aria-label="Less like this: Winter ferry timetable changes">Less like this</a><span class="sep"> · </span><a class="vote vote--mute" href="#feedback" aria-label="Mute this topic: Winter ferry timetable changes">Mute this topic</a></p>`)}
-    ${spec('Theme tuning', 'Themes sit inside a disclosure, so a story shows two controls, never eight.', html`
-      <details class="tune"><summary>Tune themes <span class="count">(2)</span></summary>
+    ${spec('Theme tuning', 'Themes sit inside a disclosure, so a story shows two controls, never eight. A long theme wraps in its column; every row puts More and Less in the same right column.', html`
+      <details class="tune" open><summary>Tune themes <span class="count">(2)</span></summary>
         <p class="tune__note">Themes are the topics people argued about. More or Less here shapes tomorrow’s ranking, not just this story’s.</p>
         <ul><li><span class="theme">Ferry electrification</span> <span class="pair"><a class="vote" href="#feedback" aria-label="More like theme Ferry electrification: ${TITLE}">More</a><span class="sep"> · </span><a class="vote vote--less" href="#feedback" aria-label="Less like theme Ferry electrification: ${TITLE}">Less</a></span></li>
-        <li><span class="theme">Pier battery buffers</span> <span class="pair"><a class="vote" href="#feedback" aria-label="More like theme Pier battery buffers: ${TITLE}">More</a><span class="sep"> · </span><a class="vote vote--less" href="#feedback" aria-label="Less like theme Pier battery buffers: ${TITLE}">Less</a></span></li></ul></details>`)}`;
+        <li><span class="theme">Maritime maintenance costs and winter dry-dock schedules for the North Sound fleet</span> <span class="pair"><a class="vote" href="#feedback" aria-label="More like theme Maritime maintenance costs and winter dry-dock schedules for the North Sound fleet: ${TITLE}">More</a><span class="sep"> · </span><a class="vote vote--less" href="#feedback" aria-label="Less like theme Maritime maintenance costs and winter dry-dock schedules for the North Sound fleet: ${TITLE}">Less</a></span></li></ul></details>`)}`;
 }
 
 function forms(): Html {

@@ -693,7 +693,7 @@ function buildLatestDayPlan(
       ],
       discussion: {
         narrative: 'Commenters focused on the shore-side battery buffers as the key engineering choice that avoided expensive coastal substation upgrades. Marine engineers pushed back that upfront shipyard cradle reinforcement and shore-plug winterization are underweighted in the operating headline, while a reader noted the fuel baseline used unsubsidized marine gasoil.',
-        themes: ['Ferry electrification', 'Pier battery buffers', 'Maritime maintenance costs'],
+        themes: ['Ferry electrification', 'Pier battery buffers', 'Maritime maintenance costs and winter dry-dock schedules'],
         pushback: 'Shipyard engineers noted dry-dock reinforcement and shore-charger capital costs were omitted from the 61% fuel headline.',
         corrections: 'The 61% savings compare electricity against unsubsidized marine gasoil rather than the older tax-exempt commercial fuel rate.',
         quotes: [

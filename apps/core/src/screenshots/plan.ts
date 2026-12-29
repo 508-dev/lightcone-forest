@@ -24,6 +24,18 @@ export const DEFAULT_WIDTHS: readonly number[] = [360, 768, 1280];
 export const DEFAULT_SCHEMES: readonly ColorScheme[] = ['light', 'dark'];
 /** The wide tablet width the Settings pages are also captured at. */
 const SETTINGS_WIDTHS: readonly number[] = [360, 768, 1280];
+/** Open the "Tune themes" disclosure with the longest theme, so the rows are on screen. */
+const OPEN_LONGEST_TUNE = `(() => {
+  let best = null;
+  let longest = 0;
+  for (const tune of document.querySelectorAll('details.tune')) {
+    let length = 0;
+    for (const theme of tune.querySelectorAll('.theme')) length = Math.max(length, (theme.textContent || '').length);
+    if (length > longest) { longest = length; best = tune; }
+  }
+  if (best) { best.open = true; best.scrollIntoView({ block: 'center' }); }
+  return true;
+})()`;
 
 export interface DynamicRoutes {
   latestEditionId: string;
@@ -403,6 +415,15 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
   },
   {
     page: 'demo',
+    state: 'tune-open',
+    route: '/demo',
+    account: 'anon',
+    label: 'Public demo edition — "Tune themes" open on a long theme',
+    resolvePath: () => '/demo',
+    prepareJs: OPEN_LONGEST_TUNE,
+  },
+  {
+    page: 'demo',
     state: 'many-stories',
     route: '/demo/:day',
     account: 'anon',
@@ -455,6 +476,15 @@ export const SCREENSHOT_TARGETS: readonly ScreenshotTarget[] = [
     label: 'Daily edition (latest)',
     resolvePath: (r) => `/editions/${r.latestEditionId}`,
     jsOff: true,
+  },
+  {
+    page: 'edition',
+    state: 'tune-open',
+    route: '/editions/:id',
+    account: 'reader',
+    label: 'Daily edition — "Tune themes" open on a long theme',
+    resolvePath: (r) => `/editions/${r.latestEditionId}`,
+    prepareJs: OPEN_LONGEST_TUNE,
   },
   {
     page: 'edition',

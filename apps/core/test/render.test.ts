@@ -251,6 +251,9 @@ test('vote links form one labelled group that still reads as plain text in feed 
   const tune = doc.querySelector('details.tune')!;
   assert.deepEqual([...tune.querySelectorAll('a.vote')].map(a => a.textContent), ['More', 'Less']);
   assert.match(tune.querySelector('a.vote')!.getAttribute('aria-label')!, /^More like theme post-quantum <crypto>: /);
+  const row = tune.querySelector('li')!;
+  assert.equal(row.querySelector('.theme')!.textContent, 'post-quantum <crypto>', 'each row keeps the theme text and both controls in one li');
+  assert.deepEqual([...row.querySelectorAll('.pair a.vote')].map(a => a.textContent), ['More', 'Less']);
   const brief = doc.querySelector('.brief span.votes')!;
   assert.equal(brief.textContent, 'Like');
   assert.equal(brief.closest('.brief__meta')!.querySelector('.brief__src')!.textContent, 'example.com · 3 points');

@@ -217,8 +217,6 @@ nav.inside ul ul { display: flex; list-style: none; flex-wrap: wrap; gap: 0 var(
 .story__foot summary:hover { color: var(--accent); }
 .story__foot summary .count { color: var(--muted); margin-inline-start: 0.35em; }
 @media (max-width: 40em), (pointer: coarse) { .story__foot .votes .vote, .story__foot > details > summary { min-block-size: var(--target); } }
-.tune ul { max-inline-size: 34rem; }
-.tune .pair { margin-inline-end: calc(var(--s-3) * -1); }
 .tune .sep { display: none; }
 
 /* ── "Why is this here?": a margin note, plain reasons first ──────────── */
