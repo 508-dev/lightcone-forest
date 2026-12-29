@@ -6,6 +6,8 @@ import { sql } from 'kysely';
 import { JSDOM } from 'jsdom';
 import { setupTestDb, teardownTestDb, type TestDb } from './helpers.ts';
 import { signedIn, enrichFor, fakeModels } from './run-fixtures.ts';
+import { Browser } from './ui-helpers.ts';
+import { setSetting } from '../src/edition/settings.ts';
 import { sanitizeEditionHtml } from '../src/account/import.ts';
 import { renderEditionEmail } from '../src/mail/edition-render.ts';
 import { renderEdition, renderLead, renderedWords, whyMarker, type EditionRenderInput, type LeadStory, type BriefStory } from '../src/edition/render.ts';
@@ -654,4 +656,31 @@ test('the email\'s "Why is this here?" links resolve to an element on the web ed
     // A brief inside a folded tail is still in the page (the script opens its disclosure; a wide screen shows it).
     assert.ok(doc.querySelector(`details.more-briefs li#story-${id(7)}`), 'a folded brief is a target too');
   });
+});
+
+test('an old edition keeps the ledger from the weights it was built with, and a signed-out request sees no link into settings', async () => {
+  const a = await signedIn(t, 'Edition old weights', { enrich: enrichFor(models.url) });
+  const withCoverage = stories.map(s => s.itemId === id(3)
+    ? { ...s, score: 1, coverage: 2, features: { engagement: 0.9, coverage: 0.5, sectionPercentile: 0.9, social: 0, storySimilarity: 0, themeSimilarity: 0 } }
+    : s);
+  const row = await storeEdition(a.workspaceId, '2026-12-19', renderEdition(input()), { ...traceOf, coverageWeight: 0.2, stories: withCoverage });
+  const coverageValue = (body: string) => dom(body, doc => doc.querySelector(`#why-${id(3)} .ledger`)!.textContent!.replace(/\s+/g, ' '));
+  const before = coverageValue(await a.browser.get(`/editions/${row}`));
+  assert.match(before, /CoverageCarried by 2 sources\+0\.100/);
+  // The reader now counts coverage three times as much, and turns Base and Social up: the stored edition does not move.
+  await setSetting(t.systemDb, a.workspaceId, 'scoring.coverage', 0.45);
+  await setSetting(t.systemDb, a.workspaceId, 'edition.weight.engagement', 2);
+  await setSetting(t.systemDb, a.workspaceId, 'scoring.social', 0.2);
+  assert.equal(coverageValue(await a.browser.get(`/editions/${row}`)), before);
+
+  // Nobody signed in gets sent to sign in, never a page with the link.
+  const signedOut = new Browser(a.browser.app);
+  const response = await signedOut.request(`/editions/${row}`);
+  assert.ok(response.status === 401 || (response.status >= 300 && response.status < 400), `signed-out status ${response.status}`);
+  assert.doesNotMatch(await response.text(), /settings\/edition#scoring|Change how much each part counts/);
+
+  // An edition too old to have a ledger shows no ledger and no link below it.
+  const old = await storeEdition(a.workspaceId, '2026-12-20', renderEdition(input()), { ...traceOf, weights: undefined });
+  const body = await a.browser.get(`/editions/${old}`);
+  assert.doesNotMatch(body, /Change how much each part counts/);
 });

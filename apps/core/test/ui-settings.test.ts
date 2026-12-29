@@ -443,3 +443,105 @@ test('Reset scoring clears the five parts and leaves minimum similarity',async()
   function dom2(body:string){return new JSDOM(body).window.document;}
   dom.window.close();
 });
+
+const SCORING_SAVE_KEYS=['edition.weight.engagement','scoring.coverage','edition.weight.story','edition.weight.theme','scoring.social'];
+async function scoringStored(workspaceId:string){
+  return Object.fromEntries(await Promise.all(SCORING_SAVE_KEYS.map(async k=>[k,await getSetting(t.systemDb,workspaceId,k)])));
+}
+function checkedLabels(page:string){
+  const doc=new JSDOM(page).window.document;
+  return Object.fromEntries(SCORING_SAVE_KEYS.map(k=>{
+    const c=doc.querySelector(`input[name="preset:${k}"]:checked`) as HTMLInputElement|null;
+    return [k,c?c.closest('label')!.textContent!.trim():null];
+  }));
+}
+
+test('an untouched Custom scoring value survives a save, and only the part that was changed moves',async()=>{
+  const a=await fixture('UI scoring custom survives');
+  await setSetting(t.systemDb,a.workspaceId,'edition.weight.story',0.7);
+  await setSetting(t.systemDb,a.workspaceId,'scoring.coverage',0.2);
+  let page=await a.browser.get(path);
+  assert.equal(checkedLabels(page)['edition.weight.story'],'Custom (0.7)');
+  let values=formValues(page,path);
+  assert.equal(values['preset:edition.weight.story'],'custom');
+  await a.browser.post(path,values,values.csrf!);
+  assert.equal(await getSetting(t.systemDb,a.workspaceId,'edition.weight.story'),0.7);
+  assert.equal(await getSetting(t.systemDb,a.workspaceId,'scoring.coverage'),0.2);
+  assert.equal((await sql`select 1 from setting_change where workspace_id=${a.workspaceId}`.execute(t.systemDb)).rows.length,0,'an untouched save records no scoring change');
+  // Picking a step on one part leaves the other part's Custom value alone.
+  values=formValues(await a.browser.get(path),path);values['preset:scoring.coverage']='more';
+  await a.browser.post(path,values,values.csrf!);
+  assert.equal(await getSetting(t.systemDb,a.workspaceId,'scoring.coverage'),0.3);
+  assert.equal(await getSetting(t.systemDb,a.workspaceId,'edition.weight.story'),0.7);
+  // Leaving Custom for a step stores that step of the default, not of the Custom value.
+  values=formValues(await a.browser.get(path),path);values['preset:edition.weight.story']='less';
+  await a.browser.post(path,values,values.csrf!);
+  assert.equal(await getSetting(t.systemDb,a.workspaceId,'edition.weight.story'),0.5);
+});
+
+test('a stale or forged scoring choice stores nothing and keeps everything else',async()=>{
+  const a=await fixture('UI scoring forged');
+  const before=await scoringStored(a.workspaceId);
+  const forged:Array<[string,string]>=[['edition.weight.engagement','off'],['scoring.social','bogus'],['scoring.coverage','__proto__'],['scoring.coverage','MORE'],['edition.weight.theme','2']];
+  for(const [key,preset] of forged){
+    const values=formValues(await a.browser.get(path),path);
+    values[`preset:${key}`]=preset;values['preset:scoring.social']=key==='scoring.social'?preset:'more';
+    await a.browser.post(path,values,values.csrf!);
+    assert.deepEqual(await scoringStored(a.workspaceId),before,`${key}=${preset} saved nothing, not even the valid More beside it`);
+    const doc=new JSDOM(await a.browser.get(path)).window.document;
+    const links=[...doc.querySelectorAll('.notice--err[role="alert"] li a')].map(link=>link.getAttribute('href')!.slice(1));
+    assert.ok(links.length>0,`${key}=${preset} shows the error summary`);
+    for(const id of links) assert.ok(doc.getElementById(id),`error summary link #${id} resolves`);
+    const part=SCORING_EXPECTED.find(p=>p.key===key)!;
+    const message=doc.querySelector('.field__error[id^="scoring-preset-"]')!;
+    assert.match(message.textContent!,new RegExp(`^${part.label}: choose`));
+    const describedBy=doc.querySelector(`input[name="preset:${key}"]`)!.getAttribute('aria-describedby')!.split(/\s+/);
+    assert.ok(describedBy.includes(message.id),'the radios point at the error');
+  }
+  // A forged exact number outside the rules is refused the same way, whatever the radio says.
+  for(const bad of ['Infinity','1e999','NaN','-0.5','abc','']){
+    const values=formValues(await a.browser.get(path),path);values['scoring.social']=bad;values['preset:scoring.social']='more';
+    await a.browser.post(path,values,values.csrf!);
+    assert.deepEqual(await scoringStored(a.workspaceId),before,`exact ${JSON.stringify(bad)} saved nothing`);
+  }
+});
+
+test('an error elsewhere on the form keeps the scoring choices the reader made',async()=>{
+  const a=await fixture('UI scoring keeps choices');
+  await setSetting(t.systemDb,a.workspaceId,'edition.weight.story',0.7);
+  let values=formValues(await a.browser.get(path),path);
+  values['preset:edition.weight.engagement']='less';values['preset:scoring.coverage']='more';values['preset:scoring.social']='off';
+  values['preset:edition.weight.story']='custom';
+  values['edition.weight.theme']='3';values['edition.word_budget']='invalid';
+  await a.browser.post(path,values,values.csrf!);
+  assert.equal((await sql`select 1 from setting_change where workspace_id=${a.workspaceId}`.execute(t.systemDb)).rows.length,0);
+  const page=await a.browser.get(path);
+  assert.deepEqual(checkedLabels(page),{'edition.weight.engagement':'Less','scoring.coverage':'More','edition.weight.story':'Custom (0.7)','edition.weight.theme':'Custom (3)','scoring.social':'Off'});
+  assert.equal(field(page,'edition.weight.theme'),'3','the exact number the reader typed is still in the box');
+  // Fix the one error and save the re-rendered form as it stands: every choice lands.
+  values=formValues(page,path);values['edition.word_budget']='1200';
+  await a.browser.post(path,values,values.csrf!);
+  assert.deepEqual(await scoringStored(a.workspaceId),{'edition.weight.engagement':0.5,'scoring.coverage':0.3,'edition.weight.story':0.7,'edition.weight.theme':3,'scoring.social':0});
+});
+
+test('Reset scoring records one history row per changed key and shows only when something differs',async()=>{
+  const a=await fixture('UI scoring reset history');
+  const hasReset=(page:string)=>new JSDOM(page).window.document.querySelector('button[name="reset"][value="scoring"]')!==null;
+  assert.equal(hasReset(await a.browser.get(path)),false,'nothing to reset at the defaults');
+  await setSetting(t.systemDb,a.workspaceId,'scoring.social',0.2);
+  await setSetting(t.systemDb,a.workspaceId,'edition.weight.engagement',0.5);
+  await setSetting(t.systemDb,a.workspaceId,'scoring.min_similarity',0.3);
+  let page=await a.browser.get(path);
+  assert.equal(hasReset(page),true);
+  const values=formValues(page,path);values.reset='scoring';values['preset:scoring.social']='less';values['edition.weight.theme']='5';
+  await a.browser.post(path,values,values.csrf!);
+  assert.deepEqual(await scoringStored(a.workspaceId),scoringDefaultsOf());
+  assert.equal(await getSetting(t.systemDb,a.workspaceId,'scoring.min_similarity'),0.3,'minimum similarity is left alone');
+  const rows=(await sql<{key:string;old_value:unknown;new_value:unknown;user_id:string}>`select key,old_value,new_value,user_id from setting_change where workspace_id=${a.workspaceId} order by key`.execute(t.systemDb)).rows;
+  assert.deepEqual(rows.map(r=>[r.key,r.old_value,r.new_value]),[['edition.weight.engagement',0.5,1],['scoring.social',0.2,0.1]],'only the keys that moved are recorded');
+  assert.ok(rows.every(r=>r.user_id===a.userId));
+  page=await a.browser.get(path);
+  assert.equal(hasReset(page),false);
+  assert.match(page,/Default restored/);
+});
+function scoringDefaultsOf(){return Object.fromEntries(SCORING_SAVE_KEYS.map(k=>[k,settingDefault(k)]));}
