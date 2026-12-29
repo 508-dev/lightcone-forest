@@ -7,7 +7,7 @@ import type { GroupingSettings } from '../edition/group.ts';
 import { loadEditionSettings } from '../edition/settings.ts';
 import { endpoint } from '../social/http.ts';
 import { loadSocialWindow, type SocialWindowPost } from '../social/window.ts';
-import type { SocialFeed, SocialPlatform } from '../social/types.ts';
+import { CAPTURE_SOCIAL_PLATFORMS, type SocialFeed, type SocialPlatform } from '../social/types.ts';
 import { linkKey, storyLinkKeys } from './links.ts';
 
 export type Network = SocialPlatform;
@@ -16,6 +16,8 @@ export interface SignalPost {
   network: Network;
   url: string | null;
   text: string;
+  /** Image alt text, used for Instagram meaning eligibility. */
+  altText?: string;
   author: { id: string; handle: string; name?: string };
   /** Link keys of the post's own links, and of the links in the post it quotes. */
   links: string[];
@@ -55,8 +57,8 @@ export interface SignalStory {
  * data, Dec 2026.
  */
 export const MIN_MEANING_WORDS = 5;
-export function meaningEligible(post: Pick<SignalPost, 'text' | 'cardTitle' | 'quoteText'>): boolean {
-  return [post.text, post.cardTitle, post.quoteText].join(' ').split(/\s+/).filter(w => /[\p{L}\p{N}]/u.test(w)).length >= MIN_MEANING_WORDS;
+export function meaningEligible(post: Pick<SignalPost, 'text' | 'cardTitle' | 'quoteText' | 'altText'>): boolean {
+  return [post.text, post.cardTitle, post.quoteText, post.altText ?? ''].join(' ').split(/\s+/).filter(w => /[\p{L}\p{N}]/u.test(w)).length >= MIN_MEANING_WORDS;
 }
 
 /** Bluesky labels that are content warnings, whoever applied them. */
@@ -141,14 +143,17 @@ export function toSignalPosts(window: SocialWindowPost[], vectors: Map<string, n
     const weights = post.appearances.map(a => opts.feedWeights[a.feed.id] ?? opts.feedKindWeights?.[a.feed.kind] ?? DEFAULT_FEED_WEIGHTS[a.feed.kind] ?? 0);
     // Captured posts without a social feed (Instagram) still count at the home weight.
     const weight = weights.length ? Math.max(...weights)
-      : post.appearances.length === 0 ? (opts.feedKindWeights?.home ?? DEFAULT_FEED_WEIGHTS.home) : 0;
+      : post.appearances.length === 0 && (CAPTURE_SOCIAL_PLATFORMS as readonly string[]).includes(post.network)
+        ? (opts.feedKindWeights?.home ?? DEFAULT_FEED_WEIGHTS.home) : 0;
     if (!(weight > 0)) continue;
     const d = post.data;
     const keys = (links: string[] | undefined) => [...new Set((links ?? []).map(linkKey).filter((k): k is string => !!k))];
     const labels = classifyLabels(d.labels ?? [], d.warnLabels ?? []);
     const sensitive = !!(d.sensitive || d.spoilerText || labels.warning);
     out.push({
-      id: post.id, network: post.network, url: post.url, text: post.text, author: post.author,
+      id: post.id, network: post.network, url: post.url, text: post.text,
+      altText: post.network === 'instagram' ? (d.mediaDescriptions ?? []).join(' ') : '',
+      author: post.author,
       links: keys(post.links), quoteLinks: keys(d.quote?.links), quoteText: d.quote?.text ?? '', cardTitle: d.external?.title ?? '',
       selfKeys: selfKeys(post), parents: [d.quote?.uri, d.reply?.parent].filter((k): k is string => !!k),
       engagement: engagementOf(post.engagement), weight, feeds,

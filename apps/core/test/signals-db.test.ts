@@ -249,7 +249,7 @@ test('a failed or skipped signals step still builds an edition, without social s
   await setSetting(t.systemDb, main.workspaceId, 'social.instagram', false);
   const skipped = await runSignals(t.systemDb, main.workspaceId, DAY, { enrich: enrichFor(models.url) });
   assert.equal(skipped.status, 'skipped');
-  assert.match(skipped.message, /every social network is off/);
+  assert.match(skipped.message, /Every social network is switched off/);
   await setSetting(t.systemDb, main.workspaceId, 'social.bluesky', true);
   await setSetting(t.systemDb, main.workspaceId, 'social.mastodon', true);
   await setSetting(t.systemDb, main.workspaceId, 'social.instagram', true);
@@ -294,7 +294,9 @@ test('the Social signals settings fieldset validates, saves, resets and records 
   assert.match(page, /Use Mastodon/);
   assert.match(page, /Use Instagram/);
   assert.match(page, /posts from the people you follow add reactions to stories/);
-  assert.match(page, /Instagram posts come from the browser extension and count without being quoted/);
+  assert.match(page, /Switching Bluesky or Mastodon off keeps fetching its posts/);
+  assert.match(page, /Instagram posts arrive from the browser extension and are never quoted/);
+  assert.match(page, /The Home weight also applies to Instagram posts/);
   assert.match(page, /Weight for Invented custom feed/);
   assert.match(page, new RegExp(`name="feedweight:${bsky.id}"[^>]*placeholder="0.6"`));
   let values = formValues(page, path);
