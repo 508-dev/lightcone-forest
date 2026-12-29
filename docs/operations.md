@@ -32,7 +32,8 @@ notice period, subject to the exception stated in the terms.
   scripts read only the keys they need from it, line by line; they never execute it as shell.
 - **Domain records.** DNS points `LF_DOMAIN` at the server (ports 80 and 443 open). Caddy gets a
   certificate automatically.
-- **Inbound mail records and port 25.** Newsletter forwarding needs its own domain, an MX host, an inbound token, and port 25 open to the world. See [Inbound mail](#inbound-mail-newsletter-forwarding).
+- **Inbound mail records and port 25.** Newsletter forwarding needs its own domain, an MX host, an
+  inbound token, and port 25 open to the world. See [Inbound mail](#inbound-mail-newsletter-forwarding).
 - **Image registry access.** The core runs `LF_IMAGE`, default
   `ghcr.io/508-dev/lightcone-forest:0.4.1`. The operator must be able to pull it.
 - **Off-site backup target.** Either an SSH account on another machine and a directory for encrypted
@@ -58,13 +59,15 @@ notice period, subject to the exception stated in the terms.
   (and `lf mail test <address>`), but alert delivery by email is not wired to `lf check` yet.
 - **Metrics scraper token.** If Prometheus scrapes from another host, or from any HTTPS deployment,
   set `LF_METRICS=on` and `LF_METRICS_TOKEN`, and send `Authorization: Bearer <token>`.
-- **Stripe keys and webhook secret.** Keep the Stripe secret key, webhook signing secret, and price ids in the same env file outside the repository. See [Billing with Stripe](#billing-with-stripe).
+- **Stripe keys and webhook secret.** Keep the Stripe secret key, webhook signing secret, and price
+  ids in the same env file outside the repository. See [Billing with Stripe](#billing-with-stripe).
 
 ## Mail and sending domains
 
 The hosted service sends through Lettermint, an EU-only provider, over SMTP with TLS. Lettermint is
 listed as a sub-processor in the privacy policy. Open and click tracking are off by default there;
-confirm they stay off in the Lettermint project settings — this service never adds tracking pixels, click tracking, or link rewriting, and links in mail are plain links to the instance. No provider
+confirm they stay off in the Lettermint project settings — this service never adds tracking pixels,
+click tracking, or link rewriting, and links in mail are plain links to the instance. No provider
 credentials belong in the repository or logs; put `LF_SMTP_*` in the hosted env file (or save them
 as the instance admin under **Settings → Instance → Mail**, where the password is encrypted with
 `LF_SECRETS_KEY`). Keep the global per-kind hourly cap (`LF_MAIL_GLOBAL_HOURLY_LIMIT`, default 100)
@@ -108,7 +111,8 @@ image as the core, started as `lf-entrypoint inbound`; it receives mail on port 
 addresses are active, and posts each accepted message to the core. See [ARCHITECTURE.md](../ARCHITECTURE.md)
 for the design.
 
-**Turn it on** (after the decisions below): put `LF_INBOUND_DOMAIN`, `LF_INBOUND_MX_HOST`, and `LF_INBOUND_TOKEN` in `LF_ENV_FILE`, list the override after the base file, and deploy:
+**Turn it on** (after the decisions below): put `LF_INBOUND_DOMAIN`, `LF_INBOUND_MX_HOST`, and
+`LF_INBOUND_TOKEN` in `LF_ENV_FILE`, list the override after the base file, and deploy:
 
 ```sh
 export LF_COMPOSE_FILE=deploy/hosted/compose.yaml:deploy/hosted/compose.inbound.yaml
@@ -214,7 +218,8 @@ of 20,000-part messages **53 MB**. Resets and `421` for the largest messages in 
 budget doing its job. Raise the container limit before raising any of these limits.
 
 **What is stored, and for how long.** Nothing of a message is stored by the bridge, which keeps it in
-memory until the core has it. For each message received at a forwarding address the core keeps the sender, subject, and time, the last 10 per address, for 7 days, and for a message that looks like a mail
+memory until the core has it. For each message received at a forwarding address the core keeps the
+sender, subject, and time, the last 10 per address, for 7 days, and for a message that looks like a mail
 service's forwarding confirmation also its text (up to 4000 characters), so the reader can find the
 code. They are visible only to that workspace and go when the address is rotated or turned off, when
 the workspace is deleted and after 7 days (hourly maintenance). A newsletter itself becomes an
@@ -277,7 +282,8 @@ stored trace. The edition layout and design system are unchanged apart from a sl
 "Make your own edition" button linking to `/signup` (or `/waitlist` when waitlist mode is on),
 repeated at the foot of the edition, and read-only feedback controls that explain what each would
 do in a reader's own edition. The seven-day strip shows on every demo page, and a past day's
-dateline carries its previous day. There is no sign-in, no cookie, no CSRF, no tracking, and nothing under `/demo` accepts a POST.
+dateline carries its previous day. There is no sign-in, no cookie, no CSRF, no tracking, and
+nothing under `/demo` accepts a POST.
 
 **What it costs.** The demo follows only shared sources: Hacker News and the pack's public feeds.
 Shared items are fetched and summarised once for every workspace, so the demo's cost depends on
@@ -294,8 +300,10 @@ once per demo reader. The public pages never call a model or start a run.
 with a 32 MiB byte cap and at most 200 pages, keyed by the edition's workspace, id, last change
 (`updated_at`), sign-up target, public base URL, and the recent days in the strip. `?why=` never
 becomes a cache key: an id that is present in the cached page is patched open at send time, and
-junk values are ignored. A repeat or a burst of requests is answered from cache with `ETag`, `Last-Modified`, and `Cache-Control: public, max-age=60`, and matching revalidation gets a 304.
-The per-request query reads only `id`, `workspace_id`, `period`, `updated_at`, the time zone, and the last seven days; the stored HTML and trace are read only on a cache miss.
+junk values are ignored. A repeat or a burst of requests is answered from cache with `ETag`,
+`Last-Modified`, and `Cache-Control: public, max-age=60`, and matching revalidation gets a 304.
+The per-request query reads only `id`, `workspace_id`, `period`, `updated_at`, the time zone, and
+the last seven days; the stored HTML and trace are read only on a cache miss.
 
 **Privacy and crawlers.** Nothing about a visitor is stored, and no response under `/demo` sets a
 cookie. The demo follows the instance's **Search indexing** setting (`LF_SEARCH_INDEXING`
@@ -393,7 +401,8 @@ so live keys never touch staging.
    Checkout is created with `automatic_tax[enabled]=true` and
    `billing_address_collection=auto`, so Stripe collects a billing address only where tax rules
    require one and saves it on the customer with `customer_update[address]=auto`. The app sends
-   Stripe only the account's email address and the workspace id (as metadata on the customer, Checkout session, and subscription); it never sends a reader's name or postal address, and never
+   Stripe only the account's email address and the workspace id (as metadata on the customer,
+   Checkout session, and subscription); it never sends a reader's name or postal address, and never
    card data.
 6. **Turn it on.** Under **Settings → Instance**, set Billing to on (or `LF_BILLING=on`), restart
    the core if you changed the env file, and open **Account → Billing** while signed in as a
@@ -426,14 +435,16 @@ recorded in the instance setting history:
 | Free beta until | off | Everyone is free until the start of this UTC date. Workspaces with no billing state get the free beta from the moment they are first seen with billing enabled. |
 | Trial days | 0 (off) | New workspaces created while set get a trial of this many days; workspaces with no billing state start the trial when first seen with billing enabled. Choose either a free beta date or trial days, not both. |
 
-The operator console (`/admin`) shows the billing configuration, free beta/trial setting, and the number of failed `billing_cleanup` jobs in the last 24 hours, and each account page shows its
+The operator console (`/admin`) shows the billing configuration, free beta/trial setting, and the
+number of failed `billing_cleanup` jobs in the last 24 hours, and each account page shows its
 workspace's billing state, dates, and Stripe ids, with no card data. The account page has **Comp
 workspace** and **Remove comp**: comping makes a workspace free with no Stripe subscription. Comp
 clears the subscription fields but keeps the workspace's Stripe customer id, schedules an active
 subscription to cancel at period end and keeps the Stripe customer so invoice and tax history stay
 at Stripe; removing the comp and subscribing again reuses that customer, and later deletion of the
 comped workspace queues the cleanup job that deletes the customer. Late Stripe events for a comped
-workspace's old subscription are recorded but never overwrite its state. Comp, uncomp, and automatic admin comps are recorded in the action log.
+workspace's old subscription are recorded but never overwrite its state. Comp, uncomp, and
+automatic admin comps are recorded in the action log.
 
 On the Billing page an active subscription says **Renews on** or **Ends on** according to its
 cancel-at-period-end flag. Incomplete and incomplete-expired subscriptions count as not subscribed
@@ -477,7 +488,8 @@ deletes the Stripe customer; for a comp it schedules cancellation at period end 
 customer (a later deletion of the comped workspace queues the deletion cleanup using the retained
 customer id). The deletion transaction never waits on Stripe. If Stripe is unreachable or not
 configured, the job throws a fixed error code (`stripe-not-configured` when not configured) and
-retries, keeping failed-job records visible in the console; no secret appears in job payloads, logs, or error records. Customer creation is serialised per workspace with an advisory lock and uses a
+retries, keeping failed-job records visible in the console; no secret appears in job payloads, logs,
+or error records. Customer creation is serialised per workspace with an advisory lock and uses a
 deterministic key `lf-customer-<workspaceId>-<creation counter>` so a retry after a failed commit
 reuses the same customer; this lock is held across the Stripe create call (bounded by the timeout),
 which is acceptable at this volume. Stripe keeps its own invoice and tax records according to
@@ -500,7 +512,8 @@ if either is still set in the environment.
    moved). Set both documents and both URLs, or leave all four blank; a partial save is refused.
 3. Save. Every signed-in reader who has not accepted the new version is blocked on their next
    page load by a full-page notice that links the changed document, with one **Accept and
-   continue** action and quiet links to export their data, delete their account, sign out, or open the document. Admins keep working but see the notice as a banner and can accept from
+   continue** action and quiet links to export their data, delete their account, sign out, or open
+   the document. Admins keep working but see the notice as a banner and can accept from
    `/consent`.
 4. Watch the count under **Operator console → Legal consent**; it shows how many active
    non-admin readers have not accepted the current versions. Each account page shows the exact
@@ -520,7 +533,8 @@ shared sources have no reader and are unaffected. These endpoints stay exempt:
 - `/feeds/:token/*` (read-only editions feed, the reader's own content);
 - `/unsubscribe/edition/:token` (turning edition mail off must always work);
 - `/f/:token` (signed feedback links in mail);
-- inbound mail (`/api/v1/inbound/*`), the Stripe webhook (`/api/v1/stripe/webhook`), health, and metrics (`/healthz`, `/readyz`, `/metrics`).
+- inbound mail (`/api/v1/inbound/*`), the Stripe webhook (`/api/v1/stripe/webhook`), health, and
+  metrics (`/healthz`, `/readyz`, `/metrics`).
 
 Scheduled editions and edition mail keep running for a reader who has not accepted.
 
@@ -608,7 +622,8 @@ path; the example uses `/var/lib/lightcone-forest/backups`):
   the same public key on every run when the ledger is enabled; kept for 35 days.
 
 Encrypted files are `0600`. The script prunes local files by age, removes `.tmp` files older than a
-day (its own partial files are cleaned by a trap on exit), then copies daily, weekly, and ledger files off-site: with `rsync` **without `--delete`** for an SSH or local directory target, or with
+day (its own partial files are cleaned by a trap on exit), then copies daily, weekly, and ledger
+files off-site: with `rsync` **without `--delete`** for an SSH or local directory target, or with
 SigV4 signed `curl` PUTs for an `s3://bucket/prefix` target. For S3, daily and ledger files are
 uploaded under their prefixes and skipped when an existing object has the same size; weekly files
 are uploaded only when no object for that ISO week exists yet (checked with a signed ListObjectsV2
@@ -655,7 +670,8 @@ Run the backup from a host timer, for example a daily root crontab entry at 03:1
 ```
 
 Only encrypted files leave the server. The database password and `LF_SECRETS_KEY` are not in the
-dump, but keep a separate offline copy of the env file secrets: without `LF_SECRETS_KEY`, saved mailbox and social credentials, and model API keys cannot be read; without `LF_LINK_SECRET`, old
+dump, but keep a separate offline copy of the env file secrets: without `LF_SECRETS_KEY`, saved
+mailbox and social credentials, and model API keys cannot be read; without `LF_LINK_SECRET`, old
 feedback links stop working.
 
 To read the last-good stamp by hand:
@@ -681,7 +697,8 @@ permissions (`0644` in a `0755` directory).
 
 ### Off-site backups on Backblaze B2
 
-Backblaze B2 offers an S3-compatible API. The server uploads only GPG ciphertext, never plaintext, or a database dump, so Backblaze holds only ciphertext.
+Backblaze B2 offers an S3-compatible API. The server uploads only GPG ciphertext, never plaintext,
+or a database dump, so Backblaze holds only ciphertext.
 
 The script never sends DELETE to B2, but that alone does not stop the server's `writeFiles` key from
 erasing history. A `writeFiles` key can hide an object (an S3 DELETE without a version id, or
@@ -719,7 +736,8 @@ PUT the script confirms the object exists with the right size and matching MD5 E
 
 2. **Set lifecycle rules.** In the bucket's **Lifecycle Settings**, choose **Use custom lifecycle
    rules** and add one rule for each prefix (replace `lightcone-backups/` with your configured
-   `s3://bucket/prefix` prefix). B2 uses `fileNamePrefix`, `daysFromUploadingToHiding`, and `daysFromHidingToDeleting`; set these exact values:
+   `s3://bucket/prefix` prefix). B2 uses `fileNamePrefix`, `daysFromUploadingToHiding`, and
+   `daysFromHidingToDeleting`; set these exact values:
 
    ```json
    [
@@ -819,7 +837,8 @@ written after the backup; tell readers afterwards.
 
 The private key on the server is a temporary exception **during a restore only**. Copy the key file
 to the server, `chmod 600` it, and point `LF_RESTORE_PRIVATE_KEY_FILE` at it. `restore.sh` creates a
-tmpfs `GNUPGHOME` under `/dev/shm` when present, imports the key there, runs `gpgconf --kill gpg-agent`, and deletes the tmpfs home on exit. Delete the key file from the server after the
+tmpfs `GNUPGHOME` under `/dev/shm` when present, imports the key there, runs `gpgconf --kill
+gpg-agent`, and deletes the tmpfs home on exit. Delete the key file from the server after the
 restore. For a passphrase-protected key, export `GPG_TTY=$(tty)`; decryption uses loopback pinentry
 and asks for the passphrase on the terminal.
 
@@ -897,7 +916,8 @@ staging-only domain and `LF_PUBLIC_BASE_URL`, and keep staging's off-site backup
 To point staging at a cheap hosted endpoint instead, override `LF_LLM_BASE_URL`, `LF_LLM_MODEL`,
 `LF_EMBEDDING_BASE_URL`, and `LF_EMBEDDING_MODEL` in the staging env file and omit the override.
 
-For a Stripe test-mode run on staging, put test-mode keys, the test webhook signing secret, and test price ids in the staging env file, point a test-mode Stripe webhook at
+For a Stripe test-mode run on staging, put test-mode keys, the test webhook signing secret, and test
+price ids in the staging env file, point a test-mode Stripe webhook at
 `https://<staging-host>/api/v1/stripe/webhook` with the event list above, and turn Billing on.
 Exercise Checkout subscribe, change card, cancel at period end, a failed payment's grace step,
 recovery, and account deletion. Never put live Stripe keys or price ids on staging or in the
@@ -940,7 +960,8 @@ repository.
 for short rate limits and are never stored or logged. `LF_TRUSTED_PROXIES` (empty by default; set
 by the hosted compose to its fixed `172.28.0.0/24` subnet) allows the `X-Forwarded-For` rightmost
 untrusted hop to be used for that in-memory rate limiting only; forwarded headers from any other
-peer are ignored. Logs never contain reader content, personal URLs, email addresses, credentials, or model text (the one-time setup link is printed until the first account exists, as noted above).
+peer are ignored. Logs never contain reader content, personal URLs, email addresses, credentials, or
+model text (the one-time setup link is printed until the first account exists, as noted above).
 Caddy's default logger removes request fields (`request>remote_ip`, `request>client_ip`,
 `request>uri`, `request>headers`) and applies the same `regexp` filter to `msg` and `error`,
 replacing IPv4 and unambiguous IPv6 literals (including IPv4-mapped forms as one match; clock times
@@ -976,10 +997,12 @@ Change one secret at a time, restart, and check `/readyz` and `/admin`.
   # in psql: \password postgres
   ```
 
-- **Link and session/CSRF secret (`LF_LINK_SECRET`).** Generate `openssl rand -base64 32`, update the env file, and restart the core. Readers stay signed in (sessions are random server-side
+- **Link and session/CSRF secret (`LF_LINK_SECRET`).** Generate `openssl rand -base64 32`, update
+  the env file, and restart the core. Readers stay signed in (sessions are random server-side
   tokens), but feedback links in editions made before the change stop working and open login forms
   need a reload.
-- **Secrets key (`LF_SECRETS_KEY`).** This encrypts saved model API keys, mailbox passwords, and social credentials. There is no re-encryption command yet; do not replace it while readers depend
+- **Secrets key (`LF_SECRETS_KEY`).** This encrypts saved model API keys, mailbox passwords, and
+  social credentials. There is no re-encryption command yet; do not replace it while readers depend
   on connected accounts, because the old ciphertext becomes unreadable. Keep a secure offline copy.
   When a re-encryption tool exists, rotate with it; until then, treat it as long-lived.
 - **Model API keys.** Saved keys are changed under **Settings → Models** (encrypted with
