@@ -676,6 +676,67 @@ test('Step 3 optional extras: forwarding shown only when configured, inline addr
   }
 });
 
+test('Step 3 Mastodon: the field is labelled and described, and each connection error comes through the real form', async () => {
+  await setHostedMode(true);
+  process.env.LF_SECRETS_KEY = generateSecretsKey();
+  const secret = 'invented-onboarding-token-5b1e', body = '{"error":"leaked-body-2c9a"}';
+  const calls: string[] = [];
+  let mode = '401' as '401' | '403' | 'network';
+  const deps = {
+    resolveFn: async (host: string) => [{ address: host.startsWith('internal.') ? '10.0.0.8' : '93.184.216.34', family: 4 }],
+    fetchFn: async (url: string) => {
+      calls.push(url);
+      if (mode === 'network') throw new Error(`connect ECONNREFUSED internal-host-8d20 ${secret}`);
+      return new Response(body, { status: Number(mode) });
+    },
+  };
+  try {
+    const reader = await signedIn(t, 'Hosted mastodon extras', { enrich: enrichFor(models.url), jobsEnabled: true }, deps);
+    await reader.browser.post('/start/sources', { hn: '1' }, reader.csrf);
+    await reader.browser.post('/start/timezone', { timezone: 'UTC' }, reader.csrf);
+    const doc = (html: string) => new JSDOM(html).window.document;
+
+    const form = doc(await reader.browser.get('/start/extras'));
+    const input = form.getElementById('onboarding-masto-server') as HTMLInputElement;
+    assert.equal(form.querySelector('label[for="onboarding-masto-server"]')?.textContent, 'Your Mastodon server');
+    for (const [name, value] of Object.entries({ type: 'text', inputmode: 'url', autocomplete: 'off', spellcheck: 'false', placeholder: 'mastodon.social', name: 'identity' })) {
+      assert.equal(input.getAttribute(name), value, name);
+    }
+    assert.deepEqual(input.getAttribute('aria-describedby')!.split(' '), ['onboarding-masto-hint', 'onboarding-masto-scopes']);
+    assert.equal(form.getElementById('onboarding-masto-hint')?.textContent, 'The part after the second @ in your handle, for example mastodon.social for @alice@mastodon.social.');
+    assert.equal(form.getElementById('onboarding-masto-scopes')?.textContent, 'Read-only. Create an app with only read:statuses, read:lists, and read:accounts scopes.');
+
+    const cases: Array<[string, boolean, string, string]> = [
+      ['not a server!', false, 'onboarding-masto-server', "Enter your server's address, like mastodon.social."],
+      ['10.0.0.5', false, 'onboarding-masto-server', "We couldn't reach that server."],
+      ['internal.example.test', false, 'onboarding-masto-server', "We couldn't reach that server."],
+      ['https://social.example.test', true, 'onboarding-masto-token', "That server didn't accept the access token. Check you copied all of it."],
+      ['https://social.example.test', true, 'onboarding-masto-token', "That server didn't accept the access token. Check you copied all of it."],
+      ['social.example.test', true, 'onboarding-masto-server', "We couldn't reach that server."],
+    ];
+    const modes: Array<typeof mode> = ['401', '401', '401', '401', '403', 'network'];
+    for (const [index, [identity, contacts, id, message]] of cases.entries()) {
+      mode = modes[index]!;
+      const before = calls.length;
+      const response = await reader.browser.post('/start/extras/social/mastodon', { identity, secret }, reader.csrf);
+      assert.equal(response.status, 303, identity);
+      assert.equal(response.headers.get('location'), '/start/extras#extra-social');
+      assert.equal(calls.length > before, contacts, `${identity}: ${calls.length - before} requests`);
+      const page = await reader.browser.get('/start/extras');
+      for (const leak of [secret, 'leaked-body-2c9a', 'internal-host-8d20', 'ECONNREFUSED']) assert.ok(!page.includes(leak), `${identity}: leaks ${leak}`);
+      const dom = doc(page);
+      assert.equal(dom.getElementById(`${id}-error`)?.textContent, message, `${identity} (${mode})`);
+      const field = dom.getElementById(id)!;
+      assert.equal(field.getAttribute('aria-invalid'), 'true');
+      assert.ok(field.getAttribute('aria-describedby')!.split(' ').includes(`${id}-error`));
+    }
+    const stored = await sql`select 1 from source_credential where workspace_id = ${reader.workspaceId}`.execute(t.systemDb);
+    assert.equal(stored.rows.length, 0);
+  } finally {
+    await setHostedMode(false);
+  }
+});
+
 test('blocked onboarding makes Subscribe the primary action, says why, and keeps one secondary link', async () => {
   const saved = {
     LF_STRIPE_SECRET_KEY: process.env.LF_STRIPE_SECRET_KEY,

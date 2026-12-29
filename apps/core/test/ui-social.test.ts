@@ -10,23 +10,25 @@ import { createSystemActions } from '../src/server/ui/system-actions.ts';
 import { generateSecretsKey } from '../src/social/crypto.ts';
 import { FakeSocial, APP_PASSWORD, MASTODON_TOKEN, FEED_URI } from './social-fixtures.ts';
 import { Browser, field } from './ui-helpers.ts';
+import type { SocialDeps } from '../src/social/http.ts';
+import { JSDOM } from 'jsdom';
 let t:TestDb,fake:FakeSocial;
 const previous=process.env.LF_SECRETS_KEY;
 before(async()=>{t=await setupTestDb();fake=await new FakeSocial().start();process.env.LF_SECRETS_KEY=generateSecretsKey();});
 after(async()=>{if(fake)await fake.close();if(t)await teardownTestDb(t);if(previous===undefined)delete process.env.LF_SECRETS_KEY;else process.env.LF_SECRETS_KEY=previous;});
-async function fixture(name:string) {
+async function fixture(name:string,deps:SocialDeps=fake.deps) {
   const ws=await createWorkspaceUser(t.systemDb,name,'reader');
   const setup=await withSystem(t.systemDb,db=>inviteUser(db,ws.slug,`${ws.slug}@example.test`));
   const login=await createLoginAuth(t.systemDb).finishSetup(setup,'synthetic social UI password');
   if(typeof login==='string')throw new Error(login);
-  const browser=new Browser(createApp({config:readConfig(),appDb:t.appDb,systemDb:t.systemDb},fake.deps));
+  const browser=new Browser(createApp({config:readConfig(),appDb:t.appDb,systemDb:t.systemDb},deps));
   browser.cookies.set('lf_session',login.token);
-  return {...ws,browser,session:login.session,actions:createSystemActions(t.appDb,t.systemDb,fake.deps)};
+  return {...ws,browser,session:login.session,actions:createSystemActions(t.appDb,t.systemDb,deps)};
 }
 test('connect forms, PRG, CSRF, escaping and secrets absent from pages and captured logs',async()=> {
   const a=await fixture('Social UI connect');
   let body=await a.browser.get('/sources/social');const csrf=field(body,'csrf');
-  assert.match(body,/without direct-message access/);assert.match(body,/read:statuses, read:lists and read:accounts/);
+  assert.match(body,/without direct-message access/);assert.match(body,/read:statuses, read:lists, and read:accounts/);
   const logs:string[]=[];const original={log:console.log,warn:console.warn,error:console.error};
   console.log=console.warn=console.error=(...args:unknown[])=>{logs.push(args.map(String).join(' '));};
   try {
@@ -143,4 +145,71 @@ test('Bluesky feed links from an address bar or share sheet are accepted; a malf
   }
   assert.equal(fake.requests.length,sent,'a malformed link contacts no server');
   const account=(await a.actions.socialList(a.session)).accounts[0]!;assert.equal(account.last_error,null);
+});
+
+test('the Mastodon form is labelled, described, and tuned for typing a server',async()=> {
+  const a=await fixture('Mastodon form markup');
+  const doc=new JSDOM(await a.browser.get('/sources/social')).window.document;
+  const input=doc.getElementById('mastodon-server') as HTMLInputElement;
+  assert.equal(doc.querySelector('label[for="mastodon-server"]')?.textContent,'Your Mastodon server');
+  for(const [name,value] of Object.entries({type:'text',inputmode:'url',autocomplete:'off',spellcheck:'false',placeholder:'mastodon.social',name:'identity'})) assert.equal(input.getAttribute(name),value,name);
+  assert.equal(input.getAttribute('aria-describedby'),'mastodon-server-hint');
+  assert.equal(doc.getElementById('mastodon-server-hint')?.textContent,'The part after the second @ in your handle, for example mastodon.social for @alice@mastodon.social.');
+});
+test('every way to type a Mastodon server connects and stores only the https origin',async()=> {
+  const a=await fixture('Mastodon typed forms');const csrf=field(await a.browser.get('/sources/social'),'csrf');
+  for(const identity of ['social.example.test','https://social.example.test/','@alice@social.example.test','alice@social.example.test','https://social.example.test/@alice']) {
+    const response=await a.browser.post('/social/connect/mastodon',{identity,secret:MASTODON_TOKEN},csrf);
+    assert.equal(response.status,303,identity);
+    const rows=(await sql<{server:string}>`select server from source_credential where workspace_id=${a.workspaceId} and network='mastodon' and disconnected_at is null`.execute(t.systemDb)).rows;
+    assert.ok(rows.length>0&&rows.every(r=>r.server==='https://social.example.test'),`${identity}: ${rows.map(r=>r.server)}`);
+  }
+});
+test('each Mastodon connection error comes through the real form and echoes nothing',async()=> {
+  const secret='invented-typed-token-9f3c2b',body='{"error":"server said leaked-body-7d41 for token invented-typed-token-9f3c2b"}';
+  const calls:string[]=[];let mode:'401'|'403'|'500'|'network'='401';
+  const deps:SocialDeps={resolveFn:async host=>[{address:host.startsWith('internal.')?'10.0.0.8':'93.184.216.34',family:4}],
+    fetchFn:async url=> {
+      calls.push(url);
+      if(mode==='network') throw new Error(`connect ECONNREFUSED internal-host-3e8a ${secret}`);
+      return new Response(body,{status:Number(mode),headers:{'content-type':'application/json'}});
+    }};
+  const logs:string[]=[];const original={log:console.log,warn:console.warn,error:console.error};
+  console.log=console.warn=console.error=(...args:unknown[])=>{logs.push(args.map(String).join(' '));};
+  // A fresh reader (and so a fresh connect rate limit) for each attempt.
+  const attempt=async(identity:string,expectCalls:boolean)=> {
+    const a=await fixture('Mastodon connect errors',deps);
+    const csrf=field(await a.browser.get('/sources/social'),'csrf'),before=calls.length;
+    assert.equal((await a.browser.post('/social/connect/mastodon',{identity,secret},csrf)).status,303);
+    assert.equal(calls.length>before,expectCalls,`${identity}: ${calls.length-before} requests`);
+    const page=await a.browser.get('/sources/social');
+    for(const leak of [secret,'leaked-body-7d41','internal-host-3e8a','ECONNREFUSED']) assert.ok(!page.includes(leak),`${identity}: page leaks ${leak}`);
+    assert.equal((await a.actions.socialList(a.session)).accounts.length,0,`${identity}: nothing stored`);
+    return new JSDOM(page).window.document;
+  };
+  const errorOf=(doc:Document,id:string)=> {
+    const message=doc.getElementById(`${id}-error`);
+    assert.ok(message,`${id}-error`);
+    const input=doc.getElementById(id)!;
+    assert.equal(input.getAttribute('aria-invalid'),'true');
+    assert.ok(input.getAttribute('aria-describedby')!.split(' ').includes(`${id}-error`));
+    return message!.textContent;
+  };
+  try {
+    // Malformed: nothing is sent.
+    assert.equal(errorOf(await attempt('not a server!',false),'mastodon-server'),"Enter your server's address, like mastodon.social.");
+    // Addresses the SSRF guard refuses on the real request: no fetch happens.
+    for(const identity of ['10.0.0.5','https://192.168.1.10','169.254.169.254','https://[::1]','http://127.0.0.1','internal.example.test']) {
+      assert.equal(errorOf(await attempt(identity,false),'mastodon-server'),"We couldn't reach that server.",identity);
+    }
+    for(const status of ['401','403'] as const) {
+      mode=status;
+      assert.equal(errorOf(await attempt('https://social.example.test',true),'mastodon-token'),"That server didn't accept the access token. Check you copied all of it.");
+    }
+    for(const failing of ['500','network'] as const) {
+      mode=failing;
+      assert.equal(errorOf(await attempt('social.example.test',true),'mastodon-server'),"We couldn't reach that server.",failing);
+    }
+    assert.ok(!logs.join('\n').includes(secret));
+  } finally {Object.assign(console,original);}
 });
