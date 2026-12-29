@@ -142,7 +142,7 @@ newsletters become stories exactly like mailbox ones, and count toward the same 
    token.
 3. Your **Home** timeline is added automatically. Add lists and hashtags there too.
 
-Posts from Bluesky and Mastodon are never listed in the edition on their own. They become
+Posts from Bluesky, Mastodon and Instagram are never listed in the edition on their own. They become
 signals: how many people you follow shared or discussed a story, what they said about it, and the
 topics they discussed that matched none of your stories ("Among people you follow"). You can mute
 a topic from the edition.

@@ -655,22 +655,37 @@ http(s) links found in the caption. Unknown fields, image or media URLs, and
 anything outside that contract are rejected.
 
 Captured posts are stored in the workspace's personal `capture:instagram`
-source with the author handle kept. The source stores no images and the core
-never contacts Instagram: the stored item carries the caption, alt text,
-permalink, timestamp, engagement snapshot and device provenance, plus a
-`raw.social` payload whose links are canonicalised like social links. Its
+source with the author handle kept and lowercased (Instagram handles are
+case-insensitive; signals author ids are `instagram:<handle>`). The source
+stores no images and the core never contacts Instagram: the stored item carries
+the caption, alt text, permalink, timestamp, engagement snapshot and device
+provenance, plus a `raw.social` payload. A caption link is kept only when its
+URL appears in the caption text, then canonicalised like social links. Its
 visibility is `private`, the existing followers-only value: the feed does not
 say whether the account is private, so Instagram posts are signals only,
 never edition stories, and never quoted verbatim in an edition. They still
 count toward stories, topics and the summary, and match stories by caption
-links or embeddings. Embeddings use the caption and alt text.
+links or embeddings. Embeddings use the caption plus up to 2,000 characters of
+alt text, and alt-text words count toward the five-word meaning minimum, so an
+empty caption with good alt text can still match. Enrich skips embedding social
+posts from any network switched off in Settings.
 
-A re-capture refreshes engagement, and replaces the caption and alt text when
-they changed; a shorter caption (for example a collapsed "more" truncation)
-never overwrites a longer one. Instagram posts count toward
-`captures_per_day` even though they carry `raw.social`; posts over the limit
-are stored with the captures quota hold and skipped by signals. They appear in
-`captures.json` exports with their handle and are deleted with the workspace.
+A re-capture refreshes engagement and unions new alt text with stored alt text
+(deduplicated, capped at 20; an empty new list keeps what is stored). Captions
+are compared after trimming and stripping a trailing `…`, `...`, `… more` or
+`more` affordance: a new caption that is a prefix of the stored caption is
+treated as a truncation and keeps the stored one; any other different caption
+replaces it, including shorter author edits and same-length ties.
+
+Instagram posts do not count toward `captures_per_day` (the same as Bluesky
+and Mastodon). A fixed safety cap of 500 new Instagram posts per workspace per
+edition day (`INSTAGRAM_POSTS_PER_DAY`) applies instead; it is not a plan limit
+and touches no billing or plan tables. Posts over the cap are not stored, and
+are reported through the ingest response's existing `overLimit`, `notice` and
+`overLimitResetAt` fields (and counted as rejected) so the extension popup
+counts them. Re-captures of already-stored posts do not consume the cap. They
+appear in `captures.json` exports with their handle and are deleted with the
+workspace.
 
 ## Tests
 
@@ -892,11 +907,12 @@ Bluesky, Mastodon and Instagram posts (first seen that day, in the edition's
 time zone) and the stories the edition would consider, and stores one
 `social_digest` row per workspace and day. Instagram posts come from the
 workspace's personal `capture:instagram` source, with no `item_appearance`:
-their first-seen day is `item.created_at`, they get the home feed weight, and
-they count toward the daily capture quota (held items are skipped). The build
-reads only a digest whose status is `done`. Social signals are additive: if
-the step fails or is skipped, the edition is built exactly as before, without
-them.
+their first-seen day is `item.created_at`, appearance-less posts get the home
+feed weight only for capture platforms (Instagram), and new Instagram posts
+are limited by the 500-per-day safety cap rather than `captures_per_day`. The
+build reads only a digest whose status is `done`. Social signals are additive:
+if the step fails or is skipped, the edition is built exactly as before,
+without them.
 
 What the step does, in order:
 
@@ -910,9 +926,9 @@ What the step does, in order:
      `social.match_threshold` it matches. Within `social.match_band` below the
      threshold, the model is asked "is this post about this story?". Below the
      band it doesn't match.
-   - Posts under five words (text, link-card title, and quoted text together)
-     are never matched or grouped by meaning; they still match by link or
-     through their parent.
+   - Posts under five words (text, link-card title, quoted text, and image
+     alt text for Instagram together) are never matched or grouped by meaning;
+     they still match by link or through their parent.
 2. **Group the rest into topics.**
    - Average-link clustering at `social.cluster_threshold` on the day's
      embeddings, with the day's mean vector subtracted first so that "posts in
