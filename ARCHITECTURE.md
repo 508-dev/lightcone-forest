@@ -735,7 +735,7 @@ first.
   the Stripe secret key, webhook signing secret and price ids.
 - Errors are stored as codes or plain words, never as exception text or response bodies. Model
   failures use `model-error`, `model-timeout`, `model-invalid-json`, `model-not-set`, `model-no-vector`,
-  `model-bad-vectors` or `model-http-<status>`;
+  `model-bad-vectors`, `model-truncated` or `model-http-<status>`;
   fetch failures use fixed plain reasons.
 
 ### Billing
