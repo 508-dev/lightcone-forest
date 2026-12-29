@@ -83,7 +83,7 @@ export function forwardingBlock(view: ForwardingView, session: Session, zone: st
     </div>
     <p class="small muted">A new address stops the old one at once, so update your forwarding filter. Turning forwarding off deletes the address and its recent messages.</p>
     <h4>Recent messages</h4>
-    <p>The sender, subject and time of the last messages sent to this address, kept for ${MESSAGE_RETENTION_DAYS} days. Mail services send a confirmation message when you add a forwarding address; it shows here.</p>
+    <p>The sender, subject, and time of the last messages sent to this address are kept for ${MESSAGE_RETENTION_DAYS} days. Mail services send a confirmation message when you add a forwarding address; it shows here.</p>
     ${messageList(view.messages, zone)}`}
     ${setupHelp()}</div>`;
 }
