@@ -50,9 +50,14 @@ export function mastodonServerUrl(input: string): string {
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) throw new SocialInputError();
   return url.origin;
 }
+/** The server answered and refused the access token (401 or 403); malformed input never gets this far. */
+export function mastodonTokenRefused(error: unknown): boolean {
+  return error instanceof SocialError && !(error instanceof SocialInputError) && (error.status === 401 || error.status === 403);
+}
+/** One of three fixed messages; nothing from the token, a response body, or the underlying error is included. */
 export function mastodonConnectError(error: unknown): string {
   if (error instanceof SocialInputError) return "Enter your server's address, like mastodon.social.";
-  if (error instanceof SocialError && (error.status === 401 || error.status === 403)) return "That server didn't accept the access token. Check you copied all of it.";
+  if (mastodonTokenRefused(error)) return "That server didn't accept the access token. Check you copied all of it.";
   return "We couldn't reach that server.";
 }
 export function rateReset(headers: Headers): Date | undefined {

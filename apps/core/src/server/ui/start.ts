@@ -5,7 +5,7 @@ import { loadEditionSettings, setSetting, validateSetting } from '../../edition/
 import { IANA_TIMEZONES } from '../../edition/window.ts';
 import { ACTIVE_STATUSES, STEPS, type Run, type Step } from '../../pipeline/runs.ts';
 import { QuotaError } from '../../quotas.ts';
-import { mastodonConnectError } from '../../social/http.ts';
+import { mastodonConnectError, mastodonTokenRefused } from '../../social/http.ts';
 import { DEFAULT_TIME } from '../../schedule.ts';
 import type { Session } from '../../login-auth.ts';
 import { EmailNotVerifiedError } from '../../signup/verification.ts';
@@ -706,7 +706,8 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
                         </div>
                         <div class="field">
                           <label for="onboarding-masto-token">Access token</label>
-                          <input id="onboarding-masto-token" type="password" name="secret" required maxlength="4096" autocomplete="new-password">
+                          <input id="onboarding-masto-token" type="password" name="secret" required maxlength="4096" autocomplete="new-password" ${invalid('onboarding-masto-token', flash.errors)}>
+                          ${fieldError('onboarding-masto-token', flash.errors)}
                         </div>
                         <div class="actions"><button class="btn">Connect Mastodon</button></div>
                       </fieldset>
@@ -800,7 +801,7 @@ export function startRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       } else {
         await ctx.auth.flash(session, {
           errors: {
-            [field]: ctx.actions.socialAvailable()
+            [network === 'mastodon' && mastodonTokenRefused(error) ? 'onboarding-masto-token' : field]: ctx.actions.socialAvailable()
               ? (network === 'mastodon' ? mastodonConnectError(error) : 'Could not connect. Check the handle, credentials, and public HTTPS server, or try again later.')
               : 'Social account connections aren’t available on this instance right now.',
           },
