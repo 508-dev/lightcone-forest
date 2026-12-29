@@ -76,10 +76,11 @@ function readOptions(flags: Map<string, string[]>, env: NodeJS.ProcessEnv): RunO
 
 async function runBridge(options: RunOptions): Promise<void> {
   const day = options.day ?? yesterdayUtc();
-  const {items,listing,stories,perStory} = await fetchHnFrontPage(day,{
+  const {items,listing,stories,perStory,counts} = await fetchHnFrontPage(day,{
     page2:options.page2,concurrency:options.concurrency,
     frontOrigin:process.env.HN_FRONT_ORIGIN,firebaseOrigin:process.env.HN_FIREBASE_ORIGIN,algoliaOrigin:process.env.HN_ALGOLIA_ORIGIN,
   });
+  if (!counts.kept) throw new Error('No HN stories could be fetched');
 
   if (options.dryRun) {
     console.log(`dry run for ${day}: ${items.length} items, listing ${listing.key} (${listing.entries.length} entries)`);

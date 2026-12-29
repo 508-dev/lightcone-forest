@@ -73,44 +73,77 @@ function visitComments(
   }
 }
 
+function algoliaPublished(algolia: AlgoliaItem | undefined): string | undefined {
+  if (algolia?.created_at_i != null) return unixToIso(algolia.created_at_i);
+  if (algolia?.created_at != null) {
+    const parsed = new Date(algolia.created_at);
+    if (!Number.isNaN(parsed.getTime())) return parsed.toISOString();
+  }
+  return undefined;
+}
+
+function countComments(comments: AlgoliaComment[]): number {
+  let count = 0;
+  for (const comment of comments) count += 1 + countComments(comment.children ?? []);
+  return count;
+}
+
 /**
  * Map one story (from Firebase + Algolia) into its ingest items: the story
  * itself followed by every comment in the thread, each comment carrying its
  * thread root/parent and its rank among siblings (top-level ranks come from
  * the Firebase `kids` order; nested ranks from the Algolia `children` order).
+ *
+ * Either source may be absent when the other API failed transiently. Firebase
+ * supplies the story and the comment order; Algolia supplies the comment tree
+ * and a fallback for the story fields. A deleted/dead Firebase item or a story
+ * without a title cannot be represented and maps to no items.
  */
 export function mapStory(
-  firebase: FirebaseItem,
-  algolia: AlgoliaItem,
+  firebase: FirebaseItem | null | undefined,
+  algolia: AlgoliaItem | null | undefined,
   fetchedAt: string,
 ): MappedItem[] {
-  const storyId = firebase.id;
-  const isTextPost = (firebase.url == null || firebase.url === '') && firebase.text != null;
+  const fb = firebase ?? undefined;
+  const ag = algolia ?? undefined;
+  if (!fb && !ag) return [];
+  if (fb && (fb.deleted === true || fb.dead === true)) return [];
+  const storyId = fb?.id ?? ag?.id;
+  if (storyId == null) return [];
+  const title = fb?.title ?? ag?.title ?? undefined;
+  const rawUrl = fb?.url ?? ag?.url ?? undefined;
+  const text = fb?.text ?? ag?.text ?? undefined;
+  const author = fb?.by ?? ag?.author ?? undefined;
+  const points = fb?.score ?? ag?.points ?? 0;
+  const comments = fb?.descendants ?? countComments(ag?.children ?? []);
+  const published = fb?.time != null ? unixToIso(fb.time) : algoliaPublished(ag);
+  const isTextPost = (rawUrl == null || rawUrl === '') && text != null;
+  const raw = fb ?? (ag ? { ...ag, children: undefined } : undefined);
   const items: MappedItem[] = [];
 
   items.push({
     sourcePlatform: 'hacker-news',
     sourceId: String(storyId),
     type: isTextPost ? 'note' : 'article',
-    url: firebase.url ?? hnItemUrl(storyId),
-    title: firebase.title,
-    content: firebase.text != null ? htmlToText(firebase.text) : undefined,
-    contentHtml: firebase.text ?? undefined,
-    actor: firebase.by != null ? { name: firebase.by } : undefined,
-    published: firebase.time != null ? unixToIso(firebase.time) : undefined,
+    url: rawUrl ?? hnItemUrl(storyId),
+    title,
+    content: text != null ? htmlToText(text) : undefined,
+    contentHtml: text ?? undefined,
+    actor: author != null ? { name: author } : undefined,
+    published,
     fetchedAt,
     engagement: {
-      points: firebase.score ?? 0,
-      comments: firebase.descendants ?? 0,
+      points,
+      comments,
       asOf: fetchedAt,
     },
     provenance: provenance(),
-    raw: firebase,
+    raw,
   });
 
   const topRank = new Map<number, number>();
-  (firebase.kids ?? []).forEach((id, index) => topRank.set(id, index + 1));
-  visitComments(algolia.children ?? [], storyId, topRank, items, fetchedAt, undefined);
+  (fb?.kids ?? []).forEach((id, index) => topRank.set(id, index + 1));
+  visitComments(ag?.children ?? [], storyId, topRank, items, fetchedAt, undefined);
 
   return items;
 }

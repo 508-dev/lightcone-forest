@@ -1,5 +1,5 @@
 import type { Listing } from '@lightcone-forest/schema';
-import { fetchText, fetchJson, withRetry, mapWithConcurrency, sleep } from './fetch.ts';
+import { fetchText, fetchJson, withRetry, mapWithConcurrency, sleep, HttpError } from './fetch.ts';
 import { parseFrontPage } from './frontpage.ts';
 import type { FirebaseItem, AlgoliaItem } from './hn.ts';
 import { mapStory } from './map.ts';
@@ -8,7 +8,44 @@ export interface HnDeps {
   check?: () => Promise<void>; signal?: AbortSignal; page2?: boolean; concurrency?: number;
   userAgent?: string;
   checkUrl?: (url: URL) => Promise<void>;
+  /** Crawl delay before page 2 (default 30 s). */
+  page2DelayMs?: number;
 }
+export interface HnStoryCounts {
+  /** Stories kept, including partial ones. */
+  kept: number;
+  /** Kept stories where one of the two APIs failed and the other answered. */
+  partial: number;
+  /** Stories skipped because they were deleted, missing, or both APIs failed. */
+  skipped: number;
+}
+
+type SourceResult<T> =
+  | { status: 'ok'; value: T }
+  | { status: 'missing' }
+  | { status: 'failed' };
+
+function fatalError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.name === 'AbortError') return true;
+  return 'retryable' in error && (error as { retryable?: unknown }).retryable === false;
+}
+
+async function fetchSource<T>(
+  run: () => Promise<T | null>,
+  isMissing: (value: T) => boolean = () => false,
+): Promise<SourceResult<T>> {
+  try {
+    const value = await run();
+    if (value == null || isMissing(value)) return { status: 'missing' };
+    return { status: 'ok', value };
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 404) return { status: 'missing' };
+    if (fatalError(error)) throw error;
+    return { status: 'failed' };
+  }
+}
+
 /** CLI and core share fetching/mapping; delivery and authentication belong to callers. */
 export async function fetchHnFrontPage(day: string, deps: HnDeps = {}) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('Invalid HN day');
@@ -17,16 +54,48 @@ export async function fetchHnFrontPage(day: string, deps: HnDeps = {}) {
   const front = `${deps.frontOrigin ?? 'https://news.ycombinator.com'}/front?day=${day}`;
   const text = (url:string)=>withRetry(async()=>{await check();return fetchText(url,{signal:deps.signal,userAgent:deps.userAgent,checkUrl:deps.checkUrl});});
   let stories = parseFrontPage(await text(front));
-  if (deps.page2) { await sleep(30_000); await check(); stories=stories.concat(parseFrontPage(await text(`${front}&p=2`))); }
+  if (deps.page2) { await sleep(deps.page2DelayMs ?? 30_000); await check(); stories=stories.concat(parseFrontPage(await text(`${front}&p=2`))); }
   if (!stories.length) throw new Error('No HN stories found');
+  const firebaseBase = deps.firebaseOrigin ?? 'https://hacker-news.firebaseio.com';
+  const algoliaBase = deps.algoliaOrigin ?? 'https://hn.algolia.com';
   const perStory = await mapWithConcurrency(stories,Math.min(4,deps.concurrency??4),async story=> {
     await check();
-    const [firebase,algolia]=await Promise.all([
-      withRetry(async()=>{await check();return fetchJson<FirebaseItem>(`${deps.firebaseOrigin??'https://hacker-news.firebaseio.com'}/v0/item/${story.id}.json`,{signal:deps.signal,userAgent:deps.userAgent,checkUrl:deps.checkUrl});}),
-      withRetry(async()=>{await check();return fetchJson<AlgoliaItem>(`${deps.algoliaOrigin??'https://hn.algolia.com'}/api/v1/items/${story.id}`,{signal:deps.signal,userAgent:deps.userAgent,checkUrl:deps.checkUrl});}),
+    const [firebaseResult, algoliaResult] = await Promise.all([
+      fetchSource(
+        () => withRetry(async()=>{await check();return fetchJson<FirebaseItem | null>(`${firebaseBase}/v0/item/${story.id}.json`,{signal:deps.signal,userAgent:deps.userAgent,checkUrl:deps.checkUrl});}),
+        item => item.deleted === true || item.dead === true,
+      ),
+      fetchSource(
+        () => withRetry(async()=>{await check();return fetchJson<AlgoliaItem | null>(`${algoliaBase}/api/v1/items/${story.id}`,{signal:deps.signal,userAgent:deps.userAgent,checkUrl:deps.checkUrl});}),
+      ),
     ]);
-    return mapStory(firebase,algolia,fetchAt);
+    if (firebaseResult.status === 'missing' || algoliaResult.status === 'missing') {
+      return { story, items: [], partial: false, skipped: true };
+    }
+    if (firebaseResult.status === 'failed' && algoliaResult.status === 'failed') {
+      return { story, items: [], partial: false, skipped: true };
+    }
+    const items = mapStory(
+      firebaseResult.status === 'ok' ? firebaseResult.value : null,
+      algoliaResult.status === 'ok' ? algoliaResult.value : null,
+      fetchAt,
+    );
+    if (!items.length) return { story, items: [], partial: false, skipped: true };
+    return {
+      story,
+      items,
+      partial: firebaseResult.status === 'failed' || algoliaResult.status === 'failed',
+      skipped: false,
+    };
   });
-  const listing:Listing={key:`hn:front:${day}`,entries:stories.map(s=>({sourceId:s.id,rank:s.rank}))};
-  return {items:perStory.flat(),listing,stories,perStory};
+  const kept = perStory.filter(result => !result.skipped);
+  const keptStories = kept.map(result => result.story);
+  const keptPerStory = kept.map(result => result.items);
+  const counts: HnStoryCounts = {
+    kept: kept.length,
+    partial: kept.filter(result => result.partial).length,
+    skipped: perStory.length - kept.length,
+  };
+  const listing:Listing={key:`hn:front:${day}`,entries:keptStories.map(s=>({sourceId:s.id,rank:s.rank}))};
+  return {items:keptPerStory.flat(),listing,stories:keptStories,perStory:keptPerStory,counts};
 }

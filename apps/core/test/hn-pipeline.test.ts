@@ -42,6 +42,7 @@ test('fetchHnFrontPage reads the front page, Firebase and Algolia from loopback 
   assert.equal(page.listing.key, 'hn:front:2026-02-01');
   assert.deepEqual(page.listing.entries, [{sourceId: '41000001', rank: 1}, {sourceId: '41000002', rank: 2}]);
   assert.equal(page.items.length, 4, 'two stories and their comments');
+  assert.deepEqual(page.counts, { kept: 2, partial: 0, skipped: 0 });
   assert.ok(hn.requests.includes('/front?day=2026-02-01'));
   assert.ok(hn.requests.includes('/v0/item/41000001.json') && hn.requests.includes('/api/v1/items/41000002'));
 });
@@ -140,7 +141,7 @@ test('the HN step ingests without a service token, skips a complete day, refresh
     assert.equal(await run(first.id), 'done');
     const fetched = await step(first.id, 'hn');
     assert.equal(fetched.status, 'done');
-    assert.deepEqual(fetched.counts, {fetched: 4, new: 4});
+    assert.deepEqual(fetched.counts, {fetched: 4, new: 4, stories: 2, partial: 0, skipped: 0});
     assert.equal((await sql`select le.rank from listing l join listing_entry le on le.listing_id=l.id where l.key=${`hn:front:${day}`}`.execute(t.systemDb)).rows.length, 2);
     assert.equal((await sql`select id from api_token`.execute(t.systemDb)).rows.length, tokensBefore, 'no service token');
     const claim = (await sql<{run_id: string | null; completed_at: Date | null}>`select run_id,completed_at from hn_fetch_claim where day=${day}`.execute(t.systemDb)).rows[0]!;
@@ -185,6 +186,97 @@ test('the HN step ingests without a service token, skips a complete day, refresh
     assert.equal(await run(unsubscribed.id), 'done');
     assert.match((await step(unsubscribed.id, 'hn')).message, /Subscribe to Hacker News/);
   } finally { await jobs.stop(); }
+});
+
+test('the HN step keeps a story with one API down and records the partial count', {timeout:30000}, async () => {
+  const fake = await fakeHn({stories: [52000001], firebase: { 52000001: 'fail' }});
+  const workspace = await createWorkspaceUser(t.systemDb, 'HN partial', 'p');
+  await subscribeHn(workspace.workspaceId);
+  const jobs = await startJobs(t.systemPool, t.systemDb, pipelineHandlers(t.systemDb, readConfig(), {hn: fake.deps}));
+  try {
+    const r = await requestRun(t.systemDb, workspace.workspaceId, workspace.userId, '2026-03-01', ['hn']);
+    assert.equal(await run(r.id), 'done');
+    const result = await step(r.id, 'hn');
+    assert.equal(result.status, 'done');
+    assert.deepEqual(result.counts, {fetched: 2, new: 2, stories: 1, partial: 1, skipped: 0});
+    assert.equal(result.message, 'Hacker News fetched.');
+  } finally {
+    await jobs.stop();
+    await fake.close();
+  }
+});
+
+test('the HN step skips a deleted story, counts it and still finishes', {timeout:30000}, async () => {
+  const fake = await fakeHn({
+    stories: [53000001, 53000002, 53000003],
+    firebase: { 53000001: 'null' },
+  });
+  const workspace = await createWorkspaceUser(t.systemDb, 'HN skipped', 's');
+  await subscribeHn(workspace.workspaceId);
+  const jobs = await startJobs(t.systemPool, t.systemDb, pipelineHandlers(t.systemDb, readConfig(), {hn: fake.deps}));
+  try {
+    const r = await requestRun(t.systemDb, workspace.workspaceId, workspace.userId, '2026-03-02', ['hn']);
+    assert.equal(await run(r.id), 'done');
+    const result = await step(r.id, 'hn');
+    assert.equal(result.status, 'done');
+    assert.deepEqual(result.counts, {fetched: 4, new: 4, stories: 2, partial: 0, skipped: 1});
+    assert.equal(result.message, "2 Hacker News stories, 1 skipped because Hacker News didn't return it.");
+    const entries = (await sql<{source_id: string; rank: number}>`
+      select i.source_item_id as source_id, le.rank from listing l
+      join listing_entry le on le.listing_id = l.id join item i on i.id = le.item_id
+      where l.key = 'hn:front:2026-03-02' order by le.rank`.execute(t.systemDb)).rows;
+    assert.deepEqual(entries, [{source_id: '53000002', rank: 2}, {source_id: '53000003', rank: 3}]);
+  } finally {
+    await jobs.stop();
+    await fake.close();
+  }
+});
+
+test('the HN step fails with a specific code and message when every story is skipped', {timeout:30000}, async () => {
+  const fake = await fakeHn({
+    stories: [54000001, 54000002],
+    firebase: { 54000001: 'fail', 54000002: 'fail' },
+    algolia: { 54000001: 'fail', 54000002: 'fail' },
+  });
+  const workspace = await createWorkspaceUser(t.systemDb, 'HN all fail', 'f');
+  await subscribeHn(workspace.workspaceId);
+  await sql`delete from error_event`.execute(t.systemDb);
+  const jobs = await startJobs(t.systemPool, t.systemDb, pipelineHandlers(t.systemDb, readConfig(), {hn: fake.deps}));
+  try {
+    const r = await requestRun(t.systemDb, workspace.workspaceId, workspace.userId, '2026-03-03', ['hn']);
+    await run(r.id);
+    const result = await step(r.id, 'hn');
+    assert.equal(result.status, 'failed');
+    assert.equal(result.message, "Hacker News couldn't be reached. The edition was built without it.");
+    assert.doesNotMatch(result.message, /settings/i);
+    assert.deepEqual(result.counts, {fetched: 0, new: 0, stories: 0, partial: 0, skipped: 2});
+    const errors = (await sql<{code: string}>`select code from error_event where place = 'task:pipeline_hn'`.execute(t.systemDb)).rows;
+    assert.deepEqual(errors.map(row => row.code), ['hn-fetch-failed']);
+  } finally {
+    await jobs.stop();
+    await fake.close();
+  }
+});
+
+test('the HN step fails with its specific code and message when the front page cannot be fetched', {timeout:30000}, async () => {
+  const fake = await fakeHn({frontReply: '404'});
+  const workspace = await createWorkspaceUser(t.systemDb, 'HN front fail', 'ff');
+  await subscribeHn(workspace.workspaceId);
+  await sql`delete from error_event`.execute(t.systemDb);
+  const jobs = await startJobs(t.systemPool, t.systemDb, pipelineHandlers(t.systemDb, readConfig(), {hn: fake.deps}));
+  try {
+    const r = await requestRun(t.systemDb, workspace.workspaceId, workspace.userId, '2026-03-04', ['hn']);
+    await run(r.id);
+    const result = await step(r.id, 'hn');
+    assert.equal(result.status, 'failed');
+    assert.equal(result.message, "Hacker News couldn't be reached. The edition was built without it.");
+    assert.doesNotMatch(result.message, /settings/i);
+    const errors = (await sql<{code: string}>`select code from error_event where place = 'task:pipeline_hn'`.execute(t.systemDb)).rows;
+    assert.deepEqual(errors.map(row => row.code), ['hn-fetch-failed']);
+  } finally {
+    await jobs.stop();
+    await fake.close();
+  }
 });
 
 test('a whole run in a UTC+14 workspace fetches HN, enriches with fake models and builds an edition from that HN day', async () => {

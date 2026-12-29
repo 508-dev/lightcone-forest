@@ -341,8 +341,11 @@ HN_SERVICE_TOKEN=lf_... pnpm hn-bridge daemon --at 00:30
 `/front?day=` uses the UTC calendar day (a post at 23:30 UTC on day D appears on
 D's page). The bridge fetches the front page once per run (30 s crawl delay
 before an optional `--page2`), then each story from the Firebase and Algolia
-APIs at a concurrency of ≤ 4 with retries and backoff. `HN_CORE_URL` defaults to
-`http://127.0.0.1:47801`.
+APIs at a concurrency of ≤ 4 with retries and backoff. A story whose details
+fail on one API after retries is kept with what the other returned; a deleted
+or missing story is skipped. The step reports kept, partial and skipped stories
+and fails only when the front page cannot be fetched or parsed, or when every
+story is skipped. `HN_CORE_URL` defaults to `http://127.0.0.1:47801`.
 
 ## Enrich and build editions
 
