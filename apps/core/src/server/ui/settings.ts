@@ -9,7 +9,7 @@ import { IANA_TIMEZONES, validateDay } from '../../edition/window.ts';
 import { sourceRows, type SourceRow } from './sources.ts';
 import { DEFAULT_FEED_WEIGHTS } from '../../signals/load.ts';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
-import { html, raw, join, page, notices, invalid, fieldError, settingsSubnav, type Html } from './html.ts';
+import { html, raw, join, page, notices, invalid, fieldError, settingsSubnav, defaultSubmit, type Html } from './html.ts';
 import { UiNotFound } from './system-actions.ts';
 
 export const labels: Record<string,string> = {
@@ -173,7 +173,7 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
     const readerSchedules = await ctx.actions.readerSchedulesEnabled(session);
     const usage = await ctx.actions.usageView(session);
     return c.html(page('Edition',html`${settingsSubnav(session, 'edition', { readerSchedules, usage: !!usage })}${notices(flash)}
-      <form class="manage-form" id="edition-top" data-swap="#main" method="post" action="/settings/edition">${hiddenCsrf(session)}
+      <form class="manage-form" id="edition-top" data-swap="#main" method="post" action="/settings/edition">${defaultSubmit()}${hiddenCsrf(session)}
       <fieldset><legend>Length</legend>${field('edition.word_budget')}${field('edition.min_leads')}${field('edition.max_leads')}<p class="hint" id="leads-hint">A tight budget may produce fewer leads than the minimum.</p></fieldset>
       <fieldset><legend>Style</legend>${field('edition.style')}${field('edition.show_theme_links')}</fieldset>
       <fieldset id="edition.section_weights"><legend>Sections</legend>

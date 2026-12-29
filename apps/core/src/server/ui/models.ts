@@ -1,6 +1,6 @@
 import type { Hono } from 'hono';
 import { formText, hiddenCsrf, type UiContext, type UiEnv } from './context.ts';
-import { html, join, page, notices, invalid, fieldError, settingsSubnav, type Html } from './html.ts';
+import { html, join, page, notices, invalid, fieldError, settingsSubnav, defaultSubmit, type Html } from './html.ts';
 import { localTime, localTimeShort } from './time.ts';
 import { envNames, ModelSettingsError, PRESETS, type Endpoint, type FieldView, type ValueSource } from '../../models/settings.ts';
 import { REEMBED_DAYS } from '../../models/reembed.ts';
@@ -42,7 +42,7 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       const template = endpoint === 'embedding' ? view.embedding : null;
       const templateValue = template ? values['embedding-query_template'] ?? template.queryTemplate.value : '';
       const templateMode = values['embedding-template_mode'] ?? (templateValue ? 'template' : 'none');
-      return html`<form class="manage-form" method="post" action="/settings/models" id="${endpoint}">${hiddenCsrf(session)}
+      return html`<form class="manage-form" method="post" action="/settings/models" id="${endpoint}">${defaultSubmit('action', 'save')}${hiddenCsrf(session)}
         <input type="hidden" name="endpoint" value="${endpoint}">${notices(flash, endpoint)}
         <fieldset><legend>${ENDPOINT_LABEL[endpoint]}</legend>
         <p>${endpoint === 'chat'

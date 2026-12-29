@@ -20,6 +20,7 @@ import { ingestSource } from '../src/ingest.ts';
 import { addFeed } from '../src/feeds/admin.ts';
 import { signedIn, deadUrl } from './run-fixtures.ts';
 import { formData } from './ui-helpers.ts';
+import { JSDOM } from 'jsdom';
 import { z } from 'zod';
 import { runStoryEmbeddings } from '../src/enrich/embedding.ts';
 import { insertLlmUsage } from '../src/enrich/db.ts';
@@ -719,4 +720,41 @@ test('every similarity setting is classified for the threshold audit', () => {
   const relative = ['social.cluster_threshold', 'grouping.meaning_threshold', 'grouping.meaning_band', 'interests.cluster_threshold'];
   for (const key of similarity) assert.ok((ABSOLUTE_THRESHOLDS as readonly string[]).includes(key) || relative.includes(key), key);
   for (const key of ABSOLUTE_THRESHOLDS) assert.ok(SETTING_KEYS.includes(key), key);
+});
+
+
+test('Enter sends each model endpoint form to Save, not the suggested template or reset', async () => {
+  const admin = await asAdmin();
+  const base = readEnrichConfig({});
+  await saveEndpoint(t.systemDb, 'chat', { baseUrl: 'https://models.example.test/v1', model: 'chat-saved' }, admin.session.userId, base);
+  await saveEndpoint(t.systemDb, 'embedding', { baseUrl: 'https://models.example.test/v1', model: 'Qwen/Qwen3-Embedding-0.6B', queryTemplate: 'Query: {text}' }, admin.session.userId, base);
+  let page = await admin.browser.get('/settings/models');
+  const document = new JSDOM(page).window.document;
+  for (const endpoint of ['chat', 'embedding']) {
+    const form = document.querySelector(`form#${endpoint}`) as HTMLFormElement;
+    const submits = ([...form.querySelectorAll('button')] as HTMLButtonElement[]).filter(button => button.type === 'submit');
+    assert.ok(submits.length > 1, `${endpoint} has more than one submit button`);
+    const first = submits[0]!;
+    assert.equal(first.hidden, true, `${endpoint}: the default button is hidden`);
+    assert.equal(first.getAttribute('name'), 'action');
+    assert.equal(first.getAttribute('value'), 'save');
+    if (endpoint === 'embedding') assert.match(form.textContent ?? '', /Use the suggested template/, 'the suggested-template button is still before the real Save button');
+  }
+
+  // The chat form: only the default button's action=save is sent, and the embedding settings stay.
+  let values = formData(page, 'form#chat');
+  await admin.browser.post('/settings/models', { ...values, model: 'chat-edited', action: 'save' }, values.csrf!);
+  let view = await describeModels(t.systemDb, base);
+  assert.equal(view.chat.model.value, 'chat-edited');
+  assert.equal(view.embedding.model.value, 'Qwen/Qwen3-Embedding-0.6B');
+  assert.equal(view.embedding.queryTemplate.value, 'Query: {text}');
+
+  // The embedding form: editing the URL saves it and keeps the query template (nothing is reset).
+  page = await admin.browser.get('/settings/models');
+  values = formData(page, 'form#embedding');
+  await admin.browser.post('/settings/models', { ...values, base_url: 'https://embed-edited.example.test/v1', action: 'save' }, values.csrf!);
+  view = await describeModels(t.systemDb, base);
+  assert.equal(view.embedding.baseUrl.value, 'https://embed-edited.example.test/v1');
+  assert.equal(view.embedding.queryTemplate.value, 'Query: {text}');
+  assert.equal(view.chat.model.value, 'chat-edited');
 });
