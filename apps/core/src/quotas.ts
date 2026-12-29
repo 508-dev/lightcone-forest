@@ -110,7 +110,7 @@ function parseLimits(raw: unknown): QuotaLimits {
 export function validatePlanName(name: string): string {
   const trimmed = name.trim();
   if (!/^[a-z0-9][a-z0-9_-]{0,49}$/.test(trimmed)) {
-    throw new Error('Plan name must be 1 to 50 lowercase letters, digits, hyphens or underscores, starting with a letter or digit.');
+    throw new Error('Plan name must be 1 to 50 lowercase letters, digits, hyphens, or underscores, starting with a letter or digit.');
   }
   return trimmed;
 }

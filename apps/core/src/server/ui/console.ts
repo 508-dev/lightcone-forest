@@ -352,7 +352,7 @@ export function consoleRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
              <p class="hint" id="unsuspend-note-hint">Cleared if this account is deleted.</p></div>
             <button>Unsuspend account</button></form>`
           : html`<p>Suspending signs the account out everywhere, refuses sign-in, its API tokens, and ingest, pauses scheduled
-          runs and cancels queued or running runs for workspaces where it is the only member. Nothing is deleted. Shared
+          runs, and cancels queued or running runs for workspaces where it is the only member. Nothing is deleted. Shared
           workspaces keep working for their other members, and the last active instance admin cannot be suspended.</p>
           <form method="post" action="/admin/accounts/${account.id}/suspend">${hiddenCsrf(session)}
              <div class="field"><label for="suspend-note">Note (optional)</label><input id="suspend-note" name="note" maxlength="1000" aria-describedby="suspend-note-hint">

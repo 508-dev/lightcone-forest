@@ -464,7 +464,7 @@ function renderColophon(input: EditionRenderInput): string {
       (t ? `<dl class="tally">${cell(t.lowered, 'lowered by your feedback', true)}${cell(t.notReady, 'weren’t ready')}${cell(t.grouped, 'grouped with another story')}${cell(t.didntFit, 'didn’t fit the word budget')}${cell(t.held, 'held back by a daily limit')}</dl>` : '') +
       (href ? `<p><a class="btn" href="${escapeHtml(href)}">Read what was left out (${left.count})</a></p>` : '') + '</div>');
   }
-  parts.push(`<div><h2${showLeft ? '' : ' id="colo-h"'}>How this edition was made</h2><p>Language models wrote the summaries. Ordinary code decided what was grouped, what ranked and what is shown. ` +
+  parts.push(`<div><h2${showLeft ? '' : ' id="colo-h"'}>How this edition was made</h2><p>Language models wrote the summaries. Ordinary code decided what was grouped, what ranked, and what is shown. ` +
     `Quotes are checked against the thread they came from. Like and Less like this steer tomorrow’s ranking; they don’t train a model.</p>` +
     (input.models.length ? `<p class="models">Models: ${escapeHtml(input.models.join(', '))}</p>` : '') + HOW_MARKER + '</div>');
   return `<section class="colophon" aria-labelledby="colo-h">${parts.join('')}</section>`;

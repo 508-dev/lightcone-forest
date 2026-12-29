@@ -52,7 +52,7 @@ export async function runMailbox(settings:MailSettings,password:string,options:{
         if(unavailable)return reject(new StepFailure('Python 3 is not available. Install Python 3 to fetch newsletters.'));
         if(timedOut)return reject(new StepFailure('The mailbox did not finish in time. Try again.'));
         if(code!==0) {
-          const messages:Record<string,string>={login:'Mailbox login refused. Check the user and password.',tls:'Mailbox TLS failed. Check the host, port and certificate.',host:'Mailbox host is unreachable or private. Check the host.',folder:'That folder doesn\'t exist on the mailbox. Check the folder name.',timeout:'The mailbox did not answer in time.',core:'Lightcone Forest refused the newsletter upload. Try again; if it keeps happening, check the server log.'};
+          const messages:Record<string,string>={login:'Mailbox login refused. Check the user and password.',tls:'Mailbox TLS failed. Check the host, port, and certificate.',host:'Mailbox host is unreachable or private. Check the host.',folder:'That folder doesn\'t exist on the mailbox. Check the folder name.',timeout:'The mailbox did not answer in time.',core:'Lightcone Forest refused the newsletter upload. Try again; if it keeps happening, check the server log.'};
           // Only the bridge's last stderr line is its JSON error code; warnings may precede it.
           let error='';try{error=JSON.parse(stderr.trim().split('\n').at(-1)??'').error;}catch{/* Never return raw stderr. */}
           return reject(new StepFailure(messages[error]??'The mailbox could not be fetched. Check its settings.'));

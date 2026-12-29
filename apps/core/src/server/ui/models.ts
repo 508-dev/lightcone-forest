@@ -129,7 +129,7 @@ export function modelsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <section class="section" aria-labelledby="reembed" id="reembed-section" tabindex="-1" ${active ? html`data-poll="/settings/models"` : html``}>
         <h2 id="reembed">Re-embed recent items</h2>${notices(flash, 'reembed')}
         <p>Vectors from different embedding models are never compared. After a model change, stories and posts embedded with the old
-          model lack the meaning signals (preferences, grouping, social matching) until they are re-embedded. This job re-embeds the last
+          model lack the meaning signals (preferences, grouping, and social matching) until they are re-embedded. This job re-embeds the last
           ${REEMBED_DAYS} days, plus your likes, interests, and mutes, with the current model. It runs only when you start it.</p>
         <p>${view.stale ? `${view.stale} stories and posts from the last ${REEMBED_DAYS} days have vectors from another model.` : `Every story and post from the last ${REEMBED_DAYS} days has a vector from the current model, or none yet.`}</p>
         ${job ? html`<p data-result><strong>${job.status === 'done' ? 'Done' : job.status === 'failed' ? 'Stopped' : job.status === 'running' ? 'Running' : 'Waiting to start'}.</strong>

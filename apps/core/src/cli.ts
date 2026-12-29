@@ -62,7 +62,7 @@ const USAGE = `Lightcone Forest CLI (lf)
   lf users disable                   --email E (same as accounts suspend)
   lf accounts list                   [--search Q] [--sort email|created|plan|last-edition|workspaces|suspended|last-sign-in]
                                      [--dir asc|desc] [--page N] [--page-size N]
-  lf accounts show                   <email-or-id>   account facts, plan usage and recent runs
+  lf accounts show                   <email-or-id>   account facts, plan usage, and recent runs
   lf accounts suspend                <email-or-id> [--note TEXT]
   lf accounts unsuspend              <email-or-id> [--note TEXT]
   lf account delete                  <email> [--yes]
@@ -412,7 +412,7 @@ export async function main(): Promise<void> {
         const optOut = action === 'add' ? [...policy.optOut, domain] : policy.optOut.filter(item => item !== domain);
         await saveFetchPolicy(db, { ...policy, optOut }, null);
         printJson(await fetchPolicy(db));
-      } else throw new Error('Use fetch-policy list, add <host> or remove <host>.');
+      } else throw new Error('Use fetch-policy list, add <host>, or remove <host>.');
     } finally { await pool.end(); }
     return;
   }
@@ -907,7 +907,7 @@ export async function main(): Promise<void> {
 
   if (command === 'enrich') {
     // The per-item job queue belonged to the removed worker; the core no longer runs it.
-    throw new Error('lf enrich needs --workspace W --day YYYY-MM-DD: it enriches that day (feeds, newsletters and the HN listing) right away.');
+    throw new Error('lf enrich needs --workspace W --day YYYY-MM-DD: it enriches that day (feeds, newsletters, and the HN listing) right away.');
   }
 
   if (command === 'edition' && positional[1] === 'build') {
