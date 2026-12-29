@@ -83,11 +83,16 @@ Items reach the core in two ways.
   - **Hacker News:** the shared `hn:front` source. Each run reads one UTC day's front page from
     `news.ycombinator.com/front?day=…` (only the story ids and their order), then each story and
     its comment tree from the Firebase and Algolia APIs. If one story's details fail on one API
-    after retries, the story is kept with what the other returned; deleted or missing stories are
-    skipped and counted. The step fails only when the front page cannot be read or every story is
-    skipped, and its counts record kept, partial, and skipped stories. A day counts as complete
-    only if it was fetched at least two hours after it ended, so the discussions have settled.
-    The fetch is claimed globally, so two workspaces never fetch the same day twice.
+    after retries, the story is kept with what the other returned; deleted, dead, missing or
+    untitled stories are skipped and counted. A story whose details both APIs fail after retries
+    is skipped and counted as transient: the day stays open so a later run fetches it again,
+    until it comes back without transient skips, after three attempts made once the day is
+    final, or once the day is more than three days old. The step fails only when the front page
+    cannot be read or every story is skipped, and its counts record kept, partial, skipped, and
+    transient stories. A day counts as complete only if it was fetched at least two hours after
+    it ended, so the discussions have settled, and it had no transient skips unless a retry
+    limit was reached. The fetch is claimed globally, so two workspaces never fetch the same
+    day twice, and a run also retries recent days left open this way.
   - **Bluesky and Mastodon** use their official APIs with credentials the reader pastes into the
     UI (a Bluesky app password, a read-only Mastodon token). Chronological feeds resume from a
     saved cursor. Bluesky custom feeds are read from the top each time, because their cursors are

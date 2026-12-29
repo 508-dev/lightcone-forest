@@ -9,7 +9,7 @@ test('a story whose Firebase fetch fails is kept from Algolia', { timeout: 30000
   const fake = await fakeHn({ stories: [41000001], firebase: { 41000001: 'fail' } });
   try {
     const page = await fetchHnFrontPage('2026-03-01', fake.deps);
-    assert.deepEqual(page.counts, { kept: 1, partial: 1, skipped: 0 });
+    assert.deepEqual(page.counts, { kept: 1, partial: 1, skipped: 0, transient: 0 });
     assert.deepEqual(page.listing.entries, [{ sourceId: '41000001', rank: 1 }]);
     assert.deepEqual(page.stories.map(story => story.id), ['41000001']);
     assert.equal(page.perStory.length, 1);
@@ -27,7 +27,7 @@ test('a story whose Algolia fetch fails is kept from Firebase', { timeout: 30000
   const fake = await fakeHn({ stories: [41000001], algolia: { 41000001: 'fail' } });
   try {
     const page = await fetchHnFrontPage('2026-03-01', fake.deps);
-    assert.deepEqual(page.counts, { kept: 1, partial: 1, skipped: 0 });
+    assert.deepEqual(page.counts, { kept: 1, partial: 1, skipped: 0, transient: 0 });
     assert.deepEqual(page.listing.entries, [{ sourceId: '41000001', rank: 1 }]);
     assert.equal(page.items.length, 1, 'only the story; no comment tree without Algolia');
     assert.equal(page.items[0]!.title, 'Synthetic HN story 41000001');
@@ -46,7 +46,7 @@ test('a deleted or missing story is skipped', async () => {
   });
   try {
     const page = await fetchHnFrontPage('2026-03-01', fake.deps);
-    assert.deepEqual(page.counts, { kept: 1, partial: 0, skipped: 2 });
+    assert.deepEqual(page.counts, { kept: 1, partial: 0, skipped: 2, transient: 0 });
     assert.deepEqual(page.stories.map(story => story.id), ['41000003']);
     assert.deepEqual(page.listing.entries, [{ sourceId: '41000003', rank: 3 }]);
     assert.equal(page.items.length, 2, 'the kept story and its comment');
@@ -64,7 +64,7 @@ test('page 2 stories use the same per-story tolerance', async () => {
   });
   try {
     const page = await fetchHnFrontPage('2026-03-01', { ...fake.deps, page2: true, page2DelayMs: 0 });
-    assert.deepEqual(page.counts, { kept: 1, partial: 0, skipped: 1 });
+    assert.deepEqual(page.counts, { kept: 1, partial: 0, skipped: 1, transient: 0 });
     assert.deepEqual(page.stories.map(story => story.id), ['41000001']);
     assert.deepEqual(page.listing.entries, [{ sourceId: '41000001', rank: 1 }]);
   } finally {
@@ -80,7 +80,7 @@ test('a story whose two APIs both fail every retry is skipped', { timeout: 30000
   });
   try {
     const page = await fetchHnFrontPage('2026-03-01', fake.deps);
-    assert.deepEqual(page.counts, { kept: 1, partial: 0, skipped: 1 });
+    assert.deepEqual(page.counts, { kept: 1, partial: 0, skipped: 1, transient: 1 });
     assert.deepEqual(page.stories.map(story => story.id), ['41000002']);
     assert.deepEqual(page.listing.entries, [{ sourceId: '41000002', rank: 2 }]);
     assert.equal(page.items.length, 2, 'only the other story and its comment');
@@ -93,7 +93,7 @@ test('a missing item is final: no retries for a 404, but the front page keeps it
   const fake = await fakeHn({ stories: [41000001, 41000002], algolia: { 41000001: '404' } });
   try {
     const page = await fetchHnFrontPage('2026-03-01', fake.deps);
-    assert.deepEqual(page.counts, { kept: 1, partial: 0, skipped: 1 });
+    assert.deepEqual(page.counts, { kept: 1, partial: 0, skipped: 1, transient: 0 });
     assert.equal(fake.requests.filter(request => request === '/api/v1/items/41000001').length, 1);
   } finally {
     await fake.close();

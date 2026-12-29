@@ -16,7 +16,7 @@ import { withSystem } from '../src/db/scope.ts';
 import { readConfig } from '../src/config.ts';
 import { createApp } from '../src/server/app.ts';
 import { fakeModels, enrichFor, waitFor } from './run-fixtures.ts';
-import { fakeHn } from './hn-fixtures.ts';
+import { fakeHn, type FakeHnOptions } from './hn-fixtures.ts';
 import { configureFetchPolicyDb, saveFetchPolicy } from '../src/instance/fetch-policy.ts';
 
 let t: TestDb;
@@ -42,7 +42,7 @@ test('fetchHnFrontPage reads the front page, Firebase and Algolia from loopback 
   assert.equal(page.listing.key, 'hn:front:2026-02-01');
   assert.deepEqual(page.listing.entries, [{sourceId: '41000001', rank: 1}, {sourceId: '41000002', rank: 2}]);
   assert.equal(page.items.length, 4, 'two stories and their comments');
-  assert.deepEqual(page.counts, { kept: 2, partial: 0, skipped: 0 });
+  assert.deepEqual(page.counts, { kept: 2, partial: 0, skipped: 0, transient: 0 });
   assert.ok(hn.requests.includes('/front?day=2026-02-01'));
   assert.ok(hn.requests.includes('/v0/item/41000001.json') && hn.requests.includes('/api/v1/items/41000002'));
 });
@@ -141,7 +141,7 @@ test('the HN step ingests without a service token, skips a complete day, refresh
     assert.equal(await run(first.id), 'done');
     const fetched = await step(first.id, 'hn');
     assert.equal(fetched.status, 'done');
-    assert.deepEqual(fetched.counts, {fetched: 4, new: 4, stories: 2, partial: 0, skipped: 0});
+    assert.deepEqual(fetched.counts, {fetched: 4, new: 4, stories: 2, partial: 0, skipped: 0, transient: 0});
     assert.equal((await sql`select le.rank from listing l join listing_entry le on le.listing_id=l.id where l.key=${`hn:front:${day}`}`.execute(t.systemDb)).rows.length, 2);
     assert.equal((await sql`select id from api_token`.execute(t.systemDb)).rows.length, tokensBefore, 'no service token');
     const claim = (await sql<{run_id: string | null; completed_at: Date | null}>`select run_id,completed_at from hn_fetch_claim where day=${day}`.execute(t.systemDb)).rows[0]!;
@@ -198,7 +198,7 @@ test('the HN step keeps a story with one API down and records the partial count'
     assert.equal(await run(r.id), 'done');
     const result = await step(r.id, 'hn');
     assert.equal(result.status, 'done');
-    assert.deepEqual(result.counts, {fetched: 2, new: 2, stories: 1, partial: 1, skipped: 0});
+    assert.deepEqual(result.counts, {fetched: 2, new: 2, stories: 1, partial: 1, skipped: 0, transient: 0});
     assert.equal(result.message, 'Hacker News fetched.');
   } finally {
     await jobs.stop();
@@ -219,8 +219,12 @@ test('the HN step skips a deleted story, counts it and still finishes', {timeout
     assert.equal(await run(r.id), 'done');
     const result = await step(r.id, 'hn');
     assert.equal(result.status, 'done');
-    assert.deepEqual(result.counts, {fetched: 4, new: 4, stories: 2, partial: 0, skipped: 1});
+    assert.deepEqual(result.counts, {fetched: 4, new: 4, stories: 2, partial: 0, skipped: 1, transient: 0});
     assert.equal(result.message, "2 Hacker News stories, 1 skipped because Hacker News didn't return it.");
+    const claim = (await sql<{completed_at: Date | null; refill_attempts: number}>`
+      select completed_at, refill_attempts from hn_fetch_claim where day='2026-03-02'`.execute(t.systemDb)).rows[0]!;
+    assert.ok(claim.completed_at, 'a permanent skip does not keep the day open');
+    assert.equal(claim.refill_attempts, 0);
     const entries = (await sql<{source_id: string; rank: number}>`
       select i.source_item_id as source_id, le.rank from listing l
       join listing_entry le on le.listing_id = l.id join item i on i.id = le.item_id
@@ -249,7 +253,7 @@ test('the HN step fails with a specific code and message when every story is ski
     assert.equal(result.status, 'failed');
     assert.equal(result.message, "Hacker News couldn't be reached. The edition was built without it.");
     assert.doesNotMatch(result.message, /settings/i);
-    assert.deepEqual(result.counts, {fetched: 0, new: 0, stories: 0, partial: 0, skipped: 2});
+    assert.deepEqual(result.counts, {fetched: 0, new: 0, stories: 0, partial: 0, skipped: 2, transient: 2});
     const errors = (await sql<{code: string}>`select code from error_event where place = 'task:pipeline_hn'`.execute(t.systemDb)).rows;
     assert.deepEqual(errors.map(row => row.code), ['hn-fetch-failed']);
   } finally {
@@ -300,6 +304,149 @@ test('a whole run in a UTC+14 workspace fetches HN, enriches with fake models an
     assert.ok(edition.trace.stories.some(s => s.title === 'Synthetic HN story 41000001'));
     assert.ok(models.requests.some(u => u.endsWith('/models')), 'models checked first');
   } finally { await jobs.stop(); await models.close(); }
+});
+
+test('the HN step retries a transiently skipped story on a later run and settles the day once it answers', {timeout:30000}, async () => {
+  const options: FakeHnOptions = { stories: [56000001, 56000002],
+    firebase: { 56000001: 'fail' }, algolia: { 56000001: 'fail' } };
+  const fake = await fakeHn(options);
+  const workspace = await createWorkspaceUser(t.systemDb, 'HN refill', 'r');
+  await subscribeHn(workspace.workspaceId);
+  const day = '2026-03-05';
+  let clock = new Date('2026-03-06T03:00:00Z');
+  const jobs = await startJobs(t.systemPool, t.systemDb, pipelineHandlers(t.systemDb, readConfig(), {hn: fake.deps, now: () => clock}));
+  try {
+    const first = await requestRun(t.systemDb, workspace.workspaceId, workspace.userId, day, ['hn']);
+    assert.equal(await run(first.id), 'done');
+    const result = await step(first.id, 'hn');
+    assert.equal(result.status, 'done');
+    assert.deepEqual(result.counts, {fetched: 2, new: 2, stories: 1, partial: 0, skipped: 1, transient: 1});
+    assert.equal(result.message, "1 Hacker News story, 1 skipped because Hacker News didn't return it. 1 Hacker News story couldn't be fetched; a later run will try again.");
+    const open = (await sql<{completed_at: Date | null; refill_attempts: number}>`
+      select completed_at, refill_attempts from hn_fetch_claim where day=${day}`.execute(t.systemDb)).rows[0]!;
+    assert.equal(open.completed_at, null, 'transient skips leave the day open');
+    assert.equal(open.refill_attempts, 1);
+    const partialEntries = (await sql<{source_id: string; rank: number}>`
+      select i.source_item_id as source_id, le.rank from listing l
+      join listing_entry le on le.listing_id = l.id join item i on i.id = le.item_id
+      where l.key = ${`hn:front:${day}`} order by le.rank`.execute(t.systemDb)).rows;
+    assert.deepEqual(partialEntries, [{source_id: '56000002', rank: 2}]);
+
+    delete options.firebase![56000001];
+    delete options.algolia![56000001];
+    clock = new Date('2026-03-06T03:05:00Z');
+    const second = await requestRun(t.systemDb, workspace.workspaceId, workspace.userId, day, ['hn']);
+    assert.equal(await run(second.id), 'done');
+    const filled = await step(second.id, 'hn');
+    assert.equal(filled.status, 'done');
+    assert.deepEqual(filled.counts, {fetched: 4, new: 2, stories: 2, partial: 0, skipped: 0, transient: 0});
+    assert.equal(filled.message, 'Hacker News fetched.');
+    const settled = (await sql<{completed_at: Date | null}>`
+      select completed_at from hn_fetch_claim where day=${day}`.execute(t.systemDb)).rows[0]!;
+    assert.ok(settled.completed_at, 'the day settles once the story answers');
+    const entries = (await sql<{source_id: string; rank: number}>`
+      select i.source_item_id as source_id, le.rank from listing l
+      join listing_entry le on le.listing_id = l.id join item i on i.id = le.item_id
+      where l.key = ${`hn:front:${day}`} order by le.rank`.execute(t.systemDb)).rows;
+    assert.deepEqual(entries, [{source_id: '56000001', rank: 1}, {source_id: '56000002', rank: 2}]);
+    assert.equal((await sql<{n: number}>`select count(*)::int as n from item
+      where source_item_id in ('56000001','56000002','56000101','56000102')`
+      .execute(t.systemDb)).rows[0]!.n, 4, 'existing stories are updated, not duplicated');
+  } finally {
+    await jobs.stop();
+    await fake.close();
+  }
+});
+
+test('a later run for the next day retries an open HN day', {timeout:30000}, async () => {
+  const options: FakeHnOptions = { stories: [58000001, 58000002],
+    firebase: { 58000001: 'fail' }, algolia: { 58000001: 'fail' } };
+  const fake = await fakeHn(options);
+  const workspace = await createWorkspaceUser(t.systemDb, 'HN next day', 'n');
+  await subscribeHn(workspace.workspaceId);
+  const day = '2026-03-07', next = '2026-03-08';
+  let clock = new Date('2026-03-08T03:00:00Z');
+  const jobs = await startJobs(t.systemPool, t.systemDb, pipelineHandlers(t.systemDb, readConfig(), {hn: fake.deps, now: () => clock}));
+  try {
+    const first = await requestRun(t.systemDb, workspace.workspaceId, workspace.userId, day, ['hn']);
+    assert.equal(await run(first.id), 'done');
+    assert.equal((await sql<{completed_at: Date | null}>`
+      select completed_at from hn_fetch_claim where day=${day}`.execute(t.systemDb)).rows[0]!.completed_at, null);
+    delete options.firebase![58000001];
+    delete options.algolia![58000001];
+    clock = new Date('2026-03-09T03:00:00Z');
+    const later = await requestRun(t.systemDb, workspace.workspaceId, workspace.userId, next, ['hn']);
+    assert.equal(await run(later.id), 'done');
+    const fronts = fake.fronts();
+    assert.equal(fronts.filter(f => f === `/front?day=${day}`).length, 2, 'the open day is fetched again');
+    assert.ok(fronts.includes(`/front?day=${next}`));
+    const claims = (await sql<{day: string; completed_at: Date | null}>`
+      select day, completed_at from hn_fetch_claim where day in (${day}, ${next}) order by day`.execute(t.systemDb)).rows;
+    assert.equal(claims.length, 2);
+    assert.ok(claims.every(row => row.completed_at), 'both days settle');
+  } finally {
+    await jobs.stop();
+    await fake.close();
+  }
+});
+
+test('a day with transient skips settles after three final attempts', {timeout:60000}, async () => {
+  const fake = await fakeHn({ stories: [57000001, 57000002],
+    firebase: { 57000001: 'fail' }, algolia: { 57000001: 'fail' } });
+  const workspace = await createWorkspaceUser(t.systemDb, 'HN retry bound', 'b');
+  await subscribeHn(workspace.workspaceId);
+  const day = '2026-03-06';
+  const clock = new Date('2026-03-07T03:00:00Z');
+  const jobs = await startJobs(t.systemPool, t.systemDb, pipelineHandlers(t.systemDb, readConfig(), {hn: fake.deps, now: () => clock}));
+  try {
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const r = await requestRun(t.systemDb, workspace.workspaceId, workspace.userId, day, ['hn']);
+      assert.equal(await run(r.id), 'done');
+      const result = await step(r.id, 'hn');
+      assert.deepEqual(result.counts, {fetched: 2, new: attempt === 1 ? 2 : 0, stories: 1, partial: 0, skipped: 1, transient: 1});
+      const claim = (await sql<{completed_at: Date | null; refill_attempts: number}>`
+        select completed_at, refill_attempts from hn_fetch_claim where day=${day}`.execute(t.systemDb)).rows[0]!;
+      assert.equal(claim.refill_attempts, attempt);
+      if (attempt < 3) {
+        assert.equal(claim.completed_at, null);
+        assert.match(result.message, /1 Hacker News story couldn't be fetched; a later run will try again\.$/);
+      } else {
+        assert.ok(claim.completed_at, 'the third final attempt settles the day');
+        assert.equal(result.message, "1 Hacker News story, 1 skipped because Hacker News didn't return it.");
+      }
+    }
+    const frontsBefore = fake.fronts().length;
+    const after = await requestRun(t.systemDb, workspace.workspaceId, workspace.userId, day, ['hn']);
+    assert.equal(await run(after.id), 'done');
+    assert.equal((await step(after.id, 'hn')).status, 'skipped');
+    assert.equal(fake.fronts().length, frontsBefore, 'a settled day is not fetched again');
+  } finally {
+    await jobs.stop();
+    await fake.close();
+  }
+});
+
+test('a day with transient skips older than three days settles on its next fetch', {timeout:30000}, async () => {
+  const fake = await fakeHn({ stories: [59000001, 59000002],
+    firebase: { 59000001: 'fail' }, algolia: { 59000001: 'fail' } });
+  const workspace = await createWorkspaceUser(t.systemDb, 'HN retry age', 'a');
+  await subscribeHn(workspace.workspaceId);
+  const day = '2026-03-09';
+  const clock = new Date('2026-03-13T00:00:01Z');
+  const jobs = await startJobs(t.systemPool, t.systemDb, pipelineHandlers(t.systemDb, readConfig(), {hn: fake.deps, now: () => clock}));
+  try {
+    const r = await requestRun(t.systemDb, workspace.workspaceId, workspace.userId, day, ['hn']);
+    assert.equal(await run(r.id), 'done');
+    const result = await step(r.id, 'hn');
+    assert.equal(result.message, "1 Hacker News story, 1 skipped because Hacker News didn't return it.");
+    const claim = (await sql<{completed_at: Date | null; refill_attempts: number}>`
+      select completed_at, refill_attempts from hn_fetch_claim where day=${day}`.execute(t.systemDb)).rows[0]!;
+    assert.ok(claim.completed_at, 'an old day settles despite transient skips');
+    assert.equal(claim.refill_attempts, 1);
+  } finally {
+    await jobs.stop();
+    await fake.close();
+  }
 });
 
 test('the HN bridge CLI still works through the same function, dry and delivering to a core', async () => {

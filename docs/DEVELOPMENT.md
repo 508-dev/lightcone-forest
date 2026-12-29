@@ -351,7 +351,8 @@ D's page). The bridge fetches the front page once per run (30 s crawl delay
 before an optional `--page2`), then each story from the Firebase and Algolia
 APIs at a concurrency of ≤ 4 with retries and backoff. A story whose details
 fail on one API after retries is kept with what the other returned; a deleted
-or missing story is skipped. The step reports kept, partial, and skipped stories
+or missing story is skipped, and a story whose two APIs both fail after retries is
+skipped as transient. The step reports kept, partial, skipped, and transient stories
 and fails only when the front page cannot be fetched or parsed, or when every
 story is skipped. `HN_CORE_URL` defaults to `http://127.0.0.1:47801`.
 
@@ -838,7 +839,11 @@ running when the core stopped are marked failed on the next start.
 The edition for day D reads HN's UTC front page for D (`hn:front:D`). Its fetch
 is claimed globally, so two workspaces don't fetch the same page twice. A day
 is marked complete only when its fetch started at least two hours after UTC
-day D ended; earlier fetches are stored and refetched by a later run.
+day D ended and no story had a transient failure; earlier fetches and days with
+transient skips are stored and refetched by a later run. A day with transient
+skips settles anyway after three attempts made once the day was final, or once
+the day is more than three days old. Runs also retry recent open days, so the
+next scheduled run or a manual build reaches them.
 
 `pnpm demo:ui-run` (with GreenMail running, `LF_TEST_GREENMAIL=1` and
 `IMAP_CA_FILE`) goes from sign-in to a first edition through the UI against
