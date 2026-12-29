@@ -557,3 +557,30 @@ test('Reset scoring records one history row per changed key and shows only when 
   assert.match(page,/Default restored/);
 });
 function scoringDefaultsOf(){return Object.fromEntries(SCORING_SAVE_KEYS.map(k=>[k,settingDefault(k)]));}
+
+
+test('Enter sends the Edition form to Save, not a Reset button', async () => {
+  const a = await fixture('UI edition enter');
+  await setSetting(t.systemDb, a.workspaceId, 'edition.word_budget', 2400);
+  await setSetting(t.systemDb, a.workspaceId, 'scoring.coverage', 0.4);
+  const page = await a.browser.get(path);
+  const document = new JSDOM(page).window.document;
+  const form = document.querySelector('form#edition-top') as HTMLFormElement;
+  const submits = ([...form.querySelectorAll('button')] as HTMLButtonElement[]).filter(button => button.type === 'submit');
+  assert.ok(submits.length > 1, 'the form has reset and Save buttons');
+  const first = submits[0]!;
+  assert.equal(first.hidden, true, 'the default button is hidden');
+  assert.equal(first.getAttribute('name'), null, 'the main Save action has no name');
+  assert.equal(first.getAttribute('value'), null);
+  assert.notEqual(first.textContent?.trim(), 'Reset to default');
+  assert.ok(submits.some(button => button.textContent?.includes('Save settings')), 'the real Save button is still there');
+
+  // Submitting the fields with only the default button's values saves the edit and resets nothing.
+  const values = formValues(page, path);
+  assert.equal(values.reset, undefined);
+  values['edition.word_budget'] = '1800';
+  const response = await a.browser.post(path, values, values.csrf!);
+  assert.equal(response.status, 303);
+  assert.equal(await getSetting(t.systemDb, a.workspaceId, 'edition.word_budget'), 1800);
+  assert.equal(await getSetting(t.systemDb, a.workspaceId, 'scoring.coverage'), 0.4);
+});

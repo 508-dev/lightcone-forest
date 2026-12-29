@@ -29,6 +29,10 @@ export function html(strings: TemplateStringsArray, ...values: unknown[]): Html 
     values[i] instanceof Html ? values[i].value : escape(values[i]) : ''), ''));
 }
 export function join(parts: Html[]): Html { return raw(parts.map(p => p.value).join('')); }
+/** The form's default submit button: first in the form so Enter takes the main action, hidden from view, focus and assistive technology. */
+export function defaultSubmit(name?: string, value?: string): Html {
+  return html`<button type="submit" hidden${name ? html` name="${name}"` : html``}${value !== undefined ? html` value="${value}"` : html``}>Save</button>`;
+}
 export const LOGO = '<svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 1.5 6.2 9h3L4.6 15h4.1L5.2 20.2h5.6V23h2.4v-2.8h5.6L15.3 15h4.1L14.8 9h3z"/></svg>';
 
 interface NavItem { href: string; label: string; admin?: boolean; match: RegExp }
