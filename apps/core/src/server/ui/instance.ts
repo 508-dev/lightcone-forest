@@ -80,7 +80,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         return html`<div class="field"><label for="${key}">${labels[key]}</label><select id="${key}" name="${key}" ${invalid(key, flash.errors, hintIds)} ${overridden ? html`disabled` : html``}>
           ${join(options.map(([option, text]) => html`<option value="${option}" ${value === option ? html`selected` : html``}>${text}</option>`))}</select>
           ${fieldError(key, flash.errors)}
-          ${key === 'search_indexing' ? html`<p class="hint" id="search_indexing-hint">Off exposes nothing to search engines: a deny-all <code>/robots.txt</code>, <code>X-Robots-Tag: noindex, nofollow</code> on every response and a robots meta tag. Only the public demo edition lets search engines index the clean <code>/demo</code> pages and nothing else: sign-in, Settings, the API, feedback links and <code>/demo</code> URLs with a query string stay out of the index. Everything lets search engines index every public page on this instance.</p>` : html``}
+          ${key === 'search_indexing' ? html`<p class="hint" id="search_indexing-hint">Off exposes nothing to search engines: a deny-all <code>/robots.txt</code>, <code>X-Robots-Tag: noindex, nofollow</code> on every response and a robots meta tag. Only the public demo edition lets search engines index the clean <code>/demo</code> pages and nothing else: sign-in, Settings, the API, feedback links, and <code>/demo</code> URLs with a query string stay out of the index. Everything lets search engines index every public page on this instance.</p>` : html``}
           ${key === 'signup' && !signupSettings.mailConfigured ? html`<p class="hint" id="signup-mail-note">Mail is not set up, so signup and the waitlist can't be opened. Set up mail below first.</p>` : html``}
           ${key === 'signup' ? html`<p class="hint" id="signup-terms-hint">Terms and privacy links come from the Legal section below; leave all four fields blank to hide the checkbox and record nothing.</p>` : html``}
           ${overridden ? html`<p class="hint" id="${key}-env-hint">Set by the environment (${FEATURE_ENV[key]}). Change it there and restart the core.</p>` : html``}</div>`;
@@ -98,12 +98,12 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
           ${fieldError('fetch-info', flash.errors)}${fetching.environment ? html`<p>Set by LF_FETCH_INFO_URL.</p>` : html``}</div>
           <div class="field"><label for="fetch-opt-out">Hosts that opted out (one per line)</label>
           <textarea id="fetch-opt-out" name="optOut" rows="6" ${invalid('fetch-opt-out', flash.errors, 'fetch-opt-out-hint')}>${fetching.optOut.join('\n')}</textarea>
-          ${fieldError('fetch-opt-out', flash.errors)}<p class="hint" id="fetch-opt-out-hint">Each entry includes its subdomains. Guarded feed, article, social and manual requests skip those hosts.</p></div>
+          ${fieldError('fetch-opt-out', flash.errors)}<p class="hint" id="fetch-opt-out-hint">Each entry includes its subdomains. Guarded feed, article, social, and manual requests skip those hosts.</p></div>
           <button>Save fetching settings</button>
         </form>
       </section>
       <section class="section" id="demo"><h2>Demo edition</h2>
-        <p>The public demo shows one demo workspace’s latest edition and the last seven days at <code>/demo</code>, read-only and without an account, cookies or tracking. It is off by default and answers 404 while off. The demo workspace is built from shared sources only and is exempt from billing, quotas, console reader counts and the signup cap.</p>
+        <p>The public demo shows one demo workspace’s latest edition and the last seven days at <code>/demo</code>, read-only and without an account, cookies, or tracking. It is off by default and answers 404 while off. The demo workspace is built from shared sources only and is exempt from billing, quotas, console reader counts, and the signup cap.</p>
         <form method="post" action="/settings/instance/demo">${hiddenCsrf(session)}
           <div class="field"><label for="demo-workspace">Demo workspace</label>
             <select id="demo-workspace" name="demoWorkspace" ${invalid('demo-workspace', flash.errors, 'demo-workspace-hint')}>
@@ -138,11 +138,11 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         </form>
       </section>
       <section class="section" id="billing-settings"><h2>Billing</h2>
-        <p>Stripe billing is <strong>${billing.config.configured ? 'on' : 'off'}</strong>${billing.config.configured ? '' : html` — the Billing feature must be on, and LF_STRIPE_SECRET_KEY and LF_STRIPE_WEBHOOK_SECRET must be set in the environment.`}. Keys, price ids and the webhook secret are read from the environment only and never stored or shown here.</p>
+        <p>Stripe billing is <strong>${billing.config.configured ? 'on' : 'off'}</strong>${billing.config.configured ? '' : html` — the Billing feature must be on, and LF_STRIPE_SECRET_KEY and LF_STRIPE_WEBHOOK_SECRET must be set in the environment.`}. Keys, price ids, and the webhook secret are read from the environment only and never stored or shown here.</p>
         <form method="post" action="/settings/instance/billing">${hiddenCsrf(session)}
           <div class="field"><label for="billing-paid-plan">Paid plan</label>
             <select id="billing-paid-plan" name="paidPlan" ${invalid('billing-paid-plan', mailErrors, 'billing-paid-plan-hint')}>${join(billing.plans.map(plan => html`<option value="${plan.name}" ${plan.name === billing.settings.paidPlan ? html`selected` : html``}>${plan.name}</option>`))}</select>
-            ${fieldError('billing-paid-plan', mailErrors)}<p class="hint" id="billing-paid-plan-hint">Workspaces with an active subscription, comp or free period are mapped to this quota plan.</p></div>
+            ${fieldError('billing-paid-plan', mailErrors)}<p class="hint" id="billing-paid-plan-hint">Workspaces with an active subscription, comp, or free period are mapped to this quota plan.</p></div>
           <div class="field"><label for="billing-grace-days">Grace period (days)</label>
             <input id="billing-grace-days" name="graceDays" type="number" min="0" max="${MAX_BILLING_PERIOD_DAYS}" value="${flash.values?.['billing-graceDays'] ?? billing.settings.graceDays}" ${invalid('billing-grace-days', mailErrors, 'billing-grace-days-hint')} required>
             ${fieldError('billing-grace-days', mailErrors)}<p class="hint" id="billing-grace-days-hint">Editions are still made during grace. Default 14.</p></div>
@@ -181,7 +181,7 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         </form>
       </section>
       <section class="section" id="mail"><h2>Mail</h2>
-        <p>Outbound email for sign-up verification, password resets, notices and emailed editions. Mail is sent only over SMTP; open and click tracking are never added, and links are plain links to this instance.
+        <p>Outbound email for sign-up verification, password resets, notices, and emailed editions. Mail is sent only over SMTP; open and click tracking are never added, and links are plain links to this instance.
           Mail is <strong>${mail.configured ? 'set up' : 'not set up'}</strong>${mail.reason ? html` — ${mail.reason}` : ''}.</p>
         <form method="post" action="/settings/instance/mail">${hiddenCsrf(session)}
           <div class="field"><label for="mail-host">SMTP host</label>
@@ -251,8 +251,8 @@ export function instanceRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
         <tbody>${join(view.plans.map(plan => html`<tr><th scope="row">${plan.name}</th><td class="num" data-label="Workspaces">${plan.workspaces}</td>
           ${join(LIMIT_KEYS.map(key => html`<td class="num" data-label="${LIMIT_LABELS[key]}">${plan.limits[key] ?? 'Unlimited'}</td>`))}</tr>`))}</tbody></table>` : html`<div class="notice"><p>No quota plans yet. Create one with <code>pnpm lf plans</code>.</p><p class="actions"><a class="btn btn--text btn--sm" href="/admin">Open the operator console</a></p></div>`}</section>` : html``}
       <section class="section" id="import"><h2>Import an export</h2>
-        <p>Restore a Lightcone Forest export (version 1 zip) into your own workspace: filter file, subscriptions, votes and editions.
-          Credentials, passwords and other workspaces are never imported. Files must be at most ${Math.floor(MAX_IMPORT_ZIP_BYTES / (1024 * 1024))} MB.</p>
+        <p>Restore a Lightcone Forest export (version 1 zip) into your own workspace: filter file, subscriptions, votes, and editions.
+          Credentials, passwords, and other workspaces are never imported. Files must be at most ${Math.floor(MAX_IMPORT_ZIP_BYTES / (1024 * 1024))} MB.</p>
         <form method="post" action="/settings/instance/import" enctype="multipart/form-data">${hiddenCsrf(session)}
           <div class="field"><label for="export">Export archive (.zip)</label><input type="file" id="export" name="export" accept=".zip,application/zip" required ${invalid('export', flash.errors)}>${fieldError('export', flash.errors)}</div>
           <button>Import export</button></form>

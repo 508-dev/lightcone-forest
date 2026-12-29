@@ -28,7 +28,7 @@ function summarizeDates(view: NonNullable<Awaited<ReturnType<UiContext['actions'
       notice = callout('warn', html`<p>Payment failed for this workspace. Editions are still being made until <strong>${formatBillingDate(s.graceEndsAt)}</strong>. Update your payment details in Billing to keep them coming.</p>`, 'status');
       break;
     case 'paused':
-      notice = callout('warn', html`<p>This workspace is paused because its subscription payment lapsed. New editions will not start until payment is updated. You can still sign in, read old editions and ${exportLink}.${expiry ? html` Your workspace and its data will be deleted on <strong>${formatBillingDate(expiry)}</strong> unless payment resumes.` : html``}</p>`, 'status');
+      notice = callout('warn', html`<p>This workspace is paused because its subscription payment lapsed. New editions will not start until payment is updated. You can still sign in, read old editions, and ${exportLink}.${expiry ? html` Your workspace and its data will be deleted on <strong>${formatBillingDate(expiry)}</strong> unless payment resumes.` : html``}</p>`, 'status');
       break;
     case 'deletion_warning':
     case 'deletion_due':

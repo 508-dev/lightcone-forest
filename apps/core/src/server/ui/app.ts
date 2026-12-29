@@ -169,9 +169,9 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
       <section class="section" aria-labelledby="settings-edition-heading">
         <h2 id="settings-edition-heading">Your edition</h2>
         <ul class="rows manage-settings">
-          <li><span class="rows__name"><a href="/settings/edition">Edition</a></span><span class="rows__facts">Appearance, sections and ranking</span></li>
+          <li><span class="rows__name"><a href="/settings/edition">Edition</a></span><span class="rows__facts">Appearance, sections, and ranking</span></li>
           <li><span class="rows__name"><a href="/settings/interests">Interests</a></span><span class="rows__facts">Review the topics that guide your edition</span></li>
-          <li><span class="rows__name"><a href="/settings/delivery">Delivery</a></span><span class="rows__facts">When your edition is built, editions by email and feed reader</span></li>
+          <li><span class="rows__name"><a href="/settings/delivery">Delivery</a></span><span class="rows__facts">When your edition is built, editions by email, and feed reader</span></li>
           ${usage ? html`<li><span class="rows__name"><a href="/settings/usage">Usage</a></span><span class="rows__facts">Your plan and limits</span></li>` : html``}
         </ul>
       </section>
@@ -182,7 +182,7 @@ export function createUi(ctx: UiContext): Hono<UiEnv> {
           <li><span class="rows__name"><a href="/settings/models">Models</a></span><span class="rows__facts">Model endpoints and usage</span></li>
           <li><span class="rows__name"><a href="/settings/schedule">Instance schedule</a></span><span class="rows__facts">Every workspace on this instance</span></li>
           <li><span class="rows__name"><a href="/settings/instance">Instance</a></span><span class="rows__facts">Instance settings and administration</span></li>
-          <li><span class="rows__name"><a href="/admin">Operator console</a></span><span class="rows__facts">Accounts, waitlist and operations</span></li>
+          <li><span class="rows__name"><a href="/admin">Operator console</a></span><span class="rows__facts">Accounts, waitlist, and operations</span></li>
         </ul>
       </section>` : html``}`, session));
   });

@@ -371,7 +371,7 @@ function plainProgressHtml(rows: PlainProgressRow[]): Html {
 function listWords(items: string[]): string {
   if (items.length <= 1) return items[0] ?? '';
   if (items.length === 2) return `${items[0]} and ${items[1]}`;
-  return `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
+  return `${items.slice(0, -1).join(', ')}, and ${items.at(-1)}`;
 }
 
 interface ReadyHeroOptions {
@@ -735,7 +735,7 @@ function makeAnotherDisclosure(opts: { session: Session; zone: string; day: stri
         <div class="field">
           <label for="day">Edition day (${zone})</label>
           <input id="day" name="day" type="date" value="${day}" required aria-describedby="day-hint">
-          <p class="hint" id="day-hint">Yesterday is filled in. Pick another day to build that day’s edition instead. This fetches every source, summarizes new stories and builds the edition.</p>
+          <p class="hint" id="day-hint">Yesterday is filled in. Pick another day to build that day’s edition instead. This fetches every source, summarizes new stories, and builds the edition.</p>
         </div>
         <div class="actions"><button class="btn" ${disabled}>Make edition</button></div>
         <details class="disclosure">

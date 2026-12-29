@@ -30,7 +30,7 @@ const setupRequired = () => narrowPage('Instance not set up', html`<p>This insta
 const mailUnavailable = () => narrowPage('Signup unavailable', html`<p>Signup and the waitlist are not available because mail is not set up on this instance.</p>
   <p>An administrator needs to configure mail under Settings → Instance before signup can be opened.</p>`);
 const linkUnavailable = (title: string, message: string) => narrowPage(title, html`<p>${message}</p>`);
-const INVALID_LINK = 'This link is invalid, expired or used.';
+const INVALID_LINK = 'This link is invalid, expired, or used.';
 const RESEND_RESPONSE = 'If that address has an unverified account, we’ve sent a new link.';
 
 function retryText(ms: number): string {
@@ -147,7 +147,7 @@ export function publicSignupRoutes(app: Hono<UiEnv>, ctx: UiContext, scryptLimit
     const legal = await loadLegalSettings(db);
     if (invite) {
       const info = await waitlistInviteInfo(db, invite);
-      if (!info) return c.html(linkUnavailable('Invitation unavailable', 'This invitation link is invalid, expired or already used.'), 400);
+      if (!info) return c.html(linkUnavailable('Invitation unavailable', 'This invitation link is invalid, expired, or already used.'), 400);
       return c.html(signupFormPage({ csrf, legal, inviteToken: invite,
         values: { email: info.email }, message }));
     }

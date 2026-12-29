@@ -12,7 +12,7 @@ import { legalCheckbox } from './legal.ts';
 
 const ZONES = [...IANA_TIMEZONES];
 const notFound = () => page('Not found', html`<p>This page is not available.</p>`, undefined, false, 'narrow');
-const unavailable = () => page('Setup link unavailable', html`<p>This setup link is wrong, expired or already used.</p>
+const unavailable = () => page('Setup link unavailable', html`<p>This setup link is wrong, expired, or already used.</p>
   <p>Restart the core to print a new one in its log. A new link is printed at each start until the first account exists.</p>`, undefined, false, 'narrow');
 
 export function setupPages(auth: LoginAuth, config: Config, limiter: AddressLimiter, actions: SystemActions): Hono {
@@ -37,7 +37,7 @@ export function setupPages(auth: LoginAuth, config: Config, limiter: AddressLimi
         totalSteps: adminSteps.length,
         steps: adminSteps,
         currentIndex: 0,
-        lede: 'Create your workspace and the first account. This account is the instance admin: next you’ll connect models, add sources and make your first edition.',
+        lede: 'Create your workspace and the first account. This account is the instance admin: next you’ll connect models, add sources, and make your first edition.',
       })}
       ${notices({ errors })}
       <form class="stack" method="post" action="/setup"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="token" value="${token}">
@@ -87,7 +87,7 @@ export function setupPages(auth: LoginAuth, config: Config, limiter: AddressLimi
   app.use('/setup/*', bodyLimit({maxSize: 8192, onError: c => c.html(page('Request too large', html`<p>Please use a smaller form.</p>`), 413)}));
   app.get('/setup/:token', async c => {
     const info = await auth.setupInfo(c.req.param('token'));
-    if (!info) return c.html(page('Setup link unavailable', html`<p>This link is invalid, expired or already used. Ask the administrator for a new link.</p>`), 400);
+    if (!info) return c.html(page('Setup link unavailable', html`<p>This link is invalid, expired, or already used. Ask the administrator for a new link.</p>`), 400);
     const csrf = anonymousCsrf(c, config, true);
     const entry = errors.get(csrf); errors.delete(csrf);
     const message = entry && entry.expires > Date.now() ? entry.message : '';

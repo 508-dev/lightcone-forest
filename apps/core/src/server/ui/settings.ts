@@ -51,7 +51,7 @@ export const SECTION_PRESETS = [
   { id: 'normal', label: 'Normal', weight: 1 },
   { id: 'more', label: 'More', weight: 2 },
 ] as const;
-export const SECTION_SCALE_HINT = "Weight multiplies the section's base score: Less is 0.5, Normal is 1 and More is 2; higher weighs it more heavily and lower less. The exact number is under Advanced.";
+export const SECTION_SCALE_HINT = "Weight multiplies the section's base score: Less is 0.5, Normal is 1, and More is 2; higher weighs it more heavily and lower less. The exact number is under Advanced.";
 export const SECTION_WEIGHT_HINT = "Weight multiplies the section's base score: 1 is normal, higher weighs it more heavily, lower less. If you change a number here, it is used instead of the Less / Normal / More choice.";
 /** The parts of a story's score, in the order "Why is this here?" lists them. */
 export const SCORING_PARTS = [
@@ -255,7 +255,7 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       </fieldset>
       <fieldset><legend>Schedule</legend>${field('edition.timezone')}</fieldset>
       <fieldset id="social.feed_weights"><legend>Social signals</legend>
-      <p>Bluesky and Mastodon posts from the people you follow add reactions to stories, a few topics and a summary paragraph. Switching a network off keeps fetching its posts but leaves them out of the edition.</p>
+      <p>Bluesky and Mastodon posts from the people you follow add reactions to stories, a few topics, and a summary paragraph. Switching a network off keeps fetching its posts but leaves them out of the edition.</p>
       ${field('social.bluesky')}${field('social.mastodon')}${field('edition.summary')}${field('edition.summary_words')}${field('edition.social_topics_max')}
       <details class="disclosure" ${Object.keys(errors).some(k=>k.startsWith('feed-weight-')||k==='social.feed_weights'||k==='social.feed_kind_weights')?html`open`:html``}><summary>Feed weights (advanced)</summary>
       ${feeds.length?html`<ul class="manage-list">${join(feeds.map((f,i)=>html`<li class="manage-row">
@@ -278,7 +278,7 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
       </fieldset>
       <details class="disclosure"><summary>Interest proposals (advanced)</summary><p>Minimum support keeps small groups as clicks. Similarity settings depend on your embedding model; higher values require closer matches.</p>${join(['interests.min_support','interests.cluster_threshold','interests.grounding_floor','interests.match_threshold'].map(field))}</details>
       <div class="actions"><button class="btn btn--primary">Save settings</button></div></form>
-      <details class="disclosure" ${flash.previewDay || errors.day ? html`open` : html``}><summary>Preview an edition</summary><p>Uses saved settings and existing enrichments. No fetching, model calls or edition is saved. Links are plain text.</p>
+      <details class="disclosure" ${flash.previewDay || errors.day ? html`open` : html``}><summary>Preview an edition</summary><p>Uses saved settings and existing enrichments. No fetching, model calls, or edition is saved. Links are plain text.</p>
       <form class="manage-inline-form" data-swap="#main" method="post" action="/settings/edition/preview">${hiddenCsrf(session)}<div class="field"><label for="day">Edition date</label><input id="day" name="day" type="date" value="${day}" required ${invalid('day',errors)}>${fieldError('day',errors)}</div><button class="btn">Build preview</button></form>
       ${flash.previewDay?html`<div class="preview edition">${preview?raw(preview):html`<div class="notice"><p>No stories are available for this date. Try another date.</p><p class="actions"><a class="btn btn--text btn--sm" href="#day">Choose another date</a></p></div>`}</div>`:html``}</details>
       <section class="section" id="muted-topics" aria-labelledby="muted-heading"><h2 id="muted-heading">Muted topics</h2>${notices(flash, 'muted-topics')}
@@ -332,7 +332,7 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
           const known=preset===''||preset==='less'||preset==='normal'||preset==='more'||preset==='custom';
           // A changed exact number wins; otherwise use the chosen simple scale, or keep the saved value if no preset was sent.
           const chosen=value!==base ? value : preset==='' ? base : preset==='less'?0.5:preset==='normal'?1:preset==='more'?2:preset==='custom'?base:null;
-          if(!known||chosen===null) errors[`section-preset-${i}`]=`Weight for ${name}: choose Less, Normal, More or Custom.`;
+          if(!known||chosen===null) errors[`section-preset-${i}`]=`Weight for ${name}: choose Less, Normal, More, or Custom.`;
           else weights[name]=chosen;
         }
       });

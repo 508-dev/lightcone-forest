@@ -28,7 +28,7 @@ function setupHelp(): Html {
     <h4>Gmail</h4>
     <ol>
       <li>Open Settings, then See all settings, then Forwarding and POP/IMAP, and choose Add a forwarding address. Paste your address above.</li>
-      <li>Gmail sends a confirmation message to that address. It appears under Recent messages below; open it there, copy the code and enter it in Gmail.</li>
+      <li>Gmail sends a confirmation message to that address. It appears under Recent messages below; open it there, copy the code, and enter it in Gmail.</li>
       <li>Then create a filter for your newsletters (Settings, Filters and Blocked Addresses, Create a new filter) and choose Forward it to your address.</li>
     </ol>
     <p>${helpLink(HELP_LINKS.gmail, 'Gmail help: forward messages automatically')}</p>

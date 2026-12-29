@@ -77,7 +77,7 @@ export function socialRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
     } catch(error) {
       if (error instanceof QuotaError) await ctx.auth.flash(session,{message:error.message});
       else await ctx.auth.flash(session,{errors:{[network==='bluesky'?'bluesky-handle':'mastodon-server']:
-        ctx.actions.socialAvailable()?(network==='mastodon'?mastodonConnectError(error):'Could not connect. Check the account, credentials and public HTTPS server, or try again later.'):'Set LF_SECRETS_KEY to connect accounts'}});
+        ctx.actions.socialAvailable()?(network==='mastodon'?mastodonConnectError(error):'Could not connect. Check the account, credentials, and public HTTPS server, or try again later.'):'Set LF_SECRETS_KEY to connect accounts'}});
     }
     return c.redirect('/sources/social',303);
   });
@@ -127,8 +127,8 @@ export function socialRoutes(app:Hono<UiEnv>,ctx:UiContext):void {
     } catch(error) {
       if(error instanceof UiNotFound) throw error;
       await ctx.auth.flash(session,{errors:{[`input-${c.req.param('id')}`]:error instanceof SocialInputError?
-        'That isn’t a feed link, list link or hashtag Lightcone Forest recognises. For Bluesky, paste the link from the feed’s Share button (https://bsky.app/profile/…/feed/…).':
-        'Could not add this feed. The server didn’t accept it; check the link, list or hashtag, or try again later.'}});
+        'That isn’t a feed link, list link, or hashtag Lightcone Forest recognises. For Bluesky, paste the link from the feed’s Share button (https://bsky.app/profile/…/feed/…).':
+        'Could not add this feed. The server didn’t accept it; check the link, list, or hashtag, or try again later.'}});
     }
     return c.redirect('/sources/social',303);
   });

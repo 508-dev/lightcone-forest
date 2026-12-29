@@ -114,7 +114,7 @@ Local-first software and sync engines</textarea></div>
 
 function notices(): Html {
   return html`
-    ${spec('Notices', 'Info, success, warning and error. Each has a glyph, a left bar and words; none relies on colour.', html`
+    ${spec('Notices', 'Info, success, warning, and error. Each has a glyph, a left bar and words; none relies on colour.', html`
       ${callout('info', html`<p>Next edition: tomorrow at 06:30 (the edition of ${dayInWords('2026-12-22')}). <a href="#notices">Change the schedule</a>.</p>`)}
       ${callout('ok', html`<p>Password changed. Other sessions have been signed out.</p>`)}
       ${callout('warn', html`<p>You're near your plan's limit: 4 of 5 feeds. <a href="#notices">See your usage</a>.</p>`)}
@@ -164,20 +164,20 @@ function others(): Html {
       <details class="disclosure" open><summary>How this works <span class="muted">7 steps</span></summary><p>Nothing runs on its own unless this workspace's schedule is on.</p></details>`)}
     ${spec('Tally', 'Four numbers and what they count, from "What was left out".', html`
       <dl class="tally"><div class="is-warn"><dt>lowered by your feedback</dt><dd>2</dd></div><div class="is-warn"><dt>not ready</dt><dd>3</dd></div><div><dt>grouped</dt><dd>6</dd></div><div><dt>didn't fit</dt><dd>22</dd></div></dl>`)}
-    ${spec('Ledger', 'How it scored: dotted rows, a name, its reason and the value.', html`
+    ${spec('Ledger', 'How it scored: dotted rows, a name, its reason, and the value.', html`
       <dl class="ledger"><div class="ledger__row"><dt>Base</dt><dd>Hacker News: percentile 1.00 × section weight 1.00</dd><dd class="val">1.00</dd></div>
       <div class="ledger__row"><dt>Coverage</dt><dd>Carried by 4 sources</dd><dd class="val">+0.11</dd></div>
       <div class="ledger__row"><dt>Interest</dt><dd>Matches your interest “Regional commuter rail and ferry electrification”</dd><dd class="val">match 0.85</dd></div>
       <div class="ledger__row"><dt>Social</dt><dd>6 people you follow wrote about it</dd><dd class="val">+0.10</dd></div>
       <div class="ledger__row ledger__total"><dt>Score</dt><dd>Higher scores are placed first, within the word budget.</dd><dd class="val">1.476</dd></div></dl>`)}
     ${spec('Code and pre', 'The system monospace; long lines wrap instead of scrolling the page.', html`
-      <p>Run <code>pnpm lf secrets generate-key</code>, put the result in <code>LF_SECRETS_KEY</code> and restart the core.</p>
+      <p>Run <code>pnpm lf secrets generate-key</code>, put the result in <code>LF_SECRETS_KEY</code>, and restart the core.</p>
       <pre><code>LF_SECRETS_KEY=3f1c9a4d7b2e8f60c5a1d9e347b8a2f0c6d5e4b3a291807f6e5d4c3b2a190817</code></pre>`)}`;
 }
 
 function stories(): Html {
   return html`
-    ${spec('Lead', 'Head, main, rail and foot. The rail sits beside the main column from 56 em and below it on a phone.', html`
+    ${spec('Lead', 'Head, main, rail, and foot. The rail sits beside the main column from 56 em and below it on a phone.', html`
       <article class="story lead" aria-labelledby="c-lead-h">
         <div class="story__head"><p class="kicker"><span>Hacker News</span> <span class="tag tag--muted">Widely covered · 4 sources</span></p>
           <h3 class="story__title" id="c-lead-h"><a href="#stories" dir="auto">${TITLE}</a></h3>
@@ -190,7 +190,7 @@ function stories(): Html {
       <article class="story story--short" aria-labelledby="c-short-h"><div class="story__head"><p class="kicker"><span>Science</span></p>
         <h3 class="story__title" id="c-short-h"><a href="#stories">Kelp buoys survive their first winter off the North Sound</a></h3></div>
         <div class="story__main"><p>Forty-two moored kelp rafts held their lines through three named storms.</p></div></article>`)}
-    ${spec('In-brief item', 'A headline, one sentence and one meta line; the controls end the line.', html`
+    ${spec('In-brief item', 'A headline, one sentence, and one meta line; the controls end the line.', html`
       <article class="brief"><h4><a href="#stories">Harbor board approves buoy tender replacement</a></h4>
         <p class="brief__sum">The board voted 5 to 2 to replace the 31-year-old tender before spring.</p>
         <p class="brief__meta"><span>civic-docket.example · 118 points</span><span class="brief__acts"><a class="vote" href="#stories" aria-label="Like: Harbor board approves buoy tender replacement">Like</a><a class="vote vote--less" href="#stories" aria-label="Less like this: Harbor board approves buoy tender replacement">Less like this</a></span></p></article>`)}`;
@@ -212,14 +212,14 @@ export function componentsRoutes(app: Hono<UiEnv>, ctx: UiContext): void {
       <nav class="jump" aria-label="Components"><ul>${join(['colour', 'buttons', 'feedback', 'forms', 'notices', 'badges', 'navigation', 'tables', 'others', 'stories', 'confirmation'].map(id => html`<li><a href="#${id}">${id}</a></li>`))}</ul></nav>
       ${group('colour', 'Colour', 'Warm newsprint in light and a warm black in dark. One accent, forest green. Every pair is checked against WCAG 2.2 AA by a test.', swatches())}
       ${group('buttons', 'Buttons', 'Four styles, one primary per view.', buttons())}
-      ${group('feedback', 'Feedback controls', 'Like, Less like this, theme tuning and mute.', feedback())}
-      ${group('forms', 'Forms', 'Inputs, choice cards, groups, errors and confirmations.', forms())}
+      ${group('feedback', 'Feedback controls', 'Like, Less like this, theme tuning, and mute.', feedback())}
+      ${group('forms', 'Forms', 'Inputs, choice cards, groups, errors, and confirmations.', forms())}
       ${group('notices', 'Notices', 'Four kinds and the empty state.', notices())}
       ${group('badges', 'Status badges and tags', 'Words and glyphs for states.', badges())}
-      ${group('navigation', 'Navigation', 'Header, skip link, live region and footer.', navigation())}
+      ${group('navigation', 'Navigation', 'Header, skip link, live region, and footer.', navigation())}
       ${group('tables', 'Tables and lists', 'Tables that stack, key–value rows and rows.', tables())}
-      ${group('others', 'Other components', 'Disclosure, tally, ledger and code.', others())}
-      ${group('stories', 'Story layouts', 'Classes the edition will adopt: lead, short lead and in-brief item.', stories())}
+      ${group('others', 'Other components', 'Disclosure, tally, ledger, and code.', others())}
+      ${group('stories', 'Story layouts', 'Classes the edition will adopt: lead, short lead, and in-brief item.', stories())}
       ${group('confirmation', 'Confirmation pattern', 'For anything that asks "Are you sure?".', confirmation())}`, session));
   });
 }
