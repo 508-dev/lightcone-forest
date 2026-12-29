@@ -36,6 +36,25 @@ export function serverUrl(input: string): string {
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) throw new SocialError();
   return url.origin;
 }
+/** Accept a server, handle, or profile without ever treating credentials as a handle. */
+export function mastodonServerUrl(input: string): string {
+  const value = input.trim();
+  const handle = /^@?([A-Za-z0-9_]+)@([A-Za-z0-9.-]+(?::\d+)?)$/.exec(value);
+  const address = handle ? handle[2]! : value;
+  let url: URL;
+  try { url = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(address) ? address : `https://${address}`); }
+  catch { throw new SocialInputError(); }
+  if (url.username || url.password || url.search || url.hash || !url.hostname ||
+      !(url.pathname === '/' || /^\/@[A-Za-z0-9_]+\/?$/.test(url.pathname))) throw new SocialInputError();
+  const loopback = ['localhost','127.0.0.1','[::1]'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) throw new SocialInputError();
+  return url.origin;
+}
+export function mastodonConnectError(error: unknown): string {
+  if (error instanceof SocialInputError) return "Enter your server's address, like mastodon.social.";
+  if (error instanceof SocialError && (error.status === 401 || error.status === 403)) return "That server didn't accept the access token. Check you copied all of it.";
+  return "We couldn't reach that server.";
+}
 export function rateReset(headers: Headers): Date | undefined {
   const remaining = headers.get('ratelimit-remaining') ?? headers.get('x-ratelimit-remaining');
   if (remaining === null || Number(remaining) > 0) return;

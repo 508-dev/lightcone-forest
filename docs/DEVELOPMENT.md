@@ -748,8 +748,8 @@ task; don't replace the key while connected accounts depend on it.
    `alice.example.test`) and the app password. The handle is resolved to its DID
    and PDS, so accounts on self-hosted PDSes work too, as long as the PDS is a
    public HTTPS server.
-3. Under **Connect Mastodon**, enter your server's HTTPS origin (for example
-   `https://social.example.test`) and the access token. It is checked with
+3. Under **Connect Mastodon**, enter your server's address, handle, or profile URL
+   and the access token. The server is stored as an HTTPS origin and checked with
    `verify_credentials` before anything is stored.
 4. Bluesky's **Following** timeline and Mastodon's **Home** timeline are added
    and enabled automatically. To add more:
