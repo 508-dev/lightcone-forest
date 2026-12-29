@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.4.1 — 2026-12-30
+
+More faithful summaries, a Hacker News step that survives one bad story, scoring you can adjust, and
+fixes from first use. The published image is `ghcr.io/508-dev/lightcone-forest:0.4.1`.
+
+- Old `GF_*` environment names are still read when the `LF_*` one is unset, with a warning at start,
+  until 0.5.0. Rename them.
+- Summaries (#98, #99):
+  - Feed content that ends like a teaser ("Read full article", "Read the full story at …", "Continue
+    reading…", "Read more", "[…]", a trailing "…") is no longer taken as the whole article. The
+    article is fetched instead, with the feed content as the fallback when robots.txt refuses. A
+    stored teaser is re-fetched on the next enrich run. A WordPress "appeared first on" footer is
+    stripped from feed content.
+  - The article summary prompt (now `v4`) tells the model to use only the text, keep attribution,
+    keep each number with its time frame and baseline, state no cause the text doesn't state, keep
+    separate events separate, ignore page furniture, and stay within a length cap. New items are
+    summarised with it.
+- Reasoning models work (#99):
+  - Output ceilings are raised for the same-story check, the connection test, interest wording, the
+    social model, and JSON completions. They're limits, not targets, so other models are unaffected.
+  - A reply cut off before any answer (including inside an open `<think>` block) is retried once at
+    double the ceiling, up to 16,384 tokens. If that fails too, it's recorded as `model-truncated`
+    and not retried for a day.
+  - `docs/models.md` has a short section on choosing a chat model.
+- Hacker News (#96):
+  - A story whose Firebase or Algolia details fail is kept with what the other API returned.
+    Deleted, dead, missing, or untitled stories are skipped and counted. Request timeouts are
+    retried.
+  - The step fails only when the front page can't be read or every story is skipped. It then uses
+    the error code `hn-fetch-failed` and says Hacker News couldn't be reached.
+- Scoring (#90): Settings → Edition has a "How stories are scored" section. Base, Coverage,
+  Preference, Interests and themes, and Social each get an Off / Less / Normal / More scale,
+  relative to its default, with exact numbers under "advanced" and a Reset scoring button. "Why is
+  this here?" links to it for signed-in readers.
+- Mastodon (#92): the server field accepts `mastodon.social`, a handle, or a profile URL and stores
+  the https origin. Its errors say which part is wrong.
+- Editions and Today (#93): while a build is running, the button reads "Making today's edition…" (or
+  names the day) and is disabled, and a second press doesn't start another build.
+- Sources → Social drops the redundant empty state (#91). The newsletter retention sentence is
+  clearer (#94). Copy uses the serial comma (first pass, #95).
+
 ## 0.4.0 — 2026-12-29
 
 The public demo edition, simpler Edition settings, and a link to the running source. The published
