@@ -7,10 +7,10 @@ import type { GroupingSettings } from '../edition/group.ts';
 import { loadEditionSettings } from '../edition/settings.ts';
 import { endpoint } from '../social/http.ts';
 import { loadSocialWindow, type SocialWindowPost } from '../social/window.ts';
-import type { SocialFeed } from '../social/types.ts';
+import type { SocialFeed, SocialPlatform } from '../social/types.ts';
 import { linkKey, storyLinkKeys } from './links.ts';
 
-export type Network = 'bluesky' | 'mastodon';
+export type Network = SocialPlatform;
 export interface SignalPost {
   id: string;
   network: Network;
@@ -121,7 +121,7 @@ export async function loadSignalStories(db: Kysely<Database>, workspaceId: strin
 
 function engagementOf(e: Record<string, unknown>): number {
   const n = (k: string) => { const v = Number(e[k]); return Number.isFinite(v) && v > 0 ? v : 0; };
-  return n('likes') + n('favourites') + 2 * (n('reposts') + n('reblogs')) + n('replies') + n('quotes');
+  return n('likes') + n('favourites') + 2 * (n('reposts') + n('reblogs')) + n('replies') + n('comments') + n('quotes');
 }
 
 function selfKeys(post: SocialWindowPost): string[] {
@@ -139,7 +139,9 @@ export function toSignalPosts(window: SocialWindowPost[], vectors: Map<string, n
     if (!opts.enabled[post.network]) continue;
     const feeds = [...new Set(post.appearances.map(a => a.feed.id))];
     const weights = post.appearances.map(a => opts.feedWeights[a.feed.id] ?? opts.feedKindWeights?.[a.feed.kind] ?? DEFAULT_FEED_WEIGHTS[a.feed.kind] ?? 0);
-    const weight = weights.length ? Math.max(...weights) : 0;
+    // Captured posts without a social feed (Instagram) still count at the home weight.
+    const weight = weights.length ? Math.max(...weights)
+      : post.appearances.length === 0 ? (opts.feedKindWeights?.home ?? DEFAULT_FEED_WEIGHTS.home) : 0;
     if (!(weight > 0)) continue;
     const d = post.data;
     const keys = (links: string[] | undefined) => [...new Set((links ?? []).map(linkKey).filter((k): k is string => !!k))];

@@ -122,7 +122,7 @@ async function write(name: string, body: string | object) {
 
 // ---------------------------------------------------------------- per day
 const timezone = String(await getSetting(db, workspace, 'edition.timezone'));
-const loadOpts = { enabled: { bluesky: true, mastodon: true }, feedWeights: {} };
+const loadOpts = { enabled: { bluesky: true, mastodon: true, instagram: true }, feedWeights: {} };
 for (const day of days) {
   const stories = await loadSignalStories(db, workspace, day, timezone);
   const { window, posts } = await loadSignalPosts(db, workspace, day, timezone, loadOpts);

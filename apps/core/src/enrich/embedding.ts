@@ -15,6 +15,7 @@ import {
   insertLlmUsage,
   loadItem,
 } from './db.ts';
+import { isSocialPlatform } from '../social/types.ts';
 import {
   adoptStoredStatus,
   claimsActive,
@@ -235,11 +236,13 @@ async function prepareStoryEmbedding(db: Kysely<Database>, itemId: string, confi
   const output = articleSummary?.output as { summary?: string; one_line?: string } | null | undefined;
   const summary = typeof output?.summary === 'string' ? output.summary : '';
   const oneLine = typeof output?.one_line === 'string' ? output.one_line : '';
-  const social = item && ['bluesky','mastodon'].includes(item.source_platform);
-  const socialData = item?.raw?.social as {external?:{title?:string};quote?:{text?:string}} | undefined;
+  const social = item && isSocialPlatform(item.source_platform);
+  const socialData = item?.raw?.social as {external?:{title?:string};quote?:{text?:string};mediaDescriptions?:string[]} | undefined;
   // Post text, link-card title and the quoted post's text (calibrated on real data, Dec 2026). Posts
-  // stored without a quoted text keep their earlier input, so they aren't re-embedded.
-  const input = social ? [item.content_text??'',socialData?.external?.title??'',socialData?.quote?.text??''].filter(Boolean).join('\n') :
+  // stored without a quoted text keep their earlier input, so they aren't re-embedded. Instagram has
+  // no link-card or quoted text; its caption and image alt text carry the post's meaning.
+  const altText = item?.source_platform === 'instagram' ? (socialData?.mediaDescriptions ?? []).filter(Boolean).join('\n') : '';
+  const input = social ? [item.content_text??'',socialData?.external?.title??'',socialData?.quote?.text??'',altText].filter(Boolean).join('\n') :
     storyEmbeddingInput(item?.title ?? '', oneLine, summary);
 
   if (!input) {

@@ -2,6 +2,7 @@ import { sql, type Kysely } from 'kysely';
 import type { Database } from '../db/types.ts';
 import { wallClock } from '../local-time.ts';
 import { TIMEZONE_ALIAS_TARGETS, timezoneAlias } from './timezone-aliases.ts';
+import { SOCIAL_PLATFORMS } from '../social/types.ts';
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 // The ICU build behind Node can list older IANA names that current Postgres tzdata no longer
@@ -117,7 +118,7 @@ export async function loadWindowItems(db: Kysely<Database>, workspaceId: string,
     where i.thread_parent is null
       -- A newsletter issue split into its entries (M7) is represented by them, not by itself.
       and not (i.source_platform='email' and coalesce(i.raw->'digest'->>'split','false')='true')
-      and i.source_platform not in ('bluesky','mastodon')
+      and not (i.source_platform = any(${[...SOCIAL_PLATFORMS]}::text[]))
       ${hideHeld ? sql`and not exists (select 1 from quota_exclusion q where q.item_id=i.id and q.workspace_id=${workspaceId}
         and ((q.reason in ('newsletters','captures') and q.day=${day}::date)
           or (q.reason='model_tokens' and q.day=${day}::date

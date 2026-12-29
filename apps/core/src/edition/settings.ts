@@ -6,6 +6,7 @@ import type { Database } from '../db/types.ts';
 import { DEFAULT_WEIGHTS, DEFAULT_MIN_SIMILARITY, type ScoreWeights } from './score.ts';
 import { MUTE_THRESHOLD, TEXT_MUTE_THRESHOLD } from '../signals/mutes.ts';
 import type { GroupingSettings } from './group.ts';
+import type { SocialPlatform } from '../social/types.ts';
 
 /**
  * M8 story grouping defaults, chosen for precision on real data (Dec 2026): a wrong merge hides a story, a
@@ -35,6 +36,7 @@ const SETTING_SCHEMAS: Record<string, ZodType> = {
   // v6 social signals.
   'social.bluesky': z.boolean(),
   'social.mastodon': z.boolean(),
+  'social.instagram': z.boolean(),
   'social.feed_kind_weights': z.object({following:z.number().min(0).max(10),home:z.number().min(0).max(10),list:z.number().min(0).max(10),custom:z.number().min(0).max(10),hashtag:z.number().min(0).max(10)}).strict(),
   'social.feed_weights': z.record(z.string().uuid(), z.number().min(0).max(10)),
   'social.match_threshold': z.number().min(0).max(1),
@@ -76,6 +78,7 @@ const DEFAULTS: Record<string, unknown> = {
   'edition.weight.theme': DEFAULT_WEIGHTS.themeSimilarity,
   'social.bluesky': true,
   'social.mastodon': true,
+  'social.instagram': true,
   'social.feed_kind_weights': {following:1,home:1,list:1,custom:0.6,hashtag:0.5},
   'social.feed_weights': {},
   // Calibrated on real data, Dec 2026: accept at 0.60; 0.50–0.60 goes to a model yes/no check.
@@ -127,7 +130,7 @@ export interface EditionSettings {
 }
 
 export interface SocialSettings {
-  enabled: { bluesky: boolean; mastodon: boolean };
+  enabled: Record<SocialPlatform, boolean>;
   feedWeights: Record<string, number>;
   feedKindWeights?: Record<string,number>;
   matchThreshold: number;
@@ -243,7 +246,7 @@ export async function loadEditionSettings(
     },
     widelyCovered: number('edition.widely_covered'),
     social: {
-      enabled: { bluesky: flag('social.bluesky'), mastodon: flag('social.mastodon') },
+      enabled: { bluesky: flag('social.bluesky'), mastodon: flag('social.mastodon'), instagram: flag('social.instagram') },
       feedWeights: (stored.get('social.feed_weights') ?? {}) as Record<string, number>,
       feedKindWeights: (stored.get('social.feed_kind_weights') ?? DEFAULTS['social.feed_kind_weights']) as Record<string, number>,
       matchThreshold: number('social.match_threshold'),

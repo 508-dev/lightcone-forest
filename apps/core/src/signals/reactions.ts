@@ -4,8 +4,9 @@ import type { SignalPost, Network } from './load.ts';
 import type { SignalModel } from './model.ts';
 import { fixWording, leaksPrivate, numbersIn, sentences, verifySocialQuote, words } from './text.ts';
 import { STANCES, type DigestLink, type ModelTrace, type NetworkReaction, type Stance } from './types.ts';
+import { SOCIAL_PLATFORMS, SOCIAL_PLATFORM_LABELS } from '../social/types.ts';
 
-export const NETWORK_LABEL: Record<Network, string> = { bluesky: 'Bluesky', mastodon: 'Mastodon' };
+export const NETWORK_LABEL: Record<Network, string> = SOCIAL_PLATFORM_LABELS;
 const PER_NETWORK = 30;
 
 /** Up to `n` posts: one per author in turn (each author's best first), authors ordered by their best engagement. */
@@ -76,7 +77,7 @@ export function toLink(p: SignalPost, text: string): DigestLink {
  */
 export async function storyReaction(model: SignalModel, story: { title: string; summary: string }, matched: SignalPost[]):
   Promise<{ reactions: NetworkReaction[]; trace: ModelTrace }> {
-  const groups = (['bluesky', 'mastodon'] as const).map(network => {
+  const groups = SOCIAL_PLATFORMS.map(network => {
     const all = matched.filter(p => p.network === network);
     return { network, posts: pickDiverse(all, PER_NETWORK), authors: new Set(all.map(p => p.author.id)).size, total: all.length };
   }).filter(g => g.posts.length);

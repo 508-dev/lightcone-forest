@@ -1,4 +1,5 @@
 import { normalizeText, urlRatio } from '../enrich/quotes.ts';
+import { SOCIAL_PLATFORMS, SOCIAL_PLATFORM_LABELS } from '../social/types.ts';
 
 /**
  * Split prose into sentences (keeps the end punctuation). A sentence ends at . ! or ? (and any closing
@@ -17,15 +18,19 @@ export function words(text: string): number {
  * "Users on Bluesky" means the people the reader follows, never the network as a whole: rewrite the
  * common phrasings deterministically rather than trusting the model to remember.
  */
+const SOCIAL_NETWORK_WORDS = SOCIAL_PLATFORMS.map(p => SOCIAL_PLATFORM_LABELS[p]).join('|');
 export function fixWording(text: string): string {
   return text
-    .replace(/\b(?:the\s+)?(Bluesky|Mastodon)\s+(?:users|community|crowd|folks|people)\b/gi, (_m, n: string) => `people you follow on ${cap(n)}`)
-    .replace(/\b(?:users|people|folks|everyone)\s+on\s+(Bluesky|Mastodon)\b/gi, (_m, n: string) => `people you follow on ${cap(n)}`)
-    .replace(/\b(?:all of|everyone on)\s+(Bluesky|Mastodon)\b/gi, (_m, n: string) => `people you follow on ${cap(n)}`)
+    .replace(new RegExp(`\\b(?:the\\s+)?(${SOCIAL_NETWORK_WORDS})\\s+(?:users|community|crowd|folks|people)\\b`, 'gi'), (_m, n: string) => `people you follow on ${cap(n)}`)
+    .replace(new RegExp(`\\b(?:users|people|folks|everyone)\\s+on\\s+(${SOCIAL_NETWORK_WORDS})\\b`, 'gi'), (_m, n: string) => `people you follow on ${cap(n)}`)
+    .replace(new RegExp(`\\b(?:all of|everyone on)\\s+(${SOCIAL_NETWORK_WORDS})\\b`, 'gi'), (_m, n: string) => `people you follow on ${cap(n)}`)
     .replace(/\bpeople you follow on people you follow on\b/gi, 'people you follow on')
     .replace(/(^|[.!?]\s+)people you follow\b/g, (_m, p: string) => `${p}People you follow`);
 }
-function cap(n: string): string { return n.toLowerCase() === 'bluesky' ? 'Bluesky' : 'Mastodon'; }
+function cap(n: string): string {
+  const platform = SOCIAL_PLATFORMS.find(p => p === n.toLowerCase());
+  return platform ? SOCIAL_PLATFORM_LABELS[platform] : n;
+}
 
 const NUMBER_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9,
   ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18,

@@ -12,7 +12,7 @@ import { fixWording, leaksPrivate, verifySocialQuote } from '../src/signals/text
 import type { SocialSettings } from '../src/edition/settings.ts';
 import { DIM, atCosine, basis, fakeSignalModel, near, promptPosts, rng, signalPost, signalStory, windowPost } from './signals-fixtures.ts';
 
-const SETTINGS: SocialSettings = { enabled: { bluesky: true, mastodon: true }, feedWeights: {}, matchThreshold: 0.6, matchBand: 0.1,
+const SETTINGS: SocialSettings = { enabled: { bluesky: true, mastodon: true, instagram: true }, feedWeights: {}, matchThreshold: 0.6, matchBand: 0.1,
   clusterThreshold: 0.35, minClusterAuthors: 3, muteThreshold: 0.75, textMuteThreshold: 0.62, topicsMax: 3, summary: true, summaryWords: 120 };
 const NO_PREFS = { like: [], less: [], minSimilarity: 0.5 };
 const digestInput = (over: Partial<Parameters<typeof computeDigest>[0]>) => ({ day: '2026-11-20', timezone: 'UTC', settings: SETTINGS,
@@ -169,15 +169,15 @@ test('per-network toggles and feed weights decide which posts count, and how muc
   const window = [windowPost('b1', 'bluesky', following), windowPost('m1', 'mastodon', following), windowPost('b2', 'bluesky', custom),
     windowPost('b3', 'bluesky', hashtag), windowPost('b4', 'bluesky', list),
     windowPost('m2', 'mastodon', following, { visibility: 'private' }), windowPost('b5', 'bluesky', following, { spoilerText: 'An invented warning' })];
-  const all = toSignalPosts(window, new Map(), { enabled: { bluesky: true, mastodon: true }, feedWeights: { 'f-hashtag': 0, 'f-list': 2 } });
+  const all = toSignalPosts(window, new Map(), { enabled: { bluesky: true, mastodon: true, instagram: true }, feedWeights: { 'f-hashtag': 0, 'f-list': 2 } });
   const weights = Object.fromEntries(all.map(p => [p.id, p.weight]));
   assert.deepEqual(weights, { b1: 1, m1: 1, b2: DEFAULT_FEED_WEIGHTS.custom, b4: 2, m2: 1, b5: 1 });
   assert.equal(all.find(p => p.id === 'm2')!.quotable, false);
   assert.equal(all.find(p => p.id === 'b5')!.quotable, false);
   assert.equal(all.find(p => p.id === 'b5')!.sensitive, true);
-  const noMastodon = toSignalPosts(window, new Map(), { enabled: { bluesky: true, mastodon: false }, feedWeights: {} });
+  const noMastodon = toSignalPosts(window, new Map(), { enabled: { bluesky: true, mastodon: false, instagram: true }, feedWeights: {} });
   assert.ok(noMastodon.every(p => p.network === 'bluesky'));
-  assert.equal(toSignalPosts(window, new Map(), { enabled: { bluesky: false, mastodon: false }, feedWeights: {} }).length, 0);
+  assert.equal(toSignalPosts(window, new Map(), { enabled: { bluesky: false, mastodon: false, instagram: false }, feedWeights: {} }).length, 0);
 });
 
 test('feed weights change what a story and a topic are worth', async () => {
@@ -345,7 +345,7 @@ test('Bluesky labels: content warnings are sensitive, !no-unauthenticated is not
     windowPost('plain', 'bluesky', feed), windowPost('gore', 'bluesky', feed, { labels: ['gore'] }),
     windowPost('self', 'bluesky', feed, { labels: ['!no-unauthenticated'] }), windowPost('other', 'bluesky', feed, { labels: ['invented-label'] }),
     windowPost('warn', 'bluesky', feed, { labels: ['invented-label'], warnLabels: ['invented-label'] }),
-  ], new Map(), { enabled: { bluesky: true, mastodon: true }, feedWeights: {} });
+  ], new Map(), { enabled: { bluesky: true, mastodon: true, instagram: true }, feedWeights: {} });
   const flags = Object.fromEntries(posts.map(p => [p.id, [p.quotable, p.sensitive]]));
   assert.deepEqual(flags, { plain: [true, false], gore: [false, true], self: [false, false], other: [true, false], warn: [false, true] });
   // A post the author kept from logged-out viewers still counts, but is marked private to the model.

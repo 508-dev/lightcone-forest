@@ -248,7 +248,7 @@ test('a failed or skipped signals step still builds an edition, without social s
   await setSetting(t.systemDb, main.workspaceId, 'social.mastodon', false);
   const skipped = await runSignals(t.systemDb, main.workspaceId, DAY, { enrich: enrichFor(models.url) });
   assert.equal(skipped.status, 'skipped');
-  assert.match(skipped.message, /both switched off/);
+  assert.match(skipped.message, /every social network is off/);
   await setSetting(t.systemDb, main.workspaceId, 'social.bluesky', true);
   await setSetting(t.systemDb, main.workspaceId, 'social.mastodon', true);
   const empty = await runSignals(t.systemDb, main.workspaceId, '2026-11-25', { enrich: enrichFor(models.url) });

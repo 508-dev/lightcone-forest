@@ -1,4 +1,5 @@
 import { html, join, raw, type Html } from './html.ts';
+import { SOCIAL_PLATFORM_LABELS } from '../../social/types.ts';
 
 /**
  * "Why is this here?": one story's entry in an edition's trace, told in this order.
@@ -9,7 +10,7 @@ import { html, join, raw, type Html } from './html.ts';
  * No item id and no long float appears before the raw trace.
  */
 
-const NETWORK: Record<string, string> = { bluesky: 'Bluesky', mastodon: 'Mastodon' };
+const NETWORK: Record<string, string> = SOCIAL_PLATFORM_LABELS;
 const networkName = (n: string) => NETWORK[n] ?? n;
 
 interface Sentence { ok: boolean; text?: string; reasons?: string[] }
