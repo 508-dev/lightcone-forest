@@ -5,6 +5,17 @@ export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export class HttpError extends Error {
+  readonly status: number;
+  readonly retryable: boolean;
+  constructor(url: string, status: number) {
+    super(`GET ${url} → HTTP ${status}`);
+    this.name = 'HttpError';
+    this.status = status;
+    this.retryable = status !== 404;
+  }
+}
+
 interface FetchOptions { timeoutMs?: number; signal?: AbortSignal; userAgent?: string; checkUrl?: (url: URL) => Promise<void> }
 async function fetchTextOnce(url: string, timeoutMs: number, signal?: AbortSignal, userAgent = USER_AGENT, checkUrl?: (url: URL) => Promise<void>): Promise<string> {
   const controller = new AbortController();
@@ -24,7 +35,7 @@ async function fetchTextOnce(url: string, timeoutMs: number, signal?: AbortSigna
         current = new URL(location, current).href;
         continue;
       }
-      if (!res.ok) throw new Error(`GET ${current} → HTTP ${res.status}`);
+      if (!res.ok) throw new HttpError(current, res.status);
       return await res.text();
     }
   } finally {

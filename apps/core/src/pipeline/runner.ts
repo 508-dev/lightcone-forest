@@ -24,7 +24,18 @@ export interface StepContext {
 }
 export type StepHandler = (ctx: StepContext) => Promise<StepResult>;
 export type Handlers = Partial<Record<StepName,StepHandler>>;
-export class StepFailure extends Error {}
+export class StepFailure extends Error {
+  /** A fixed, safe error code recorded in error_event. */
+  readonly code: string;
+  /** Optional counts to store on the failed step (for example how many items were skipped). */
+  readonly counts?: Record<string, number>;
+  constructor(message: string, code = 'job-failed', counts?: Record<string, number>) {
+    super(message);
+    this.name = 'StepFailure';
+    this.code = code;
+    this.counts = counts;
+  }
+}
 export function makePipelineTasks(db: Kysely<Database>, handlers: Handlers, shutdown: AbortSignal): TaskList {
   return Object.fromEntries(STEPS.map(name=>[`pipeline_${name}`,async (payload: unknown) => {
     const id = (payload as {runId?:unknown})?.runId;
@@ -74,10 +85,12 @@ export function makePipelineTasks(db: Kysely<Database>, handlers: Handlers, shut
       await check();
     } catch (error) {
       if (!shutdown.aborted && !controller.signal.aborted) {
-        await recordErrorSafely(db, { place: `task:pipeline_${name}`, code: error instanceof StepFailure ? 'job-failed' : 'unexpected-error', error });
+        await recordErrorSafely(db, { place: `task:pipeline_${name}`,
+          code: error instanceof StepFailure ? error.code : unexpectedErrorCode(error, 'unexpected-error'), error });
       }
       result={status:'failed',message:shutdown.aborted?'Interrupted when the core stopped. Start a new run.':
-        controller.signal.aborted?'Stopped by the reader.':error instanceof StepFailure?error.message:'This step failed. Check its settings and try again.'};
+        controller.signal.aborted?'Stopped by the reader.':error instanceof StepFailure?error.message:'This step failed. Check its settings and try again.',
+        ...(error instanceof StepFailure && error.counts ? {counts:error.counts} : {})};
     } finally { clearInterval(timer); shutdown.removeEventListener('abort',abort); }
     await db.transaction().execute(async trx=> {
       const current=(await sql<Run>`select * from pipeline_run where id=${row.id} for update`.execute(trx)).rows[0]!;

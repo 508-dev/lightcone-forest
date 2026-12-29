@@ -66,6 +66,12 @@ export function shouldQueueEditionMail(
 ): result is { editionId: string; storyCount: number } {
   return Boolean(result && result.editionId && result.storyCount > 0 && origin === 'schedule');
 }
+export const HN_FETCH_FAILED_CODE = 'hn-fetch-failed';
+export const HN_UNREACHABLE_MESSAGE = "Hacker News couldn't be reached. The edition was built without it.";
+export function hnStoriesMessage(kept: number, skipped: number): string {
+  if (!skipped) return 'Hacker News fetched.';
+  return `${kept} Hacker News ${kept === 1 ? 'story' : 'stories'}, ${skipped} skipped because Hacker News didn't return ${skipped === 1 ? 'it' : 'them'}.`;
+}
 
 export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:PipelineDeps = {}): Handlers {
   // Model settings can change under Settings → Models between runs, so each step reads them when it starts.
@@ -76,7 +82,7 @@ export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:Pipeli
         where s.scope='shared' and s.key='hn:front' and sub.workspace_id=${ctx.run.workspace_id}
         and sub.ended_at is null`.execute(db)).rows[0];
       if (!source) return {status:'skipped',message:'Subscribe to Hacker News on Sources → Feeds first.'};
-      let fetched=0,added=0;const unfinished:string[]=[];
+      let fetched=0,added=0,stories=0,partial=0,skipped=0;const unfinished:string[]=[];
       for (const day of hnListingDays(ctx.run.day)) {
         await ctx.check();
         if (!await claimHn(db,day,ctx.run)) continue;
@@ -86,27 +92,43 @@ export function pipelineHandlers(db:Kysely<Database>, config:Config, deps:Pipeli
             deps.hn?.firebaseOrigin ?? 'https://hacker-news.firebaseio.com', deps.hn?.algoliaOrigin ?? 'https://hn.algolia.com'];
           if (origins.some(origin => optedOut(new URL(origin).hostname, policy.optOut))) throw new StepFailure('A Hacker News host opted out of fetching.');
           const startedAt=(deps.now??(()=>new Date()))();
-          const page=await fetchHnFrontPage(day,{...deps.hn,check:ctx.check,signal:ctx.signal,userAgent:`${USER_AGENT} (+${policy.infoUrl})`,
-            checkUrl:async url => {
-              const current = await activeFetchPolicy();
-              if (optedOut(url.hostname, current.optOut)) {
-                throw Object.assign(new StepFailure('A Hacker News host opted out of fetching.'), {retryable:false});
-              }
-            }});
+          let page: Awaited<ReturnType<typeof fetchHnFrontPage>>;
+          try {
+            page=await fetchHnFrontPage(day,{...deps.hn,check:ctx.check,signal:ctx.signal,userAgent:`${USER_AGENT} (+${policy.infoUrl})`,
+              checkUrl:async url => {
+                const current = await activeFetchPolicy();
+                if (optedOut(url.hostname, current.optOut)) {
+                  throw Object.assign(new StepFailure('A Hacker News host opted out of fetching.'), {retryable:false});
+                }
+              }});
+          } catch (error) {
+            if (error instanceof StepFailure) throw error;
+            if (ctx.signal.aborted) throw error;
+            throw new StepFailure(HN_UNREACHABLE_MESSAGE, HN_FETCH_FAILED_CODE);
+          }
+          stories+=page.counts.kept;partial+=page.counts.partial;skipped+=page.counts.skipped;
+          const counts={fetched,new:added,stories,partial,skipped};
+          if (!page.counts.kept) throw new StepFailure(HN_UNREACHABLE_MESSAGE, HN_FETCH_FAILED_CODE, counts);
           for (let i=0;i<page.items.length;i+=500) {
             await ctx.check();
             const result=await ingestShared({systemDb:db,sourceId:source.id,sourcePlatform:'hacker-news',
               items:page.items.slice(i,i+500),listings:i+500>=page.items.length?[page.listing]:[]});
             if (result.rejected) throw new StepFailure('Some Hacker News items could not be stored. Try again.');
             fetched+=result.accepted+result.updated;added+=result.accepted;
-            await ctx.progress({fetched,new:added},'Saving Hacker News stories and comments.');
+            await ctx.progress({fetched,new:added,stories,partial,skipped},'Saving Hacker News stories and comments.');
           }
           // Store what was fetched either way; only a settled day is marked complete.
           if (hnDayFinal(day,startedAt)) await sql`update hn_fetch_claim set completed_at=now() where day=${day} and run_id=${ctx.run.id}`.execute(db);
           else unfinished.push(day);
         } finally { await sql`update hn_fetch_claim set run_id=null where day=${day} and run_id=${ctx.run.id}`.execute(db); }
       }
-      return {status:fetched?'done':'skipped',message:fetched?(unfinished.length?`Hacker News for ${unfinished.join(', ')} isn't final yet; it will update on a later run.`:'Hacker News fetched.'):'The HN day is already complete or another run is fetching it.',counts:{fetched,new:added}};
+      let message=hnStoriesMessage(stories,skipped);
+      if (unfinished.length) {
+        const note=`Hacker News for ${unfinished.join(', ')} isn't final yet; it will update on a later run.`;
+        message=fetched ? (skipped ? `${message} ${note}` : note) : note;
+      }
+      const counts={fetched,new:added,stories,partial,skipped};
+      return {status:fetched?'done':'skipped',message:fetched?message:'The HN day is already complete or another run is fetching it.',counts};
     },
     feeds:async ctx=> {
       const sharedPrefetch=await sharedPrefetchEnabled(db);

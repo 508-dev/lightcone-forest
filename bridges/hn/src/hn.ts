@@ -33,6 +33,7 @@ export interface AlgoliaComment {
 export interface AlgoliaItem {
   id: number;
   created_at?: string;
+  created_at_i?: number;
   title?: string | null;
   url?: string | null;
   author?: string | null;

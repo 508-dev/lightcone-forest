@@ -47,6 +47,8 @@ const countWords: Record<string, string> = {
   total: 'total',
   duplicates: 'already seen',
   stories: 'stories',
+  partial: 'partial',
+  skipped: 'skipped',
   posts: 'posts',
   matched: 'matched to stories',
   topics: 'topics',

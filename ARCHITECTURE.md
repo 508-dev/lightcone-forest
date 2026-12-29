@@ -82,9 +82,12 @@ Items reach the core in two ways.
     reader's folder belongs to the subscription, not the source.
   - **Hacker News:** the shared `hn:front` source. Each run reads one UTC day's front page from
     `news.ycombinator.com/front?day=…` (only the story ids and their order), then each story and
-    its comment tree from the Firebase and Algolia APIs. A day counts as complete only if it was
-    fetched at least two hours after it ended, so the discussions have settled. The fetch is
-    claimed globally, so two workspaces never fetch the same day twice.
+    its comment tree from the Firebase and Algolia APIs. If one story's details fail on one API
+    after retries, the story is kept with what the other returned; deleted or missing stories are
+    skipped and counted. The step fails only when the front page cannot be read or every story is
+    skipped, and its counts record kept, partial and skipped stories. A day counts as complete
+    only if it was fetched at least two hours after it ended, so the discussions have settled.
+    The fetch is claimed globally, so two workspaces never fetch the same day twice.
   - **Bluesky and Mastodon** use their official APIs with credentials the reader pastes into the
     UI (a Bluesky app password, a read-only Mastodon token). Chronological feeds resume from a
     saved cursor. Bluesky custom feeds are read from the top each time, because their cursors are
