@@ -221,7 +221,10 @@ export function settingsRoutes(app: Hono<UiEnv>,ctx: UiContext): void {
         const shownNumber=Number(shownValue);
         // A typed number that the rules refuse is not a choice: keep the reader's radio and show the error beside the box.
         const changedNumber=submittedNumber!==undefined && Number.isFinite(shownNumber) && shownNumber>=0 && shownNumber!==stored;
-        const selected=changedNumber ? scoringPresetId(part,shownNumber) : (flash.values?.[`preset:${part.key}`] ?? scoringPresetId(part,stored));
+        const posted=flash.values?.[`preset:${part.key}`];
+        // A choice this row does not offer (a stale or forged post) falls back to the saved value, so a radio is always checked.
+        const postedOffered=posted!==undefined && (posted==='custom' || scoringPresets(part).some(p=>p.id===posted));
+        const selected=changedNumber ? scoringPresetId(part,shownNumber) : (postedOffered ? posted : scoringPresetId(part,stored));
         const customNumber=changedNumber ? shownNumber : stored;
         const showCustom=selected==='custom' || scoringPresetId(part,stored)==='custom';
         const presetError=errors[`scoring-preset-${part.id}`];
