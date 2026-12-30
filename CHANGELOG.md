@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.4.4 — 2026-12-31
+
+The Firefox extension captures old Reddit, and, if you turn it on, your Instagram home feed, whose
+posts feed "Among people you follow" like Bluesky and Mastodon. The published image is
+`ghcr.io/508-dev/lightcone-forest:0.4.4`. The extension is 0.8.0.
+
+- Old `GF_*` environment names are still read when the `LF_*` one is unset, with a warning at start,
+  until 0.5.0. Rename them.
+- Old Reddit (#116). The extension recognises Reddit's old design, both the account preference on
+  www.reddit.com and old.reddit.com, with the same pages, skips, and privacy rules as the new
+  design, and identical captures. An existing persistent install may need to allow old.reddit.com
+  in the add-on's permissions.
+- Instagram posts as signals (#117). The core accepts Instagram captures with a strict schema and
+  uses them like Bluesky and Mastodon posts: share and discussion counts, the gist of what people
+  said, and topics. They never become stories and are never quoted word for word, since the feed
+  doesn't show whether an account is private. Settings → Edition has "Use Instagram". Instagram
+  posts don't count toward the daily captures limit; a fixed cap of 500 a day applies instead.
+  Social posts from a network you've switched off are no longer sent for embedding.
+- Instagram capture in the extension (#119). Off until you turn on "Capture Instagram" in the
+  add-on's options. It reads only your home feed as you scroll it: each post's caption as shown,
+  image descriptions (with Instagram's "shared by … tagging …" prefix removed), time, link, counts,
+  and the author's handle. It skips ads, suggested posts, and Reels, and needs Instagram set to
+  English for now. The add-on is now "Lightcone Forest — captures".
+- The privacy policy describes the extension's captures (version 2026-12-31).
+
 ## 0.4.3 — 2026-12-30
 
 Pasted Mastodon tokens and Bluesky app passwords are trimmed, Mastodon connect errors say what went

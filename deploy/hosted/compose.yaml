@@ -29,7 +29,7 @@ services:
 
   core:
     # Published image pinned by tag; override LF_IMAGE (for example to roll back) in LF_ENV_FILE.
-    image: ${LF_IMAGE:-ghcr.io/508-dev/lightcone-forest:0.4.3}
+    image: ${LF_IMAGE:-ghcr.io/508-dev/lightcone-forest:0.4.4}
     restart: unless-stopped
     logging:
       driver: local
