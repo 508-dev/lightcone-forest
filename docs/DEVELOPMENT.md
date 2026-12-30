@@ -597,7 +597,9 @@ you to approve the new `old.reddit.com` access. Firefox MV3 treats manifest cont
 matches as host access: the add-on's permissions include `www.instagram.com` at install even
 while Instagram capture is toggled off. The content script then reads no DOM on Instagram and
 sends nothing; turning the toggle off calls `browser.permissions.remove`, and turning it on
-requests the permission again.
+requests the permission again. If the permission is revoked outside the options page, the
+relay treats Instagram as off and purges queued Instagram captures; opening the options page
+shows the toggle off, saves it, and explains why.
 
 ### What is and isn't captured
 
@@ -620,20 +622,30 @@ requests the permission again.
 - **Instagram pages:** only `https://www.instagram.com/` with path `/` (the home
   feed). Every other path (Explore, Reels, Stories, profiles, direct messages)
   reads no DOM. Only feed cards on screen in a visible tab are read; nothing is
-  scrolled, clicked, expanded, opened or fetched.
+  scrolled, clicked, expanded, opened or fetched. Instagram must be set to an
+  English UI (`document.documentElement.lang` starting with `en`): otherwise
+  every card is broken with `language`, nothing is sent, and the popup says so.
 - **Instagram posts:** the caption as shown (up to 4,000 characters; expanding
   "more" sends the longer caption on the next capture), media-image alt text
   (up to 20 entries of 1,000 characters, deduplicated, never avatars or tagged
   people), the author's handle, timestamp, permalink, visible like and comment
   counts when a number is shown, and up to 10 external http(s) caption links.
   Never images, videos, comments or commenters, "Liked by" names, tagged
-  people, locations or audio names.
+  people, locations or audio names. Alt text is cleaned before capture:
+  Instagram's generated "Photo/Video ... by ... on ... in ... tagging @..."
+  first sentence is dropped, remaining `tagging @...` clauses and `@handle`
+  tokens are removed from all alt text, and empty results are dropped, so
+  display names, places and tagged handles from generated alt text never leave.
+- **Instagram counts:** likes come from the post's own like-count line (`N likes`
+  or `Liked by ... and N others`, where the N others plus the named liker make
+  N+1), and comments from the comment link `View all N comments`. Numbers in
+  the caption or comment preview text are ignored.
 - **Instagram skips:** ads, posts marked "Sponsored" or "Suggested for you", a
   header "Follow" button, Reels, Explore, Stories, profiles and messages.
-  English UI text is an anchor for those markers; ads and Reels still fail
-  closed through the missing time or permalink rules when a label is missed.
-  Instagram posts become signals only, never edition stories, and are never
-  quoted verbatim.
+  English UI text is an anchor for those markers; non-English pages fail closed
+  as `language`, and ads and Reels still fail closed through the missing time
+  or permalink rules when a label is missed. Instagram posts become signals
+  only, never edition stories, and are never quoted verbatim.
 - When a site's markup isn't recognized on a supported page, nothing from that
   site is sent and the badge turns amber; the popup names Reddit or Instagram.
   The Reddit selectors live in `rules.js`; every Instagram selector lives in

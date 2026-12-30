@@ -46,16 +46,17 @@
 
   function capture() {
     if (!page || settings.paused || !settings.enabled || document.visibilityState !== 'visible') {
-      return { items: [], results: 0, broken: 0 };
+      return { items: [], results: 0, broken: 0, language: 0 };
     }
     const rules = rulesFor(page);
     const items = [];
-    let results = 0, broken = 0;
+    let results = 0, broken = 0, language = 0;
     for (const card of inView) {
       const result = rules.extract(card, page, settings.blocklist);
       if (result.skip === 'not-visible') continue;
       results++;
       if (result.broken) broken++;
+      if (result.broken === 'language') language++;
       const item = result.item;
       if (!item || pending.has(item.sourceId) || sent.get(item.sourceId) === snapshot(item)) continue;
       if (item.capture.kind === 'comment') {
@@ -67,7 +68,7 @@
       items.push(item);
     }
     if (items.length) send(items);
-    return { items, results, broken };
+    return { items, results, broken, language };
   }
 
   function send(items) {
@@ -111,11 +112,14 @@
       observed.add(card);
       intersections.observe(card);
     }
-    const { results, broken } = capture();
+    const { results, broken, language } = capture();
     // A supported page with no recognizable posts, or only unreadable ones, means the rules are stale.
     const settled = performance.now() - arrivedAt > RULES_GRACE_MS;
-    if (!cards.size) setWarning(settled);
-    else if (results) setWarning(broken === results);
+    if (!cards.size) setWarning(settled ? 'layout' : false);
+    else if (results) {
+      if (language && language === results) setWarning('language');
+      else setWarning(broken === results ? 'layout' : false);
+    }
   }
 
   function schedule() {

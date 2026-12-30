@@ -18,7 +18,7 @@
 
   const ready = browser.storage.local.get(['state', 'settings']).then(data => {
     state = { ...GFqueue.initial(), ...data.state };
-    settings = { ...DEFAULTS, ...data.settings };
+    settings = { ...DEFAULTS, ...data.settings, ...GFscope.captureToggles(data.settings) };
   });
 
   function serial(fn) {
@@ -34,10 +34,31 @@
 
   const today = () => new Date().toISOString().slice(0, 10);
   const siteOf = page => page?.platform === 'instagram' ? 'instagram' : 'reddit';
+  const platformOf = item => item?.sourcePlatform === 'instagram' ? 'instagram' : 'reddit';
   const siteEnabled = site => GFscope.siteEnabled(settings, site);
   const warningSites = () => [...new Set([...warnings.values()].filter(entry => entry?.warning).map(entry => entry.site))];
+  const languageSites = () => [...new Set([...warnings.values()].filter(entry => entry?.warning === 'language').map(entry => entry.site))];
   const rulesWarning = () => warningSites().length > 0;
   const active = () => !settings.paused && !!settings.token;
+
+  async function instagramPermissionGranted() {
+    try { return await browser.permissions.contains({ origins: [GFscope.INSTAGRAM_PERMISSION] }); }
+    catch { return false; }
+  }
+
+  function purgeSiteQueue(site) {
+    return GFqueue.removeSite(state, site);
+  }
+
+  /** A missing Instagram host permission is treated as Instagram capture off. */
+  async function siteAllowed(site) {
+    if (!siteEnabled(site)) return false;
+    if (site !== 'instagram') return true;
+    if (await instagramPermissionGranted()) return true;
+    stopInFlight();
+    purgeSiteQueue('instagram');
+    return false;
+  }
 
   async function badge() {
     const amber = rulesWarning();
@@ -45,27 +66,32 @@
     await browser.action.setBadgeBackgroundColor({ color: amber ? '#b87900' : settings.paused ? '#6b6b6b' : '#276348' });
   }
 
-  function view() {
+  async function view() {
     const counted = state.day === today();
+    const configuredInstagram = settings.captureInstagram === true;
+    const instagramPermission = configuredInstagram ? await instagramPermissionGranted() : true;
     return {
       server: settings.server, paired: !!settings.token, paused: settings.paused, blocklist: settings.blocklist,
-      captureReddit: settings.captureReddit !== false, captureInstagram: settings.captureInstagram === true,
+      captureReddit: settings.captureReddit !== false, captureInstagram: configuredInstagram && instagramPermission,
+      instagramPermissionMissing: configuredInstagram && !instagramPermission,
       posts: counted ? state.posts : 0, comments: counted ? state.comments : 0,
       instagramPosts: counted ? state.instagramPosts ?? 0 : 0,
       queued: state.queue.length, dropped: state.dropped, rejected: state.rejected, overLimit: GFqueue.overLimitCount(state),
       lastSync: state.lastSync, lastAttempt: state.lastAttempt, lastResult: state.lastResult,
-      rulesWarning: rulesWarning(), rulesWarningSites: warningSites(),
+      rulesWarning: rulesWarning(), rulesWarningSites: warningSites(), rulesLanguageSites: languageSites(),
+      connectedTabs: captureTabs.size,
     };
   }
 
-  function captureSettings(site) {
-    const enabled = siteEnabled(site);
+  async function captureSettings(site) {
+    const enabled = await siteAllowed(site);
     return { paused: !active() || !enabled, enabled, blocklist: settings.blocklist };
   }
 
-  function broadcast() {
+  async function broadcast() {
     for (const [tabId, site] of captureTabs) {
-      browser.tabs.sendMessage(tabId, { kind: 'settings', settings: captureSettings(site) })
+      const settingsForTab = await captureSettings(site);
+      browser.tabs.sendMessage(tabId, { kind: 'settings', settings: settingsForTab })
         .catch(() => captureTabs.delete(tabId));
     }
   }
@@ -96,7 +122,8 @@
     syncing = true;
     try {
       for (;;) {
-        const job = await serial(() => {
+        const job = await serial(async () => {
+          await siteAllowed('instagram');
           if (!active() || GFqueue.delay(state) !== 0) return null;
           controller = new AbortController();
           return { entries: GFqueue.batch(state), server: settings.server, token: settings.token, generation, controller };
@@ -186,7 +213,7 @@
         settings = { ...settings, server, token: token || settings.token, paused: !!message.paused,
           blocklist: normalizeBlocklist(message.blocklist) };
         await save();
-        broadcast();
+        await broadcast();
         arm();
         return { ok: true, message: settings.token ? 'Saved.' : 'Saved. Paste a device token to start sending captures.' };
       }
@@ -194,16 +221,18 @@
         const site = message.site;
         if (site !== 'reddit' && site !== 'instagram') return { ok: false, message: 'Unknown capture site.' };
         const enabled = !!message.enabled;
+        if (site === 'instagram' && enabled && !await instagramPermissionGranted()) {
+          return { ok: false, message: 'Permission for Instagram was not granted.' };
+        }
         if (site === 'instagram') settings.captureInstagram = enabled;
         else settings.captureReddit = enabled;
         // Captures from a site that is toggled off are never sent, even queued ones.
         if (!enabled) {
           stopInFlight();
-          const platform = item => item?.sourcePlatform === 'instagram' ? 'instagram' : 'reddit';
-          state.queue = state.queue.filter(entry => platform(entry.item) !== site);
+          purgeSiteQueue(site);
         }
         await save();
-        broadcast();
+        await broadcast();
         arm();
         const label = site === 'instagram' ? 'Instagram' : 'Reddit';
         return { ok: true, message: `${label} capture is ${enabled ? 'on' : 'off'}.` };
@@ -212,7 +241,7 @@
         settings.paused = !!message.paused;
         stopInFlight();
         await save();
-        broadcast();
+        await broadcast();
         arm();
         return { ok: true, message: settings.paused ? 'Paused. Nothing is captured or sent.' : 'Capture is on.' };
       case 'clear':
@@ -227,7 +256,7 @@
         state = GFqueue.initial();
         warnings.clear();
         await save();
-        broadcast();
+        await broadcast();
         arm();
         return { ok: true, message: 'Unpaired. The token and queued captures were removed from this browser.' };
       case 'test': return testConnection();
@@ -237,7 +266,11 @@
 
   async function handleCapture(message, page) {
     const site = siteOf(page);
-    if (!active() || !siteEnabled(site) || !Array.isArray(message.items) || message.items.length > 500) return { ok: false };
+    const allowed = await siteAllowed(site);
+    if (!active() || !allowed || !Array.isArray(message.items) || message.items.length > 500) {
+      if (site === 'instagram' && !allowed) void broadcast();
+      return { ok: false };
+    }
     let queued = 0;
     for (const raw of message.items) {
       const item = GFscope.cleanItem(raw, page);
@@ -271,7 +304,8 @@
     }
     if (message?.kind === 'rules-warning') {
       return serial(async () => {
-        if (site && page) warnings.set(sender.tab.id, { site, warning: !!message.warning });
+        const warning = typeof message.warning === 'string' ? message.warning : message.warning ? 'layout' : null;
+        if (site && page && warning) warnings.set(sender.tab.id, { site, warning });
         else warnings.delete(sender.tab.id);
         await badge();
         return { ok: true };

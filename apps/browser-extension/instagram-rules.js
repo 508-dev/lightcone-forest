@@ -13,6 +13,8 @@
     textBlocks: 'span, div, a, button',
     buttons: 'button, [role="button"]',
     sections: 'section',
+    likeCount: 'section [dir]',
+    commentLink: 'a[href], button, [role="button"], [role="link"]',
   });
   const markers = Object.freeze({
     sponsored: 'sponsored',
@@ -23,6 +25,12 @@
   const getter = element => name => element.getAttribute(name);
   const text = element => String(element?.textContent ?? '').replace(/\s+/g, ' ').trim();
   const textLower = element => text(element).toLowerCase();
+
+  function languageAllowed(doc = globalThis.document) {
+    const root = doc?.documentElement;
+    const raw = root && root.lang !== undefined ? root.lang : root?.getAttribute?.('lang');
+    return String(raw ?? '').trim().toLowerCase().startsWith('en');
+  }
 
   function visible(element) {
     if (!element || element.closest(selectors.hidden) ||
@@ -42,11 +50,21 @@
     return Number.isInteger(number) && number >= 0 && number <= 2147483647 ? number : null;
   }
 
+  const likeLine = /^(?:Liked by\b|[0-9][0-9,.\s]*\s+(?:likes?|others?)\b)/i;
+
   function likesFromText(value) {
     const line = String(value ?? '').replace(/\s+/g, ' ').trim();
     if (!line) return null;
     let match = /^([0-9][0-9,.\s]*)\s+likes?$/i.exec(line);
-    if (!match) match = /\b(?:and\s+)?([0-9][0-9,.\s]*)\s+others?\b/i.exec(line);
+    if (match) return parseCount(match[1]);
+    match = /^Liked by\b.*\band\s+([0-9][0-9,.\s]*)\s+others?$/i.exec(line);
+    if (match) {
+      const count = parseCount(match[1]);
+      if (count === null) return null;
+      const total = count + 1; // the named liker plus the N others
+      return total <= 2147483647 ? total : null;
+    }
+    match = /^([0-9][0-9,.\s]*)\s+others?$/i.exec(line);
     return match ? parseCount(match[1]) : null;
   }
 
@@ -93,14 +111,41 @@
     return links;
   }
 
+  const generatedAltStart = /^(?:photos?|videos?|reels?|images?|gifs?|clips?)(?:\s+(?:shared|posted))?\s+by\s+/i;
+  const taggingClause = /\btagging\s+(?:@[A-Za-z0-9._]+(?:\s*(?:,|&|\band\b)\s*(?:and\b\s*)?@[A-Za-z0-9._]+)*)/gi;
+  const mentionToken = /@[A-Za-z0-9._]+/g;
+
+  function firstSentenceEnd(value) {
+    for (let index = 0; index < value.length; index++) {
+      if (value[index] !== '.') continue;
+      const next = value[index + 1];
+      if (next && !/\s/.test(next)) continue;
+      const lastWord = /([A-Za-z]{1,4})$/.exec(value.slice(0, index))?.[1] ?? '';
+      if (/^(?:dr|mr|mrs|ms|st|mt|jr|sr|vs)$/i.test(lastWord) || /^[A-Z]$/.test(lastWord)) continue;
+      return index + 1;
+    }
+    return value.length;
+  }
+
+  function cleanAltText(value) {
+    let cleaned = String(value ?? '').replace(/\s+/g, ' ').trim();
+    if (!cleaned) return '';
+    if (generatedAltStart.test(cleaned)) cleaned = cleaned.slice(firstSentenceEnd(cleaned)).trim();
+    cleaned = cleaned.replace(taggingClause, ' ').replace(mentionToken, ' ');
+    cleaned = cleaned.replace(/\s+([.,;:!?])/g, '$1').replace(/\s+/g, ' ').trim();
+    return /[\p{L}\p{N}]/u.test(cleaned) ? cleaned : '';
+  }
+
   function altTexts(card) {
     const altText = [];
     for (const image of card.querySelectorAll(selectors.mediaImage)) {
       if (altText.length >= GFscope.LIMITS.instagramAltTexts) break;
       if (image.closest?.(selectors.avatarAncestors)) continue;
-      const alt = String(getter(image)('alt') ?? '').trim();
-      if (!alt || /profile picture/i.test(alt)) continue;
-      const capped = GFscope.capText(alt, GFscope.LIMITS.instagramAltText).trim();
+      const raw = String(getter(image)('alt') ?? '').trim();
+      if (!raw || /profile picture/i.test(raw)) continue;
+      const cleaned = cleanAltText(raw);
+      if (!cleaned) continue;
+      const capped = GFscope.capText(cleaned, GFscope.LIMITS.instagramAltText).trim();
       if (!capped || altText.includes(capped)) continue;
       altText.push(capped);
     }
@@ -114,17 +159,17 @@
 
   function engagementCounts(card, caption) {
     const engagement = {};
-    for (const element of card.querySelectorAll(selectors.sections)) {
-      for (const block of element.querySelectorAll(selectors.textBlocks)) {
-        if (!outsideCaption(block, caption)) continue;
-        const likes = likesFromText(text(block));
-        if (likes !== null) { engagement.likes = likes; break; }
-      }
-      if (engagement.likes !== undefined) break;
-    }
-    for (const block of card.querySelectorAll(selectors.textBlocks)) {
+    for (const block of card.querySelectorAll(selectors.likeCount)) {
       if (!outsideCaption(block, caption)) continue;
-      const comments = commentsFromText(text(block));
+      const line = text(block);
+      if (!likeLine.test(line)) continue;
+      const likes = likesFromText(line);
+      if (likes !== null) engagement.likes = likes;
+      break;
+    }
+    for (const link of card.querySelectorAll(selectors.commentLink)) {
+      if (!outsideCaption(link, caption)) continue;
+      const comments = commentsFromText(text(link));
       if (comments !== null) { engagement.comments = comments; break; }
     }
     return engagement;
@@ -139,6 +184,7 @@
   // Each result is {item}, {skip: reason} or {broken: reason}; only items are sent.
   function extract(card, page) {
     if (page?.platform !== 'instagram' || page.kind !== 'home') return { skip: 'not-a-card' };
+    if (!languageAllowed(card.ownerDocument)) return { broken: 'language' };
     if (card.parentElement?.closest?.(selectors.card)) return { skip: 'nested' };
     if (!visible(card)) return { skip: 'not-visible' };
     if (hasMarker(card, markers.sponsored)) return { skip: 'sponsored' };
@@ -182,5 +228,5 @@
   }
 
   globalThis.GFinstagramRules = Object.freeze({ selectors, markers, extract, cards, visible,
-    likesFromText, commentsFromText, parseCount });
+    likesFromText, commentsFromText, parseCount, cleanAltText, languageAllowed });
 })();

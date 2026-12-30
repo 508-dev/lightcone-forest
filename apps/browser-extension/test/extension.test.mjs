@@ -712,7 +712,8 @@ test('manifest keeps the permission surface narrow', async () => {
 
 // Minimal DOM tree and selector matcher for the Instagram fixtures and fake cards.
 // It supports only the element/attribute selectors the Instagram rules use.
-function igParseHtml(html) {
+function igParseHtml(html, lang = 'en') {
+  if (!/<html[\s>]/i.test(html)) html = `<!doctype html><html lang="${lang}">${html}</html>`;
   const VOID = new Set(['area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr']);
   const decode = value => value
     .replace(/&apos;|&#39;/g, "'").replace(/&quot;|&#34;/g, '"')
@@ -723,6 +724,7 @@ function igParseHtml(html) {
       get children() { return this.childNodes.filter(node => typeof node !== 'string'); },
       get textContent() { return this.childNodes.map(node => typeof node === 'string' ? node : node.textContent).join(''); },
       get innerText() { return this.textContent; },
+      get lang() { return attrs.lang ?? ''; },
       getAttribute(name) { return Object.hasOwn(attrs, name) ? attrs[name] : null; },
       hasAttribute(name) { return Object.hasOwn(attrs, name); },
       contains(other) { for (let node = other; node; node = node.parentElement) if (node === this) return true; return false; },
@@ -797,6 +799,7 @@ function igParseHtml(html) {
   const matchesSelector = (element, selector) =>
     selector.split(',').some(part => matchesComplex(element, part.trim()));
   const root = make('#document', {}, null);
+  Object.defineProperty(root, 'documentElement', { get: () => root.querySelector('html') ?? root });
   const stack = [root];
   const append = value => {
     if (!value) return;
@@ -861,14 +864,19 @@ function igParseHtml(html) {
     stack[stack.length - 1].childNodes.push(element);
     if (!selfClose && !VOID.has(tag)) stack.push(element);
   }
+  const attachDocument = node => {
+    node.ownerDocument = root;
+    for (const child of node.children) attachDocument(child);
+  };
+  attachDocument(root);
   return root;
 }
 const igPage = { platform: 'instagram', kind: 'home' };
 async function igFixture(name) {
   return igParseHtml(await readFile(new URL(`fixtures/${name}`, import.meta.url), 'utf8'));
 }
-function igExtractFromHtml(html) {
-  const doc = igParseHtml(html);
+function igExtractFromHtml(html, lang = 'en') {
+  const doc = igParseHtml(html, lang);
   const cards = doc.querySelectorAll('article');
   return cards.map(card => instagramRules.extract(card, igPage));
 }
@@ -898,13 +906,18 @@ test('Instagram scope is only the www home feed root', () => {
   assert.equal(scope.siteOfUrl('http://www.instagram.com/'), null);
 });
 
-test('Instagram toggles default Reddit on and Instagram off', () => {
+test('Instagram toggles default Reddit on and Instagram off, including old stored settings', () => {
   assert.equal(scope.siteEnabled(undefined, 'reddit'), true);
   assert.equal(scope.siteEnabled(undefined, 'instagram'), false);
   assert.equal(scope.siteEnabled({ captureReddit: true, captureInstagram: false }, 'reddit'), true);
   assert.equal(scope.siteEnabled({ captureReddit: true, captureInstagram: false }, 'instagram'), false);
   assert.equal(scope.siteEnabled({ captureReddit: false, captureInstagram: true }, 'reddit'), false);
   assert.equal(scope.siteEnabled({ captureReddit: false, captureInstagram: true }, 'instagram'), true);
+  assert.deepEqual(scope.captureToggles({ server: 'http://127.0.0.1:47801', token: '', paused: false, blocklist: [] }),
+    { captureReddit: true, captureInstagram: false }, 'old settings without toggle keys migrate');
+  assert.deepEqual(scope.captureToggles(undefined), { captureReddit: true, captureInstagram: false });
+  assert.deepEqual(scope.captureToggles({ captureReddit: false, captureInstagram: true }),
+    { captureReddit: false, captureInstagram: true });
 });
 
 test('Instagram links are parsed, canonicalized and kept external', () => {
@@ -1003,28 +1016,33 @@ test('Instagram feed fixtures extract fields, skip reasons and no commenters or 
       url: 'https://www.instagram.com/p/Invented_01-a/', content: 'An invented long caption about a quiet garden at dawn,',
       actor: { handle: 'example.photographer', url: 'https://www.instagram.com/example.photographer/' },
       published: '2026-12-29T14:30:00.000Z', fetchedAt: normal.fetchedAt,
-      capture: { kind: 'post', altText: ['Alt text for an invented garden photo'], capturedAt: normal.capture.capturedAt },
+      capture: { kind: 'post', altText: ['May be an image of an invented garden.'], capturedAt: normal.capture.capturedAt },
     });
     assert.ok(ingestItemSchema.safeParse(normal).success);
 
     assert.equal(carousel.actor.handle, 'example.painter');
-    assert.equal(carousel.content, 'An invented carousel caption with three slides.');
+    assert.equal(carousel.content, 'An invented carousel caption with three slides. 99 likes View all 9 comments.');
     assert.deepEqual(carousel.capture.altText, [
-      'Alt text for the first invented slide', 'Alt text for the second invented slide', 'Alt text for the third invented slide',
+      'May be an image of three invented paintbrushes.',
+      'A manual alt text with a mention for the second invented slide.',
+      'May be a video of a third invented slide.',
     ]);
     assert.deepEqual(carousel.engagement, { likes: 2345, comments: 12 });
     assert.equal('links' in carousel.capture, false);
     assert.ok(ingestItemSchema.safeParse(carousel).success);
     const carouselJson = JSON.stringify(carousel);
     for (const forbidden of ['example.tagged', 'example.othertagged', 'An invented tagged avatar', 'example.commenter',
-      'must never be captured', 'Fixture Place', 'Invented Audio Track', 'example.invalid', 'profile picture', 'Liked by']) {
+      'must never be captured', 'Fixture Place', 'Invented Audio Track', 'example.invalid', 'profile picture', 'Liked by',
+      'Invented Painter', 'Invented Studio', 'one.fixture', 'two.fixture', 'three.fixture', 'manual.fixture',
+      'Invented Creator', '@']) {
       assert.ok(!carouselJson.includes(forbidden), forbidden);
     }
 
     assert.equal(linked.actor.handle, 'example.linkpost');
     assert.deepEqual(linked.capture.links, ['https://example.invalid/invented-story', 'https://example.test/field-notes?x=1']);
-    assert.deepEqual(linked.engagement, { likes: 12, comments: 3 });
+    assert.deepEqual(linked.engagement, { likes: 13, comments: 3 });
     assert.equal(linked.capture.altText.length, 1);
+    assert.deepEqual(linked.capture.altText, ['An image of two invented links.']);
     assert.ok(ingestItemSchema.safeParse(linked).success);
     assert.ok(!linked.capture.links.some(link => /instagram\.com/i.test(link)));
     assert.ok(!JSON.stringify(normal).includes('example.liker'));
@@ -1034,9 +1052,12 @@ test('Instagram feed fixtures extract fields, skip reasons and no commenters or 
     ]);
     for (const result of results) if (result.item) {
       const json = JSON.stringify(result.item);
-      assert.ok(!json.includes('Liked by'));
-      assert.ok(!json.includes('profile picture'));
-      assert.ok(!json.includes('example.invalid/media-'));
+      for (const forbidden of ['Liked by', 'profile picture', 'example.invalid/media-', '@',
+        'Invented Display Name', 'Invented Place', 'alpha.fixture', 'beta.fixture', 'gamma.fixture',
+        'Invented Link Author', 'link.fixture', '88 likes']) {
+        assert.ok(!json.includes(forbidden), forbidden);
+      }
+      assert.ok(result.item.capture.altText.every(text => !text.includes('@')));
     }
   } finally {
     delete globalThis.document;
@@ -1099,10 +1120,50 @@ test('Instagram rules skip missing fields and cap alt text and links', () => {
   assert.ok(ingestItemSchema.safeParse(capped.item).success);
 });
 
+test('Instagram alt text strips generated names, places and tagging, and drops empty results', () => {
+  assert.equal(instagramRules.cleanAltText(
+    'Photo shared by Invented Person on December 29, 2026 in Invented Town tagging @one, @two, and @three. May be an image of a garden.'),
+    'May be an image of a garden.');
+  assert.equal(instagramRules.cleanAltText(
+    'Photo shared by Invented Person on December 29, 2026 in Invented Town tagging @a, @b, and @c. May be an image of a garden.'),
+    'May be an image of a garden.');
+  assert.equal(instagramRules.cleanAltText(
+    'Photo by Invented Person on December 29, 2026. May be a photo of a cat.'),
+    'May be a photo of a cat.');
+  assert.equal(instagramRules.cleanAltText(
+    'Video by Invented Person on December 29, 2026 in Invented Park tagging @one. May be a video of a tree.'),
+    'May be a video of a tree.');
+  assert.equal(instagramRules.cleanAltText(
+    'Reel shared by Invented Person on December 29, 2026 tagging @one, @two, and @three. May be a reel of clouds.'),
+    'May be a reel of clouds.');
+  assert.equal(instagramRules.cleanAltText('A manual description with @someone and @other.'), 'A manual description with and');
+  assert.equal(instagramRules.cleanAltText('tagging @one, @two, and @three.'), '');
+  assert.equal(instagramRules.cleanAltText('Photo shared by Invented Person on December 29, 2026 tagging @one.'), '');
+  assert.equal(instagramRules.cleanAltText('   '), '');
+});
+
+test('Instagram non-English pages break every card with a language reason', async () => {
+  const html = (await readFile(new URL('fixtures/instagram-language.html', import.meta.url), 'utf8'));
+  const doc = igParseHtml(html);
+  assert.equal(doc.documentElement.lang, 'fr');
+  const results = doc.querySelectorAll('article').map(card => instagramRules.extract(card, igPage));
+  assert.ok(results.length >= 2);
+  assert.ok(results.every(result => result.broken === 'language'));
+  const [english] = igExtractFromHtml(`<article>
+    <a href="/example.photographer/" role="link">example.photographer</a>
+    <a href="/p/Valid_03-c/">post</a><time datetime="2026-12-29T10:00:00.000Z">2h</time>
+    <span dir="auto"><div><span dir="auto">Caption.</span></div></span>
+  </article>`, 'en-GB');
+  assert.ok(english.item, JSON.stringify(english));
+  const [french] = igExtractFromHtml('<article></article>', 'fr');
+  assert.deepEqual(french, { broken: 'language' });
+});
+
 test('Instagram count text parsing only trusts numbers', () => {
   assert.equal(instagramRules.likesFromText('1,234 likes'), 1234);
   assert.equal(instagramRules.likesFromText('1 like'), 1);
-  assert.equal(instagramRules.likesFromText('Liked by an invented person and 12 others'), 12);
+  assert.equal(instagramRules.likesFromText('Liked by an invented person and 12 others'), 13);
+  assert.equal(instagramRules.likesFromText('Liked by an invented person and 1 other'), 2);
   assert.equal(instagramRules.likesFromText('Liked by an invented person and others'), null);
   assert.equal(instagramRules.likesFromText('12 others'), 12);
   assert.equal(instagramRules.likesFromText('0 likes'), 0);
@@ -1121,5 +1182,72 @@ test('Instagram count text parsing only trusts numbers', () => {
     assert.equal(instagramRules.cards({ platform: 'instagram', kind: 'post' }).length, 0);
   } finally {
     delete globalThis.document;
+  }
+});
+
+
+test('removing one site purges its queued items and leaves the other site alone', () => {
+  const state = queue.initial();
+  queue.enqueue(state, { sourceId: 't3_reddit', capture: { kind: 'post' } });
+  queue.enqueue(state, { sourceId: 'Invented_01-a', sourcePlatform: 'instagram', capture: { kind: 'post' } });
+  queue.enqueue(state, { sourceId: 't1_comment', capture: { kind: 'comment' } });
+  assert.equal(queue.removeSite(state, 'instagram'), 1);
+  assert.deepEqual(state.queue.map(entry => entry.item.sourceId), ['t3_reddit', 't1_comment']);
+  assert.equal(queue.removeSite(state, 'reddit'), 2);
+  assert.equal(state.queue.length, 0);
+});
+
+test('a disabled Instagram content script reads no DOM', async () => {
+  const saved = new Map();
+  const setGlobal = (key, value) => {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { value, writable: true, configurable: true });
+  };
+  const messages = [];
+  const touched = new Error('DOM was read while disabled');
+  const doc = {
+    visibilityState: 'visible',
+    addEventListener() {},
+    get body() { throw touched; },
+    querySelector() { throw touched; },
+    querySelectorAll() { throw touched; },
+    getElementById() { throw touched; },
+    documentElement: { lang: 'en' },
+  };
+  class FakeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+    takeRecords() { return []; }
+  }
+  setGlobal('document', doc);
+  setGlobal('window', { addEventListener() {} });
+  setGlobal('location', { href: 'https://www.instagram.com/' });
+  setGlobal('IntersectionObserver', FakeObserver);
+  setGlobal('MutationObserver', FakeObserver);
+  setGlobal('requestAnimationFrame', callback => { callback(); return 1; });
+  setGlobal('setInterval', () => 0);
+  setGlobal('browser', {
+    runtime: {
+      id: 'test-extension',
+      sendMessage(message) {
+        messages.push(message);
+        if (message.kind === 'capture-settings') return Promise.resolve({ paused: false, enabled: false, blocklist: [] });
+        return Promise.resolve({ ok: true });
+      },
+      onMessage: { addListener() {} },
+    },
+  });
+  try {
+    await import('../capture.js?disabled-reads-no-dom');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.ok(messages.some(message => message.kind === 'capture-settings'), 'asked for settings without reading DOM');
+    assert.ok(messages.some(message => message.kind === 'rules-warning' && message.warning === false));
+    assert.equal(messages.some(message => message.kind === 'capture'), false);
+  } finally {
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
   }
 });

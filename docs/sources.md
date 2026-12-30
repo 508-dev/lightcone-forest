@@ -174,22 +174,30 @@ on **Account → Devices**. More detail, including exactly what is and isn't cap
 The same add-on can capture your Instagram home feed. Turn on **Capture Instagram** in the add-on's
 options; turning it on requests access to `https://www.instagram.com/*`, and turning the toggle
 off removes that access. Captures from a site toggled off are never sent, even if the
-browser permission remains. Instagram capture is off by default.
+browser permission remains; if access is revoked outside the options page, the add-on treats
+Instagram as off and turns the toggle off when the options page opens. Instagram capture is off
+by default.
 
 - **Home feed only:** only `https://www.instagram.com/` with path `/` is read. Explore, Reels,
   Stories, profiles, direct messages and every other path are ignored without reading the page.
+- **English UI only for now:** Instagram capture reads English UI labels. On a non-English
+  interface every card is treated as unreadable (`language`), nothing is sent, and the popup says
+  Instagram capture only works with Instagram set to English for now.
 - **Captured:** the caption as shown (up to 4,000 characters), image alt text for the media images
   that are rendered (up to 20 entries of 1,000 characters; Instagram's automatic text or the
   author's own), the author's handle, the timestamp and permalink, visible like and comment counts
-  when a number is shown, and up to 10 external http(s) links written in the caption. No images or
-  videos are sent.
+  when a number is shown on the post's own like/comment controls, and up to 10 external http(s)
+  links written in the caption. Generated alt text loses its "Photo/Video ... by ... on ... in ...
+  tagging @..." byline, remaining `tagging @...` clauses and `@handle` mentions are removed, and
+  empty alt text is dropped, so display names, places and tagged handles are not sent. No images
+  or videos are sent.
 - **Not captured:** comments and commenters, "Liked by" names, tagged people, locations, audio
   names, or anything outside the post card. Ads, "Sponsored" and "Suggested for you" posts, Follow
   buttons, Reels, Explore, Stories, profiles and messages are skipped. Only cards on screen in a
   visible tab are read; nothing is scrolled, clicked, expanded or fetched.
 - Instagram's UI labels are English anchors ("Sponsored", "Suggested for you", "Follow", like and
-  comment count wording). On another UI language some markers may be missed, but ads and Reels
-  still fail closed through the time and permalink checks.
+  comment count wording). On a non-English page the language gate stops all Instagram captures;
+  ads and Reels also fail closed through the time and permalink checks.
 
 Instagram posts are **signals only**, like Bluesky and Mastodon: they are never edition stories and
 are never quoted verbatim in an edition. They keep the author's handle and are private to your

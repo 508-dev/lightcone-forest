@@ -5,15 +5,33 @@ const send = message => browser.runtime.sendMessage(message);
 
 async function load() {
   const status = await send({ kind: 'status' });
+  let instagramOn = status.captureInstagram;
+  let permissionLost = status.instagramPermissionMissing === true;
+  if (instagramOn) {
+    let permission = false;
+    try {
+      permission = await browser.permissions.contains({ origins: [GFscope.INSTAGRAM_PERMISSION] });
+    } catch {
+      permission = false;
+    }
+    if (!permission) permissionLost = true;
+  }
+  if (permissionLost) {
+    instagramOn = false;
+    await send({ kind: 'site', site: 'instagram', enabled: false });
+  }
   byId('server').value = status.server;
   byId('paused').checked = status.paused;
   byId('capture-reddit').checked = status.captureReddit;
-  byId('capture-instagram').checked = status.captureInstagram;
+  byId('capture-instagram').checked = instagramOn;
   byId('blocklist').value = status.blocklist.join('\n');
   byId('token').value = '';
   byId('paired').textContent = status.paired
     ? `Paired with ${status.server}.${status.paused ? ' Paused.' : ''}`
     : 'Not paired.';
+  if (permissionLost) {
+    say('Instagram capture is off because Firefox no longer has permission for Instagram. Turn it on again to allow access.');
+  }
 }
 
 byId('pair').addEventListener('submit', async event => {
