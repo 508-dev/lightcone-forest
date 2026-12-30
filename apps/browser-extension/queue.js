@@ -83,10 +83,18 @@
     return state;
   }
 
+  /** Remove queued items for one capture site, leaving the other site alone. */
+  function removeSite(state, site) {
+    const platform = item => item?.sourcePlatform === 'instagram' ? 'instagram' : 'reddit';
+    const before = state.queue.length;
+    state.queue = state.queue.filter(entry => platform(entry.item) !== site);
+    return before - state.queue.length;
+  }
+
   function overLimitCount(state, now = Date.now()) {
     if (state.overLimitResetAt && Date.parse(state.overLimitResetAt) <= now) return 0;
     return state.overLimit ?? 0;
   }
 
-  globalThis.GFqueue = Object.freeze({ CAP, BATCH, SOON, INTERVAL_MS, initial, enqueue, batch, delay, backoff, failure, success, clear, overLimitCount });
+  globalThis.GFqueue = Object.freeze({ CAP, BATCH, SOON, INTERVAL_MS, initial, enqueue, batch, delay, backoff, failure, success, clear, removeSite, overLimitCount });
 })();

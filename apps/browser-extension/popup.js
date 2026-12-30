@@ -16,14 +16,19 @@ async function refresh() {
   set('overlimit', s.overLimit ?? 0);
   set('sync', s.lastSync ?? 'Never');
   set('result', s.lastResult);
-  const sites = s.rulesWarningSites ?? [];
-  const labels = sites.map(site => site === 'instagram' ? 'Instagram' : 'Reddit');
-  const warning = labels.length === 1
-    ? `${labels[0]}’s page layout was not recognized on an open tab, so nothing from it is being sent. The capture rules need updating.`
-    : labels.length > 1
-      ? `${labels.join(' and ')} page layouts were not recognized on open tabs, so nothing from them is being sent. The capture rules need updating.`
-      : '';
-  set('warning', warning);
+  const languageSites = s.rulesLanguageSites ?? [];
+  const layoutSites = (s.rulesWarningSites ?? []).filter(site => !languageSites.includes(site));
+  const labels = layoutSites.map(site => site === 'instagram' ? 'Instagram' : 'Reddit');
+  const messages = [];
+  if (languageSites.includes('instagram')) {
+    messages.push('Instagram capture only works with Instagram set to English for now, so nothing from it is being sent.');
+  }
+  if (labels.length === 1) {
+    messages.push(`${labels[0]}’s page layout was not recognized on an open tab, so nothing from it is being sent. The capture rules need updating.`);
+  } else if (labels.length > 1) {
+    messages.push(`${labels.join(' and ')} page layouts were not recognized on open tabs, so nothing from them is being sent. The capture rules need updating.`);
+  }
+  set('warning', messages.join(' '));
 }
 
 byId('on').addEventListener('change', async () => {

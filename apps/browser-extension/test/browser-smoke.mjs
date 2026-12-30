@@ -49,6 +49,7 @@ function route(href) {
     if (url.pathname === '/') {
       if (url.searchParams.has('expanded')) return 'instagram-expanded.html';
       if (url.searchParams.has('unrecognized')) return 'instagram-unrecognized.html';
+      if (url.searchParams.has('language')) return 'instagram-language.html';
       return 'instagram-home.html';
     }
     return 'instagram-excluded.html';
@@ -109,8 +110,12 @@ try {
   assert.equal(await ff.value(panel, `browser.permissions.contains({ origins: ['https://www.instagram.com/*'] })`), true);
   const igOffFromDefault = batches.length;
   await ff.navigate(tab, 'https://www.instagram.com/');
-  await delay(2500);
+  await until('instagram content script loaded while off', async () => (await status()).connectedTabs >= 1);
+  await ff.evaluate(tab, 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   assert.equal(batches.length, igOffFromDefault);
+  const offDefaultQueue = await ff.value(panel, "browser.storage.local.get('state')");
+  assert.ok(!offDefaultQueue.state.queue.some(entry => entry.item.sourcePlatform === 'instagram'),
+    'a disabled Instagram content script queues nothing');
   assert.equal((await status()).instagramPosts, 0);
 
   step('turning Instagram on requests its host permission and captures the home feed');
@@ -130,23 +135,28 @@ try {
   assert.deepEqual(normal.actor, { handle: 'example.photographer', url: 'https://www.instagram.com/example.photographer/' });
   assert.equal(normal.content, 'An invented long caption about a quiet garden at dawn,');
   assert.equal(normal.published, '2026-12-29T14:30:00.000Z');
-  assert.deepEqual(normal.capture.altText, ['Alt text for an invented garden photo']);
+  assert.deepEqual(normal.capture.altText, ['May be an image of an invented garden.']);
   assert.equal(normal.capture.links, undefined);
   assert.equal(normal.engagement, undefined);
   const carousel = ig['Invented_02-b'];
   assert.equal(carousel.actor.handle, 'example.painter');
   assert.deepEqual(carousel.capture.altText, [
-    'Alt text for the first invented slide', 'Alt text for the second invented slide', 'Alt text for the third invented slide',
+    'May be an image of three invented paintbrushes.',
+    'A manual alt text with a mention for the second invented slide.',
+    'May be a video of a third invented slide.',
   ]);
   assert.deepEqual(carousel.engagement, { likes: 2345, comments: 12 });
   assert.equal(carousel.capture.links, undefined);
   const linked = ig['Invented_03-c'];
   assert.deepEqual(linked.capture.links, ['https://example.invalid/invented-story', 'https://example.test/field-notes?x=1']);
-  assert.deepEqual(linked.engagement, { likes: 12, comments: 3 });
+  assert.deepEqual(linked.engagement, { likes: 13, comments: 3 });
+  assert.deepEqual(linked.capture.altText, ['An image of two invented links.']);
   const instagramJson = JSON.stringify(Object.values(ig));
   for (const forbidden of ['example.tagged', 'example.othertagged', 'example.commenter', 'example.liker',
     'must never be captured', 'An invented tagged avatar', 'profile picture', 'Liked by', 'example.invalid/media-',
-    'Fixture Place', 'Invented Audio Track']) {
+    'Fixture Place', 'Invented Audio Track', 'Invented Display Name', 'Invented Place', 'alpha.fixture',
+    'beta.fixture', 'gamma.fixture', 'Invented Painter', 'Invented Studio', 'one.fixture', 'two.fixture',
+    'three.fixture', 'manual.fixture', 'Invented Creator', 'Invented Link Author', 'link.fixture', '@']) {
     assert.ok(!instagramJson.includes(forbidden), forbidden);
   }
 
@@ -158,6 +168,31 @@ try {
   assert.equal(expanded.content,
     'An invented long caption about a quiet garden at dawn, with a second sentence that keeps going past the truncation point.');
 
+  step('single-page navigation away from the Instagram home feed stops capture');
+  await ff.navigate(tab, 'https://www.instagram.com/');
+  await ff.evaluate(tab, `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+  await ff.evaluate(tab, `(() => {
+    history.pushState({}, '', '/p/Invented_01-a/');
+    const clone = document.querySelector('article').cloneNode(true);
+    const link = [...clone.querySelectorAll('a[href^="/p/"]')].find(a => a.getAttribute('href').startsWith('/p/Invented_01-a/'));
+    link.setAttribute('href', '/p/SpaPost_99-z/');
+    document.querySelector('main').append(clone);
+  })()`);
+  await delay(1400);
+  await ff.evaluate(tab, `(() => {
+    history.pushState({}, '', '/example.photographer/');
+    const clone = document.querySelector('article').cloneNode(true);
+    const link = [...clone.querySelectorAll('a[href^="/p/"]')].find(a => a.getAttribute('href').startsWith('/p/Invented_01-a/'));
+    link.setAttribute('href', '/p/SpaTwo_98-y/');
+    document.querySelector('main').append(clone);
+  })()`);
+  await delay(1400);
+  const spaQueue = await ff.value(panel, "browser.storage.local.get('state')");
+  for (const id of ['SpaPost_99-z', 'SpaTwo_98-y']) {
+    assert.ok(!receivedIds().has(id), `${id} is not captured after SPA navigation`);
+    assert.ok(!spaQueue.state.queue.some(entry => entry.item.sourceId === id), `${id} is not queued after SPA navigation`);
+  }
+
   step('unrecognized Instagram markup warns for Instagram, not Reddit');
   await ff.navigate(tab, 'https://www.instagram.com/?unrecognized=1');
   await until('instagram rules warning', async () => (await status()).rulesWarningSites?.includes('instagram'), { timeout: 10_000 });
@@ -166,6 +201,22 @@ try {
   await until('popup shows Instagram warning', async () => /^Instagram’s page layout/.test(await text('warning')));
   await ff.navigate(tab, 'https://www.instagram.com/');
   await until('instagram warning cleared', async () => !(await status()).rulesWarning, { timeout: 10_000 });
+  await ff.navigate(panel, options);
+
+  step('non-English Instagram sends nothing and shows the language warning');
+  await until('instagram queue drained before language', async () => (await status()).queued === 0, { timeout: 25_000 });
+  const beforeLanguage = batches.length;
+  await ff.navigate(tab, 'https://www.instagram.com/?language=fr');
+  await until('language warning shown', async () => {
+    const current = await status();
+    return current.rulesWarningSites?.includes('instagram') && current.rulesLanguageSites?.includes('instagram');
+  }, { timeout: 10_000 });
+  await ff.navigate(panel, `${extensionOrigin}/popup.html`);
+  await until('popup shows language warning', async () =>
+    (await text('warning')) === 'Instagram capture only works with Instagram set to English for now, so nothing from it is being sent.');
+  assert.equal(batches.length, beforeLanguage);
+  await ff.navigate(tab, 'https://www.instagram.com/');
+  await until('language warning cleared', async () => !(await status()).rulesWarning, { timeout: 10_000 });
   await ff.navigate(panel, options);
 
   step('home feed: only visible, allowed posts are captured, without authors');
@@ -310,12 +361,31 @@ try {
   await until('queue drained after reconnecting', async () => (await status()).queued === 0, { timeout: 30_000 });
   assert.ok(batches.slice(offlineFrom).some(batch => batch.items.some(item => item.sourceId === 't3_list1')));
 
-  step('Instagram off removes its permission and stops sending even when the permission remains; Reddit still works');
+  step('Instagram off removes its permission, purges queued Instagram items, leaves Reddit items alone, and stops sending');
   await ff.navigate(panel, options);
   assert.equal(await ff.value(panel, "document.getElementById('capture-instagram').checked"), true);
+  offline = true;
+  await ff.navigate(tab, 'https://www.instagram.com/?expanded=1');
+  await until('instagram queued offline', async () => {
+    const queued = await ff.value(panel, "browser.storage.local.get('state')");
+    return queued.state.queue.some(entry => entry.item.sourcePlatform === 'instagram');
+  }, { timeout: 15_000 });
+  await ff.navigate(tab, `${R}/r/FixtureGarden/hot/`);
+  await until('both sites queued offline', async () => {
+    const queued = await ff.value(panel, "browser.storage.local.get('state')");
+    return queued.state.queue.some(entry => entry.item.sourcePlatform === 'instagram') &&
+      queued.state.queue.some(entry => entry.item.sourcePlatform !== 'instagram');
+  }, { timeout: 15_000 });
   await ff.click(panel, '#capture-instagram');
   await until('instagram toggled off', async () => (await status()).captureInstagram === false);
   assert.equal(await ff.value(panel, `browser.permissions.contains({ origins: ['https://www.instagram.com/*'] })`), false);
+  const afterOffQueue = await ff.value(panel, "browser.storage.local.get('state')");
+  assert.ok(!afterOffQueue.state.queue.some(entry => entry.item.sourcePlatform === 'instagram'),
+    'queued Instagram items are purged');
+  assert.ok(afterOffQueue.state.queue.some(entry => entry.item.sourcePlatform !== 'instagram'),
+    'queued Reddit items are left alone');
+  offline = false;
+  await until('reddit item still syncs with instagram off', async () => (await status()).queued === 0, { timeout: 30_000 });
   await ff.click(panel, '#capture-instagram');
   await until('instagram toggled on again', async () => (await status()).captureInstagram === true);
   assert.equal(await ff.value(panel, `browser.permissions.contains({ origins: ['https://www.instagram.com/*'] })`), true);
@@ -325,12 +395,32 @@ try {
     'the host permission remains, but the site toggle is off');
   const igOffFrom = batches.length;
   await ff.navigate(tab, 'https://www.instagram.com/');
-  await delay(2500);
+  await until('instagram content script loaded while toggled off', async () => (await status()).connectedTabs >= 1);
+  await ff.evaluate(tab, 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  const toggledOffQueue = await ff.value(panel, "browser.storage.local.get('state')");
+  assert.ok(!toggledOffQueue.state.queue.some(entry => entry.item.sourcePlatform === 'instagram'),
+    'nothing from toggled-off Instagram is queued');
   assert.equal(batches.length, igOffFrom, 'nothing is sent from a toggled-off Instagram');
   await ff.navigate(tab, `${R}/new/`);
   await until('reddit captured with Instagram off', () => batches.slice(igOffFrom).some(batch =>
     batch.items.some(entry => entry.sourcePlatform === 'reddit')), { timeout: 25_000 });
   await ff.value(panel, `browser.permissions.remove({ origins: ['https://www.instagram.com/*'] })`);
+
+  step('options turns Instagram off when its permission was revoked outside');
+  await ff.navigate(panel, options);
+  await ff.click(panel, '#capture-instagram');
+  await until('instagram on before revoke', async () => (await status()).captureInstagram === true);
+  assert.equal(await ff.value(panel, `browser.permissions.contains({ origins: ['https://www.instagram.com/*'] })`), true);
+  assert.equal(await ff.value(panel, `browser.permissions.remove({ origins: ['https://www.instagram.com/*'] })`), true);
+  const missing = await status();
+  assert.equal(missing.captureInstagram, false);
+  assert.equal(missing.instagramPermissionMissing, true);
+  await ff.navigate(panel, options);
+  await until('options shows instagram off after revoke', async () =>
+    (await ff.value(panel, "document.getElementById('capture-instagram').checked")) === false &&
+    /no longer has permission/.test(await text('result')));
+  const savedOff = await ff.value(panel, "browser.storage.local.get('settings')");
+  assert.equal(savedOff.settings.captureInstagram, false);
 
   step('pause: nothing is captured or queued');
   await ff.navigate(panel, options);
@@ -352,7 +442,7 @@ try {
   assert.equal(Number(await text('posts')), (await status()).posts);
   assert.ok(Number(await text('comments')) >= 4);
   assert.equal(Number(await text('instagram-posts')), (await status()).instagramPosts);
-  assert.ok((await status()).instagramPosts >= 3);
+  assert.ok(received().filter(entry => entry.sourcePlatform === 'instagram').length >= 3);
   assert.equal(await text('dropped'), '0');
   assert.match(await text('result'), /^Synced/);
 
@@ -381,7 +471,8 @@ try {
   assert.ok(!receivedIds().has('t3_excl1') && !receivedIds().has('t1_excl1') && !receivedIds().has('t3_spa1'));
   for (const id of ['t3_nsfw1', 't3_blur1', 't3_ad1', 't3_promo1', 't3_spoil1', 't3_cross1', 't3_quar1', 't3_block1',
     't3_hidden1', 't3_wrongid', 't3_outside', 't3_oldpromo1', 't3_oldnsfw1', 't3_oldspoil1', 't3_oldcross1', 't3_oldblock1',
-    'Invented_05-e', 'Invented_06-f', 'Invented_07-g', 'Invented_08-h', 'Excluded_99-z']) {
+    'Invented_05-e', 'Invented_06-f', 'Invented_07-g', 'Invented_08-h', 'Excluded_99-z',
+    'SpaPost_99-z', 'SpaTwo_98-y']) {
     assert.ok(!receivedIds().has(id), `${id} is skipped`);
   }
   assert.ok(ff.served.every(url => /^https:\/\/(?:(?:www|old|sh)\.reddit\.com|www\.instagram\.com)\//.test(url)),

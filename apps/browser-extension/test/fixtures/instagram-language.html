@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Local fixture: Instagram home feed in a non-English UI</title>
+<!-- Invented content in the shape of the Instagram desktop feed. Handles, shortcodes, captions, alt text and URLs are invented. -->
+<style>
+  article { display: block; height: 52px; overflow: hidden; margin: 2px 0; border-bottom: 1px solid #ddd; }
+  ul { list-style: none; margin: 0; padding: 0; display: flex; gap: 2px; }
+  li { display: block; }
+  li[inert] { opacity: 1; }
+  [hidden] { display: none; }
+  [inert] { opacity: 1; }
+</style>
+</head>
+<body>
+<main>
+<article data-invented-fixture="true">
+    <div>
+      <div>
+        <!-- header: avatar, profile link, and either a post permalink with time or nothing for an ad -->
+        <span role="link"><img alt="example.photographer&apos;s profile picture" src="https://example.invalid/avatar.jpg" width="20" height="20"></span>
+        <a href="/example.photographer/" role="link" tabindex="0"><div><div><span dir="auto">example.photographer</span></div></div></a>
+        <div><a href="/p/Invented_01-a/" role="link" tabindex="0"><span dir="auto"><time datetime="2026-12-29T14:30:00.000Z" title="invented time">2h</time></span></a></div>
+        
+        <div role="button" aria-expanded="false" aria-haspopup="true"><svg role="img" aria-label="More options"><title>More options</title></svg></div>
+      </div>
+    </div>
+    <div>
+      <div role="presentation">
+        <ul><li></li><li>
+          <div role="button">
+            <div><img alt="Photo shared by Invented Display Name on December 29, 2026 in Invented Place tagging @alpha.fixture, @beta.fixture, and @gamma.fixture. May be an image of an invented garden." src="https://example.invalid/media-1.jpg" width="60" height="60"></div>
+            <div><button type="button" aria-label="Tags"><svg role="img" aria-label="Tags"><title>Tags</title></svg></button></div>
+          </div>
+        </li></ul>
+        <button aria-label="Next" type="button"></button>
+      </div>
+      <div><button aria-label="Go to slide 1" type="button"></button><button aria-label="Go to slide 2" type="button"></button><button aria-label="Go to slide 3" type="button"></button></div>
+    </div>
+    
+    <section>
+      <div>
+        <div role="button" aria-label="Like"><svg role="img" aria-label="Like"><title>Like</title></svg></div>
+        <div role="button" aria-label="Comment"><svg role="img" aria-label="Comment"><title>Comment</title></svg></div>
+        <span role="button"><span>28</span></span>
+        <div role="button" aria-label="Share post by example.photographer"><svg role="img" aria-label="Share"><title>Share</title></svg></div>
+        <div role="button" aria-label="Save"><svg role="img" aria-label="Save"><title>Save</title></svg></div>
+      </div>
+    </section>
+    <section>
+      <div>
+        <a href="/p/Invented_01-a/liked_by/" role="link"><span role="link"><span role="link"><img alt="example.liker&apos;s profile picture" src="https://example.invalid/liker-avatar.jpg" width="20" height="20"></span></span></a>
+        <div><span dir="auto">Liked by <a href="/example.liker/" role="link"><span>example.liker</span></a> and <a href="/p/{esc(shortcode)}/liked_by/" role="link"><span>others</span></a></span></div>
+      </div>
+    </section>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span><span><div>
+              <a href="/example.photographer/" role="link" tabindex="0"><div><div><span dir="auto">example.photographer</span></div></div></a>
+            </div></span></span>
+          </div>
+          <span dir="auto">
+            <div><span dir="auto">An invented long caption about a quiet garden at dawn,</span></div>
+            <span>…<div role="button" aria-disabled="true"><span dir="auto">more</span></div></span>
+          </span>
+        </div>
+      </div>
+    </div>
+    
+  </article>
+<article data-invented-fixture="true">
+    <div>
+      <div>
+        <!-- header: avatar, profile link, and either a post permalink with time or nothing for an ad -->
+        <span role="link"><img alt="example.suggested&apos;s profile picture" src="https://example.invalid/avatar.jpg" width="20" height="20"></span>
+        <a href="/example.suggested/" role="link" tabindex="0"><div><div><span dir="auto">example.suggested</span></div></div></a>
+        <div><a href="/p/Invented_06-f/" role="link" tabindex="0"><span dir="auto"><time datetime="2026-12-29T09:00:00.000Z" title="invented time">2h</time></span></a></div>
+        <span>Suggested for you</span>
+        <div role="button" aria-expanded="false" aria-haspopup="true"><svg role="img" aria-label="More options"><title>More options</title></svg></div>
+      </div>
+    </div>
+    <div>
+      <div role="presentation">
+        <ul><li></li><li>
+          <div role="button">
+            <div><img alt="Alt text for an invented suggested post" src="https://example.invalid/media-1.jpg" width="60" height="60"></div>
+            <div><button type="button" aria-label="Tags"><svg role="img" aria-label="Tags"><title>Tags</title></svg></button></div>
+          </div>
+        </li></ul>
+        <button aria-label="Next" type="button"></button>
+      </div>
+      <div><button aria-label="Go to slide 1" type="button"></button><button aria-label="Go to slide 2" type="button"></button><button aria-label="Go to slide 3" type="button"></button></div>
+    </div>
+    
+    <section>
+      <div>
+        <div role="button" aria-label="Like"><svg role="img" aria-label="Like"><title>Like</title></svg></div>
+        <div role="button" aria-label="Comment"><svg role="img" aria-label="Comment"><title>Comment</title></svg></div>
+        <span role="button"><span>28</span></span>
+        <div role="button" aria-label="Share post by example.suggested"><svg role="img" aria-label="Share"><title>Share</title></svg></div>
+        <div role="button" aria-label="Save"><svg role="img" aria-label="Save"><title>Save</title></svg></div>
+      </div>
+    </section>
+    
+    <div>
+      <div>
+        <div>
+          <div>
+            <span><span><div>
+              <a href="/example.suggested/" role="link" tabindex="0"><div><div><span dir="auto">example.suggested</span></div></div></a>
+            </div></span></span>
+          </div>
+          <span dir="auto">
+            <div><span dir="auto">An invented suggested post.</span></div>
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+  </article>
+</main>
+</body>
+</html>

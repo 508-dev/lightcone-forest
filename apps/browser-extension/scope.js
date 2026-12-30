@@ -32,6 +32,11 @@
     'api', 'developer', 'developers', 'directory', 'lite', 'invites', 'challenge', 'session', 'your_activity', 'emails',
     'nametag', 'qr', 'embed', 'popular', 'topics', 'notifications', 'messages', 'create', 'select', 'graphql', 'static', 'cdn']);
 
+  /** Capture toggles for stored settings, including old settings without the keys. */
+  function captureToggles(value) {
+    return { captureReddit: value?.captureReddit !== false, captureInstagram: value?.captureInstagram === true };
+  }
+
   /** Whether a site's capture toggle is on. Instagram is off by default; Reddit is on. */
   function siteEnabled(settings, site) {
     if (site === 'instagram') return settings?.captureInstagram === true;
@@ -289,7 +294,7 @@
 
   globalThis.GFscope = Object.freeze({
     LIMITS, REDDIT_DOMAINS, INSTAGRAM_DOMAINS, INSTAGRAM_PERMISSION, INSTAGRAM_RESERVED, instagramOrigin,
-    route, siteOfUrl, siteEnabled, permalink, commentPermalink, redditHost, instagramHost, outbound, instagramOutbound,
+    route, siteOfUrl, siteEnabled, captureToggles, permalink, commentPermalink, redditHost, instagramHost, outbound, instagramOutbound,
     instagramPostLink, instagramProfileHandle, serverOrigin, permissionPattern, publishedAt, publishedAtEpoch, capText, cleanItem,
   });
 })();
